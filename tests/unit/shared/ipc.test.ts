@@ -1,15 +1,69 @@
 // M1-17: the M1 IPC contracts (plan M1 Design → IPC, SPEC §3.2) accept what the two ends need and reject malformed,
 // out-of-bounds, oversize or mis-tagged payloads. Sender role checks: tests/unit/main/ipc-handle.test.ts.
 import { describe, expect, expectTypeOf, it } from 'vitest';
+import { INPUT_LIMITS } from '../../../src/content/behavior.ts';
 import { PHYSICS } from '../../../src/content/physics.ts';
-import type { FxMark } from '../../../src/core/types.ts';
-import { CHANNEL, FRAME_FX_MARKS, FX_ATLAS_URL, IPC, LIMITS, MENU_ITEMS } from '../../../src/shared/ipc.ts';
-import { FX_LIMITS, PACK_LIMITS } from '../../../src/shared/pack.ts';
+import type { AnimName, Effect, FxMark, PointerInput } from '../../../src/core/types.ts';
+import {
+  ATLAS_URL,
+  CHANNEL,
+  FRAME_FX_MARKS,
+  FX_ATLAS_URL,
+  IPC,
+  LIMITS,
+  MENU_ITEMS,
+  type PayloadOf,
+  type StageInput,
+} from '../../../src/shared/ipc.ts';
+import { FX_LIMITS, PACK_LIMITS, RESERVED_PACK_IDS, type Facing } from '../../../src/shared/pack.ts';
+import type { Motion } from '../../../src/shared/motion.ts';
 
 const accepts = (schema: { safeParse(v: unknown): { success: boolean } }, value: unknown): boolean =>
   schema.safeParse(value).success;
 
 const NON_FINITE = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY] as const;
+
+/** Renderer → main keys that must never pass: prototype names, path parts, reserved hosts, labels, bad shapes. */
+const BAD_PACK_KEYS = [
+  '__proto__',
+  'constructor',
+  'toString',
+  '.',
+  '..',
+  ...RESERVED_PACK_IDS,
+  'A',
+  '',
+  'a/b',
+  'x'.repeat(65),
+];
+
+/** `readonly` stripped deeply, so a zod output (mutable) and a core type (readonly) compare as equal shapes. */
+type DeepWritable<T> = T extends readonly (infer U)[]
+  ? DeepWritable<U>[]
+  : T extends object
+    ? { -readonly [K in keyof T]: DeepWritable<T[K]> }
+    : T;
+type Show = Extract<Effect, { type: 'Show' }>;
+type FrameState = PayloadOf<'stage:frame-state'>;
+
+describe('type parity with the core (M1-17 review)', () => {
+  it('frame-state carries exactly the Show fields the core emits', () => {
+    expectTypeOf<DeepWritable<FrameState['motion']>>().toEqualTypeOf<DeepWritable<Show['motion']>>();
+    expectTypeOf<DeepWritable<FrameState['motion']>>().toEqualTypeOf<DeepWritable<Motion>>();
+    expectTypeOf<FrameState['anim']>().toEqualTypeOf<AnimName>();
+    expectTypeOf<FrameState['facing']>().toEqualTypeOf<Facing>();
+    expectTypeOf<FrameState['playback']>().toEqualTypeOf<Show['playback']>();
+  });
+
+  it('stage:input is the core PointerInput without hover, with a bare context-menu', () => {
+    type Expected = Exclude<PointerInput, { kind: 'hover' | 'context-menu' }> | { readonly kind: 'context-menu' };
+    expectTypeOf<DeepWritable<StageInput>>().toEqualTypeOf<DeepWritable<Expected>>();
+  });
+
+  it('admits every point the core admits, and no more', () => {
+    expect(LIMITS.coordMax).toBe(INPUT_LIMITS.coordDip);
+  });
+});
 
 describe('stage:input (renderer → main union)', () => {
   const schema = IPC[CHANNEL.stageInput].request;
@@ -36,8 +90,22 @@ describe('stage:input (renderer → main union)', () => {
     }
     expect(accepts(schema, { kind: 'pointer', x: 0, y: LIMITS.coordMax + 1 })).toBe(false);
     expect(accepts(schema, { ...dragEnd, x: -LIMITS.coordMax - 1 })).toBe(false);
-    expect(accepts(schema, { ...dragEnd, vx: LIMITS.flingMax + 1 })).toBe(false);
-    expect(accepts(schema, { ...dragEnd, vy: -LIMITS.flingMax - 1 })).toBe(false);
+  });
+
+  it('caps a finite fling overshoot at flingMax, keeping its direction, instead of dropping the drag-end', () => {
+    // A dropped drag-end would leave the core in `drag` (M1-17 review).
+    const parse = (vx: number, vy: number) => schema.parse({ ...dragEnd, vx, vy });
+    expect(parse(LIMITS.flingMax * 4, -LIMITS.flingMax)).toEqual({
+      ...dragEnd,
+      vx: LIMITS.flingMax,
+      vy: -LIMITS.flingMax / 4,
+    });
+    expect(parse(-Number.MAX_VALUE, 0)).toEqual({ ...dragEnd, vx: -LIMITS.flingMax, vy: 0 });
+    const huge = parse(3 * LIMITS.flingMax, -7 * LIMITS.flingMax);
+    expect(huge).toMatchObject({ vy: -LIMITS.flingMax });
+    if (huge.kind !== 'drag-end') return;
+    expect(huge.vx / huge.vy).toBeCloseTo(-3 / 7, 12);
+    expect(parse(-300, 1200)).toEqual(dragEnd); // in range: untouched
   });
 
   it('rejects unknown kinds, missing fields, extra keys and the bare M0 drag-end', () => {
@@ -69,6 +137,7 @@ describe('stage:frame-state (main → stage snapshot)', () => {
     facing: 'front',
     playback: 'fwd',
     motion: { kind: 'still', x: 640, y: 1032 },
+    sinceMs: 1_764_000_000_000,
     fx: [],
   };
 
@@ -137,6 +206,12 @@ describe('stage:frame-state (main → stage snapshot)', () => {
       { anim: 'Idle' },
       { facing: 'up' },
       { playback: 'back' },
+      { sinceMs: undefined }, // a reloaded stage needs the start to resume a walk or a flight mid-way
+      { sinceMs: -1 },
+      { sinceMs: Number.NaN },
+      { sinceMs: Number.POSITIVE_INFINITY },
+      { sinceMs: LIMITS.timeMax + 1 },
+      { sinceMs: '0' },
       { fx: [{ mark: 'vein', untilMs: null }] }, // not an M1 mark
       { fx: [{ mark: 'zzz' }] },
       { fx: [{ mark: 'zzz', untilMs: Number.NaN }] },
@@ -171,6 +246,9 @@ describe('stage:loaded (stage → main)', () => {
     ]) {
       expect(accepts(schema, bad), JSON.stringify(bad)).toBe(false);
     }
+  });
+  it('takes only a pack id: no prototype names, path parts, reserved hosts or lineup labels', () => {
+    for (const key of BAD_PACK_KEYS) expect(accepts(schema, { key, ok: true }), key).toBe(false);
   });
 });
 
@@ -252,6 +330,25 @@ describe('stage:characters (M1-17: fx anchors, fx atlas, slots)', () => {
     }
   });
 
+  it('serves character atlases only under a real pack id (no reserved host as the id)', () => {
+    expect(ATLAS_URL.test('app://characters/pixmates.maid/sprites/atlas.png')).toBe(true);
+    expect(ATLAS_URL.test('app://characters/fxa/sprites/atlas.png')).toBe(true);
+    for (const id of [...RESERVED_PACK_IDS, '.', '..', 'Maid', '-x']) {
+      const atlasUrl = `app://characters/${id}/sprites/atlas.png`;
+      expect(ATLAS_URL.test(atlasUrl), id).toBe(false);
+      expect(accepts(schema, payload([{ ...entry, atlasUrl }])), id).toBe(false);
+    }
+  });
+
+  it('takes fallbacks keyed like the manifest (FALLBACK_KEY), nothing looser', () => {
+    for (const key of ['react:*', 'walk', '*']) {
+      expect(accepts(schema, payload([{ ...entry, fallbacks: { [key]: 'idle_a' } }])), key).toBe(true);
+    }
+    for (const key of ['Walk', 'react:', 'a b', '_x', '**']) {
+      expect(accepts(schema, payload([{ ...entry, fallbacks: { [key]: 'idle_a' } }])), key).toBe(false);
+    }
+  });
+
   it('tags entries active | incoming: a known slot, at most one incoming, unique keys', () => {
     const incoming = { ...entry, key: 'pixmates.witch', slot: 'incoming' };
     expect(accepts(schema, payload([entry, incoming]))).toBe(true);
@@ -328,6 +425,13 @@ describe('menu:state (main → menu)', () => {
     }
   });
 
+  it('keys the gallery by pack id only', () => {
+    for (const key of BAD_PACK_KEYS) {
+      const cell = { ...character('maid'), key };
+      expect(accepts(schema, { ...state, characters: [cell], current: key }), key).toBe(false);
+    }
+  });
+
   it('rejects a current or switching key outside the gallery, repeated or oversize galleries, bad cells', () => {
     expect(accepts(schema, { ...state, current: 'pixmates.goth' })).toBe(false);
     expect(accepts(schema, { ...state, switching: { kind: 'loading', key: 'pixmates.goth' } })).toBe(false);
@@ -380,6 +484,7 @@ describe('menu:action (menu → main union)', () => {
     ]) {
       expect(accepts(schema, bad), JSON.stringify(bad)).toBe(false);
     }
+    for (const key of BAD_PACK_KEYS) expect(accepts(schema, { kind: 'switch', key }), key).toBe(false);
   });
 });
 

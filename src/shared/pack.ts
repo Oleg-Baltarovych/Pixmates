@@ -13,13 +13,19 @@ export { ANIM_NAME_MAX, IDLE_NAMES, PACK_LIMITS, resolveAnim };
  * rule (no `_`) is what keeps `__proto__` out of the record keys.
  */
 export const ANIM_NAME = /^[a-z][a-z0-9_]{0,31}(?::[a-z0-9_*]{1,32})?$/;
-const FALLBACK_KEY = /^(?:\*|[a-z][a-z0-9_]{0,31}(?::(?:\*|[a-z0-9_]{1,32}))?)$/;
+/** Manifest `fallbacks` keys: `*`, an animation name, or a namespace wildcard (`react:*`); shared with IPC. */
+export const FALLBACK_KEY = /^(?:\*|[a-z][a-z0-9_]{0,31}(?::(?:\*|[a-z0-9_]{1,32}))?)$/;
 /**
  * `app://` host names (security review M1-16): never pack ids, so no pack path can be confused with a host — the FX
  * atlas is `app://fx/sprites/fx.png` (M1-24), not `app://characters/fx/...`. Add a host here before serving it.
  */
 export const RESERVED_PACK_IDS = ['renderer', 'characters', 'fx'] as const;
-export const PACK_ID = new RegExp(`^(?!(?:${RESERVED_PACK_IDS.join('|')})$)[a-z0-9](?:[a-z0-9.-]{0,62}[a-z0-9])?$`);
+/**
+ * A pack id without anchors, for embedding (`ATLAS_URL` in `shared/ipc.ts`): a reserved host is refused when no id
+ * character follows it, so `fx` is refused and `fxa` is not, alone or inside a URL.
+ */
+export const PACK_ID_PATTERN = `(?!(?:${RESERVED_PACK_IDS.join('|')})(?![a-z0-9.-]))[a-z0-9](?:[a-z0-9.-]{0,62}[a-z0-9])?`;
+export const PACK_ID = new RegExp(`^${PACK_ID_PATTERN}$`);
 /** Sprite files live under `sprites/` with a plain name and an image extension. */
 const SPRITE_FILE = /^sprites\/[a-z0-9_-]{1,64}\.(?:png|webp|gif)$/;
 

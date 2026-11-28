@@ -144,13 +144,33 @@ export class IpcRouter {
   }
 }
 
-/** Main → renderer push, validated against the contract first (main does not trust its own callers either). */
+/** The web contents a main → renderer push goes to. */
+export type RendererTarget = Pick<WebContents, 'send' | 'isDestroyed'>;
+/** The live web contents of a role's window, if any (main: `WindowManager.windowOf(role)?.webContents`). */
+export type EventTargets = (role: WindowRole) => RendererTarget | undefined;
+
+/**
+ * Main → renderer push to the window of `role`. Refused (false, logged) unless the channel lists that role (M1-17
+ * security review) and the payload passes the contract (main does not trust its own callers either); false without a
+ * live window.
+ */
 export function sendEvent<K extends EventChannelName>(
-  target: Pick<WebContents, 'send' | 'isDestroyed'>,
+  targets: EventTargets,
+  role: WindowRole,
   channel: K,
   payload: PayloadOf<K>,
 ): boolean {
-  if (target.isDestroyed() || !IPC[channel].payload.safeParse(payload).success) return false;
+  const allowed: readonly WindowRole[] = IPC[channel].windows;
+  if (!allowed.includes(role)) {
+    console.error(`[ipc] ${channel}: not an event for the ${role} window`);
+    return false;
+  }
+  const target = targets(role);
+  if (!target || target.isDestroyed()) return false;
+  if (!IPC[channel].payload.safeParse(payload).success) {
+    console.error(`[ipc] ${channel}: payload outside the contract`);
+    return false;
+  }
   target.send(channel, payload);
   return true;
 }

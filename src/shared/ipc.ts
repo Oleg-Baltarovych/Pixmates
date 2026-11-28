@@ -3,12 +3,15 @@
 // preloads expose one named function per channel. Names come from ./ipc-channels.ts (zod-free, for the preloads);
 // IPC is keyed by them, so every name has exactly one contract.
 import { z } from 'zod';
-import { PHYSICS } from '../content/physics.ts';
 import type { FxMark } from '../core/types.ts';
 import { CHANNEL } from './ipc-channels.ts';
-import { COORD_MAX_DIP } from './limits.ts';
+import { COORD_MAX_DIP, MOTION_LIMITS, SCALE_MAX, capFling } from './limits.ts';
+import type { Motion, PathSegment } from './motion.ts';
 import {
   ANIM_NAME,
+  FALLBACK_KEY,
+  PACK_ID,
+  PACK_ID_PATTERN,
   PACK_LIMITS,
   facingSchema,
   framePoint,
@@ -28,51 +31,40 @@ export const LIMITS = {
   versionMax: 32,
   /** Upper bound for the integer sprite scale: a sanity cap far above any real clamp (main limits the sprite to
    * MAX_HEIGHT_FRACTION of the work area for whatever frame height the pack uses). */
-  scaleMax: 32,
+  scaleMax: SCALE_MAX,
   /** Characters on stage: 1 in product (D-8) plus the `incoming` one during a switch, up to 4 in the dev lineup. */
   stageCharactersMax: 4,
   atlasUrlMax: 160,
   /** |x|, |y| of every point crossing IPC, overlay DIP (= the core's input bound, `INPUT_LIMITS.coordDip`). */
   coordMax: COORD_MAX_DIP,
-  /**
-   * |vx|, |vy| of a `drag-end` fling, DIP/s: a sanity cap far above any real throw (physics clamps the speed to
-   * `PHYSICS.flingMaxArtS`). The stage clamps its measured velocity to this before sending (M1-28): a `drag-end`
-   * outside the contract is dropped, which would leave the core in `drag`.
-   */
-  flingMax: 131_072,
-  /** A flight has at most `maxBounces` bounce segments plus the final drop (`core/physics.ts` `planFlight`). */
-  pathSegmentsMax: PHYSICS.maxBounces + 1,
-  /** One flight segment, ms (a full-height drop at the smallest scale takes ≈ 8 s). */
-  segmentMsMax: 60_000,
-  /** |v| along a flight, DIP/s (a clamped fling plus a full-height drop stays well under it). */
-  speedMax: 262_144,
-  /** Gravity along a flight, DIP/s² (`PHYSICS.gravityArtS2` × the largest DIP per art px ≈ 77 k). */
-  gravityMax: 262_144,
-  /** Whole walk strides in one `Show` (a work-area-wide walk at the smallest stride needs far fewer). */
-  walkStepsMax: 65_536,
-  /** DIP per walk stride (`WALK_TRAVEL` 2 px per frame × the largest DIP per art px = 64). */
-  stepDipMax: 256,
-  /** Absolute times (`Date.now()` ms): the largest valid JS date. */
-  timeMax: 8.64e15,
+  /** Fling, flight, walk and time bounds, derived from content in `shared/limits.ts` (zod-free, for the stage). */
+  ...MOTION_LIMITS,
   /** Marks on the character at once: each M1 mark at most once. */
   frameFxMax: 6,
   /** Characters in the radial menu gallery (8 built-ins in v1; imports from M5). */
   menuCharactersMax: 32,
 } as const;
 
-/** Built-in atlases only come from the `app://characters` host (plan M-ART MA-10). */
-export const ATLAS_URL =
-  /^app:\/\/characters\/[a-z0-9](?:[a-z0-9.-]{0,62}[a-z0-9])?\/sprites\/[a-z0-9_-]{1,64}\.(?:png|webp)$/;
+/** Built-in atlases only come from the `app://characters` host under a real pack id (plan M-ART MA-10). */
+export const ATLAS_URL = new RegExp(`^app://characters/${PACK_ID_PATTERN}/sprites/[a-z0-9_-]{1,64}\\.(?:png|webp)$`);
 
 /** The FX marks atlas has its own host (M1-16 security review; served from M1-24), never under `app://characters`. */
 export const FX_ATLAS_URL = 'app://fx/sprites/fx.png';
 
-/** A character on stage or in the menu: its pack id, or a dev lineup label. */
+/** A character on stage (main → stage only): its pack id, or a dev lineup label (`A`–`D`). */
 const characterKey = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
+/**
+ * A pack id from or for a menu / switch (renderer → main keys, M1-17 security review): `PACK_ID` (no reserved host,
+ * no `.`/`..`, no `_`-led name such as `__proto__`) and no `Object.prototype` name such as `constructor`. Handlers
+ * still check registry membership (M1-25, M1-30).
+ */
+const packKey = z
+  .string()
+  .regex(PACK_ID)
+  .refine((key) => !Object.hasOwn(Object.prototype, key), 'prototype property name');
 const animName = z.string().regex(ANIM_NAME);
 /** A coordinate in overlay DIP (origin = work-area top-left). */
 const coord = z.number().min(-LIMITS.coordMax).max(LIMITS.coordMax);
-const fling = z.number().min(-LIMITS.flingMax).max(LIMITS.flingMax);
 const speed = z.number().min(-LIMITS.speedMax).max(LIMITS.speedMax);
 
 const unique = (values: readonly string[]): boolean => new Set(values).size === values.length;
@@ -116,7 +108,9 @@ const stageCharacter = z
     animations: z
       .record(animName, stageAnimation)
       .refine((a) => Object.keys(a).length >= 1 && Object.keys(a).length <= PACK_LIMITS.animationsMax),
-    fallbacks: z.record(z.string().max(65), animName).refine((f) => Object.keys(f).length <= PACK_LIMITS.fallbacksMax),
+    fallbacks: z
+      .record(z.string().regex(FALLBACK_KEY), animName)
+      .refine((f) => Object.keys(f).length <= PACK_LIMITS.fallbacksMax),
     atlasUrl: z.string().max(LIMITS.atlasUrlMax).regex(ATLAS_URL),
     scale: z.int().min(1).max(LIMITS.scaleMax),
   })
@@ -133,18 +127,24 @@ const fxAtlas = z
     for (const message of fxStripProblems(a)) ctx.addIssue({ code: 'custom', message });
   });
 
-/** stage → main input (SPEC §3.2): the core recognises the gestures; the renderer never decides behaviour. */
-const stageInput = z.discriminatedUnion('kind', [
-  /** Cursor near the character (≤ 30 Hz, only within `NEAR_DIP`, M1-28); main stamps it with its receipt time. */
-  z.object({ kind: z.literal('pointer'), x: coord, y: coord }).strict(),
-  z.object({ kind: z.literal('pointer-leave') }).strict(),
-  z.object({ kind: z.literal('click') }).strict(),
-  z.object({ kind: z.literal('drag-start') }).strict(),
-  /** Release point (foot pivot) and fling velocity, DIP/s. */
-  z.object({ kind: z.literal('drag-end'), x: coord, y: coord, vx: fling, vy: fling }).strict(),
-  /** Right-click on the character; main reads the cursor point itself for the menu (`OpenMenu`). */
-  z.object({ kind: z.literal('context-menu') }).strict(),
-]);
+/**
+ * stage → main input (SPEC §3.2): the core recognises the gestures; the renderer never decides behaviour. A finite
+ * fling past `flingMax` is scaled down to it (`capFling`), not refused: a dropped `drag-end` would leave the core in
+ * `drag` (M1-17 review). Non-finite numbers are refused (`z.number()`).
+ */
+const stageInput = z
+  .discriminatedUnion('kind', [
+    /** Cursor near the character (≤ 30 Hz, only within `NEAR_DIP`, M1-28); main stamps it with its receipt time. */
+    z.object({ kind: z.literal('pointer'), x: coord, y: coord }).strict(),
+    z.object({ kind: z.literal('pointer-leave') }).strict(),
+    z.object({ kind: z.literal('click') }).strict(),
+    z.object({ kind: z.literal('drag-start') }).strict(),
+    /** Release point (foot pivot) and fling velocity, DIP/s. */
+    z.object({ kind: z.literal('drag-end'), x: coord, y: coord, vx: z.number(), vy: z.number() }).strict(),
+    /** Right-click on the character; main reads the cursor point itself for the menu (`OpenMenu`). */
+    z.object({ kind: z.literal('context-menu') }).strict(),
+  ])
+  .transform((input) => (input.kind === 'drag-end' ? { ...input, ...capFling(input.vx, input.vy) } : input));
 
 /** One ballistic flight piece (`shared/motion.ts` `PathSegment`); physics never plans a zero-length piece. */
 const pathSegment = z
@@ -156,7 +156,7 @@ const pathSegment = z
     vy: speed,
     gravity: z.number().min(0).max(LIMITS.gravityMax),
   })
-  .strict();
+  .strict() satisfies z.ZodType<PathSegment>;
 
 /** `shared/motion.ts` `Motion`: how the sprite moves until the next snapshot. */
 const motion = z.discriminatedUnion('kind', [
@@ -172,7 +172,7 @@ const motion = z.discriminatedUnion('kind', [
     })
     .strict(),
   z.object({ kind: z.literal('path'), segments: z.array(pathSegment).min(1).max(LIMITS.pathSegmentsMax) }).strict(),
-]);
+]) satisfies z.ZodType<Motion>;
 
 /** The FX marks M1 shows (plan check (h)): exactly the core's `FxMark` (type test in tests/unit/shared/ipc.test.ts). */
 export const FRAME_FX_MARKS = [
@@ -203,7 +203,7 @@ const menuItem = z.discriminatedUnion('enabled', [
 /** A gallery cell: the character, its i18n name key, its idle thumbnail (one frame rect in its own atlas). */
 const menuCharacter = z
   .object({
-    key: characterKey,
+    key: packKey,
     nameKey: z.string().regex(/^character\.[a-z][a-z0-9-]{0,31}\.name$/),
     thumb: z
       .object({
@@ -225,8 +225,8 @@ const menuCharacter = z
 /** A switch the menu started: none, loading its pack, or the pack failed (cell ✗ + `menu.pack.failed`). */
 const menuSwitching = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('none') }).strict(),
-  z.object({ kind: z.literal('loading'), key: characterKey }).strict(),
-  z.object({ kind: z.literal('failed'), key: characterKey }).strict(),
+  z.object({ kind: z.literal('loading'), key: packKey }).strict(),
+  z.object({ kind: z.literal('failed'), key: packKey }).strict(),
 ]);
 
 const menuState = z
@@ -239,7 +239,7 @@ const menuState = z
       .array(menuCharacter)
       .max(LIMITS.menuCharactersMax)
       .refine((cells) => unique(cells.map((cell) => cell.key)), 'repeated character'),
-    current: characterKey,
+    current: packKey,
     switching: menuSwitching,
   })
   .strict()
@@ -253,7 +253,7 @@ const menuState = z
 
 /** menu → main: the user's choice. Main asks the core to switch, or hides, opens settings, closes the menu. */
 const menuAction = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('switch'), key: characterKey }).strict(),
+  z.object({ kind: z.literal('switch'), key: packKey }).strict(),
   z.object({ kind: z.literal('hide') }).strict(),
   z.object({ kind: z.literal('settings') }).strict(),
   z.object({ kind: z.literal('close') }).strict(),
@@ -304,12 +304,14 @@ export const IPC = {
   /** The stage built (or failed to build) a character's atlas, e.g. the switch target (M1-30). */
   [CHANNEL.stageLoaded]: {
     kind: 'send',
-    request: z.object({ key: characterKey, ok: z.boolean() }).strict(),
+    request: z.object({ key: packKey, ok: z.boolean() }).strict(),
     windows: ['stage'],
   },
   /**
-   * What the character shows now (the core's `Show` + its live `Fx`), an idempotent snapshot: a reloaded stage
-   * re-applies the last one. `seq` grows per snapshot, so the stage can drop a stale one.
+   * What the character shows now (the core's `Show` + its live `Fx`). `sinceMs` = main's `Date.now()` at the `Show`:
+   * the stage samples the motion at `now − sinceMs` (`renderer/stage/motion.ts`), so the snapshot is idempotent — a
+   * reloaded stage re-applied the last one (main re-pushes it on `did-finish-load`, M1-22) resumes a walk or a flight
+   * where it is instead of restarting it. `seq` grows per snapshot, so the stage can drop a stale one.
    */
   [CHANNEL.stageFrameState]: {
     kind: 'event',
@@ -321,6 +323,7 @@ export const IPC = {
         facing: facingSchema,
         playback: z.enum(['fwd', 'rev']),
         motion,
+        sinceMs: z.number().min(0).max(LIMITS.timeMax),
         fx: z
           .array(frameFx)
           .max(LIMITS.frameFxMax)

@@ -2,6 +2,8 @@ import type { BrowserWindow } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 import type { CharacterPack } from '../../../src/main/characters/registry.ts';
 import { StageController } from '../../../src/main/stage/controller.ts';
+import { PHYSICS } from '../../../src/content/physics.ts';
+import { LIMITS } from '../../../src/shared/ipc.ts';
 import type { Manifest } from '../../../src/shared/pack.ts';
 
 /** A built-in-shaped pack: 48 × 56 frame with headroom, sized by `scaleRef` 48 (ADR 012). */
@@ -203,6 +205,32 @@ describe('StageController stage:input (M1-17 contract)', () => {
     expect(behavior?.kind).toBe('fall');
     if (behavior?.kind !== 'fall') return;
     expect(behavior.path[0]).toMatchObject({ x0: 300, y0: 200, vx: 0, vy: 0 });
+  });
+
+  it('flings with the payload velocity, capped by physics along the throw', () => {
+    const { stage, display } = rig();
+    stage.attach(fakeWindow());
+    const input = registered(stage).get('stage:input');
+    input?.({ kind: 'drag-start' }, 'stage');
+    input?.({ kind: 'drag-end', x: 300, y: 200, vx: 3 * LIMITS.flingMax, vy: -4 * LIMITS.flingMax }, 'stage');
+    const behavior = stage.core?.behavior;
+    expect(behavior?.kind).toBe('fall');
+    if (behavior?.kind !== 'fall') return;
+    const first = behavior.path[0];
+    const capped = (PHYSICS.flingMaxArtS * stage.scale) / display.scaleFactor;
+    expect(Math.hypot(first?.vx ?? 0, first?.vy ?? 0)).toBeCloseTo(capped, 6);
+    expect((first?.vx ?? 0) / (first?.vy ?? 1)).toBeCloseTo(-3 / 4, 9);
+  });
+
+  it('ignores a drag-end without a drag-start', () => {
+    const { stage } = rig();
+    stage.attach(fakeWindow());
+    const input = registered(stage).get('stage:input');
+    input?.({ kind: 'pointer-leave' }, 'stage'); // runs the first due pick, so only the drag-end is left to compare
+    const before = stage.core?.behavior;
+    input?.({ kind: 'drag-end', x: 300, y: 200, vx: 500, vy: 0 }, 'stage');
+    expect(stage.core?.behavior).toEqual(before);
+    expect(stage.core?.behavior.kind).not.toBe('fall');
   });
 
   it('opens the menu for a context-menu at the cursor main reads, in overlay DIP', () => {

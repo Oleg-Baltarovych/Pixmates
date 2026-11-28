@@ -14,7 +14,7 @@ import { step } from '../../core/behavior/engine.ts';
 import type { CoreEvent, CoreState, Effect, Layer, PointerInput, World } from '../../core/types.ts';
 import { CHANNEL, type StageAnimation, type StageInput } from '../../shared/ipc.ts';
 import type { Manifest } from '../../shared/pack.ts';
-import { sendEvent, type IpcRouter } from '../ipc/handle.ts';
+import { sendEvent, type EventTargets, type IpcRouter } from '../ipc/handle.ts';
 import type { StageCharacter } from '../characters/selection.ts';
 
 /** One `stage:characters` animation entry from a validated manifest animation (pivot and facing pass through). */
@@ -87,6 +87,8 @@ export class StageController {
   #preset: SizePreset = DEFAULT_SIZE_PRESET;
   #scale = MIN_SCALE;
   #layer: LayerMode = 'on-top';
+  /** The controller pushes to the stage window only; `sendEvent` refuses a channel that does not list it. */
+  readonly #targets: EventTargets = (role) => (role === 'stage' ? this.#deps.stage()?.webContents : undefined);
 
   constructor(deps: StageControllerDeps) {
     this.#deps = deps;
@@ -118,6 +120,8 @@ export class StageController {
   /** Stage input as the core takes it; a right-click opens the menu at the cursor main reads, in overlay DIP. */
   #pointerInput(input: StageInput): PointerInput {
     if (input.kind !== 'context-menu') return input;
+    // The stage covers one display's work area (`display()`); if multi-monitor arrives, `display()` must return the
+    // display the stage is on, or this point lands on the wrong screen.
     const cursor = this.#deps.cursor();
     const { workArea } = this.#deps.display();
     return { kind: 'context-menu', x: cursor.x - workArea.x, y: cursor.y - workArea.y };
@@ -197,8 +201,6 @@ export class StageController {
   }
 
   #pushCharacters(): void {
-    const win = this.#deps.stage();
-    if (!win) return;
     const entries = this.#characters().map(({ key, label, pack }, index) => {
       const { manifest } = pack;
       const animations = Object.fromEntries(
@@ -223,9 +225,8 @@ export class StageController {
     });
     // The FX atlas joins once its host serves it (M1-24) and the stage draws marks (M1-29).
     const payload = { entries, fx: null, animCycle: this.#deps.animCycle ?? false };
-    if (!sendEvent(win.webContents, CHANNEL.stageCharacters, payload)) {
-      console.error('[stage] stage:characters payload failed its contract');
-    }
+    // No stage window yet: nothing to draw on; did-finish-load pushes again. Contract failures are logged by sendEvent.
+    sendEvent(this.#targets, 'stage', CHANNEL.stageCharacters, payload);
   }
 
   #applyLayer(win: BrowserWindow): void {
