@@ -2,7 +2,16 @@
 import { NEW_CHARACTER_MOOD } from '../content/behavior.ts';
 import { STAGE_LAYOUT_DIP } from '../content/stage.ts';
 import { seedRng } from './rng.ts';
-import type { CharacterSpec, CoreState, MoodState, RejectReason, RestingBehavior, Resume, World } from './types.ts';
+import type {
+  CharacterSpec,
+  CoreState,
+  Effect,
+  MoodState,
+  RejectReason,
+  RestingBehavior,
+  Resume,
+  World,
+} from './types.ts';
 import { checkMood, checkWorld, toCharacterRef } from './validate.ts';
 
 export interface InitInput {
@@ -16,6 +25,9 @@ export interface InitInput {
 
 export type InitResult =
   { readonly ok: true; readonly state: CoreState } | { readonly ok: false; readonly reason: RejectReason };
+
+/** No effects: one shared empty list for the handlers that change nothing visible. */
+export const NOTHING: readonly Effect[] = [];
 
 /** A stored resting state, stamped to start `now`; it lasts until an event (or the engine's next pick) ends it. */
 export const resumeBehavior = (resume: Resume, now: number): RestingBehavior => ({

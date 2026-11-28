@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { CURSOR_REACTIONS, PENDING_MAX_AGE_MS, SLEEP_SHOW, USER_IDLE_SLEEP_MS } from '../../../src/content/behavior.ts';
 import { DEFAULT_CURSOR_ANIMS } from '../../../src/content/cursor.ts';
 import type { CursorContext } from '../../../src/core/cursor.ts';
-import { onClick, onPower, onUserIdle, onVisibility, sensingOf, settle } from '../../../src/core/sleep.ts';
+import { markPresent, onClick, onPower, onUserIdle, onVisibility, sensingOf, settle } from '../../../src/core/sleep.ts';
 import { startTravel, travelX } from '../../../src/core/travel.ts';
 import type { Behavior, CoreState, Effect, Presence, Surface } from '../../../src/core/types.ts';
 import { makeCharacter, makeCoreState, makeWorld } from '../../fixtures/core-state.ts';
@@ -28,6 +28,29 @@ const reacting = (until = NOW + 1_000): Behavior => ({
   restUntil: null,
   since: NOW - 1_000,
   until,
+});
+
+const falling = (until = NOW + 400): Behavior => ({ kind: 'fall', path: [], since: NOW - 100, until });
+const landing = (until = NOW + 200): Behavior => ({ kind: 'land', since: NOW - 50, until });
+const menu = (): Behavior => ({ kind: 'menu', since: NOW - 100, until: null });
+const switchOut = (): Behavior => ({
+  kind: 'switch_out',
+  mode: 'poof',
+  to: 'pixmates.goth',
+  since: NOW - 100,
+  until: NOW + 500,
+});
+
+/** A walk leg 1 s in, from X towards X − 400. */
+const walkLeg = (): Behavior => ({
+  kind: 'walk',
+  dir: 'left',
+  x0: X,
+  x1: X - 400,
+  steps: 25,
+  stepDip: 16,
+  since: NOW - 1_000,
+  until: NOW + 1_500,
 });
 
 const make = (overrides: Partial<CoreState> = {}, anims: readonly string[] = ANIMS): CoreState =>
@@ -127,6 +150,25 @@ describe('sleep on user idle (SPEC §4.1 row 40)', () => {
     expect(present.state.behavior).toEqual(idle(NOW + 1_000));
   });
 
+  it.each([
+    ['fall', falling()],
+    ['land', landing()],
+  ] satisfies [string, Behavior][])('waits behind %s and is entered by `settle` after it', (_kind, behavior) => {
+    const during = onUserIdle(make({ behavior }), USER_IDLE_SLEEP_MS, NOW);
+    expect(during.effects).toEqual([]);
+    expect(during.state.behavior).toBe(behavior);
+    const after = settle({ ...during.state, behavior: idle(NOW + 500) }, NOW + 500);
+    expect(after.state.behavior).toEqual({ kind: 'sleep', since: NOW + 500, until: null });
+  });
+
+  it('a sleep deferred behind the menu is entered on `settle` once the menu is closed', () => {
+    const during = onUserIdle(make({ behavior: menu() }), USER_IDLE_SLEEP_MS, NOW).state;
+    expect(during.behavior.kind).toBe('menu');
+    const after = settle({ ...during, behavior: idle(NOW + 2_000) }, NOW + 2_000);
+    expect(after.state.behavior).toEqual({ kind: 'sleep', since: NOW + 2_000, until: null });
+    expect(after.effects).toContainEqual(SLEEP_SENSING);
+  });
+
   it('sleeps where it sits on a window top, mood and rng untouched', () => {
     const before = make({
       pos: { surface: TOP, x: 800, y: TOP.y },
@@ -135,6 +177,7 @@ describe('sleep on user idle (SPEC §4.1 row 40)', () => {
     const { state } = onUserIdle(before, USER_IDLE_SLEEP_MS, NOW);
     expect(state.behavior.kind).toBe('sleep');
     expect(state.pos).toEqual(before.pos);
+    expect(state.pos.surface).toBe(TOP);
     expect(state.mood).toBe(before.mood);
     expect(state.rng).toBe(before.rng);
     expect(state.hitThrough).toBe(before.hitThrough);
@@ -284,6 +327,37 @@ describe('hidden (SPEC §4.1 row 95)', () => {
     expect(onPower(gone, 'lock', NOW + 3).state.behavior.kind).toBe('hidden');
   });
 
+  it('a walker hides at its live stride x', () => {
+    const walk = make({ behavior: walkLeg() });
+    const liveX = travelX(walk, NOW);
+    expect(liveX).toBeLessThan(X);
+    const { state } = onVisibility(walk, false, NOW);
+    expect(state.behavior.kind).toBe('hidden');
+    expect(state.pos.x).toBe(liveX);
+  });
+
+  // Hidden (95) outranks a character switch (92) and the menu (60): main closes the menu window whenever the stage
+  // hides (M1-25), and the engine commits an open switch before hiding (M1-13).
+  it.each([
+    ['menu', menu()],
+    ['switch_out', switchOut()],
+  ] satisfies [string, Behavior][])('preempts %s', (_kind, behavior) => {
+    const { state, effects } = onVisibility(make({ behavior }), false, NOW);
+    expect(state.behavior).toEqual({ kind: 'hidden', since: NOW, until: null });
+    expect(effects).toEqual([HIDDEN_SENSING]);
+  });
+
+  it.each([
+    ['fall', falling()],
+    ['land', landing()],
+  ] satisfies [string, Behavior][])('waits behind %s; settles into hidden after it', (_kind, behavior) => {
+    const during = onVisibility(make({ behavior }), false, NOW);
+    expect(during.effects).toEqual([]);
+    expect(during.state.behavior).toBe(behavior);
+    const after = settle({ ...during.state, behavior: idle(NOW + 500) }, NOW + 500);
+    expect(after.state.behavior).toEqual({ kind: 'hidden', since: NOW + 500, until: null });
+  });
+
   it('waits behind a drag; settles into hidden after it', () => {
     const drag: Behavior = { kind: 'drag', since: NOW - 100, until: null };
     const during = onVisibility(make({ behavior: drag }), false, NOW);
@@ -339,5 +413,38 @@ describe('settle and sensing', () => {
     expect(sensingOf(make())).toEqual({ desktop: 'slow', idle: 'slow' });
     expect(sensingOf(make({ behavior: asleep() }))).toEqual({ desktop: 'off', idle: 'fast' });
     expect(sensingOf(make({ behavior: hidden() }))).toEqual({ desktop: 'off', idle: 'slow' });
+  });
+
+  it('desktop sensing is fast while falling or landing and while idle on a window top', () => {
+    expect(sensingOf(make({ behavior: falling() }))).toEqual({ desktop: 'fast', idle: 'slow' });
+    expect(sensingOf(make({ behavior: landing() }))).toEqual({ desktop: 'fast', idle: 'slow' });
+    expect(sensingOf(make({ pos: { surface: TOP, x: 800, y: TOP.y } }))).toEqual({ desktop: 'fast', idle: 'slow' });
+  });
+});
+
+describe('markPresent', () => {
+  it('clears the idle report and away, keeps `shown`, and does not settle', () => {
+    const before = make({
+      behavior: asleep(),
+      presence: { idleMs: USER_IDLE_SLEEP_MS * 3, away: 'lock', shown: true },
+    });
+    const after = markPresent(before);
+    expect(after.presence).toEqual(PRESENT);
+    expect(after.behavior).toBe(before.behavior);
+    expect(after.pos).toBe(before.pos);
+    expect(after.wakeAt).toBe(before.wakeAt);
+
+    const gone = markPresent(make({ behavior: hidden(), presence: { idleMs: 9_000, away: 'suspend', shown: false } }));
+    expect(gone.presence).toEqual({ idleMs: 0, away: null, shown: false });
+    expect(gone.behavior.kind).toBe('hidden');
+  });
+
+  it('a present user stays awake after a timed state even when the last idle report was long', () => {
+    const stale = make({ behavior: landing(), presence: { ...PRESENT, idleMs: USER_IDLE_SLEEP_MS * 2 } });
+    const after = settle({ ...markPresent(stale), behavior: idle(NOW + 500) }, NOW + 500);
+    expect(after.effects).toEqual([]);
+    expect(after.state.behavior.kind).toBe('idle');
+    // Positive control: without markPresent the stale report sleeps it.
+    expect(settle({ ...stale, behavior: idle(NOW + 500) }, NOW + 500).state.behavior.kind).toBe('sleep');
   });
 });

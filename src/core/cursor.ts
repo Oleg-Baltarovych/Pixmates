@@ -12,6 +12,7 @@ import { arbitrate, rowOf } from './behavior/priorities.ts';
 import { enqueue, fire, reactionVerdict } from './behavior/throttle.ts';
 import { runsAt } from './clock.ts';
 import type { Point } from './physics.ts';
+import { NOTHING } from './state.ts';
 import { artPxDipOf } from './surfaces.ts';
 import { travelX } from './travel.ts';
 import type {
@@ -36,7 +37,6 @@ export interface CursorContext {
 
 const MS_PER_S = 1_000;
 const FULL_TURN = 2 * Math.PI;
-const NOTHING: readonly Effect[] = [];
 
 /**
  * The sprite frame at `now`, extrapolating the current motion (a walk's strides): its centre and its box (foot pivot

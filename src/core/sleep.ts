@@ -8,10 +8,9 @@
 import { SLEEP_SHOW, USER_IDLE_SLEEP_MS } from '../content/behavior.ts';
 import { arbitrate, queueAfterEnter, rowOf } from './behavior/priorities.ts';
 import { enterReaction, onPoke, type CursorContext } from './cursor.ts';
+import { NOTHING } from './state.ts';
 import { travelX } from './travel.ts';
 import type { CoreState, Effect, Interrupt, PowerState, Presence, SensingRate, StepResult } from './types.ts';
-
-const NOTHING: readonly Effect[] = [];
 
 type Demand = Extract<Interrupt, 'hidden' | 'sleep'> | 'awake';
 
@@ -111,6 +110,7 @@ function enter(state: CoreState, demand: Demand, now: number): StepResult {
 export function settle(state: CoreState, now: number): StepResult {
   const demand = demandOf(state.presence);
   const { kind } = state.behavior;
+  // `Demand` reuses the behaviour kinds `hidden` / `sleep` by name ('awake' is no kind), so equal means "already there".
   if (kind === demand) return { state, effects: NOTHING };
   if (kind === 'sleep' || kind === 'hidden') return enter(state, demand, now);
   if (demand !== 'awake' && arbitrate(state.behavior, demand) === 'preempt') return enter(state, demand, now);
@@ -118,6 +118,14 @@ export function settle(state: CoreState, now: number): StepResult {
 }
 
 const withPresence = (state: CoreState, presence: Presence): CoreState => ({ ...state, presence });
+
+/**
+ * Direct input proves the user is here (a click, drag-start, context-menu: plan M1-14): the idle report and any away
+ * state are cleared, so a stale report cannot put the character to sleep when the current timed state ends. Does not
+ * settle; the caller's transition (or the next `settle`) acts on it.
+ */
+export const markPresent = (state: CoreState): CoreState =>
+  withPresence(state, { ...state.presence, idleMs: 0, away: null });
 
 /** A `user-idle` report (ms since the last input). */
 export const onUserIdle = (state: CoreState, idleMs: number, now: number): StepResult =>
@@ -154,7 +162,6 @@ export const onVisibility = (state: CoreState, shown: boolean, now: number): Ste
  */
 export function onClick(state: CoreState, now: number, ctx: CursorContext): StepResult {
   if (state.behavior.kind !== 'sleep') return onPoke(state, now, ctx);
-  const present = withPresence(state, { ...state.presence, idleMs: 0, away: null });
-  const woken = enterReaction(present, 'startle', now, ctx);
+  const woken = enterReaction(markPresent(state), 'startle', now, ctx);
   return { state: woken.state, effects: [...woken.effects, sensingEffect(woken.state)] };
 }

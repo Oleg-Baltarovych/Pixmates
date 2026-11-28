@@ -366,7 +366,10 @@ export type Effect =
       readonly playback: 'fwd' | 'rev';
       readonly motion: Motion;
     }
-  /** `untilMs` = absolute end; null = while the current state lasts (the next `Show` clears it: sleep's Zzz). */
+  /**
+   * `untilMs` = absolute end; null = until the next `Show` or until hidden (sleep's Zzz). Every `Show` clears a
+   * null-FX, so a still `Show` re-emitted while asleep (a re-home, M1-14/22) re-emits the Zzz with it.
+   */
   | { readonly type: 'Fx'; readonly mark: FxMark; readonly untilMs: number | null }
   | { readonly type: 'SetHitThrough'; readonly ignore: boolean }
   | { readonly type: 'OpenMenu'; readonly x: number; readonly y: number }
