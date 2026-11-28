@@ -112,3 +112,17 @@ export const INPUT_LIMITS = {
   /** Local time offsets run UTC−12:00 … UTC+14:00; the bound is the larger magnitude. */
   tzOffsetMin: 14 * 60,
 } as const;
+
+/**
+ * After a wake from sleep or hidden, desktop sensing was off (SPEC §4.2), so the windows the core knows may be stale:
+ * the next activity pick waits for the first `world` snapshot (main takes one at once when sensing turns back on,
+ * M1-20), at most this long, then picks anyway (plan M1-14). Long enough for one enumeration round trip, short enough
+ * that nobody sees a pause.
+ */
+export const WAKE_WORLD_WAIT_MS = 1_000;
+
+/**
+ * Safety bound on the deadline transitions the engine runs within one step (a walk's arrival → reversed turn → idle →
+ * pick is the longest chain M1 has, 3–4). Never reached; if it were, the returned `wakeAt` is due and main ticks again.
+ */
+export const ENGINE_CHAIN_MAX = 16;

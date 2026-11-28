@@ -10,7 +10,7 @@ import {
 } from '../../content/stage.ts';
 import { maxScale, presetScales, stepScale, type ScaleInput } from '../../core/scale.ts';
 import { initialState } from '../../core/state.ts';
-import { step } from '../../core/step.ts';
+import { step } from '../../core/behavior/engine.ts';
 import type { CoreEvent, CoreState, Effect, Layer, PointerInput, World } from '../../core/types.ts';
 import { CHANNEL, type StageAnimation } from '../../shared/ipc.ts';
 import type { Manifest } from '../../shared/pack.ts';

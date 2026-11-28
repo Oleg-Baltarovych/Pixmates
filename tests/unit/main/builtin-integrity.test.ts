@@ -8,7 +8,8 @@ import { describe, expect, it } from 'vitest';
 import { PACKS } from '../../../assets-src/packs.ts';
 import { SHARED_ACTIVITIES } from '../../../src/content/activities.ts';
 import { DEFAULT_CURSOR_ANIMS, type CursorAnims } from '../../../src/content/cursor.ts';
-import { CLICK_REACTIONS, DEFAULT_CHARACTER, DEV_ANIM_CYCLE, type CoreAnimation } from '../../../src/content/stage.ts';
+import { SLEEP_SHOW } from '../../../src/content/behavior.ts';
+import { DEFAULT_CHARACTER, DEV_ANIM_CYCLE } from '../../../src/content/stage.ts';
 import { loadRegistry } from '../../../src/main/characters/registry.ts';
 import { builtinPackId, facingOf, resolveAnim, type Manifest } from '../../../src/shared/pack.ts';
 import { ROOT } from '../../../tools/lib/sprites.ts';
@@ -16,11 +17,11 @@ import { ROSTER, writeBuiltinPacks } from '../../fixtures/builtin-packs.ts';
 
 const EMOTIONS = ['happy', 'think', 'worried', 'startle'];
 const RIGHT_FACING = new Set(['walk', 'turn']);
-/** Every animation the M0 core asks for; the record forces a key per `CoreAnimation` member. */
-const CORE_ANIMS = Object.keys({ idle_a: true, drag: true, happy: true, wave: true } satisfies Record<
-  CoreAnimation,
-  true
->);
+/**
+ * Animations the engine shows by name outside activities and cursor reactions: base idle, drag → fall → land, the
+ * travel turn and walk (also the switch walk), and sleep (`SLEEP_SHOW`).
+ */
+const CORE_ANIMS = ['idle_a', 'drag', 'fall', 'land', 'turn', 'walk', SLEEP_SHOW.anim];
 
 /** Animations `core/activities.ts` asks for: each `play` anim of the shared set, `walk` + `turn` (stroll), `sit_edge`. */
 const ACTIVITY_ANIMS = [
@@ -65,7 +66,7 @@ describe('built-in pack content integrity (MA-32)', () => {
 
     it('every animation resolves to itself and every animation src/content asks for exists', () => {
       for (const name of Object.keys(m.animations)) expect(resolveAnim(name, m)).toBe(name);
-      for (const name of [...CORE_ANIMS, ...CLICK_REACTIONS]) expect(has(m, name), name).toBe(true);
+      for (const name of CORE_ANIMS) expect(has(m, name), name).toBe(true);
       for (const { anim } of DEV_ANIM_CYCLE) expect(has(m, anim), `dev cycle ${anim}`).toBe(true);
     });
 

@@ -68,12 +68,3 @@ export const DEV_ANIM_CYCLE: readonly DevCycleStep[] = [
   { anim: 'walk', loops: 2, face: 'left' },
   { anim: 'happy', loops: 1 },
 ];
-
-/** Animations the M0 core asks for until M1 behaviour (names from the built-in set, ADR 010). */
-export type CoreAnimation = 'idle_a' | 'drag' | 'happy' | 'wave';
-
-/** A click picks one of these, uniformly, from the seeded RNG. */
-export const CLICK_REACTIONS = ['happy', 'wave'] as const satisfies readonly CoreAnimation[];
-
-/** How long the interim click reaction lasts, ms: two loops of `happy` (6 f at 8 fps), 1.5 of `wave` (8 f at 8 fps). */
-export const CLICK_REACTION_MS = 1_500;

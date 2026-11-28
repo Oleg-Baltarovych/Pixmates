@@ -345,7 +345,16 @@ export interface CoreState {
   readonly recent: readonly RecentActivity[];
   /** Whether the stage window currently lets clicks through (main mirrors it with setIgnoreMouseEvents). */
   readonly hitThrough: boolean;
-  /** Deadline scheduling (D-27, F2): when main must wake the core next; null = nothing due. */
+  /**
+   * After a wake from `sleep` / `hidden` (desktop sensing was off, SPEC §4.2): when it woke. The next activity pick waits
+   * for the first `world` snapshot (it clears this) so it sees the current surfaces, at most `WAKE_WORLD_WAIT_MS`
+   * (plan M1-14); null = no wait.
+   */
+  readonly worldWaitSince: number | null;
+  /**
+   * The behaviour's own next deadline (D-27, F2), as the core modules write it; null = nothing due of its own. Main
+   * schedules the engine's `EngineStep.wakeAt` instead, which also covers a loading switch's timeout (`core/switch.ts`).
+   */
   readonly wakeAt: number | null;
 }
 
@@ -431,4 +440,12 @@ export type Effect =
 export interface StepResult {
   readonly state: CoreState;
   readonly effects: readonly Effect[];
+}
+
+/**
+ * What the engine's `step` returns (`core/behavior/engine.ts`): the next state, its effects, and when main must wake the
+ * core next with a `tick` (min of the behaviour's `wakeAt` and a loading switch's timeout; null = nothing due).
+ */
+export interface EngineStep extends StepResult {
+  readonly wakeAt: number | null;
 }

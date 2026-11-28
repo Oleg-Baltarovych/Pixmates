@@ -1,0 +1,74 @@
+// Engine test driver (plan M1-14): replays timed events through `step` the way main will (M1-22): one timer that
+// delivers a `tick` at the `wakeAt` each step returns, before any later event. Returns the whole log.
+import { step } from '../../src/core/behavior/engine.ts';
+import type { CoreEvent, CoreState, Effect, EngineStep, PointerInput } from '../../src/core/types.ts';
+
+export type Script = readonly (readonly [number, CoreEvent])[];
+
+export interface Entry {
+  readonly now: number;
+  readonly event: CoreEvent;
+  readonly result: EngineStep;
+}
+
+export interface Run {
+  readonly state: CoreState;
+  readonly wakeAt: number | null;
+  readonly log: readonly Entry[];
+  readonly effects: readonly Effect[];
+}
+
+export const TICK: CoreEvent = { type: 'tick' };
+
+export const input = (value: PointerInput): CoreEvent => ({ type: 'input', input: value });
+
+/** More ticks than this before one scripted event = the engine keeps scheduling the past (a stale `wakeAt`). */
+const TICK_GUARD = 10_000;
+
+/**
+ * Runs `script` from `start`: before each event at time t, every `wakeAt` ≤ t is served with a tick at that time (at the
+ * last clock value if the deadline already passed), then the event; afterwards ticks are served up to `endAt`. The
+ * first deadline is `start.wakeAt` (a fresh state is due at once). `onStep` sees every step (for invariants).
+ */
+export function drive(
+  start: CoreState,
+  script: Script,
+  endAt?: number,
+  onStep?: (entry: Entry, before: CoreState) => void,
+): Run {
+  let state = start;
+  let wakeAt: number | null = start.wakeAt;
+  let clock = Number.NEGATIVE_INFINITY;
+  const log: Entry[] = [];
+  const apply = (now: number, event: CoreEvent): void => {
+    const result = step(state, event, now);
+    const entry = { now, event, result };
+    onStep?.(entry, state);
+    log.push(entry);
+    state = result.state;
+    wakeAt = result.wakeAt;
+    clock = now;
+  };
+  const ticksUntil = (t: number): void => {
+    for (let guard = 0; wakeAt !== null && wakeAt <= t; guard += 1) {
+      if (guard > TICK_GUARD) throw new Error(`wakeAt stuck at ${String(wakeAt)} (clock ${String(clock)})`);
+      apply(Math.max(wakeAt, clock), TICK);
+    }
+  };
+  for (const [now, event] of script) {
+    ticksUntil(now);
+    apply(now, event);
+  }
+  if (endAt !== undefined) ticksUntil(endAt);
+  return { state, wakeAt, log, effects: log.flatMap((entry) => entry.result.effects) };
+}
+
+/** The `Show` effects, in order. */
+export const shows = (effects: readonly Effect[]): Extract<Effect, { type: 'Show' }>[] =>
+  effects.flatMap((effect) => (effect.type === 'Show' ? [effect] : []));
+
+export const shownAnims = (effects: readonly Effect[]): string[] => shows(effects).map((effect) => effect.anim);
+
+/** Effects of one type, in order. */
+export const effectsOf = <T extends Effect['type']>(effects: readonly Effect[], type: T): Extract<Effect, { type: T }>[] =>
+  effects.filter((effect): effect is Extract<Effect, { type: T }> => effect.type === type);

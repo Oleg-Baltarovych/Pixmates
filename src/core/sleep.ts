@@ -12,7 +12,7 @@ import { sensingEffect } from './sensing.ts';
 import { NOTHING } from './state.ts';
 import { commitSwitchNow, proceedSwitch } from './switch.ts';
 import { travelX } from './travel.ts';
-import type { CoreState, Interrupt, PowerState, Presence, StepResult } from './types.ts';
+import type { CoreState, Effect, Interrupt, PowerState, Presence, StepResult } from './types.ts';
 
 type Demand = Extract<Interrupt, 'hidden' | 'sleep'> | 'awake';
 
@@ -29,22 +29,26 @@ function demandOf({ shown, away, idleMs }: Presence): Demand {
  */
 function enterSleep(state: CoreState, now: number): StepResult {
   const x = travelX(state, now);
-  const { y } = state.pos;
-  const anim = state.character.anims.includes(SLEEP_SHOW.anim) ? SLEEP_SHOW.anim : state.character.idle;
   const next: CoreState = {
     ...state,
     pos: { ...state.pos, x },
     behavior: { kind: 'sleep', since: now, until: null },
     wakeAt: null,
   };
-  return {
-    state: next,
-    effects: [
-      { type: 'Show', anim, facing: 'front', playback: 'fwd', motion: { kind: 'still', x, y } },
-      { type: 'Fx', mark: SLEEP_SHOW.fx, untilMs: null },
-      sensingEffect(next),
-    ],
-  };
+  return { state: next, effects: [...sleepShow(next), sensingEffect(next)] };
+}
+
+/**
+ * What a sleeper shows where it lies: the pack's `sleep` anim (base idle if it has none) and the Zzz, which lasts until
+ * the next `Show` (so a re-shown sleeper, e.g. re-homed by the engine, carries it again).
+ */
+export function sleepShow(state: CoreState): readonly Effect[] {
+  const { x, y } = state.pos;
+  const anim = state.character.anims.includes(SLEEP_SHOW.anim) ? SLEEP_SHOW.anim : state.character.idle;
+  return [
+    { type: 'Show', anim, facing: 'front', playback: 'fwd', motion: { kind: 'still', x, y } },
+    { type: 'Fx', mark: SLEEP_SHOW.fx, untilMs: null },
+  ];
 }
 
 /**

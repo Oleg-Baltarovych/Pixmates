@@ -1,7 +1,7 @@
 // Cursor numbers (SPEC §4.3, plan M1 Content → `core/cursor.ts`, M1-10). Starting values: persona-designer and the
 // owner tune them by feel (M1-27/28 on the real stage). Distances around the sprite are in art px (× the sprite's DIP
 // per art px, so they scale with the size preset); pointer speed is in DIP/s (a property of the hand, not the sprite).
-import type { AnimName } from '../core/types.ts';
+import type { AnimName, CharacterId } from '../core/types.ts';
 
 /**
  * Pointer samples the core keeps (`CoreState.cursor.trail`, oldest dropped first): 2 s at the 30 Hz near-sampling
@@ -45,3 +45,9 @@ export const DEFAULT_CURSOR_ANIMS: CursorAnims = {
   poked: 'happy',
   pokeBurst: 'worried',
 };
+
+/**
+ * Per-character cursor anims (`{ ...DEFAULT_CURSOR_ANIMS, ...overrides }`); a character without an entry uses the
+ * defaults. Filled by M1-15 (persona poke anim) and M1-32 (vampire `startle: 'cloak_hide'`); the engine reads it.
+ */
+export const CURSOR_ANIMS: Readonly<Partial<Record<CharacterId, CursorAnims>>> = {};
