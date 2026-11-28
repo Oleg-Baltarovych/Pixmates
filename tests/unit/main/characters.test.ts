@@ -387,6 +387,59 @@ describe('M-ART phase 2 manifest fields (MA-21)', () => {
   });
 });
 
+describe('per-animation fx anchors (M1-16)', () => {
+  // Frame 16 × 16, `walk` has 2 frames: one integer frame px per frame, inside the frame.
+  const withFx = (fx: unknown) => makeManifest({ animations: { idle_a: anim(0), walk: { ...anim(16), fx } } });
+  it('accepts one integer point per frame inside the frame', () => {
+    const parsed = manifestSchema.safeParse(
+      withFx([
+        { x: 0, y: 0 },
+        { x: 15, y: 15 },
+      ]),
+    );
+    expect(parsed.success).toBe(true);
+    expect(parsed.data?.animations.walk?.fx).toEqual([
+      { x: 0, y: 0 },
+      { x: 15, y: 15 },
+    ]);
+    expect(manifestSchema.parse(makeManifest()).animations.walk?.fx).toBeUndefined();
+  });
+  it('rejects a count other than the frame count', () => {
+    expect(manifestSchema.safeParse(withFx([{ x: 1, y: 1 }])).success).toBe(false);
+    expect(manifestSchema.safeParse(withFx([])).success).toBe(false);
+    const three = [1, 2, 3].map((x) => ({ x, y: 1 }));
+    expect(manifestSchema.safeParse(withFx(three)).success).toBe(false);
+  });
+  it('rejects points outside the frame, fractional, non-finite or with extra fields', () => {
+    const ok = { x: 1, y: 1 };
+    for (const bad of [
+      { x: 16, y: 1 },
+      { x: 1, y: 16 },
+      { x: -1, y: 1 },
+      { x: 1.5, y: 1 },
+      { x: Number.NaN, y: 1 },
+      { x: 1 },
+      { x: 1, y: 1, z: 0 },
+      [1, 1],
+      null,
+    ]) {
+      expect(manifestSchema.safeParse(withFx([ok, bad])).success, JSON.stringify(bad)).toBe(false);
+    }
+    expect(manifestSchema.safeParse(withFx({ 0: ok, 1: ok })).success).toBe(false);
+  });
+  it('stays out of stage:characters until its IPC contract lands (M1-17)', () => {
+    const m = manifestSchema.parse(
+      withFx([
+        { x: 1, y: 1 },
+        { x: 2, y: 2 },
+      ]),
+    );
+    const walk = m.animations.walk;
+    if (!walk) throw new Error('walk missing');
+    expect(stageAnimation(walk)).not.toHaveProperty('fx');
+  });
+});
+
 describe('registry: built-ins only, dev and packaged (MA-21, MA-31)', () => {
   const root = mkdtempSync(join(tmpdir(), 'pixmates-builtin-'));
   packDir(root, 'pixmates.maid', makeManifest({ id: 'pixmates.maid' }));

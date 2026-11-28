@@ -4,7 +4,7 @@
 // interior would read as a hollow ring on dark IDEs); coloured marks get their own darkest tone so they hold on
 // white. The anger vein is the four-curve cross mark in `fx_red`, self-outlined (a ring would close its centre gap)
 // and placed low-left in its frame so it lands on the temple from the `fx` anchor. Built into resources/fx/ by `pnpm sprites`;
-// not shipped or loaded until M1.
+// shipped from M1-16 (electron-builder `extraResources` → resources/fx/), placed by the stage from M1-29.
 import type { Mask, Outfit, Slot, Tone } from '../lib/mask.ts';
 
 /** FX frame side (px); marks themselves are ≤ 7 × 7 (smoke and zzz drift over the frame). */

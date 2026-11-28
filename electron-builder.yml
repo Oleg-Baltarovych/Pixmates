@@ -21,6 +21,11 @@ extraResources:
   - from: resources/characters
     to: characters
     filter: ['pixmates.*/**']
+  # FX marks atlas (plan M1-16): resources/fx/ beside characters/, not inside it (that folder holds packs only);
+  # served read-only by the fx host from M1-24.
+  - from: resources/fx
+    to: fx
+    filter: ['manifest.json', 'sprites/fx.png']
 # koffi ships a prebuilt Node-API binary (ABI-stable across Electron majors): nothing to rebuild.
 npmRebuild: false
 # Ship only the UI languages (uk default, en) — smaller install.

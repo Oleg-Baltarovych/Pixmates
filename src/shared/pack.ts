@@ -56,6 +56,11 @@ export const animationSchema = z
     anchor: unitPoint.optional(),
     /** Authored facing (SPEC §5.1, ADR 010); absent = `front`. */
     facing: facingSchema.optional(),
+    /**
+     * FX mark anchor (over the head) per frame, integer frame px (plan M1-16; the stage places marks on it from M1-29).
+     * One point per frame, inside `frameSize` — checked by the manifest refinement, which knows the frame.
+     */
+    fx: z.array(point.strict()).min(1).max(PACK_LIMITS.framesMax).optional(),
   })
   .strict();
 
@@ -100,6 +105,18 @@ export const manifestSchema = z
     if (!('walk' in m.animations)) ctx.addIssue({ code: 'custom', message: 'missing required animation "walk"' });
     if (!IDLE_NAMES.some((n) => n in m.animations)) {
       ctx.addIssue({ code: 'custom', message: 'missing required animation "idle" (or "idle_a")' });
+    }
+    for (const [name, anim] of Object.entries(m.animations)) {
+      if (!anim.fx) continue;
+      if (anim.fx.length !== anim.frames) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `"${name}": ${String(anim.fx.length)} fx anchors for ${String(anim.frames)} frames`,
+        });
+      }
+      if (anim.fx.some((p) => p.x >= m.frameSize.w || p.y >= m.frameSize.h)) {
+        ctx.addIssue({ code: 'custom', message: `"${name}": fx anchor outside the frame` });
+      }
     }
     for (const [key, target] of Object.entries(m.fallbacks)) {
       if (resolveAnim(target, m) === undefined) {

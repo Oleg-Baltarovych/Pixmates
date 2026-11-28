@@ -46,7 +46,7 @@ export interface BuiltPack {
   readonly sha256: string;
   /** Rendered frames per animation (for sheets and previews). */
   readonly frames: ReadonlyMap<string, readonly RgbaImage[]>;
-  /** FX anchor per frame (packs that define `fxAnchor`). */
+  /** FX anchor per frame (packs that define `fxAnchor`); also written to the manifest as per-animation `fx`. */
   readonly fx: ReadonlyMap<string, readonly (readonly [number, number])[]>;
 }
 
@@ -149,11 +149,9 @@ export function buildPack(def: PackDef, ctx: RenderContext): BuiltPack {
       }
     }
     frames.set(name, list);
-    if (def.fxAnchor)
-      fx.set(
-        name,
-        list.map((_, f) => def.fxAnchor?.(name, f) ?? [0, 0]),
-      );
+    const anchorOf = def.fxAnchor?.bind(def);
+    const anchors = anchorOf ? list.map((_, f) => anchorOf(name, f)) : undefined;
+    if (anchors) fx.set(name, anchors);
     animations[name] = {
       file: ATLAS_FILE,
       frames: anim.frames,
@@ -162,6 +160,8 @@ export function buildPack(def: PackDef, ctx: RenderContext): BuiltPack {
       origin,
       ...(anim.anchor ? { anchor: anim.anchor } : {}),
       ...(anim.facing ? { facing: anim.facing } : {}),
+      // FX anchor per frame (plan M1-16), after the existing keys so older manifests diff only by this field.
+      ...(anchors ? { fx: anchors.map(([x, y]) => ({ x, y })) } : {}),
     };
   }
   const atlas = encodePng({ width, height, data });

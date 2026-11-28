@@ -77,7 +77,9 @@ jobs:
         run: |
           foreach ($p in 'release/win-unpacked/Pixmates.exe', 'release/win-unpacked/resources/app.asar',
                          'release/win-unpacked/resources/characters/pixmates.maid/manifest.json',
-                         'release/win-unpacked/resources/characters/pixmates.maid/sprites/atlas.png') {
+                         'release/win-unpacked/resources/characters/pixmates.maid/sprites/atlas.png',
+                         'release/win-unpacked/resources/fx/manifest.json',
+                         'release/win-unpacked/resources/fx/sprites/fx.png') {
             if (-not (Test-Path $p)) { Write-Error "missing $p"; exit 1 }
           }
           # MA-30: only the reserved pixmates.* built-ins ship, as plain folders (-Force lists hidden/system entries too).
