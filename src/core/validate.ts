@@ -1,6 +1,7 @@
 // Input sanity checks (rules/core.md): the core never throws on sensor or user data. A broken value is refused
 // with a reason, and the caller keeps its state unchanged. Bounds come from content/behavior.ts.
-import { INPUT_LIMITS, MOOD_RANGE } from '../content/behavior.ts';
+import { INPUT_LIMITS } from '../content/behavior.ts';
+import { MOOD_RANGE } from '../content/mood.ts';
 import { IDLE_NAMES } from '../shared/anim.ts';
 import { ANIM_NAME_MAX, PACK_LIMITS } from '../shared/limits.ts';
 import type {

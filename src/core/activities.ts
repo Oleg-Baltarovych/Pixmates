@@ -3,7 +3,7 @@
 // the most recent picks weighted down (`ACTIVITY_PICK.recentPenalty`) so the character does not repeat itself.
 // Pure and seeded: the RNG state comes in with the core state and goes out advanced. The engine (M1-14) calls
 // `startActivity` when a resting state is due; the catalogue (shared set, per-character weights from M1-15) and the
-// mood band (M1-12 `core/mood.ts`) come in through `PickContext`.
+// mood band (`core/mood.ts` `bandOf`) come in through `PickContext`.
 import { ACTIVITY_PICK } from '../content/activities.ts';
 import { inDailyWindow, runsAt } from './clock.ts';
 import { nextFloat, nextInt } from './rng.ts';
@@ -97,10 +97,14 @@ function eligible(def: ActivityDef, state: CoreState, now: number, band: MoodBan
   return def.does.kind !== 'stroll' || strollSides(state, def.does.distanceArt).sides.length > 0;
 }
 
-/** Weight after the recency penalty: the n-th most recent pick (n < penalty length) is multiplied down. */
-function weightOf(def: ActivityDef, recent: readonly RecentActivity[]): number {
+/**
+ * Weight in the mood band after the recency penalty: the band multiplier (`moodWeight`, absent = 1), and the n-th most
+ * recent pick (n < penalty length) multiplied down.
+ */
+function weightOf(def: ActivityDef, recent: readonly RecentActivity[], band: MoodBand): number {
   const rank = recent.findIndex((entry) => entry.id === def.id);
-  return def.weight * (rank < 0 ? 1 : (ACTIVITY_PICK.recentPenalty[rank] ?? 1));
+  const bias = def.moodWeight?.[band] ?? 1;
+  return def.weight * bias * (rank < 0 ? 1 : (ACTIVITY_PICK.recentPenalty[rank] ?? 1));
 }
 
 /** Integer ms in `[min, max]`. */
@@ -156,7 +160,7 @@ function drawAction(
 export function pickActivity(state: CoreState, now: number, ctx: PickContext): Picked {
   const weighted = ctx.catalogue
     .filter((def) => eligible(def, state, now, ctx.band))
-    .map((def) => ({ def, weight: weightOf(def, state.recent) }))
+    .map((def) => ({ def, weight: weightOf(def, state.recent, ctx.band) }))
     .filter(({ weight }) => weight > 0);
   const total = weighted.reduce((sum, { weight }) => sum + weight, 0);
   const last = weighted.at(-1);

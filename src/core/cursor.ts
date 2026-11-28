@@ -4,13 +4,15 @@
 // A detected gesture goes through the cooldown (`throttle.ts`) and the priority table (`priorities.ts`): it starts at
 // once, waits in the dedup queue, or is dropped (`hidden`, `sleep`; waking is a transition, `core/sleep.ts`). The engine
 // (M1-14) routes `pointer` / `pointer-leave` / `click` input here and, when a reaction ends, resumes and runs the next
-// queued one through `enterReaction`. Petting's mood gain is M1-12.
+// queued one through `enterReaction`. An entered petting raises mood (`core/mood.ts`, `MOOD_GAIN.petted`) and persists it.
 import { CURSOR_REACTIONS, POKE_BURST_SHOW, REACTION_COOLDOWN_MS } from '../content/behavior.ts';
 import { CURSOR_TRAIL, DEFAULT_CURSOR_ANIMS, PETTING, POKE, STARTLE, type CursorAnims } from '../content/cursor.ts';
+import { MOOD_GAIN } from '../content/mood.ts';
 import { SPRITE_FRAME_HEIGHT_ART, SPRITE_FRAME_WIDTH_ART } from '../content/desktop.ts';
 import { arbitrate, rowOf } from './behavior/priorities.ts';
 import { enqueue, fire, reactionVerdict } from './behavior/throttle.ts';
 import { runsAt } from './clock.ts';
+import { raiseMood } from './mood.ts';
 import type { Point } from './physics.ts';
 import { NOTHING } from './state.ts';
 import { artPxDipOf } from './surfaces.ts';
@@ -194,7 +196,9 @@ function showOf(state: CoreState, reaction: CursorReaction, burst: boolean, ctx:
 /**
  * Enters `reaction` at `now` without asking: the caller has arbitrated and checked the cooldown (a live gesture here,
  * a dequeued one in the engine). Stops a walk at the live stride x, stamps the fire, wakes the core at the end; a
- * poke burst uses up its pokes, so the next one needs `POKE.burst` new clicks.
+ * poke burst uses up its pokes, so the next one needs `POKE.burst` new clicks. A petting raises mood and affinity
+ * (`MOOD_GAIN.petted`) and emits `PersistMood` with the full mood (main debounces the write, M1-19/22); a petting that
+ * is dropped or goes stale in the queue never gets here, so it gains nothing.
  */
 export function enterReaction(state: CoreState, reaction: CursorReaction, now: number, ctx: CursorContext): StepResult {
   const burst = isBurst(state, reaction, now);
@@ -204,9 +208,12 @@ export function enterReaction(state: CoreState, reaction: CursorReaction, now: n
   const { y } = state.pos;
   const effects: Effect[] = [{ type: 'Show', anim, facing: 'front', playback: 'fwd', motion: { kind: 'still', x, y } }];
   if (fx !== null) effects.push({ type: 'Fx', mark: fx, untilMs: until });
+  const mood = reaction === 'petted' ? raiseMood(state.mood, MOOD_GAIN.petted, now) : state.mood;
+  if (mood !== state.mood) effects.push({ type: 'PersistMood', id: state.character.id, mood });
   return {
     state: {
       ...state,
+      mood,
       pos: { ...state.pos, x },
       behavior: {
         kind: 'react',

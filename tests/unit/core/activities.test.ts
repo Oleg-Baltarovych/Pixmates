@@ -89,6 +89,30 @@ describe('weighted pick', () => {
   });
 });
 
+describe('mood band bias (SPEC §4.5: bands bias weights, never forbid)', () => {
+  const catalogue = [play('a'), play('b', { moodWeight: { high: 3 } })];
+
+  it('an activity weighted up in a band is picked more often in that band only', () => {
+    const high = shareOver(onFloor(), NOW, ctxOf(catalogue, 'high'), 4_000);
+    expect(high.get('b')).toBeGreaterThan(0.7);
+    expect(high.get('b')).toBeLessThan(0.8);
+    // Control: outside its band it keeps its plain weight.
+    for (const band of ['mid', 'low'] as const) {
+      const share = shareOver(onFloor(), NOW, ctxOf(catalogue, band), 4_000);
+      expect(share.get('b'), band).toBeGreaterThan(0.45);
+      expect(share.get('b'), band).toBeLessThan(0.55);
+    }
+  });
+
+  it('the band bias multiplies with the recency penalty', () => {
+    const state = onFloor({ recent: [{ id: id('b'), at: 0 }] });
+    // b: 1 × 3 × ¼ = 0.75 vs a: 1 → b ≈ 43 %.
+    const share = shareOver(state, NOW, ctxOf(catalogue, 'high'), 4_000);
+    expect(share.get('b')).toBeGreaterThan(0.38);
+    expect(share.get('b')).toBeLessThan(0.48);
+  });
+});
+
 describe('recency', () => {
   const ab = ctxOf([play('a'), play('b')]);
 
@@ -248,14 +272,18 @@ describe('stroll sides', () => {
  * `advanceTravel` (turn → walk → turn back) to its real arrival, so its time is the travel's own timing, not an
  * estimate. Returns each activity's share of the picks and of the idle time.
  */
-function simulate(start: CoreState, picks: number): { pickShare: Map<string, number>; timeShare: Map<string, number> } {
+function simulate(
+  start: CoreState,
+  picks: number,
+  ctx: PickContext = SHARED,
+): { pickShare: Map<string, number>; timeShare: Map<string, number> } {
   const count = new Map<string, number>();
   const time = new Map<string, number>();
   let state = start;
   let now = NOW;
   for (let i = 0; i < picks; i++) {
     const began = now;
-    state = startActivity(state, now, SHARED).state;
+    state = startActivity(state, now, ctx).state;
     const started = state.recent[0];
     if (started?.at !== began) throw new Error(`nothing started at pick ${String(i)}`);
     for (;;) {
@@ -279,12 +307,25 @@ const VARIETY_SEEDS = [2026, 7, 42, 1_234, 99_991];
 const MAX_SHARE = 0.3;
 
 describe('variety (content rule: no activity > 30 %)', () => {
-  describe.each([
-    ['floor', onFloor, ['stand', 'fidget', 'stroll', 'think', 'wave']],
-    ['window top', onTop, ['stand', 'fidget', 'stroll', 'sit', 'think', 'wave']],
-  ] as const)('%s', (_, at, ids) => {
+  const BANDS = ['low', 'mid', 'high'] as const satisfies readonly MoodBand[];
+  const without = (ids: readonly string[], band: MoodBand) =>
+    ids.filter((name) => shared(id(name)).moods?.includes(band) ?? true);
+  describe.each(
+    BANDS.flatMap(
+      (band) =>
+        [
+          [`floor, ${band} mood`, onFloor, band, without(['stand', 'fidget', 'stroll', 'think', 'wave'], band)],
+          [
+            `window top, ${band} mood`,
+            onTop,
+            band,
+            without(['stand', 'fidget', 'stroll', 'sit', 'think', 'wave'], band),
+          ],
+        ] as const,
+    ),
+  )('%s', (_, at, band, ids) => {
     it.each(VARIETY_SEEDS)('seed %i: over 10 k picks every activity appears, none > 30 %% of picks or time', (seed) => {
-      const { pickShare, timeShare } = simulate(at({ rng: seedRng(seed) }), 10_000);
+      const { pickShare, timeShare } = simulate(at({ rng: seedRng(seed) }), 10_000, ctxOf(SHARED_ACTIVITIES, band));
       expect([...pickShare.keys()].sort()).toEqual([...ids].sort());
       const maxOf = (share: Map<string, number>) => Math.max(...share.values());
       expect(maxOf(pickShare), 'max pick share').toBeLessThanOrEqual(MAX_SHARE);
@@ -385,6 +426,15 @@ describe('content: shared set', () => {
       const range = a.does.kind === 'stroll' ? a.does.distanceArt : a.does.durationMs;
       expect(range.min, a.id).toBeLessThanOrEqual(range.max);
       expect(range.min, a.id).toBeGreaterThan(0);
+    }
+  });
+
+  it('mood biases are positive multipliers and at least one band biases the set (M1-12)', () => {
+    const catalogue: readonly ActivityDef[] = SHARED_ACTIVITIES;
+    const biased = catalogue.filter((a) => a.moodWeight !== undefined);
+    expect(biased.length).toBeGreaterThan(0);
+    for (const a of biased) {
+      for (const w of Object.values(a.moodWeight ?? {})) expect(w, a.id).toBeGreaterThan(0);
     }
   });
 

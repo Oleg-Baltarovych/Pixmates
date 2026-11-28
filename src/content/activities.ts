@@ -16,7 +16,9 @@ export const ACTIVITY_PICK = {
 /**
  * M1 shared set (SPEC §4.3): stand, fidget, stroll to a random reachable x, sit on the edge (window tops only: on
  * the floor the legs would hang under the work area), think, wave. Weights keep every activity under 30 % of picks
- * and of idle time (`tests/unit/core/activities.test.ts`, 10 k picks).
+ * and of idle time in every mood band (`tests/unit/core/activities.test.ts`, 10 k picks). `moodWeight` (M1-12, SPEC
+ * §4.5) multiplies the weight in a band: a cheerful character fidgets and waves more, a low one sits and thinks more (stroll is left
+ * unbiased: it already takes the most idle time, near the 30 % cap).
  */
 export const SHARED_ACTIVITIES = [
   {
@@ -31,6 +33,7 @@ export const SHARED_ACTIVITIES = [
     does: { kind: 'play', anim: 'idle_b', durationMs: { min: 3_000, max: 6_000 } },
     weight: 2,
     where: ['floor', 'window_top'],
+    moodWeight: { high: 1.25 },
     cooldownMs: 0,
   },
   {
@@ -46,6 +49,8 @@ export const SHARED_ACTIVITIES = [
     does: { kind: 'sit', durationMs: { min: 8_000, max: 16_000 } },
     weight: 2,
     where: ['window_top'],
+    // 1.25, not think's 1.5: sit's long holds already take the most window-top time in a low mood.
+    moodWeight: { low: 1.25 },
     cooldownMs: 30_000,
   },
   {
@@ -53,6 +58,7 @@ export const SHARED_ACTIVITIES = [
     does: { kind: 'play', anim: 'think', durationMs: { min: 3_000, max: 6_000 } },
     weight: 2,
     where: ['floor', 'window_top'],
+    moodWeight: { low: 1.5 },
     cooldownMs: 10_000,
   },
   {
@@ -62,6 +68,7 @@ export const SHARED_ACTIVITIES = [
     weight: 1,
     where: ['floor', 'window_top'],
     moods: ['mid', 'high'],
+    moodWeight: { high: 2 },
     cooldownMs: 60_000,
   },
   // `ActivityDef<string>`: `ActivityId` is derived from this list, so the list cannot be checked against it.

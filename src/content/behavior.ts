@@ -1,6 +1,6 @@
 // Behaviour numbers (SPEC §4, plan M1 Content). Data only; the core reads them, never hard-codes them.
 // M1-05…M1-13 add durations, the sleep threshold (M1-11) and the switch numbers here.
-import type { AnimName, CursorReaction, FxMark, Interrupt, MoodState, QuietHours, ReactionKey } from '../core/types.ts';
+import type { AnimName, CursorReaction, FxMark, Interrupt, QuietHours, ReactionKey } from '../core/types.ts';
 
 /**
  * SPEC §4.1 priority table, the rows M1 builds (plan M1 Design → Priorities). Higher interrupts lower; drag beats
@@ -73,12 +73,6 @@ export const THROTTLE: { readonly lineGapMs: number; readonly quietHours: QuietH
   lineGapMs: 10 * 60_000,
   quietHours: null,
 };
-
-/** A character with no stored state starts neutral (the drift target, SPEC §4.5) and as a new acquaintance. */
-export const NEW_CHARACTER_MOOD = { mood: 50, affinity: 0 } as const satisfies Omit<MoodState, 'updatedAt'>;
-
-/** Range of `mood` and `affinity` (SPEC §4.5). */
-export const MOOD_RANGE = { min: 0, max: 100 } as const;
 
 /**
  * Sanity bounds on what main hands the core (rules/core.md: invalid input → unchanged state + `Rejected`). They

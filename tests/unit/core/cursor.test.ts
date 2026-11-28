@@ -6,8 +6,10 @@ import {
   REACTION_COOLDOWN_MS,
 } from '../../../src/content/behavior.ts';
 import { CURSOR_TRAIL, DEFAULT_CURSOR_ANIMS, POKE } from '../../../src/content/cursor.ts';
+import { MOOD_DRIFT, MOOD_GAIN } from '../../../src/content/mood.ts';
 import { dequeueReady } from '../../../src/core/behavior/throttle.ts';
 import { enterReaction, onPointer, onPointerLeave, onPoke, type CursorContext } from '../../../src/core/cursor.ts';
+import { moodAt, raiseMood } from '../../../src/core/mood.ts';
 import { startTravel, advanceTravel, travelX } from '../../../src/core/travel.ts';
 import type { Behavior, CoreState, Effect, StepResult, Surface } from '../../../src/core/types.ts';
 import { makeCharacter, makeCoreState, makeWorld } from '../../fixtures/core-state.ts';
@@ -500,4 +502,54 @@ describe('poke: a click on the character', () => {
       expect(reactionOf(onPoke(make(), NOW, CTX).state)).toBe('poked');
     },
   );
+});
+
+describe('petting raises mood (SPEC §4.5, M1-12)', () => {
+  const STEP = (2 * Math.PI) / 36.5;
+  const pet = circle(50, 37, STEP, 33);
+  const stored = { mood: 60, affinity: 10, updatedAt: NOW - MOOD_DRIFT.halfLifeMs };
+  const persisted = (effects: readonly Effect[]) => effects.filter((e) => e.type === 'PersistMood');
+
+  it('a completed circle adds the petting gain to the drifted mood and persists the full mood', () => {
+    const { state, effects } = feed(make({ mood: stored }), pet);
+    const expected = raiseMood(stored, MOOD_GAIN.petted, NOW);
+    expect(state.mood).toEqual(expected);
+    expect(expected.mood).toBeGreaterThan(moodAt(stored, NOW));
+    expect(persisted(effects)).toEqual([{ type: 'PersistMood', id: 'pixmates.maid', mood: expected }]);
+  });
+
+  it('a queued petting raises mood when it is entered (fractional now)', () => {
+    const at = NOW + 0.25;
+    const { state, effects } = enterReaction(make({ mood: stored }), 'petted', at, CTX);
+    expect(state.mood).toEqual(raiseMood(stored, MOOD_GAIN.petted, at));
+    expect(persisted(effects)).toHaveLength(1);
+  });
+
+  it('a petting dropped while cooling down leaves mood as it was and persists nothing', () => {
+    const cooling = make({ mood: stored, throttle: { firedAt: { petted: NOW - 1 }, lastLineAt: null, pending: {} } });
+    const { state, effects } = feed(cooling, pet);
+    expect(reactionOf(state)).toBeNull();
+    expect(state.mood).toBe(stored);
+    expect(persisted(effects)).toEqual([]);
+  });
+
+  it('a petting dropped in sleep leaves mood as it was', () => {
+    const { state, effects } = feed(
+      make({ mood: stored, behavior: { kind: 'sleep', since: NOW - 9_000, until: null } }),
+      pet,
+    );
+    expect(state.mood).toBe(stored);
+    expect(persisted(effects)).toEqual([]);
+  });
+
+  it('startle and poke react without touching mood', () => {
+    const startled = feed(make({ mood: stored }), pass(CY, 700, 1_200, 100));
+    expect(reactionOf(startled.state)).toBe('startle');
+    expect(startled.state.mood).toBe(stored);
+    expect(persisted(startled.effects)).toEqual([]);
+    const poked = onPoke(make({ mood: stored }), NOW, CTX);
+    expect(reactionOf(poked.state)).toBe('poked');
+    expect(poked.state.mood).toBe(stored);
+    expect(persisted(poked.effects)).toEqual([]);
+  });
 });

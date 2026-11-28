@@ -127,7 +127,7 @@ export type QuietHours = DailyWindow;
 
 export type SurfaceKind = Surface['kind'];
 
-/** Mood bands (SPEC §4.5): they gate and, from M1-12, bias activity picks; never a penalty. */
+/** Mood bands (SPEC §4.5, `core/mood.ts` `bandOf`): they gate and bias activity picks; never a penalty. */
 export type MoodBand = 'low' | 'mid' | 'high';
 
 /** Inclusive `[min, max]`; the picker draws uniformly inside it. */
@@ -161,6 +161,8 @@ export interface ActivityDef<Id extends string = ActivityId> {
   readonly where: readonly SurfaceKind[];
   /** Mood bands it may start in; absent = any. */
   readonly moods?: readonly MoodBand[];
+  /** Weight multiplier (> 0) per mood band (SPEC §4.5: bands bias, never forbid — use `moods` to gate); absent = 1. */
+  readonly moodWeight?: Readonly<Partial<Record<MoodBand, number>>>;
   /** Local time of day it may start in; absent = any. */
   readonly hours?: DailyWindow;
   /** Ms after it last started before it may start again (0 = none; recency still lowers a repeat). */

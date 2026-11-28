@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { INPUT_LIMITS, NEW_CHARACTER_MOOD } from '../../../src/content/behavior.ts';
+import { INPUT_LIMITS } from '../../../src/content/behavior.ts';
+import { NEW_CHARACTER_MOOD } from '../../../src/content/mood.ts';
 import { STAGE_LAYOUT_DIP } from '../../../src/content/stage.ts';
 import { seedRng } from '../../../src/core/rng.ts';
 import { initialState, resumeBehavior, type InitInput } from '../../../src/core/state.ts';

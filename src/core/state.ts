@@ -1,5 +1,5 @@
 // The core's first state (plan M1-03). Main builds it once the display and the active pack are known.
-import { NEW_CHARACTER_MOOD } from '../content/behavior.ts';
+import { NEW_CHARACTER_MOOD } from '../content/mood.ts';
 import { STAGE_LAYOUT_DIP } from '../content/stage.ts';
 import { seedRng } from './rng.ts';
 import type {
