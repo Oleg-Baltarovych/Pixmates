@@ -14,7 +14,8 @@ const clamp = (value: number): number => Math.min(MOOD_RANGE.max, Math.max(MOOD_
 /**
  * Mood at `now`: the stored value with its distance to neutral halved every `MOOD_DRIFT.halfLifeMs` since
  * `updatedAt`. A stamp after `now` (the clock stepped back) counts as no time passed: the stored value, never a
- * drift away from neutral.
+ * drift away from neutral. So a far-future stamp freezes mood until the clock catches up or the next gain re-dates it
+ * (`raiseMood` stamps `now`): intended, a stepped-back clock never invents drift.
  */
 export function moodAt({ mood, updatedAt }: MoodState, now: number): number {
   const elapsed = Math.max(0, now - updatedAt);

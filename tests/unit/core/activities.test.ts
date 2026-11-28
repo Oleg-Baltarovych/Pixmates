@@ -302,7 +302,7 @@ function simulate(
   };
 }
 
-/** Seeds for the variety runs: one share over 10 k picks moves by < 1 % between seeds. */
+/** Seeds for the variety runs: several, so the 30 % rule does not hold by one seed's luck. */
 const VARIETY_SEEDS = [2026, 7, 42, 1_234, 99_991];
 const MAX_SHARE = 0.3;
 
@@ -327,9 +327,8 @@ describe('variety (content rule: no activity > 30 %)', () => {
     it.each(VARIETY_SEEDS)('seed %i: over 10 k picks every activity appears, none > 30 %% of picks or time', (seed) => {
       const { pickShare, timeShare } = simulate(at({ rng: seedRng(seed) }), 10_000, ctxOf(SHARED_ACTIVITIES, band));
       expect([...pickShare.keys()].sort()).toEqual([...ids].sort());
-      const maxOf = (share: Map<string, number>) => Math.max(...share.values());
-      expect(maxOf(pickShare), 'max pick share').toBeLessThanOrEqual(MAX_SHARE);
-      expect(maxOf(timeShare), 'max time share').toBeLessThanOrEqual(MAX_SHARE);
+      for (const [name, share] of pickShare) expect(share, `${name} pick share`).toBeLessThanOrEqual(MAX_SHARE);
+      for (const [name, share] of timeShare) expect(share, `${name} time share`).toBeLessThanOrEqual(MAX_SHARE);
     });
   });
 });
@@ -435,6 +434,16 @@ describe('content: shared set', () => {
     expect(biased.length).toBeGreaterThan(0);
     for (const a of biased) {
       for (const w of Object.values(a.moodWeight ?? {})) expect(w, a.id).toBeGreaterThan(0);
+    }
+  });
+
+  it('every moodWeight band is one the activity can run in (not excluded by `moods`)', () => {
+    const catalogue: readonly ActivityDef[] = SHARED_ACTIVITIES;
+    for (const a of catalogue) {
+      for (const band of ['low', 'mid', 'high'] as const satisfies readonly MoodBand[]) {
+        if (a.moodWeight?.[band] === undefined) continue;
+        expect(a.moods?.includes(band) ?? true, `${a.id}: moodWeight.${band} excluded by moods`).toBe(true);
+      }
     }
   });
 

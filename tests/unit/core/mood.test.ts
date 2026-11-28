@@ -94,6 +94,12 @@ describe('raiseMood', () => {
     });
   });
 
+  it('keeps the fractional drifted value: never rounds (M1-19 stores it unrounded)', () => {
+    const raised = raiseMood(mood(N + 20, NOW - HALF / 3, 10), gain, NOW);
+    expect(Number.isInteger(raised.mood)).toBe(false);
+    expect(raised.mood).toBeCloseTo(N + 20 * 0.5 ** (1 / 3) + gain.mood, 9);
+  });
+
   it('a stamp after now (the clock stepped back): gains on the stored value and re-dates to now', () => {
     const raised = raiseMood(mood(60, NOW + HALF, 10), gain, NOW);
     expect(raised).toEqual({ mood: 60 + gain.mood, affinity: 10 + gain.affinity, updatedAt: NOW });
