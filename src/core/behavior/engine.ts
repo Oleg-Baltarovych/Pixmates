@@ -6,13 +6,19 @@
 // activity is picked (only from a resting state). `wakeAt` = min(the behaviour's own deadline, a loading switch's
 // timeout): the core modules never write the switch timeout into `CoreState.wakeAt`, so nothing stale is left behind.
 import { SHARED_ACTIVITIES } from '../../content/activities.ts';
-import { ENGINE_CHAIN_MAX, PENDING_MAX_AGE_MS, REACTION_COOLDOWN_MS } from '../../content/behavior.ts';
+import {
+  ENGINE_CHAIN_MAX,
+  PENDING_MAX_AGE_MS,
+  REACTION_COOLDOWN_MS,
+  WAKE_WORLD_WAIT_MS,
+} from '../../content/behavior.ts';
 import { CURSOR_ANIMS, DEFAULT_CURSOR_ANIMS } from '../../content/cursor.ts';
 import { startActivity } from '../activities.ts';
 import { enterReaction, onPointer, onPointerLeave, type CursorContext } from '../cursor.ts';
 import { bandOf } from '../mood.ts';
-import { advanceFlight, replanFlight, startFlight } from '../physics.ts';
-import { sensingChange } from '../sensing.ts';
+import { runsAt } from '../clock.ts';
+import { advanceFlight, checkSupport, replanFlight, startFlight, supportOf } from '../physics.ts';
+import { sensingChange, sensingOf } from '../sensing.ts';
 import { markPresent, onClick, onPower, onUserIdle, onVisibility, settle, sleepShow } from '../sleep.ts';
 import { NOTHING, resumeBehavior } from '../state.ts';
 import { advanceSwitch, commitSwitchNow, onCharacterLoaded, onSwitch, switchDueAt } from '../switch.ts';
@@ -26,6 +32,7 @@ import type {
   EngineStep,
   PointerInput,
   StepResult,
+  World,
 } from '../types.ts';
 import { checkEvent } from '../validate.ts';
 import { arbitrate } from './priorities.ts';
@@ -62,7 +69,9 @@ export function step(state: CoreState, event: CoreEvent, now: number): EngineSte
     return { state, effects: [{ type: 'Rejected', event: event.type, reason }], wakeAt: wakeAtOf(state, now) };
   }
   const result = then(
-    then(advance(rebase(state, now), now), (caught) => route(caught, event, now)),
+    then(advance(rebase(state, now), now), (caught) =>
+      then(route(caught, event, now), (routed) => afterWake(caught, routed, now)),
+    ),
     (routed) => advance(routed, now),
   );
   return {
@@ -91,7 +100,7 @@ function route(state: CoreState, event: CoreEvent, now: number): StepResult {
     case 'tick':
       return unchanged(state);
     case 'world':
-      return replanFlight({ ...state, world: event.world }, now);
+      return onWorld(state, event.world, now);
     case 'input':
       return onInput(state, event.input, now);
     case 'user-idle':
@@ -301,9 +310,95 @@ function afterRest(state: CoreState, now: number, entered: boolean): StepResult 
     const { next, throttle } = dequeueReady(from.throttle, now, QUEUE_LIMITS);
     const queued: CoreState = { ...from, throttle };
     if (next !== null) return enterReaction(queued, next.reaction, now, cursorContext(queued));
-    if (queued.wakeAt !== null && queued.wakeAt <= now) return pick(queued, now);
-    return { state: queued, effects: entered ? reshow(queued, now).effects : NOTHING };
+    const shown = entered ? reshow(queued, now).effects : NOTHING;
+    if (queued.wakeAt === null || queued.wakeAt > now) return { state: queued, effects: shown };
+    const waitingSince = queued.worldWaitSince;
+    if (waitingSince !== null && runsAt(now, waitingSince, WAKE_WORLD_WAIT_MS)) {
+      return { state: { ...queued, wakeAt: waitingSince + WAKE_WORLD_WAIT_MS }, effects: shown };
+    }
+    return pick({ ...queued, worldWaitSince: null }, now);
   });
+}
+
+// --- world ----------------------------------------------------------------------------------------------------------
+
+const isResting = ({ kind }: Behavior): boolean => kind === 'idle' || kind === 'sit_edge' || kind === 'activity';
+
+/** States with desktop sensing off (SPEC §4.2): what the core knows of the windows may be stale when they end. */
+const isDormant = ({ kind }: Behavior): boolean => kind === 'sleep' || kind === 'hidden';
+
+const clampX = ({ workArea }: World, x: number): number => Math.min(workArea.width, Math.max(0, x));
+
+/**
+ * A fresh desktop snapshot: the post-wake pick no longer waits for it (a held rest becomes due now), and the
+ * character is checked against it (`restand`).
+ */
+function onWorld(state: CoreState, world: World, now: number): StepResult {
+  const since = state.worldWaitSince;
+  const held = since !== null && isResting(state.behavior) && state.wakeAt === since + WAKE_WORLD_WAIT_MS;
+  return restand({ ...state, world, worldWaitSince: null, wakeAt: held ? now : state.wakeAt }, state.pos.y, now);
+}
+
+/**
+ * Where the character stands in `state.world` (after a snapshot or a wake): a fall is re-planned (`pos` is its
+ * landing); a dragged or hidden one is re-homed without a show (onto the floor when its window is gone, so a stale
+ * window top is never kept); a switch in progress whose window is gone commits at once, as a drag would (SPEC §4.4),
+ * and the new character falls; anyone else is re-homed via `surfaceUnder` or falls from rest (`checkSupport`), then
+ * kept inside the work area and re-shown when its spot moved (`prevY` = the y it was shown at).
+ */
+function restand(state: CoreState, prevY: number, now: number): StepResult {
+  const { behavior, world, pos } = state;
+  switch (behavior.kind) {
+    case 'fall':
+      return replanFlight(state, now);
+    case 'drag':
+    case 'hidden': {
+      const placed = supportOf(world, pos) ?? { surface: { kind: 'floor' }, x: pos.x, y: world.workArea.height };
+      return unchanged({ ...state, pos: { ...placed, x: clampX(world, placed.x) } });
+    }
+    case 'switch_out':
+    case 'switch_in': {
+      const placed = supportOf(world, pos);
+      if (placed !== null) return unchanged({ ...state, pos: { ...placed, x: clampX(world, placed.x) } });
+      return then(commitSwitchNow(state, now), (committed) => checkSupport(committed, now));
+    }
+    case 'idle':
+    case 'sit_edge':
+    case 'activity':
+    case 'turn':
+    case 'walk':
+    case 'react':
+    case 'land':
+    case 'sleep':
+    case 'menu': {
+      const supported = checkSupport(state, now);
+      return supported.effects.length > 0 ? supported : reclamp(supported.state, prevY, now);
+    }
+  }
+}
+
+/** Keeps a standing character inside the work area (a walker whose live x left it stops there) and re-shows it if it moved. */
+function reclamp(state: CoreState, prevY: number, now: number): StepResult {
+  const { behavior, pos, world } = state;
+  if (behavior.kind === 'walk') {
+    const live = travelX(state, now);
+    const inside = clampX(world, live);
+    if (inside !== live) return turnBack(state, behavior.dir, inside, now);
+  }
+  const x = clampX(world, pos.x);
+  if (x === pos.x && pos.y === prevY) return unchanged(state);
+  return reshow({ ...state, pos: { ...pos, x } }, now);
+}
+
+/**
+ * Leaving `sleep` / `hidden` (sensing was off): support is checked against the world as known, and while desktop
+ * sensing runs again the next pick waits for the first snapshot (`worldWaitSince`, at most `WAKE_WORLD_WAIT_MS`).
+ */
+function afterWake(before: CoreState, state: CoreState, now: number): StepResult {
+  if (!isDormant(before.behavior) || isDormant(state.behavior)) return unchanged(state);
+  return then(restand(state, state.pos.y, now), (stood) =>
+    unchanged(sensingOf(stood).desktop === 'off' ? stood : { ...stood, worldWaitSince: now }),
+  );
 }
 
 /** The next activity, picked in the mood band at `now` (SPEC §4.5) from the character's catalogue. */
