@@ -2,6 +2,7 @@
 // owns the overlay geometry, the integer sprite scale (D-10) and the layer mode (D-9).
 import type { BrowserWindow, BrowserWindowConstructorOptions, Display } from 'electron';
 import {
+  DEFAULT_LAYER,
   DEFAULT_SIZE_PRESET,
   MAX_HEIGHT_FRACTION,
   MIN_SCALE,
@@ -86,7 +87,7 @@ export class StageController {
   readonly #rejected = new Map<string, number>();
   #preset: SizePreset = DEFAULT_SIZE_PRESET;
   #scale = MIN_SCALE;
-  #layer: LayerMode = 'on-top';
+  #layer: LayerMode = DEFAULT_LAYER;
   /** The controller pushes to the stage window only; `sendEvent` refuses a channel that does not list it. */
   readonly #targets: EventTargets = (role) => (role === 'stage' ? this.#deps.stage()?.webContents : undefined);
 

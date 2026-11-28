@@ -1,4 +1,5 @@
 // Stage numbers (SPEC v1.4 §3.3, owner decision D-10). Tuned by the owner by eye; logic never hard-codes them.
+import type { Layer } from '../core/types.ts';
 import type { BUILTIN_PREFIX, Facing } from '../shared/pack.ts';
 
 /**
@@ -8,6 +9,10 @@ import type { BUILTIN_PREFIX, Facing } from '../shared/pack.ts';
 export const SIZE_PRESETS_DIP = { s: 96, m: 136, l: 176 } as const;
 export type SizePreset = keyof typeof SIZE_PRESETS_DIP;
 export const DEFAULT_SIZE_PRESET: SizePreset = 'm';
+
+/** Layer modes (D-9): above every window, or on the desktop only (floor only, no window surfaces). */
+export const LAYERS = ['on-top', 'desktop'] as const satisfies readonly Layer[];
+export const DEFAULT_LAYER: Layer = 'on-top';
 
 /** The character never grows taller than this share of the work-area height (ADR 012). */
 export const MAX_HEIGHT_FRACTION = 0.25;
