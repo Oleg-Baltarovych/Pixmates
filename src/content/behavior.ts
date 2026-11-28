@@ -61,11 +61,12 @@ export const SLEEP_SHOW = { anim: 'sleep', fx: 'zzz' } as const satisfies {
  * Character switch (SPEC §4.4, D-8). The old character walks off past the nearest side of the stage when that walk
  * (whole strides until the whole frame is off, at the foot-planted `WALK_TRAVEL` speed, the turn before it not counted)
  * takes ≤ `SWITCH_WALK_MAX_MS`; otherwise it vanishes in a poof. The new one walks back in the same way or poofs in.
- * 1 800 ms keeps each half of the transition (turn + walk) within SPEC's «до 2 с»; at 20 art px/s the floor needs
- * ≥ 2 400 ms (half a frame inside, half a frame beyond the side), so in practice only a window top that runs to the
- * side of the stage walks off; owner tunes it by eye (M1-33).
+ * 3 000 ms per half (D-29, SPEC §4.4 «до 3 с»): 60 art px at 20 art px/s, so a pivot ≤ 36 art px from the side
+ * walks off (the frame's far half must clear it too): on the floor (pivot ≥ 24 art px in) the last 12 art px of the
+ * walk span, on a window top that runs to the side its last 36; owner checks it on screen at M1-33 (fallback: a lower
+ * number, or always poof).
  */
-export const SWITCH_WALK_MAX_MS = 1_800;
+export const SWITCH_WALK_MAX_MS = 3_000;
 
 /**
  * How long the new pack may take to load (`LoadCharacter` → `character-loaded`) before the switch is dropped and the

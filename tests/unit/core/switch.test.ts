@@ -7,6 +7,7 @@ import {
 } from '../../../src/content/behavior.ts';
 import { SPRITE_FRAME_WIDTH_ART } from '../../../src/content/desktop.ts';
 import { WALK_TRAVEL } from '../../../src/content/stage.ts';
+import { walkX } from '../../../src/shared/motion.ts';
 import { onUserIdle, onVisibility, settle } from '../../../src/core/sleep.ts';
 import {
   advanceSwitch,
@@ -42,6 +43,9 @@ const stridesMs = (steps: number): number => (steps * 1_000) / WALK_TRAVEL.fps;
 /** The farthest pivot from the left side that still walks off within the budget (whole frame past x = 0). */
 const LEFT_EDGE_X = MAX_STEPS * STEP - HALF;
 const RIGHT_EDGE_X = W + HALF - MAX_STEPS * STEP;
+
+/** The behaviour's own deadline in the wakeAt tests (far ahead of any switch deadline). */
+const OWN_WAKE = NOW + 60_000;
 
 const TOP_LEFT: Surface = { kind: 'window_top', id: 'w1', left: 0, right: 800, y: 500 };
 const TOP_RIGHT: Surface = { kind: 'window_top', id: 'w2', left: 1_200, right: W, y: 400 };
@@ -91,21 +95,12 @@ describe('switch request (SPEC §4.4): load first, the current character carries
     const before = make({ wakeAt: NOW + 60_000 });
     const { state, effects } = onSwitch(before, GOTH_ID, GOTH_MOOD, NOW);
     expect(effects).toEqual([{ type: 'LoadCharacter', id: GOTH_ID }]);
-    expect(state.switching).toEqual({
-      kind: 'loading',
-      id: GOTH_ID,
-      mood: GOTH_MOOD,
-      loadBy: NOW + SWITCH_LOAD_TIMEOUT_MS,
-    });
+    expect(state.switching).toEqual({ kind: 'loading', id: GOTH_ID, mood: GOTH_MOOD, requestedAt: NOW });
     expect(state.behavior).toBe(before.behavior);
     expect(state.character).toBe(before.character);
-    // The timeout is due before the state's own deadline.
-    expect(state.wakeAt).toBe(NOW + SWITCH_LOAD_TIMEOUT_MS);
-    expect(switchDueAt(state)).toBe(NOW + SWITCH_LOAD_TIMEOUT_MS);
-  });
-
-  it('keeps an earlier deadline of the current state', () => {
-    expect(onSwitch(make({ wakeAt: NOW + 10 }), GOTH_ID, GOTH_MOOD, NOW).state.wakeAt).toBe(NOW + 10);
+    // The engine derives `wakeAt` = min(own, switchDueAt); the core leaves the behaviour's own deadline alone.
+    expect(state.wakeAt).toBe(NOW + 60_000);
+    expect(switchDueAt(state, NOW)).toBe(NOW + SWITCH_LOAD_TIMEOUT_MS);
   });
 
   it('switching to the active character or to the one already loading changes nothing', () => {
@@ -143,17 +138,48 @@ describe('switch request (SPEC §4.4): load first, the current character carries
   });
 
   it('a failed load drops the request; the current character stays as it was', () => {
-    const before = make();
+    const before = make({ wakeAt: OWN_WAKE });
     const loading = onSwitch(before, GOTH_ID, GOTH_MOOD, NOW).state;
     const { state, effects } = onCharacterLoaded(loading, { type: 'character-loaded', id: GOTH_ID, ok: false }, NOW);
     expect(effects).toEqual([]);
     expect(state.switching).toBeNull();
     expect(state.character).toBe(before.character);
     expect(state.behavior).toBe(before.behavior);
+    expect(state.wakeAt).toBe(OWN_WAKE);
+    expect(switchDueAt(state, NOW)).toBeNull();
+  });
+
+  it('a loaded pack the core refuses (no idle) drops the request; main is told to drop the pack', () => {
+    const loading = onSwitch(make({ wakeAt: OWN_WAKE }), GOTH_ID, GOTH_MOOD, NOW).state;
+    const { state, effects } = onCharacterLoaded(loading, loadedEvent(['walk', 'turn']), NOW + 10);
+    expect(effects).toEqual([{ type: 'AbortSwitch', id: GOTH_ID, reason: 'refused' }]);
+    expect(state.switching).toBeNull();
+    expect(state.character.id).toBe('pixmates.maid');
+    expect(state.wakeAt).toBe(OWN_WAKE);
+  });
+
+  it('a superseded request leaves no deadline of its own behind', () => {
+    const loading = onSwitch(make({ wakeAt: OWN_WAKE }), GOTH_ID, GOTH_MOOD, NOW).state;
+    const back = onSwitch(loading, 'pixmates.maid', OLD_MOOD, NOW + 100).state;
+    expect(back.wakeAt).toBe(OWN_WAKE);
+    expect(switchDueAt(back, NOW + 100)).toBeNull();
+  });
+
+  it('clock stepped back: a request stamped in the future counts as expired (timeout), never frozen', () => {
+    const loading = onSwitch(make({ wakeAt: OWN_WAKE }), GOTH_ID, GOTH_MOOD, NOW).state;
+    const earlier = NOW - 3_600_000;
+    expect(switchDueAt(loading, earlier)).toBe(earlier);
+    const tick = advanceSwitch(loading, earlier);
+    expect(tick.effects).toEqual([{ type: 'AbortSwitch', id: GOTH_ID, reason: 'timeout' }]);
+    expect(tick.state.switching).toBeNull();
+    expect(tick.state.wakeAt).toBe(OWN_WAKE);
+    const late = onCharacterLoaded(loading, loadedEvent(), earlier);
+    expect(late.effects).toEqual([{ type: 'AbortSwitch', id: GOTH_ID, reason: 'timeout' }]);
+    expect(late.state.behavior).toBe(loading.behavior);
   });
 
   it('times out exactly at loadBy: dropped, logged by main, the current character stays', () => {
-    const loading = onSwitch(make(), GOTH_ID, GOTH_MOOD, NOW).state;
+    const loading = onSwitch(make({ wakeAt: OWN_WAKE }), GOTH_ID, GOTH_MOOD, NOW).state;
     const loadBy = NOW + SWITCH_LOAD_TIMEOUT_MS;
     const before = advanceSwitch(loading, loadBy - 0.5);
     expect(before.state).toBe(loading);
@@ -163,17 +189,19 @@ describe('switch request (SPEC §4.4): load first, the current character carries
     expect(at.effects).toEqual([{ type: 'AbortSwitch', id: GOTH_ID, reason: 'timeout' }]);
     expect(at.state.switching).toBeNull();
     expect(at.state.behavior).toBe(loading.behavior);
-    expect(switchDueAt(at.state)).toBeNull();
+    expect(at.state.wakeAt).toBe(OWN_WAKE);
+    expect(switchDueAt(at.state, loadBy)).toBeNull();
     // A late result after the timeout is ignored.
     expect(onCharacterLoaded(at.state, loadedEvent(), loadBy + 10).effects).toEqual([]);
   });
 
   it('a result that arrives at loadBy (before the timeout tick) is too late as well', () => {
-    const loading = onSwitch(make(), GOTH_ID, GOTH_MOOD, NOW).state;
+    const loading = onSwitch(make({ wakeAt: OWN_WAKE }), GOTH_ID, GOTH_MOOD, NOW).state;
     const loadBy = NOW + SWITCH_LOAD_TIMEOUT_MS;
     const late = onCharacterLoaded(loading, loadedEvent(), loadBy);
     expect(late.effects).toEqual([{ type: 'AbortSwitch', id: GOTH_ID, reason: 'timeout' }]);
     expect(late.state.switching).toBeNull();
+    expect(late.state.wakeAt).toBe(OWN_WAKE);
     // Positive control: half a ms earlier it starts.
     expect(onCharacterLoaded(loading, loadedEvent(), loadBy - 0.5).state.behavior.kind).toBe('switch_out');
   });
@@ -241,14 +269,26 @@ describe('switch out: walk off vs poof (D-8)', () => {
     expect(state.behavior).toMatchObject({ kind: 'switch_out', mode: 'poof' });
   });
 
-  it('the floor keeps the whole sprite on stage, so walking off it takes ≥ a frame width of strides', () => {
-    const floorEdge = HALF;
-    const { state } = switched(make({ pos: { surface: { kind: 'floor' }, x: floorEdge, y: FLOOR_Y } }));
-    const strides = Math.ceil((floorEdge + HALF) / STEP);
-    expect(state.behavior).toMatchObject({
-      kind: 'switch_out',
-      mode: stridesMs(strides) <= SWITCH_WALK_MAX_MS ? 'walk' : 'poof',
+  it('floor near the side (within the budget, D-29): walks off; mid-floor poofs', () => {
+    const floor = (x: number) => make({ pos: { surface: { kind: 'floor' }, x, y: FLOOR_Y } });
+    // The nearest a floor pivot gets to the side: half a frame in (`surfaceSpan`), a frame width of strides off.
+    expect(switched(floor(HALF)).state.behavior).toMatchObject({
+      mode: 'walk',
+      dir: 'left',
+      steps: Math.ceil((2 * HALF) / STEP),
     });
+    expect(switched(floor(W - HALF)).state.behavior).toMatchObject({ mode: 'walk', dir: 'right' });
+    expect(switched(floor(X)).state.behavior).toMatchObject({ kind: 'switch_out', mode: 'poof' });
+  });
+
+  it('floor: exactly the budget walks off, one stride more poofs', () => {
+    const floor = (x: number) => make({ pos: { surface: { kind: 'floor' }, x, y: FLOOR_Y } });
+    expect(LEFT_EDGE_X).toBeGreaterThan(HALF);
+    expect(stridesMs(MAX_STEPS)).toBe(SWITCH_WALK_MAX_MS);
+    expect(switched(floor(LEFT_EDGE_X)).state.behavior).toMatchObject({ mode: 'walk', steps: MAX_STEPS });
+    expect(switched(floor(LEFT_EDGE_X + STEP)).state.behavior).toMatchObject({ mode: 'poof' });
+    expect(switched(floor(RIGHT_EDGE_X)).state.behavior).toMatchObject({ mode: 'walk', dir: 'right' });
+    expect(switched(floor(RIGHT_EDGE_X - STEP)).state.behavior).toMatchObject({ mode: 'poof' });
   });
 
   it('a pack without walk always poofs', () => {
@@ -290,7 +330,7 @@ describe('switch out: walk off vs poof (D-8)', () => {
     expect(during.effects).toEqual([]);
     expect(during.state.behavior).toBe(behavior);
     expect(during.state.switching).toEqual({ kind: 'ready', character: GOTH, mood: GOTH_MOOD });
-    expect(switchDueAt(during.state)).toBeNull();
+    expect(switchDueAt(during.state, NOW)).toBeNull();
 
     const after = settle({ ...during.state, behavior: idle(NOW + 500) }, NOW + 500);
     expect(after.state.behavior).toMatchObject({ kind: 'switch_out', mode: 'poof', since: NOW + 500 });
@@ -387,6 +427,7 @@ describe('switch out → commit → switch in', () => {
       kind: 'switch_in',
       mode: 'walk',
       x0: offX,
+      x1: LEFT_EDGE_X,
       dir: 'right',
       steps: MAX_STEPS,
       stepDip: STEP,
@@ -433,7 +474,92 @@ describe('switch out → commit → switch in', () => {
   });
 });
 
+describe('walk-in lands exactly where the stage shows it', () => {
+  it('at 125 % (stepDip 6.4) the sampled end of the walk-in is the final pos.x, bit for bit', () => {
+    const world = makeWorld({ scale: 4, scaleFactor: 1.25 });
+    const step = (WALK_TRAVEL.pxPerFrame * world.scale) / world.scaleFactor;
+    expect(step).toBe(6.4);
+    const half = (SPRITE_FRAME_WIDTH_ART / 2) * (world.scale / world.scaleFactor);
+    const y = TOP_LEFT.y;
+    // Device-grid spots (multiples of 0.8 DIP), 17–22 strides off; `x - n·6.4 + n·6.4 ≠ x` in FP for each.
+    for (const x of [26.4, 33.6, 41.6, 49.6, 58.4, 62.4]) {
+      const steps = Math.ceil((x + half) / step);
+      const turning = switched(make({ world, pos: { surface: TOP_LEFT, x, y } })).state;
+      expect(turning.behavior).toMatchObject({ mode: 'walk', steps });
+      const t1 = NOW + turnMs;
+      const t2 = t1 + stridesMs(steps);
+      const leaving = advanceSwitch(turning, t1).state;
+      const arriving = advanceSwitch(leaving, t2);
+      const show = arriving.effects.find((e) => e.type === 'Show');
+      if (show?.type !== 'Show' || show.motion.kind !== 'walk') throw new Error('expected a walk-in Show');
+      const shownEnd = walkX(show.motion, stridesMs(steps), WALK_TRAVEL.fps);
+      const end = advanceSwitch(arriving.state, t2 + stridesMs(steps));
+      expect(end.state.pos.x).toBe(shownEnd);
+      expect(end.effects[0]).toMatchObject({ motion: { kind: 'still', x: shownEnd } });
+    }
+  });
+});
+
+describe('in-flight target: requests during switch_out', () => {
+  it('asking for the character already on its way in changes nothing (no second switch)', () => {
+    const out = switched(make()).state;
+    expect(out.behavior).toMatchObject({ kind: 'switch_out' });
+    const again = onSwitch(out, GOTH_ID, GOTH_MOOD, NOW + 10);
+    expect(again.effects).toEqual([]);
+    expect(again.state).toBe(out);
+  });
+
+  it('asking for the in-flight target cancels a request waiting behind it', () => {
+    const out = switched(make()).state;
+    const asked = onSwitch(out, 'pixmates.witch', OLD_MOOD, NOW + 10).state;
+    const back = onSwitch(asked, GOTH_ID, GOTH_MOOD, NOW + 20);
+    expect(back.effects).toEqual([{ type: 'AbortSwitch', id: 'pixmates.witch', reason: 'superseded' }]);
+    expect(back.state.switching).toBeNull();
+  });
+
+  it('asking for the old character during switch_out is a normal request back to it, after the commit', () => {
+    const out = switched(make()).state;
+    const asked = onSwitch(out, 'pixmates.maid', OLD_MOOD, NOW + 10);
+    expect(asked.effects).toEqual([{ type: 'LoadCharacter', id: 'pixmates.maid' }]);
+    expect(asked.state.behavior).toBe(out.behavior);
+    const loaded = onCharacterLoaded(asked.state, loadedEvent(ANIMS, 'pixmates.maid'), NOW + 20).state;
+    const arriving = advanceSwitch(loaded, NOW + SWITCH_POOF.outMs).state;
+    expect(arriving.character.id).toBe(GOTH_ID);
+    const rest = advanceSwitch(arriving, NOW + SWITCH_POOF.outMs + SWITCH_POOF.inMs).state;
+    const back = settle(rest, NOW + 1_000);
+    expect(back.state.behavior).toMatchObject({ kind: 'switch_out', to: { character: { id: 'pixmates.maid' } } });
+  });
+
+  it('a ready request for the active character is dropped, not switched to', () => {
+    const self = make({
+      switching: { kind: 'ready', character: { ...makeCharacter(ANIMS), idle: 'idle_a' }, mood: OLD_MOOD },
+    });
+    const after = settle(self, NOW + 200);
+    expect(after.effects).toEqual([]);
+    expect(after.state.switching).toBeNull();
+    expect(after.state.behavior).toBe(self.behavior);
+  });
+});
+
 describe('commit now: drag or hide during the transition (SPEC §4.4)', () => {
+  it('switch_out plus a ready request: both commit, in order, ending on the newer one', () => {
+    const out = switched(make()).state;
+    const asked = onSwitch(out, 'pixmates.witch', OLD_MOOD, NOW + 10).state;
+    const witchAnims = ['idle_a', 'walk'];
+    const ready = onCharacterLoaded(asked, loadedEvent(witchAnims, 'pixmates.witch'), NOW + 20).state;
+    const { state, effects } = commitSwitchNow(ready, NOW + 50);
+    expect(effects).toEqual([
+      ...COMMIT,
+      { type: 'PersistMood', id: GOTH_ID, mood: GOTH_MOOD },
+      { type: 'CommitSwitch', id: 'pixmates.witch' },
+      { type: 'PersistActive', id: 'pixmates.witch' },
+    ]);
+    expect(state.character).toEqual({ id: 'pixmates.witch', anims: witchAnims, idle: 'idle_a' });
+    expect(state.mood).toBe(OLD_MOOD);
+    expect(state.switching).toBeNull();
+    expect(state.behavior).toEqual({ kind: 'idle', anim: 'idle_a', since: NOW + 50, until: null });
+  });
+
   it('a drag commits at once: the new character, at rest, ready to be picked up', () => {
     const y = TOP_LEFT.y;
     const turning = switched(make({ pos: { surface: TOP_LEFT, x: LEFT_EDGE_X, y } })).state;
@@ -458,7 +584,7 @@ describe('commit now: drag or hide during the transition (SPEC §4.4)', () => {
       { type: 'LoadCharacter', id: 'pixmates.witch' },
     ]);
     expect(state.switching).toMatchObject({ kind: 'loading', id: 'pixmates.witch' });
-    expect(switchDueAt(state)).toBe(NOW + 100 + SWITCH_LOAD_TIMEOUT_MS);
+    expect(switchDueAt(state, NOW + 100)).toBe(NOW + 100 + SWITCH_LOAD_TIMEOUT_MS);
   });
 
   it('a ready request still waiting behind a landing commits too', () => {
@@ -481,7 +607,7 @@ describe('commit now: drag or hide during the transition (SPEC §4.4)', () => {
     const gone = onVisibility(make(), false, NOW - 1_000).state;
     const asked = onSwitch(gone, GOTH_ID, GOTH_MOOD, NOW - 500);
     expect(asked.state.behavior.kind).toBe('hidden');
-    expect(asked.state.wakeAt).toBe(NOW - 500 + SWITCH_LOAD_TIMEOUT_MS);
+    expect(switchDueAt(asked.state, NOW - 500)).toBe(NOW - 500 + SWITCH_LOAD_TIMEOUT_MS);
     const { state, effects } = onCharacterLoaded(asked.state, loadedEvent(), NOW);
     expect(effects).toEqual(COMMIT);
     expect(state.behavior.kind).toBe('hidden');
@@ -495,6 +621,12 @@ describe('commit now: drag or hide during the transition (SPEC §4.4)', () => {
     const loading = onSwitch(make(), GOTH_ID, GOTH_MOOD, NOW).state;
     const gone = onVisibility(loading, false, NOW + 10).state;
     expect(gone.behavior.kind).toBe('hidden');
-    expect(gone.wakeAt).toBe(NOW + SWITCH_LOAD_TIMEOUT_MS);
+    // Hidden has no deadline of its own; the engine adds the switch's.
+    expect(gone.wakeAt).toBeNull();
+    expect(switchDueAt(gone, NOW + 10)).toBe(NOW + SWITCH_LOAD_TIMEOUT_MS);
+    // Timed out while hidden: nothing stale left behind.
+    const expired = advanceSwitch(gone, NOW + SWITCH_LOAD_TIMEOUT_MS);
+    expect(expired.state.wakeAt).toBeNull();
+    expect(switchDueAt(expired.state, NOW + SWITCH_LOAD_TIMEOUT_MS)).toBeNull();
   });
 });

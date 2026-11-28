@@ -10,11 +10,9 @@ import { arbitrate, queueAfterEnter } from './behavior/priorities.ts';
 import { enterReaction, onPoke, type CursorContext } from './cursor.ts';
 import { sensingEffect } from './sensing.ts';
 import { NOTHING } from './state.ts';
-import { commitSwitchNow, proceedSwitch, switchDueAt } from './switch.ts';
+import { commitSwitchNow, proceedSwitch } from './switch.ts';
 import { travelX } from './travel.ts';
 import type { CoreState, Interrupt, PowerState, Presence, StepResult } from './types.ts';
-
-export { sensingOf, type Sensing } from './sensing.ts';
 
 type Demand = Extract<Interrupt, 'hidden' | 'sleep'> | 'awake';
 
@@ -26,8 +24,8 @@ function demandOf({ shown, away, idleMs }: Presence): Demand {
 }
 
 /**
- * Stops where it stands (a walk at its live stride x), front-facing; nothing due until an event ends it, except a
- * switch request still loading (its timeout, `core/switch.ts`).
+ * Stops where it stands (a walk at its live stride x), front-facing; nothing due of its own until an event ends it
+ * (a switch request still loading is due at its timeout: the engine adds `switchDueAt`, `core/switch.ts`).
  */
 function enterSleep(state: CoreState, now: number): StepResult {
   const x = travelX(state, now);
@@ -37,7 +35,7 @@ function enterSleep(state: CoreState, now: number): StepResult {
     ...state,
     pos: { ...state.pos, x },
     behavior: { kind: 'sleep', since: now, until: null },
-    wakeAt: switchDueAt(state),
+    wakeAt: null,
   };
   return {
     state: next,
@@ -50,8 +48,8 @@ function enterSleep(state: CoreState, now: number): StepResult {
 }
 
 /**
- * The stage window is gone: nothing shown, every waiting reaction dropped (SPEC §4.1), nothing due but a still-loading
- * switch's timeout. A switch on stage or ready to go commits first (hidden 95 > switch 92: plan M1-11/13), the same
+ * The stage window is gone: nothing shown, every waiting reaction dropped (SPEC §4.1), nothing due of its own (the engine
+ * adds a still-loading switch's timeout). A switch on stage or ready to go commits first (hidden 95 > switch 92: plan M1-11/13), the same
  * path as a drag interrupting it, so the new character is the one shown again.
  */
 function enterHidden(state: CoreState, now: number): StepResult {
@@ -63,7 +61,7 @@ function enterHidden(state: CoreState, now: number): StepResult {
     pos: { ...from.pos, x: travelX(from, now) },
     behavior,
     throttle: { ...from.throttle, pending: queueAfterEnter(behavior, from.throttle.pending) },
-    wakeAt: switchDueAt(from),
+    wakeAt: null,
   };
   return { state: next, effects: [...committed.effects, sensingEffect(next)] };
 }

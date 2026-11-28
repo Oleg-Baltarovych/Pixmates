@@ -247,11 +247,12 @@ export interface Arrival {
 }
 
 /**
- * A switch the user asked for that has not started on stage (`core/switch.ts`): its pack is loading (refused once
- * `now ≥ loadBy`: the current character stays, SPEC §4.4), or it is loaded and waits until a switch may preempt.
+ * A switch the user asked for that has not started on stage (`core/switch.ts`): its pack is loading since
+ * `requestedAt` (refused once `SWITCH_LOAD_TIMEOUT_MS` has run out, or when the clock stepped back past it: the current
+ * character stays, SPEC §4.4), or it is loaded and waits until a switch may preempt.
  */
 export type SwitchRequest =
-  | { readonly kind: 'loading'; readonly id: CharacterId; readonly mood: MoodState; readonly loadBy: number }
+  | { readonly kind: 'loading'; readonly id: CharacterId; readonly mood: MoodState; readonly requestedAt: number }
   | ({ readonly kind: 'ready' } & Arrival);
 
 /** Whole walk strides off (or back onto) the stage past its nearest side, as `core/travel.ts` plans them. */
@@ -267,8 +268,13 @@ export interface SwitchWalk {
  */
 type SwitchOut = { readonly mode: 'poof' } | (SwitchWalk & { readonly mode: 'walk'; readonly leg: 'turn' | 'walk' });
 
-/** How the new one arrives at `pos`: a poof, or a walk in from `x0` (off stage, the side the old one left by). */
-type SwitchIn = { readonly mode: 'poof' } | (SwitchWalk & { readonly mode: 'walk'; readonly x0: number });
+/**
+ * How the new one arrives at `pos`: a poof, or a walk in from `x0` (off stage, the side the old one left by) to
+ * `x1 = x0 + dirSign(dir) · steps · stepDip` — the shown walk's sampled end, which the arrival takes as `pos.x` (it may
+ * differ from the spot by FP rounding, as `walk.x1` does).
+ */
+type SwitchIn =
+  { readonly mode: 'poof' } | (SwitchWalk & { readonly mode: 'walk'; readonly x0: number; readonly x1: number });
 
 /**
  * SPEC §4.1 states as built in M1 (run/climb/hang/peek wait for the M1b art pass; talk/think/focus for M2/M3).
@@ -411,10 +417,12 @@ export type Effect =
   | { readonly type: 'LoadCharacter'; readonly id: CharacterId }
   | { readonly type: 'CommitSwitch'; readonly id: CharacterId }
   /**
-   * A requested switch to `id` will not happen (its load timed out, or a newer request replaced it): main logs it and
-   * drops that pack's loading or loaded atlas. A load that failed needs none: main reported it.
+   * A requested switch to `id` will not happen (its load timed out, a newer request replaced it, or the core refused
+   * the loaded pack): main logs it and drops that pack's loading or loaded atlas. A load that failed needs none: main
+   * reported it. It may name the character on stage (a request back to the one leaving, `core/switch.ts`): main then
+   * only cancels that load and keeps the atlas the stage shows (M1-30).
    */
-  | { readonly type: 'AbortSwitch'; readonly id: CharacterId; readonly reason: 'timeout' | 'superseded' }
+  | { readonly type: 'AbortSwitch'; readonly id: CharacterId; readonly reason: 'timeout' | 'superseded' | 'refused' }
   | { readonly type: 'PersistMood'; readonly id: CharacterId; readonly mood: MoodState }
   | { readonly type: 'PersistActive'; readonly id: CharacterId }
   | { readonly type: 'SetSensing'; readonly desktop: SensingRate; readonly idle: Exclude<SensingRate, 'off'> }
