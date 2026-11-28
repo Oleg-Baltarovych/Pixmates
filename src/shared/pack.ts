@@ -8,10 +8,18 @@ import { ANIM_NAME_MAX, PACK_LIMITS } from './limits.ts';
 
 export { ANIM_NAME_MAX, IDLE_NAMES, PACK_LIMITS, resolveAnim };
 
-/** Animation names: `idle_a`, `walk`, `react:wave` style namespaces (≤ `ANIM_NAME_MAX` chars). */
+/**
+ * Animation names: `idle_a`, `walk`, `react:wave` style namespaces (≤ `ANIM_NAME_MAX` chars). The leading-letter
+ * rule (no `_`) is what keeps `__proto__` out of the record keys.
+ */
 export const ANIM_NAME = /^[a-z][a-z0-9_]{0,31}(?::[a-z0-9_*]{1,32})?$/;
 const FALLBACK_KEY = /^(?:\*|[a-z][a-z0-9_]{0,31}(?::(?:\*|[a-z0-9_]{1,32}))?)$/;
-export const PACK_ID = /^[a-z0-9](?:[a-z0-9.-]{0,62}[a-z0-9])?$/;
+/**
+ * `app://` host names (security review M1-16): never pack ids, so no pack path can be confused with a host — the FX
+ * atlas is `app://fx/sprites/fx.png` (M1-24), not `app://characters/fx/...`. Add a host here before serving it.
+ */
+export const RESERVED_PACK_IDS = ['renderer', 'characters', 'fx'] as const;
+export const PACK_ID = new RegExp(`^(?!(?:${RESERVED_PACK_IDS.join('|')})$)[a-z0-9](?:[a-z0-9.-]{0,62}[a-z0-9])?$`);
 /** Sprite files live under `sprites/` with a plain name and an image extension. */
 const SPRITE_FILE = /^sprites\/[a-z0-9_-]{1,64}\.(?:png|webp|gif)$/;
 
@@ -39,8 +47,24 @@ const point = z.object({
   x: z.int().min(0).max(PACK_LIMITS.textureMax),
   y: z.int().min(0).max(PACK_LIMITS.textureMax),
 });
+/** A point inside a frame (`frameSize` ≤ `frameMax`); the manifest refinement checks the real frame. */
+const framePoint = z
+  .object({
+    x: z
+      .int()
+      .min(0)
+      .max(PACK_LIMITS.frameMax - 1),
+    y: z
+      .int()
+      .min(0)
+      .max(PACK_LIMITS.frameMax - 1),
+  })
+  .strict();
 
-/** Screen direction an animation is authored for (ADR 010); `front` never mirrors, M1 mirrors `right`/`left` to travel. */
+/**
+ * Screen direction an animation is authored for (ADR 010); `front` never mirrors, M1 mirrors `right`/`left` to travel.
+ * Frame-px data (`fx`) is always in the authored facing; the stage maps it when it draws the frame mirrored.
+ */
 export const FACINGS = ['front', 'right', 'left'] as const;
 export type Facing = (typeof FACINGS)[number];
 export const facingSchema = z.enum(FACINGS);
@@ -57,10 +81,13 @@ export const animationSchema = z
     /** Authored facing (SPEC §5.1, ADR 010); absent = `front`. */
     facing: facingSchema.optional(),
     /**
-     * FX mark anchor (over the head) per frame, integer frame px (plan M1-16; the stage places marks on it from M1-29).
+     * FX mark anchor (head top) per frame (plan M1-16; the stage places marks on it from M1-29). Integer frame px:
+     * origin = top-left pixel of the frame, x right / y down, a point names a pixel (its centre is +0.5), in the
+     * authored `facing`. Drawn mirrored, x becomes `w − 1 − x` (`mirrorFxX`, renderer/stage/facing.ts); y is kept.
      * One point per frame, inside `frameSize` — checked by the manifest refinement, which knows the frame.
+     * Absent (imported packs) → M1-29 fallback: top-centre of the frame's opaque bbox.
      */
-    fx: z.array(point.strict()).min(1).max(PACK_LIMITS.framesMax).optional(),
+    fx: z.array(framePoint).min(1).max(PACK_LIMITS.framesMax).optional(),
   })
   .strict();
 
@@ -127,7 +154,7 @@ export const manifestSchema = z
 
 export type Manifest = z.infer<typeof manifestSchema>;
 
-/** FX marks atlas (plan M-ART MA-26): built by `pnpm sprites` into resources/fx/, loaded from M1. */
+/** FX marks atlas (plan M-ART MA-26): built by `pnpm sprites` into resources/fx/, served as `app://fx/` (M1-24). */
 export const FX_LIMITS = { frameMax: 16, framesMax: 6, marksMax: 32, atlasMax: 512 } as const;
 
 export const fxManifestSchema = z

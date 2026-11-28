@@ -151,6 +151,11 @@ export function buildPack(def: PackDef, ctx: RenderContext): BuiltPack {
     frames.set(name, list);
     const anchorOf = def.fxAnchor?.bind(def);
     const anchors = anchorOf ? list.map((_, f) => anchorOf(name, f)) : undefined;
+    anchors?.forEach(([x, y], f) => {
+      if (x < 0 || y < 0 || x >= w || y >= h) {
+        throw new Error(`${def.id}/${name}/${String(f)}: fx anchor outside frame`);
+      }
+    });
     if (anchors) fx.set(name, anchors);
     animations[name] = {
       file: ATLAS_FILE,

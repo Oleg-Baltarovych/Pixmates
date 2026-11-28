@@ -6,7 +6,13 @@ import { describe, expect, it } from 'vitest';
 import { encodePng } from '../../../tools/lib/png.ts';
 import { loadRegistry, pngSize } from '../../../src/main/characters/registry.ts';
 import { parseArtLineup, selectCharacters } from '../../../src/main/characters/selection.ts';
-import { handleAppProtocol, readContainedFile, resolveCharacterFile } from '../../../src/main/windows/app-protocol.ts';
+import {
+  APP_HOST,
+  CHARACTERS_HOST,
+  handleAppProtocol,
+  readContainedFile,
+  resolveCharacterFile,
+} from '../../../src/main/windows/app-protocol.ts';
 import { stageAnimation } from '../../../src/main/stage/controller.ts';
 import { IPC } from '../../../src/shared/ipc.ts';
 import {
@@ -16,6 +22,8 @@ import {
   fxManifestSchema,
   isBuiltinPackId,
   manifestSchema,
+  PACK_ID,
+  RESERVED_PACK_IDS,
   resolveAnim,
 } from '../../../src/shared/pack.ts';
 
@@ -38,6 +46,14 @@ const makeManifest = (over: Record<string, unknown> = {}) => ({
 });
 
 describe('manifest schema (MA-09)', () => {
+  it('reserves the app:// host names as pack ids (M1-16 security review)', () => {
+    expect(RESERVED_PACK_IDS).toEqual(expect.arrayContaining([APP_HOST, CHARACTERS_HOST, 'fx']));
+    for (const id of RESERVED_PACK_IDS) {
+      expect(PACK_ID.test(id), id).toBe(false);
+      expect(manifestSchema.safeParse(makeManifest({ id })).success, id).toBe(false);
+    }
+    for (const id of ['fx2', 'my.fx', 'fx-pack', 'renderers']) expect(PACK_ID.test(id), id).toBe(true);
+  });
   it('accepts a valid built-in manifest with origin strips', () => {
     expect(manifestSchema.safeParse(makeManifest()).success).toBe(true);
   });
@@ -213,6 +229,14 @@ describe('app://characters host (MA-10)', () => {
       'app://characters/maid/sprites/atlas.webp',
     ]) {
       expect(resolveCharacterFile(url, root, known), url).toBeUndefined();
+    }
+  });
+  it('never serves a reserved id, even one the registry claims to know (M1-16 security: fx gets its own host)', () => {
+    for (const id of RESERVED_PACK_IDS) {
+      expect(
+        resolveCharacterFile(`app://characters/${id}/sprites/fx.png`, root, () => true),
+        id,
+      ).toBeUndefined();
     }
   });
   it('answers CORS only for allowed page origins, and only GET', async () => {
@@ -427,7 +451,8 @@ describe('per-animation fx anchors (M1-16)', () => {
     }
     expect(manifestSchema.safeParse(withFx({ 0: ok, 1: ok })).success).toBe(false);
   });
-  it('stays out of stage:characters until its IPC contract lands (M1-17)', () => {
+  // Temporary: remove in M1-17, when `fx` joins the stage:characters contract (same bounds and length rule).
+  it('stays out of stage:characters until its IPC contract lands (remove in M1-17)', () => {
     const m = manifestSchema.parse(
       withFx([
         { x: 1, y: 1 },

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEV_ANIM_CYCLE } from '../../../src/content/stage.ts';
-import { mirrorShiftPx, needsMirror } from '../../../src/renderer/stage/facing.ts';
+import { mirrorFxX, mirrorShiftPx, needsMirror } from '../../../src/renderer/stage/facing.ts';
 
 describe('needsMirror (ADR 010: left = runtime mirror of right)', () => {
   it('mirrors a sided animation only when asked for the other side', () => {
@@ -24,6 +24,20 @@ describe('mirrorShiftPx (flip around the foot pivot, not the frame centre)', () 
       expect((1 - a) * w + mirrorShiftPx(a, w)).toBeCloseTo(a * w);
     }
     expect(mirrorShiftPx(0.5, 48)).toBe(0);
+  });
+});
+
+describe('mirrorFxX (fx anchor column in a mirrored frame)', () => {
+  it('maps column x to the pixel that shows it after the in-frame horizontal flip (w − 1 − x)', () => {
+    expect(mirrorFxX(0, 48)).toBe(47);
+    expect(mirrorFxX(47, 48)).toBe(0);
+    expect(mirrorFxX(30, 48)).toBe(17);
+  });
+  it('is an involution on every column, and the pixel centre lands at w − (x + 0.5)', () => {
+    for (let x = 0; x < 48; x++) {
+      expect(mirrorFxX(mirrorFxX(x, 48), 48)).toBe(x);
+      expect(mirrorFxX(x, 48) + 0.5).toBe(48 - (x + 0.5));
+    }
   });
 });
 
