@@ -4,6 +4,7 @@
 // time = ms (`now` as given by main).
 import type { Direction, Motion, PathSegment } from '../shared/motion.ts';
 import type { Facing } from '../shared/pack.ts';
+import type { SHARED_ACTIVITIES } from '../content/activities.ts';
 
 export type { Direction, Motion, PathSegment };
 
@@ -14,7 +15,11 @@ export type RngState = number;
 export type CharacterId = string;
 /** Animation name from the pack manifest (`idle_a`, `walk`, `react:wave`). */
 export type AnimName = string;
-export type ActivityId = string;
+/**
+ * Activity ids: the M1 shared set (`content/activities.ts`). Per-character activities (M1-15) extend this union, and
+ * the content-integrity test checks every referenced id exists.
+ */
+export type ActivityId = (typeof SHARED_ACTIVITIES)[number]['id'];
 /** Opaque window id minted by main; HWNDs never reach the core (ADR 014). */
 export type WindowId = string;
 
@@ -143,9 +148,12 @@ export type ActivityAction =
   /** Distance in art px (× DIP per art px at use, so it scales with the size preset). */
   | { readonly kind: 'stroll'; readonly distanceArt: Range };
 
-/** One entry of an activity catalogue (`content/activities.ts`; per-character weights in M1-15). */
-export interface ActivityDef {
-  readonly id: ActivityId;
+/**
+ * One entry of an activity catalogue (`content/activities.ts`; per-character weights in M1-15). `Id` is `string` only
+ * where a catalogue is declared (the declaration is what `ActivityId` is derived from); everywhere else it is `ActivityId`.
+ */
+export interface ActivityDef<Id extends string = ActivityId> {
+  readonly id: Id;
   readonly does: ActivityAction;
   /** Relative pick weight (> 0). */
   readonly weight: number;

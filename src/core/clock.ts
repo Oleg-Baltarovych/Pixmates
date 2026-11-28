@@ -1,5 +1,6 @@
 // Local time of day from `now` (UTC ms, as main gives it) and the world's `tzOffsetMin`. Pure; shared by the quiet
-// hours (core/behavior/throttle.ts) and the time-of-day conditions of activities (core/activities.ts).
+// hours (core/behavior/throttle.ts) and the time-of-day conditions of activities (core/activities.ts), plus `runsAt`,
+// the clock-back-safe "since the last X" check behind every cooldown and gap.
 import type { DailyWindow } from './types.ts';
 
 const MS_PER_MINUTE = 60_000;
@@ -21,6 +22,13 @@ export function dailyWindowLeftMs(now: number, tzOffsetMin: number, daily: Daily
   const inside = from < to ? local >= from && local < to : local >= from || local < to;
   return inside ? mod(to - local, MS_PER_DAY) : null;
 }
+
+/**
+ * Does a span of `ms` started at `at` still run at `now` (`at <= now < at + ms`)? A stamp after `now` means the clock
+ * stepped back (NTP, a manual change): its span counts as over, so no cooldown or gap freezes until the clock catches
+ * up. Every "since the last X" limit in the core goes through here.
+ */
+export const runsAt = (now: number, at: number, ms: number): boolean => now >= at && now < at + ms;
 
 /** Is local time (`now` shifted by `tzOffsetMin`) inside the daily window? */
 export const inDailyWindow = (now: number, tzOffsetMin: number, daily: DailyWindow | null): boolean =>

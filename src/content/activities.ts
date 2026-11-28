@@ -64,4 +64,5 @@ export const SHARED_ACTIVITIES = [
     moods: ['mid', 'high'],
     cooldownMs: 60_000,
   },
-] as const satisfies readonly ActivityDef[];
+  // `ActivityDef<string>`: `ActivityId` is derived from this list, so the list cannot be checked against it.
+] as const satisfies readonly ActivityDef<string>[];

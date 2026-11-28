@@ -2,7 +2,7 @@
 // limit on unsolicited lines and quiet hours. Pure: time enters as `now`, limits come from `content/behavior.ts`
 // through the caller. Verdicts carry `retryAt` so the engine can fold it into `wakeAt` (F2).
 // Quiet hours gate unsolicited lines only: M1's cursor reactions are user-initiated and silent (D-27).
-import { dailyWindowLeftMs, inDailyWindow } from '../clock.ts';
+import { dailyWindowLeftMs, inDailyWindow, runsAt } from '../clock.ts';
 import type { QuietHours, ReactionKey, ThrottleState } from '../types.ts';
 
 type Pending = ThrottleState['pending'];
@@ -53,14 +53,16 @@ const without = (pending: Pending, reaction: ReactionKey): Pending => {
 };
 
 /**
- * Take the longest-waiting reaction that is still fresh (`now - queuedAt <= maxAgeMs`), discarding the stale ones
- * ahead of it. The caller re-runs the reaction's cooldown check before entering it (plan M1-05).
+ * Take the longest-waiting reaction that is still fresh (`queuedAt <= now <= queuedAt + maxAgeMs`), discarding the
+ * stale ones ahead of it. An entry queued after `now` (the clock stepped back) has an unknown real age; it counts as
+ * stale, because keeping it would hold a cursor reaction "fresh" for as long as the clock was set back, and dropping
+ * a momentary reaction costs nothing. The caller re-runs the reaction's cooldown check before entering it (M1-05).
  */
 export function dequeue(pending: Pending, now: number, maxAgeMs: number): Dequeued {
   let queue = pending;
   for (let head = oldest(queue); head !== null; head = oldest(queue)) {
     queue = without(queue, head.reaction);
-    if (now - head.queuedAt <= maxAgeMs) return { next: head, pending: queue };
+    if (now >= head.queuedAt && now - head.queuedAt <= maxAgeMs) return { next: head, pending: queue };
   }
   return { next: null, pending: queue };
 }
@@ -74,7 +76,10 @@ type Blocked = Extract<Verdict, { ok: false }>;
 
 const READY: Verdict = { ok: true };
 
-/** May `reaction` fire at `now`? Its cooldown runs from its last fire (`firedAt`), never from when it was queued. */
+/**
+ * May `reaction` fire at `now`? Its cooldown runs from its last fire (`firedAt`), never from when it was queued; a fire
+ * stamped after `now` (clock stepped back) counts as cooled down (`runsAt`).
+ */
 export function reactionVerdict(
   firedAt: ThrottleState['firedAt'],
   reaction: ReactionKey,
@@ -83,8 +88,8 @@ export function reactionVerdict(
 ): Verdict {
   const last = firedAt[reaction];
   if (last === undefined) return READY;
-  const retryAt = last + cooldownMs[reaction];
-  return now < retryAt ? { ok: false, reason: 'cooldown', retryAt } : READY;
+  const cooldown = cooldownMs[reaction];
+  return runsAt(now, last, cooldown) ? { ok: false, reason: 'cooldown', retryAt: last + cooldown } : READY;
 }
 
 /** Record that `reaction` fired at `now` (on entering it); restarts its cooldown. */
@@ -133,15 +138,17 @@ export interface LineRules {
 
 /**
  * May an unsolicited line be said at `now`? Blocked by quiet hours and by the global gap since the last line; when
- * both block, the verdict names the one that frees up later (ties go to quiet hours).
+ * both block, the verdict names the one that frees up later (ties go to quiet hours). A last line stamped after `now`
+ * (clock stepped back) leaves no gap (`runsAt`).
  */
 export function lineVerdict(lastLineAt: number | null, now: number, rules: LineRules): Verdict {
   const quietLeft = dailyWindowLeftMs(now, rules.tzOffsetMin, rules.quietHours);
   const quiet: Blocked | null =
     quietLeft === null ? null : { ok: false, reason: 'quiet-hours', retryAt: now + quietLeft };
-  const gapEnd = lastLineAt === null ? null : lastLineAt + rules.lineGapMs;
   const gap: Blocked | null =
-    gapEnd !== null && now < gapEnd ? { ok: false, reason: 'line-gap', retryAt: gapEnd } : null;
+    lastLineAt !== null && runsAt(now, lastLineAt, rules.lineGapMs)
+      ? { ok: false, reason: 'line-gap', retryAt: lastLineAt + rules.lineGapMs }
+      : null;
   if (quiet === null) return gap ?? READY;
   if (gap === null) return quiet;
   return gap.retryAt > quiet.retryAt ? gap : quiet;

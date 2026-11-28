@@ -5,7 +5,7 @@
 // `startActivity` when a resting state is due; the catalogue (shared set, per-character weights from M1-15) and the
 // mood band (M1-12 `core/mood.ts`) come in through `PickContext`.
 import { ACTIVITY_PICK } from '../content/activities.ts';
-import { inDailyWindow } from './clock.ts';
+import { inDailyWindow, runsAt } from './clock.ts';
 import { nextFloat, nextInt } from './rng.ts';
 import { artPxDipOf } from './surfaces.ts';
 import { startTravel, surfaceSpan } from './travel.ts';
@@ -15,6 +15,7 @@ import type {
   ActivityId,
   AnimName,
   CoreState,
+  Direction,
   MoodBand,
   Range,
   RecentActivity,
@@ -50,10 +51,24 @@ export interface Picked {
 const SIT_ANIM = 'sit_edge';
 const WALK_ANIM = 'walk';
 
+type Room = Readonly<Record<Direction, number>>;
+
 /** Room to stroll from the current x on each side, DIP (negative when the foot is outside the span). */
-function strollRoom(state: CoreState): { readonly left: number; readonly right: number } {
+function strollRoom(state: CoreState): Room {
   const span = surfaceSpan(state.pos.surface, state.world);
   return { left: state.pos.x - span.left, right: span.right - state.pos.x };
+}
+
+const SIDES = ['left', 'right'] as const satisfies readonly Direction[];
+
+/** The sides with room for the shortest stroll of `distanceArt`, and the room on each; eligibility and the draw share it. */
+function strollSides(
+  state: CoreState,
+  distanceArt: Range,
+): { readonly sides: readonly Direction[]; readonly room: Room } {
+  const min = distanceArt.min * artPxDipOf(state.world);
+  const room = strollRoom(state);
+  return { sides: SIDES.filter((side) => room[side] >= min), room };
 }
 
 /** The animation an action needs from the pack (the base idle always exists). */
@@ -75,15 +90,11 @@ function eligible(def: ActivityDef, state: CoreState, now: number, band: MoodBan
   if (!def.where.includes(pos.surface.kind)) return false;
   if (def.moods !== undefined && !def.moods.includes(band)) return false;
   if (def.hours !== undefined && !inDailyWindow(now, world.tzOffsetMin, def.hours)) return false;
+  // A start stamped after `now` (the clock stepped back) counts as cooled down.
   const last = recent.find((entry) => entry.id === def.id);
-  if (last !== undefined && now < last.at + def.cooldownMs) return false;
+  if (last !== undefined && runsAt(now, last.at, def.cooldownMs)) return false;
   if (!character.anims.includes(animOf(def.does, state))) return false;
-  if (def.does.kind === 'stroll') {
-    const room = strollRoom(state);
-    const need = def.does.distanceArt.min * artPxDipOf(world);
-    if (room.left < need && room.right < need) return false;
-  }
-  return true;
+  return def.does.kind !== 'stroll' || strollSides(state, def.does.distanceArt).sides.length > 0;
 }
 
 /** Weight after the recency penalty: the n-th most recent pick (n < penalty length) is multiplied down. */
@@ -98,30 +109,36 @@ function drawDuration(range: Range, rng: RngState): { readonly value: number; re
   return { value: range.min + draw.value, state: draw.state };
 }
 
-/** A stroll toward a random side that has room for the shortest distance, as far as the range and the room allow. */
+/**
+ * A stroll toward a random side that has room for the shortest distance, as far as the range and the room allow; null
+ * when no side has room (`eligible` filters those out first).
+ */
 function drawStroll(
   state: CoreState,
   distanceArt: Range,
   rng: RngState,
-): { readonly value: number; readonly state: RngState } {
+): { readonly value: number; readonly state: RngState } | null {
   const artDip = artPxDipOf(state.world);
   const min = distanceArt.min * artDip;
-  const room = strollRoom(state);
-  const sides = (['left', 'right'] as const).filter((side) => room[side] >= min);
+  const { sides, room } = strollSides(state, distanceArt);
   const side = nextInt(rng, sides.length);
-  // `eligible` guarantees at least one side; `right` is a safe default for the type only.
-  const dir = sides[side.value] ?? 'right';
+  const dir = sides[side.value];
+  if (dir === undefined) return null;
   const max = Math.min(distanceArt.max * artDip, room[dir]);
   const distance = nextFloat(side.state);
   const d = min + distance.value * (max - min);
   return { value: dir === 'right' ? state.pos.x + d : state.pos.x - d, state: distance.state };
 }
 
-function drawAction(action: ActivityAction, state: CoreState, rng: RngState): { action: PickedAction; rng: RngState } {
+function drawAction(
+  action: ActivityAction,
+  state: CoreState,
+  rng: RngState,
+): { action: PickedAction; rng: RngState } | null {
   switch (action.kind) {
     case 'stroll': {
       const target = drawStroll(state, action.distanceArt, rng);
-      return { action: { kind: 'stroll', target: target.value }, rng: target.state };
+      return target && { action: { kind: 'stroll', target: target.value }, rng: target.state };
     }
     case 'idle':
     case 'sit': {
@@ -146,9 +163,17 @@ export function pickActivity(state: CoreState, now: number, ctx: PickContext): P
   if (last === undefined) return { pick: null, rng: state.rng };
   const roll = nextFloat(state.rng);
   let left = roll.value * total;
-  // The last candidate also catches a roll that rounding left at (or past) the total.
-  const chosen = weighted.find(({ weight }) => (left -= weight) < 0) ?? last;
+  // Starts at the last candidate, so a roll that rounding leaves at (or past) the total still lands on one.
+  let chosen = last;
+  for (const candidate of weighted) {
+    left -= candidate.weight;
+    if (left < 0) {
+      chosen = candidate;
+      break;
+    }
+  }
   const drawn = drawAction(chosen.def.does, state, roll.state);
+  if (drawn === null) return { pick: null, rng: state.rng };
   return { pick: { id: chosen.def.id, action: drawn.action }, rng: drawn.rng };
 }
 

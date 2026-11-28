@@ -363,3 +363,32 @@ describe('shipped numbers (content/behavior.ts)', () => {
     expect(THROTTLE.quietHours).toBeNull();
   });
 });
+
+describe('clock stepped back (a stamp later than now)', () => {
+  // The system clock can move backwards (NTP, a manual change, a timezone fix); a stamp from the "future" must never
+  // freeze a limit until the clock catches up again.
+  const rules = { lineGapMs: 10 * MIN, quietHours: null, tzOffsetMin: 0 };
+
+  it('a reaction fired after now counts as cooled down', () => {
+    expect(reactionVerdict({ startle: 5_000 }, 'startle', 4_000, COOLDOWN)).toEqual({ ok: true });
+  });
+
+  it('the line gap since a line said after now counts as passed', () => {
+    expect(lineVerdict(NOW + HOUR, NOW, rules)).toEqual({ ok: true });
+  });
+
+  it('dequeue treats an entry queued after now as stale: its real age is unknown, so it is dropped', () => {
+    const first = dequeue({ startle: 500, poked: NOW + 1 }, NOW, FOREVER);
+    expect(first).toEqual({ next: { reaction: 'startle', queuedAt: 500 }, pending: { poked: NOW + 1 } });
+    expect(dequeue(first.pending, NOW, FOREVER)).toEqual({ next: null, pending: {} });
+    expect(dequeue({ poked: NOW + HOUR }, NOW, FOREVER)).toEqual({ next: null, pending: {} });
+  });
+
+  it('dequeueReady takes a fresh entry whose kind fired after now', () => {
+    const throttle: ThrottleState = { firedAt: { poked: NOW + HOUR }, lastLineAt: null, pending: { poked: NOW - 10 } };
+    expect(dequeueReady(throttle, NOW, { maxAgeMs: 3_000, cooldownMs: COOLDOWN })).toEqual({
+      next: { reaction: 'poked', queuedAt: NOW - 10 },
+      throttle: { ...throttle, pending: {} },
+    });
+  });
+});

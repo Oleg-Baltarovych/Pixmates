@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { ACTIVITY_PICK, SHARED_ACTIVITIES } from '../../../src/content/activities.ts';
-import { WALK_TRAVEL } from '../../../src/content/stage.ts';
 import { pickActivity, remember, startActivity, type PickContext } from '../../../src/core/activities.ts';
 import { seedRng } from '../../../src/core/rng.ts';
-import { surfaceSpan, turnMs } from '../../../src/core/travel.ts';
+import { advanceTravel, startTravel, stepDipOf, surfaceSpan } from '../../../src/core/travel.ts';
 import type { ActivityDef, ActivityId, CoreState, MoodBand, Surface } from '../../../src/core/types.ts';
 import { makeCharacter, makeCoreState, makeWorld } from '../../fixtures/core-state.ts';
 
@@ -42,8 +41,19 @@ const onFloor = (overrides: Partial<CoreState> = {}): CoreState =>
 const onTop = (overrides: Partial<CoreState> = {}): CoreState =>
   makeCoreState({ world: WORLD, character: FULL, pos: { surface: TOP, x: 900, y: TOP.y }, ...overrides });
 
-const play = (id: ActivityId, extra: Partial<ActivityDef> = {}): ActivityDef => ({
-  id,
+// Ad-hoc ids ('a', 'owl') exercise the picker apart from the shipped set; it treats ids as opaque keys, so the cast to
+// the shipped union is safe in these tests.
+const id = (name: string): ActivityId => name as ActivityId;
+
+/** A shipped activity by id. */
+function shared(name: ActivityId): ActivityDef {
+  const def = SHARED_ACTIVITIES.find((a) => a.id === name);
+  if (def === undefined) throw new Error(`no shared activity ${name}`);
+  return def;
+}
+
+const play = (name: string, extra: Partial<ActivityDef> = {}): ActivityDef => ({
+  id: id(name),
   does: { kind: 'play', anim: 'idle_b', durationMs: { min: 1_000, max: 2_000 } },
   weight: 1,
   where: ['floor', 'window_top'],
@@ -55,8 +65,8 @@ const ctxOf = (catalogue: readonly ActivityDef[], band: MoodBand = 'mid'): PickC
 const SHARED = ctxOf(SHARED_ACTIVITIES);
 
 /** How often each activity is picked from `state` over many seeds (one pick each). */
-function shareOver(state: CoreState, now: number, ctx: PickContext, seeds = 2_000): Map<ActivityId | null, number> {
-  const counts = new Map<ActivityId | null, number>();
+function shareOver(state: CoreState, now: number, ctx: PickContext, seeds = 2_000): Map<string | null, number> {
+  const counts = new Map<string | null, number>();
   for (let seed = 1; seed <= seeds; seed++) {
     const id = pickActivity({ ...state, rng: seedRng(seed) }, now, ctx).pick?.id ?? null;
     counts.set(id, (counts.get(id) ?? 0) + 1);
@@ -84,7 +94,7 @@ describe('recency', () => {
 
   it('the last activity counts at the first recent penalty', () => {
     const [last] = ACTIVITY_PICK.recentPenalty;
-    const share = shareOver(onFloor({ recent: [{ id: 'a', at: NOW - 5_000 }] }), NOW, ab, 4_000);
+    const share = shareOver(onFloor({ recent: [{ id: id('a'), at: NOW - 5_000 }] }), NOW, ab, 4_000);
     const expected = last / (last + 1);
     expect(share.get('a')).toBeGreaterThan(expected - 0.03);
     expect(share.get('a')).toBeLessThan(expected + 0.03);
@@ -93,8 +103,8 @@ describe('recency', () => {
   it('the one before the last counts at the second penalty', () => {
     const [last, second] = ACTIVITY_PICK.recentPenalty;
     const recent = [
-      { id: 'b', at: NOW - 2_000 },
-      { id: 'a', at: NOW - 5_000 },
+      { id: id('b'), at: NOW - 2_000 },
+      { id: id('a'), at: NOW - 5_000 },
     ];
     const share = shareOver(onFloor({ recent }), NOW, ab, 4_000);
     const expected = second / (second + last);
@@ -103,10 +113,10 @@ describe('recency', () => {
   });
 
   it('remember keeps the newest start first and one entry per activity', () => {
-    const recent = remember(remember(remember([], 'a', 1), 'b', 2), 'a', 3.5);
+    const recent = remember(remember(remember([], id('a'), 1), id('b'), 2), id('a'), 3.5);
     expect(recent).toEqual([
-      { id: 'a', at: 3.5 },
-      { id: 'b', at: 2 },
+      { id: id('a'), at: 3.5 },
+      { id: id('b'), at: 2 },
     ]);
   });
 });
@@ -140,7 +150,7 @@ describe('conditions', () => {
   });
 
   it('a stroll needs a walk and room for its shortest distance', () => {
-    const stroll = ctxOf([SHARED_ACTIVITIES.find((a) => a.id === 'stroll') ?? play('missing')]);
+    const stroll = ctxOf([shared('stroll')]);
     const noWalk = onFloor({ character: { id: 'pixmates.maid', anims: ['idle_a', 'turn'], idle: 'idle_a' } });
     expect(pickActivity(onFloor(), NOW, stroll).pick?.id).toBe('stroll');
     expect(pickActivity(noWalk, NOW, stroll).pick).toBeNull();
@@ -152,9 +162,22 @@ describe('conditions', () => {
 
   it('cools down from its last start, exactly at the stored value (fractional now)', () => {
     const only = ctxOf([play('a', { cooldownMs: 10_000 })]);
-    const state = onFloor({ recent: [{ id: 'a', at: 1_000.5 }] });
+    const state = onFloor({ recent: [{ id: id('a'), at: 1_000.5 }] });
     expect(pickActivity(state, 11_000.25, only).pick).toBeNull();
     expect(pickActivity(state, 11_000.5, only).pick?.id).toBe('a');
+  });
+
+  it('a last start stamped after now (the clock stepped back) counts as cooled down', () => {
+    const only = ctxOf([play('a', { cooldownMs: 10_000 })]);
+    expect(pickActivity(onFloor({ recent: [{ id: id('a'), at: NOW + 1 }] }), NOW, only).pick?.id).toBe('a');
+    expect(pickActivity(onFloor({ recent: [{ id: id('a'), at: NOW + DAY }] }), NOW, only).pick?.id).toBe('a');
+  });
+
+  it('a single candidate is picked on every roll (the last candidate catches the top of the roll range)', () => {
+    const one = ctxOf([play('a', { weight: 0.3 })]);
+    for (let seed = 1; seed <= 500; seed++) {
+      expect(pickActivity(onFloor({ rng: seedRng(seed) }), NOW, one).pick?.id).toBe('a');
+    }
   });
 
   it('nothing eligible → no pick and the rng is not advanced', () => {
@@ -193,51 +216,80 @@ describe('picked details', () => {
   });
 });
 
+describe('stroll sides', () => {
+  const stroll = ctxOf(SHARED_ACTIVITIES.filter((a) => a.id === 'stroll'));
+
+  it('with room on both sides, strolls go both ways across seeds', () => {
+    const sides = new Set<string>();
+    for (let seed = 1; seed <= 200; seed++) {
+      const { pick } = pickActivity(onFloor({ rng: seedRng(seed) }), NOW, stroll);
+      if (pick?.action.kind !== 'stroll') throw new Error('expected a stroll pick');
+      sides.add(pick.action.target < 960 ? 'left' : 'right');
+    }
+    expect([...sides].sort()).toEqual(['left', 'right']);
+  });
+
+  it('the travel started for a picked target arrives within half a stride (plus the device-px snap) of it', () => {
+    const stride = stepDipOf(WORLD);
+    const snap = 0.5 / WORLD.scaleFactor;
+    for (let seed = 1; seed <= 300; seed++) {
+      const state = onFloor({ rng: seedRng(seed) });
+      const { pick } = pickActivity(state, NOW, stroll);
+      if (pick?.action.kind !== 'stroll') throw new Error('expected a stroll pick');
+      const { behavior } = startTravel(state, pick.action.target, NOW).state;
+      if (behavior.kind !== 'turn' || behavior.then.kind !== 'walk') throw new Error('expected turn → walk');
+      expect(Math.abs(behavior.then.x1 - pick.action.target)).toBeLessThanOrEqual(stride / 2 + snap + 1e-9);
+    }
+  });
+});
+
 /**
- * 10 k consecutive picks as the engine would make them: each start is remembered, time moves on by the activity's
- * length (a stroll: its walk plus two turns) and a stroll ends at its target.
+ * Consecutive starts as the engine (M1-14) would make them: `startActivity` at each wake, a stroll driven through
+ * `advanceTravel` (turn → walk → turn back) to its real arrival, so its time is the travel's own timing, not an
+ * estimate. Returns each activity's share of the picks and of the idle time.
  */
-function simulate(
-  start: CoreState,
-  picks: number,
-): { pickShare: Map<ActivityId, number>; timeShare: Map<ActivityId, number> } {
-  const count = new Map<ActivityId, number>();
-  const time = new Map<ActivityId, number>();
+function simulate(start: CoreState, picks: number): { pickShare: Map<string, number>; timeShare: Map<string, number> } {
+  const count = new Map<string, number>();
+  const time = new Map<string, number>();
   let state = start;
   let now = NOW;
-  let total = 0;
   for (let i = 0; i < picks; i++) {
-    const { pick, rng } = pickActivity(state, now, SHARED);
-    if (pick === null) throw new Error(`no pick at ${String(i)}`);
-    const { action } = pick;
-    const ms =
-      action.kind === 'stroll'
-        ? (Math.abs(action.target - state.pos.x) / (WALK_TRAVEL.pxPerSecond * ART_DIP)) * 1000 + 2 * turnMs
-        : action.durationMs;
-    const x = action.kind === 'stroll' ? action.target : state.pos.x;
-    state = { ...state, rng, recent: remember(state.recent, pick.id, now), pos: { ...state.pos, x } };
-    count.set(pick.id, (count.get(pick.id) ?? 0) + 1);
-    time.set(pick.id, (time.get(pick.id) ?? 0) + ms);
-    now += ms;
-    total += ms;
+    const began = now;
+    state = startActivity(state, now, SHARED).state;
+    const started = state.recent[0];
+    if (started?.at !== began) throw new Error(`nothing started at pick ${String(i)}`);
+    for (;;) {
+      if (state.wakeAt === null) throw new Error(`no wake after ${started.id}`);
+      now = state.wakeAt;
+      if (state.behavior.kind !== 'turn' && state.behavior.kind !== 'walk') break;
+      state = advanceTravel(state, now).state;
+    }
+    count.set(started.id, (count.get(started.id) ?? 0) + 1);
+    time.set(started.id, (time.get(started.id) ?? 0) + (now - began));
   }
+  const total = now - NOW;
   return {
-    pickShare: new Map([...count].map(([id, n]) => [id, n / picks])),
-    timeShare: new Map([...time].map(([id, ms]) => [id, ms / total])),
+    pickShare: new Map([...count].map(([name, n]) => [name, n / picks])),
+    timeShare: new Map([...time].map(([name, ms]) => [name, ms / total])),
   };
 }
 
+/** Seeds for the variety runs: one share over 10 k picks moves by < 1 % between seeds. */
+const VARIETY_SEEDS = [2026, 7, 42, 1_234, 99_991];
+const MAX_SHARE = 0.3;
+
 describe('variety (content rule: no activity > 30 %)', () => {
-  it.each([
-    ['floor', onFloor({ rng: seedRng(2026) }), ['stand', 'fidget', 'stroll', 'think', 'wave']],
-    ['window top', onTop({ rng: seedRng(2026) }), ['stand', 'fidget', 'stroll', 'sit', 'think', 'wave']],
-  ])('%s: over 10 k picks every activity appears and none takes > 30 %% of picks or of time', (_, start, ids) => {
-    const { pickShare, timeShare } = simulate(start, 10_000);
-    expect([...pickShare.keys()].sort()).toEqual([...ids].sort());
-    for (const id of ids) {
-      expect(pickShare.get(id), `${id} picks`).toBeLessThanOrEqual(0.3);
-      expect(timeShare.get(id), `${id} time`).toBeLessThanOrEqual(0.3);
-    }
+  describe.each([
+    ['floor', onFloor, ['stand', 'fidget', 'stroll', 'think', 'wave']],
+    ['window top', onTop, ['stand', 'fidget', 'stroll', 'sit', 'think', 'wave']],
+  ] as const)('%s', (_, at, ids) => {
+    it.each(VARIETY_SEEDS)('seed %i: over 10 k picks every activity appears, none > 30 %% of picks or time', (seed) => {
+      const { pickShare, timeShare } = simulate(at({ rng: seedRng(seed) }), 10_000);
+      expect([...pickShare.keys()].sort()).toEqual([...ids].sort());
+      const maxOf = (share: Map<string, number>) => Math.max(...share.values());
+      expect(maxOf(pickShare), 'max pick share').toBeLessThanOrEqual(MAX_SHARE);
+      expect(maxOf(timeShare), 'max time share').toBeLessThanOrEqual(MAX_SHARE);
+    });
   });
 });
 
@@ -275,7 +327,7 @@ describe('startActivity', () => {
   });
 
   it('sit: sits on the edge until its end', () => {
-    const def = SHARED_ACTIVITIES.find((a) => a.id === 'sit') ?? play('missing');
+    const def = shared('sit');
     const { state: next, effects } = startActivity(onTop(), NOW_F, only(def));
     if (next.behavior.kind !== 'sit_edge') throw new Error(`expected sit_edge, got ${next.behavior.kind}`);
     expect(next.behavior.since).toBe(NOW_F);
@@ -286,7 +338,7 @@ describe('startActivity', () => {
   });
 
   it('stroll: starts the travel (turn toward the target) and remembers it', () => {
-    const def = SHARED_ACTIVITIES.find((a) => a.id === 'stroll') ?? play('missing');
+    const def = shared('stroll');
     const { state: next, effects } = startActivity(onFloor({ rng: seedRng(3) }), NOW_F, only(def));
     expect(next.behavior.kind).toBe('turn');
     if (next.behavior.kind !== 'turn' || next.behavior.then.kind !== 'walk') throw new Error('expected turn → walk');
@@ -333,6 +385,14 @@ describe('content: shared set', () => {
       const range = a.does.kind === 'stroll' ? a.does.distanceArt : a.does.durationMs;
       expect(range.min, a.id).toBeLessThanOrEqual(range.max);
       expect(range.min, a.id).toBeGreaterThan(0);
+    }
+  });
+
+  it('duration bounds are whole ms (the picker draws integer durations between them)', () => {
+    for (const a of SHARED_ACTIVITIES) {
+      if (a.does.kind === 'stroll') continue;
+      expect(Number.isInteger(a.does.durationMs.min), `${a.id} min`).toBe(true);
+      expect(Number.isInteger(a.does.durationMs.max), `${a.id} max`).toBe(true);
     }
   });
 });
