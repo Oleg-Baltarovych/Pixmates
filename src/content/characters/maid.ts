@@ -8,19 +8,19 @@ export const MAID_ACTIVITIES = [
   // Looks the room over with a frown.
   {
     id: 'inspect',
-    does: { kind: 'play', anim: 'think', durationMs: { min: 3000, max: 5000 } },
+    does: { kind: 'play', anim: 'think', durationMs: { min: 3_000, max: 5_000 } },
     weight: 1.5,
     where: ['floor', 'window_top'],
-    cooldownMs: 20000,
+    cooldownMs: 20_000,
   },
   // A quiet nod of approval, only in a decent mood.
   {
     id: 'approve',
-    does: { kind: 'play', anim: 'happy', durationMs: { min: 2000, max: 3000 } },
+    does: { kind: 'play', anim: 'happy', durationMs: { min: 2_000, max: 3_000 } },
     weight: 1,
     where: ['floor', 'window_top'],
     moods: ['mid', 'high'],
-    cooldownMs: 60000,
+    cooldownMs: 60_000,
   },
 ] as const satisfies readonly ActivityDef<string>[];
 

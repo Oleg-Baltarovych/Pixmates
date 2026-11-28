@@ -1,7 +1,7 @@
 // M1-15 content integrity: every built-in has a catalogue, cursor anims and i18n name/trait; ids, numbers and the
 // 30 % variety rule hold for each character's own mix (every band, floor and window top), and the mixes really differ.
 import { describe, expect, it } from 'vitest';
-import { SHARED_ACTIVITIES } from '../../../src/content/activities.ts';
+import { catalogueOf, SHARED_ACTIVITIES } from '../../../src/content/activities.ts';
 import {
   ACTIVITY_CATALOGUES,
   BUILTIN_CHARACTERS,
@@ -15,8 +15,8 @@ import {
   VAMPIRE_ACTIVITIES,
   WITCH_ACTIVITIES,
 } from '../../../src/content/characters/index.ts';
-import { CURSOR_ANIMS, DEFAULT_CURSOR_ANIMS } from '../../../src/content/cursor.ts';
-import { startActivity, type PickContext } from '../../../src/core/activities.ts';
+import { CURSOR_ANIMS, type CursorAnims } from '../../../src/content/cursor.ts';
+import { pickActivity, startActivity, type PickContext } from '../../../src/core/activities.ts';
 import { seedRng } from '../../../src/core/rng.ts';
 import { advanceTravel } from '../../../src/core/travel.ts';
 import type { ActivityDef, CoreState, MoodBand, Surface } from '../../../src/core/types.ts';
@@ -58,11 +58,26 @@ const BANDS = ['low', 'mid', 'high'] as const satisfies readonly MoodBand[];
 const MAX_SHARE = 0.3;
 const PICKS = 4_000;
 const SEEDS = [2026, 99_991];
-const NOON_MS = 12 * 3_600_000 - 120 * 60_000; // local 12:00 at tzOffsetMin 120
-const WORLD = makeWorld({ scale: 4, scaleFactor: 1.25 });
+const HOUR_MS = 3_600_000;
+const TZ_OFFSET_MIN = 120;
+/** UTC ms of local `hour`:00 on day 0 at `TZ_OFFSET_MIN`. */
+const localHourMs = (hour: number): number => hour * HOUR_MS - TZ_OFFSET_MIN * 60_000;
+const NOON_MS = localHourMs(12);
+const WORLD = makeWorld({ scale: 4, scaleFactor: 1.25, tzOffsetMin: TZ_OFFSET_MIN });
 const TOP: Surface = { kind: 'window_top', id: 'w1', left: 400, right: 1400, y: 500 };
+/** The persona poke anims of the M1-15 plan row. */
+const POKED: Readonly<Record<string, CursorAnims['poked']>> = {
+  'pixmates.maid': 'happy',
+  'pixmates.kitsune': 'wave',
+  'pixmates.witch': 'talk',
+  'pixmates.goth': 'think',
+  'pixmates.ronin': 'idle_b',
+  'pixmates.coder': 'wave',
+  'pixmates.knight': 'startle',
+  'pixmates.vampire': 'talk',
+};
 
-const catalogueOf = (packId: string): readonly ActivityDef[] => {
+const catalogueFor = (packId: string): readonly ActivityDef[] => {
   const catalogue = ACTIVITY_CATALOGUES[packId];
   if (catalogue === undefined) throw new Error(`no catalogue for ${packId}`);
   return catalogue;
@@ -100,7 +115,7 @@ describe('roster coverage', () => {
 
 describe('per-character catalogues', () => {
   describe.each(BUILTIN_CHARACTERS)('%s', (packId) => {
-    const catalogue = catalogueOf(packId);
+    const catalogue = catalogueFor(packId);
 
     it('is the shared set (tuned) plus own activities: ids unique, numbers sane, anims in the pack', () => {
       const ids = catalogue.map((a) => a.id);
@@ -121,11 +136,10 @@ describe('per-character catalogues', () => {
       }
     });
 
-    it('cursor anims are the defaults plus a persona poke anim that the pack has', () => {
+    it('cursor anims: the persona poke anim over the defaults, every one in the pack', () => {
       const anims = CURSOR_ANIMS[packId];
       if (anims === undefined) throw new Error('no cursor anims');
-      expect(anims).toEqual({ ...DEFAULT_CURSOR_ANIMS, ...CURSOR_OVERRIDES[packId] });
-      expect(Object.keys(CURSOR_OVERRIDES[packId])).toEqual(['poked']);
+      expect(anims).toEqual({ startle: 'startle', petted: 'petted', poked: POKED[packId], pokeBurst: 'worried' });
       for (const name of [anims.startle, anims.petted, anims.poked, anims.pokeBurst])
         expect(PACK_ANIMS, name).toContain(name);
     });
@@ -140,12 +154,13 @@ describe('per-character catalogues', () => {
   });
 
   it('characters differ: no two share an activity mix, and the poke anims are not all one', () => {
-    const mixes = BUILTIN_CHARACTERS.map((id) => JSON.stringify(catalogueOf(id).map((a) => [a.id, a.weight])));
+    const mixes = BUILTIN_CHARACTERS.map((id) => JSON.stringify(catalogueFor(id).map((a) => [a.id, a.weight])));
     expect(new Set(mixes).size).toBe(BUILTIN_CHARACTERS.length);
     const pokes = new Set(BUILTIN_CHARACTERS.map((id) => CURSOR_ANIMS[id]?.poked));
     expect(pokes.size).toBeGreaterThanOrEqual(5);
   });
 
+  // The stern-look characters named in the M1-15 plan row (docs/plans/2026-11-28-m1.md): no smile when poked.
   it('stern-look characters never get a cheerful poke reaction (happy)', () => {
     for (const id of ['pixmates.goth', 'pixmates.ronin', 'pixmates.coder'])
       expect(CURSOR_ANIMS[id]?.poked).not.toBe('happy');
@@ -153,11 +168,15 @@ describe('per-character catalogues', () => {
 });
 
 /** Consecutive starts as the engine makes them (a stroll driven to its real arrival); shares of picks and time. */
-function simulate(start: CoreState, ctx: PickContext): { picks: Map<string, number>; time: Map<string, number> } {
+function simulate(
+  start: CoreState,
+  ctx: PickContext,
+  startAt: number,
+): { picks: Map<string, number>; time: Map<string, number> } {
   const count = new Map<string, number>();
   const time = new Map<string, number>();
   let state = start;
-  let now = NOON_MS;
+  let now = startAt;
   for (let i = 0; i < PICKS; i++) {
     const began = now;
     state = startActivity(state, now, ctx).state;
@@ -172,42 +191,112 @@ function simulate(start: CoreState, ctx: PickContext): { picks: Map<string, numb
     count.set(started.id, (count.get(started.id) ?? 0) + 1);
     time.set(started.id, (time.get(started.id) ?? 0) + (now - began));
   }
-  const total = now - NOON_MS;
+  const total = now - startAt;
   return {
     picks: new Map([...count].map(([id, n]) => [id, n / PICKS])),
     time: new Map([...time].map(([id, ms]) => [id, ms / total])),
   };
 }
 
+/** The 30 % rule for `packId` in `band` on `where` from `startAt` (2 seeds); time-gated activities may be absent. */
+function checkVariety(packId: string, band: MoodBand, where: 'floor' | 'window top', startAt: number): void {
+  const catalogue = catalogueFor(packId);
+  const surface: Surface = where === 'floor' ? { kind: 'floor' } : TOP;
+  const y = surface.kind === 'floor' ? WORLD.workArea.height : surface.y;
+  for (const seed of SEEDS) {
+    const state = makeCoreState({
+      world: WORLD,
+      character: { id: packId, anims: PACK_ANIMS, idle: 'idle_a' },
+      pos: { surface, x: 900, y },
+      rng: seedRng(seed),
+    });
+    const { picks, time } = simulate(state, { band, catalogue }, startAt);
+    const expected = catalogue
+      .filter((a) => a.where.includes(surface.kind) && (a.moods?.includes(band) ?? true))
+      .map((a) => a.id);
+    // Time-gated activities (a vampire's night stroll) may be out of window for the whole run; the rest must appear.
+    for (const a of catalogue) {
+      if (expected.includes(a.id) && a.hours === undefined)
+        expect(picks.has(a.id), `${String(seed)} ${a.id} appears`).toBe(true);
+    }
+    for (const id of picks.keys()) expect(expected, `${String(seed)} ${id} allowed here`).toContain(id);
+    for (const [id, share] of picks) expect(share, `${String(seed)} ${id} pick share`).toBeLessThanOrEqual(MAX_SHARE);
+    for (const [id, share] of time) expect(share, `${String(seed)} ${id} time share`).toBeLessThanOrEqual(MAX_SHARE);
+  }
+}
+
+const CASES = BANDS.flatMap((band) => [[band, 'floor'] as const, [band, 'window top'] as const]);
+
 describe('variety per character (no activity > 30 % of picks or idle time; every one appears)', () => {
   describe.each(BUILTIN_CHARACTERS)('%s', (packId) => {
-    const catalogue = catalogueOf(packId);
-    const cases = BANDS.flatMap((band) => [[band, 'floor'] as const, [band, 'window top'] as const]);
-    it.each(cases)('%s mood, %s', (band, where) => {
-      const surface: Surface = where === 'floor' ? { kind: 'floor' } : TOP;
-      const y = surface.kind === 'floor' ? WORLD.workArea.height : TOP.y;
-      for (const seed of SEEDS) {
-        const state = makeCoreState({
-          world: WORLD,
-          character: { id: packId, anims: PACK_ANIMS, idle: 'idle_a' },
-          pos: { surface, x: 900, y },
-          rng: seedRng(seed),
-        });
-        const { picks, time } = simulate(state, { band, catalogue });
-        const expected = catalogue
-          .filter((a) => a.where.includes(surface.kind) && (a.moods?.includes(band) ?? true))
-          .map((a) => a.id);
-        // Time-gated activities (a vampire's night stroll) may be out of window for the whole run; the rest must appear.
-        for (const a of catalogue) {
-          if (expected.includes(a.id) && a.hours === undefined)
-            expect(picks.has(a.id), `${String(seed)} ${a.id} appears`).toBe(true);
-        }
-        for (const id of picks.keys()) expect(expected, `${String(seed)} ${id} allowed here`).toContain(id);
-        for (const [id, share] of picks)
-          expect(share, `${String(seed)} ${id} pick share`).toBeLessThanOrEqual(MAX_SHARE);
-        for (const [id, share] of time)
-          expect(share, `${String(seed)} ${id} time share`).toBeLessThanOrEqual(MAX_SHARE);
-      }
+    it.each(CASES)('%s mood, %s', (band, where) => {
+      checkVariety(packId, band, where, NOON_MS);
     });
+  });
+
+  // From local 20:00 a run (~5 h of idle) stays inside the vampire's 18:00-06:00 window: the night mix holds the cap.
+  describe('pixmates.vampire at night', () => {
+    it.each(CASES)('%s mood, %s', (band, where) => {
+      checkVariety('pixmates.vampire', band, where, localHourMs(20));
+    });
+  });
+});
+
+describe('time-gated activities', () => {
+  const SEED_COUNT = 300;
+  /** How many of `SEED_COUNT` fresh vampires on the floor pick `nocturne` first at `now`. */
+  const nocturnesAt = (now: number): number => {
+    let hits = 0;
+    for (let seed = 1; seed <= SEED_COUNT; seed++) {
+      const state = makeCoreState({
+        world: WORLD,
+        character: { id: 'pixmates.vampire', anims: PACK_ANIMS, idle: 'idle_a' },
+        pos: { surface: { kind: 'floor' }, x: 900, y: WORLD.workArea.height },
+        rng: seedRng(seed),
+      });
+      const { pick } = pickActivity(state, now, { band: 'mid', catalogue: catalogueFor('pixmates.vampire') });
+      if (pick?.id === 'nocturne') hits++;
+    }
+    return hits;
+  };
+
+  it('the vampire nocturne (18:00-06:00 local) is never picked at local noon', () => {
+    expect(nocturnesAt(localHourMs(12))).toBe(0);
+  });
+
+  it('the vampire nocturne is picked at local 23:00', () => {
+    // Its share of the floor mid-mood weight is over 10 %: far more than 10 of 300 first picks.
+    expect(nocturnesAt(localHourMs(23))).toBeGreaterThan(10);
+  });
+});
+
+describe('catalogueOf (shared tuning merge)', () => {
+  const byId = (list: readonly ActivityDef[], id: string): ActivityDef | undefined => list.find((a) => a.id === id);
+
+  it('merges moodWeight per band: a tuned band is set, the other shared bands are kept', () => {
+    const tuned = catalogueOf({ fidget: { moodWeight: { low: 0.5 } }, wave: { moodWeight: { high: 3 } } }, []);
+    expect(byId(tuned, 'fidget')?.moodWeight).toEqual({ low: 0.5, high: 1.25 });
+    expect(byId(tuned, 'wave')?.moodWeight).toEqual({ high: 3 });
+  });
+
+  it('replaces moods, weight and cooldown wholesale; the action and places stay shared', () => {
+    const tuned = catalogueOf({ wave: { moods: ['high'], weight: 0.2, cooldownMs: 5_000 } }, []);
+    expect(byId(tuned, 'wave')).toEqual({
+      ...byId(SHARED_ACTIVITIES, 'wave'),
+      moods: ['high'],
+      weight: 0.2,
+      cooldownMs: 5_000,
+    });
+  });
+
+  it('untuned activities are the shared ones, and own activities follow them', () => {
+    const own: ActivityDef = {
+      id: 'meditate',
+      does: { kind: 'idle', durationMs: { min: 1, max: 1 } },
+      weight: 1,
+      where: ['floor'],
+      cooldownMs: 0,
+    };
+    expect(catalogueOf({}, [own])).toEqual([...SHARED_ACTIVITIES, own]);
   });
 });

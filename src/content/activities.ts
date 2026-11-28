@@ -1,6 +1,6 @@
 // Idle activities (SPEC §4.3, plan M1 Design → Activities): the M1 shared set from existing animations and the
 // picker's numbers. Data only; `core/activities.ts` reads them. Owner of the numbers: persona-designer (+ the owner by
-// eye at M1-33); per-character weights come with M1-15 (`characters/<id>/activities.ts`). Starting values below.
+// eye at M1-33); per-character tuning and own activities: `characters/<id>.ts` (M1-15). Starting values below.
 import type { ActivityDef } from '../core/types.ts';
 
 export const ACTIVITY_PICK = {
@@ -87,11 +87,20 @@ export interface SharedTuning {
 
 /**
  * A character's catalogue (M1-15): the shared set with that character's tuning applied, then its own activities. A tiny
- * pure merge, so every number stays in `content/characters/<id>.ts`.
+ * pure merge, so every number stays in `content/characters/<id>.ts`. `moodWeight` merges per band (a tuned band
+ * replaces that band's shared multiplier, the other shared bands stay); `weight`, `moods` and `cooldownMs` replace the
+ * shared value. Pinned by `tests/unit/core/characters-content.test.ts` (catalogueOf).
  */
 export function catalogueOf(
   tuning: Readonly<Partial<Record<SharedActivityId, SharedTuning>>>,
   own: readonly ActivityDef[],
 ): readonly ActivityDef[] {
-  return [...SHARED_ACTIVITIES.map((def): ActivityDef => ({ ...def, ...tuning[def.id] })), ...own];
+  const tuned = SHARED_ACTIVITIES.map((def): ActivityDef => {
+    const t = tuning[def.id];
+    if (t === undefined) return def;
+    const shared: ActivityDef['moodWeight'] = 'moodWeight' in def ? def.moodWeight : undefined;
+    const moodWeight = t.moodWeight === undefined ? shared : { ...shared, ...t.moodWeight };
+    return { ...def, ...t, ...(moodWeight === undefined ? {} : { moodWeight }) };
+  });
+  return [...tuned, ...own];
 }

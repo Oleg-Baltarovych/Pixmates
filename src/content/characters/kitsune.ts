@@ -8,19 +8,19 @@ export const KITSUNE_ACTIVITIES = [
   // Struts and grins.
   {
     id: 'swagger',
-    does: { kind: 'play', anim: 'happy', durationMs: { min: 2000, max: 3000 } },
+    does: { kind: 'play', anim: 'happy', durationMs: { min: 2_000, max: 3_000 } },
     weight: 2,
     where: ['floor', 'window_top'],
     moods: ['mid', 'high'],
-    cooldownMs: 30000,
+    cooldownMs: 30_000,
   },
   // Hatches a plan, loudly in her head.
   {
     id: 'scheme',
-    does: { kind: 'play', anim: 'think', durationMs: { min: 2000, max: 3500 } },
+    does: { kind: 'play', anim: 'think', durationMs: { min: 2_000, max: 3_500 } },
     weight: 1,
     where: ['floor', 'window_top'],
-    cooldownMs: 20000,
+    cooldownMs: 20_000,
   },
 ] as const satisfies readonly ActivityDef<string>[];
 

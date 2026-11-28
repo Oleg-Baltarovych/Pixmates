@@ -8,11 +8,11 @@ export const VAMPIRE_ACTIVITIES = [
   // Declaims to an audience of nobody.
   {
     id: 'declaim',
-    does: { kind: 'play', anim: 'talk', durationMs: { min: 3000, max: 5000 } },
+    does: { kind: 'play', anim: 'talk', durationMs: { min: 3_000, max: 5_000 } },
     weight: 1.5,
     where: ['floor', 'window_top'],
     moods: ['mid', 'high'],
-    cooldownMs: 30000,
+    cooldownMs: 30_000,
   },
   // A long stroll after dusk (18:00-06:00 local).
   {

@@ -8,18 +8,18 @@ export const CODER_ACTIVITIES = [
   // Stares at an invisible bug.
   {
     id: 'stare',
-    does: { kind: 'play', anim: 'think', durationMs: { min: 5000, max: 9000 } },
+    does: { kind: 'play', anim: 'think', durationMs: { min: 5_000, max: 9_000 } },
     weight: 1.5,
     where: ['floor', 'window_top'],
-    cooldownMs: 30000,
+    cooldownMs: 30_000,
   },
   // A heavy sigh.
   {
     id: 'sigh',
-    does: { kind: 'play', anim: 'worried', durationMs: { min: 2000, max: 2000 } },
+    does: { kind: 'play', anim: 'worried', durationMs: { min: 2_000, max: 2_000 } },
     weight: 0.8,
     where: ['floor', 'window_top'],
-    cooldownMs: 90000,
+    cooldownMs: 90_000,
   },
 ] as const satisfies readonly ActivityDef<string>[];
 

@@ -11,15 +11,15 @@ export const RONIN_ACTIVITIES = [
     does: { kind: 'play', anim: 'think', durationMs: { min: 6_000, max: 10_000 } },
     weight: 1.5,
     where: ['floor', 'window_top'],
-    cooldownMs: 20000,
+    cooldownMs: 20_000,
   },
   // Stands guard, perfectly still.
   {
     id: 'keep_watch',
-    does: { kind: 'idle', durationMs: { min: 6000, max: 10000 } },
+    does: { kind: 'idle', durationMs: { min: 6_000, max: 10_000 } },
     weight: 1.5,
     where: ['floor', 'window_top'],
-    cooldownMs: 15000,
+    cooldownMs: 15_000,
   },
 ] as const satisfies readonly ActivityDef<string>[];
 

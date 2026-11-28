@@ -37,8 +37,9 @@ export const PETTING = {
 /** Poke burst: the `burst`-th click within `windowMs` (counting it) makes the poke reaction `worried`. */
 export const POKE = { burst: 3, windowMs: 3_000 } as const;
 
-/** Animations each cursor reaction plays; the persona picks `poked` (happy | wave, M1-15), the vampire overrides
- * `startle` with `cloak_hide` (M1-32). A pack without the animation shows its base idle. */
+/** Animations each cursor reaction plays. Each built-in persona overrides `poked` with one of the 16 pack anims
+ * (`content/characters/<id>.ts`, M1-15); M1-32 adds the vampire's `startle: 'cloak_hide'`. A pack without the
+ * character's animation plays the default one, else its base idle (`core/cursor.ts`). */
 export interface CursorAnims {
   readonly startle: AnimName;
   readonly petted: AnimName;
@@ -55,7 +56,8 @@ export const DEFAULT_CURSOR_ANIMS: CursorAnims = {
 
 /**
  * Per-character cursor anims = the defaults plus the persona's overrides (`content/characters/`, M1-15: the poke anim;
- * M1-32 adds the vampire's `startle: 'cloak_hide'`). A pack without an entry (imported) uses the defaults; the engine reads it.
+ * M1-32 adds the vampire's `startle: 'cloak_hide'`). A pack without an entry (imported) uses the defaults; the engine
+ * reads it with `ownValue` (an id such as `constructor` must not reach `Object.prototype`).
  */
 export const CURSOR_ANIMS: Readonly<Partial<Record<CharacterId, CursorAnims>>> = Object.fromEntries(
   Object.entries(CURSOR_OVERRIDES).map(([id, overrides]) => [id, { ...DEFAULT_CURSOR_ANIMS, ...overrides }]),

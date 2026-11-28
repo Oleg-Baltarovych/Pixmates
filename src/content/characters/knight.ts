@@ -8,18 +8,18 @@ export const KNIGHT_ACTIVITIES = [
   // Keeps a solemn watch.
   {
     id: 'guard_post',
-    does: { kind: 'idle', durationMs: { min: 8000, max: 12000 } },
+    does: { kind: 'idle', durationMs: { min: 8_000, max: 12_000 } },
     weight: 1.5,
     where: ['floor', 'window_top'],
-    cooldownMs: 20000,
+    cooldownMs: 20_000,
   },
   // A nervous glance around.
   {
     id: 'fret',
-    does: { kind: 'play', anim: 'worried', durationMs: { min: 2000, max: 3000 } },
+    does: { kind: 'play', anim: 'worried', durationMs: { min: 2_000, max: 3_000 } },
     weight: 1,
     where: ['floor', 'window_top'],
-    cooldownMs: 60000,
+    cooldownMs: 60_000,
   },
 ] as const satisfies readonly ActivityDef<string>[];
 

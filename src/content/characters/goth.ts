@@ -8,20 +8,20 @@ export const GOTH_ACTIVITIES = [
   // Long, quiet brooding.
   {
     id: 'brood',
-    does: { kind: 'play', anim: 'think', durationMs: { min: 5000, max: 9000 } },
+    does: { kind: 'play', anim: 'think', durationMs: { min: 5_000, max: 9_000 } },
     weight: 1.5,
     where: ['floor', 'window_top'],
     moodWeight: { low: 1.5 },
-    cooldownMs: 30000,
+    cooldownMs: 30_000,
   },
   // A rare half-smile.
   {
     id: 'smirk',
-    does: { kind: 'play', anim: 'happy', durationMs: { min: 2000, max: 2000 } },
+    does: { kind: 'play', anim: 'happy', durationMs: { min: 2_000, max: 2_000 } },
     weight: 0.7,
     where: ['floor', 'window_top'],
     moods: ['mid', 'high'],
-    cooldownMs: 120000,
+    cooldownMs: 120_000,
   },
 ] as const satisfies readonly ActivityDef<string>[];
 

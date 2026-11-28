@@ -18,6 +18,7 @@ import {
 import { CURSOR_ANIMS, DEFAULT_CURSOR_ANIMS } from '../../content/cursor.ts';
 import { WALK_TRAVEL } from '../../content/stage.ts';
 import { samplePath, walkX } from '../../shared/motion.ts';
+import { ownValue } from '../../shared/own.ts';
 import { startActivity } from '../activities.ts';
 import { enterReaction, onPointer, onPointerLeave, type CursorContext } from '../cursor.ts';
 import { bandOf } from '../mood.ts';
@@ -67,9 +68,9 @@ export function wakeAtOf(state: CoreState, now: number): number | null {
   return switchDue === null ? own : Math.min(own, switchDue);
 }
 
-/** The character's cursor anims (M1-15 per-character table; the shared defaults until then). */
+/** The character's cursor anims (M1-15 per-character table); a pack without an entry (imported) gets the defaults. */
 const cursorContext = (state: CoreState): CursorContext => ({
-  anims: CURSOR_ANIMS[state.character.id] ?? DEFAULT_CURSOR_ANIMS,
+  anims: ownValue(CURSOR_ANIMS, state.character.id) ?? DEFAULT_CURSOR_ANIMS,
 });
 
 export function step(state: CoreState, event: CoreEvent, now: number): EngineStep {
@@ -471,7 +472,7 @@ function afterWake(before: CoreState, state: CoreState, now: number): StepResult
 function pick(state: CoreState, now: number): StepResult {
   return startActivity(state, now, {
     band: bandOf(state.mood, now),
-    catalogue: ACTIVITY_CATALOGUES[state.character.id] ?? SHARED_ACTIVITIES,
+    catalogue: ownValue(ACTIVITY_CATALOGUES, state.character.id) ?? SHARED_ACTIVITIES,
   });
 }
 

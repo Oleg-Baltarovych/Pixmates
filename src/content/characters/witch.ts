@@ -8,18 +8,18 @@ export const WITCH_ACTIVITIES = [
   // A spell that did not quite work.
   {
     id: 'fumble',
-    does: { kind: 'play', anim: 'worried', durationMs: { min: 2000, max: 3000 } },
+    does: { kind: 'play', anim: 'worried', durationMs: { min: 2_000, max: 3_000 } },
     weight: 1.5,
     where: ['floor', 'window_top'],
-    cooldownMs: 45000,
+    cooldownMs: 45_000,
   },
   // Rehearses an incantation under her breath.
   {
     id: 'mutter',
-    does: { kind: 'play', anim: 'talk', durationMs: { min: 3000, max: 4000 } },
+    does: { kind: 'play', anim: 'talk', durationMs: { min: 3_000, max: 4_000 } },
     weight: 1.2,
     where: ['floor', 'window_top'],
-    cooldownMs: 30000,
+    cooldownMs: 30_000,
   },
 ] as const satisfies readonly ActivityDef<string>[];
 
