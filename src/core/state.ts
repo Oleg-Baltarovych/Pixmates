@@ -51,6 +51,7 @@ export function initialState({ seed, character, world, mood, now }: InitInput): 
       mood: mood ?? { ...NEW_CHARACTER_MOOD, updatedAt: now },
       throttle: { firedAt: {}, lastLineAt: null, pending: {} },
       cursor: { trail: [], pokes: [] },
+      presence: { idleMs: 0, away: null, shown: true },
       recent: [],
       hitThrough: true,
       wakeAt: now,

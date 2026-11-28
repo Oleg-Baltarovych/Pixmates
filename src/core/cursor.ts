@@ -2,7 +2,7 @@
 // poke on a click (a burst of pokes → worried). Pure: samples arrive stamped with main's receipt time as `now`;
 // thresholds come from `content/cursor.ts`, holds, marks and cooldowns from `content/behavior.ts`.
 // A detected gesture goes through the cooldown (`throttle.ts`) and the priority table (`priorities.ts`): it starts at
-// once, waits in the dedup queue, or is dropped (`hidden`, `sleep`; waking is an M1-11 transition). The engine
+// once, waits in the dedup queue, or is dropped (`hidden`, `sleep`; waking is a transition, `core/sleep.ts`). The engine
 // (M1-14) routes `pointer` / `pointer-leave` / `click` input here and, when a reaction ends, resumes and runs the next
 // queued one through `enterReaction`. Petting's mood gain is M1-12.
 import { CURSOR_REACTIONS, POKE_BURST_SHOW, REACTION_COOLDOWN_MS } from '../content/behavior.ts';
@@ -271,7 +271,7 @@ export const onPointerLeave = (state: CoreState): StepResult => ({ state: withTr
 
 /**
  * A click on the character: remembered for the burst (at most `POKE.burst`, inside its window), then `poked`. Ignored
- * where the reaction would be dropped (`hidden`, `sleep`: waking by click is an M1-11 transition) and while dragged.
+ * where the reaction would be dropped (`hidden`, `sleep`: a click wakes a sleeper through `core/sleep.ts` `onClick`) and while dragged.
  */
 export function onPoke(state: CoreState, now: number, ctx: CursorContext): StepResult {
   if (rowOf(state.behavior) === 'drag' || arbitrate(state.behavior, 'cursor') === 'drop') {

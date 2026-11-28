@@ -20,6 +20,8 @@ describe('initialState', () => {
     expect(state.character).toEqual({ ...maid(), idle: 'idle_a' });
     expect(state.world).toEqual(makeWorld());
     expect(state.hitThrough).toBe(true);
+    // Assumed present and shown until main reports otherwise (core/sleep.ts).
+    expect(state.presence).toEqual({ idleMs: 0, away: null, shown: true });
     expect(state.wakeAt).toBe(1_000);
     expect(state.rng).toBe(seedRng(7));
   });

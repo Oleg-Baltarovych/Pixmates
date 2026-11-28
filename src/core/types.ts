@@ -191,6 +191,24 @@ export interface CursorMemory {
   readonly pokes: readonly number[];
 }
 
+/**
+ * Why the user is away besides input idleness: the session is locked, or the PC is suspended (`power` events). A lock
+ * outranks a suspend: resuming a locked session leaves it locked (SPEC §4.1 sleep row, plan M1-11).
+ */
+export type Away = 'lock' | 'suspend';
+
+/**
+ * What main last reported about the user and the stage: the core re-derives `sleep` / `hidden` from it whenever a
+ * timed state ends (`core/sleep.ts` `settle`), so a request that had to wait is never lost (plan M1-04 `defer`).
+ */
+export interface Presence {
+  /** The last `user-idle` report (ms since the last user input); 0 once the user is known to be present. */
+  readonly idleMs: number;
+  readonly away: Away | null;
+  /** The stage is shown (`visibility`); hidden → `hidden` (SPEC §4.1, 95). */
+  readonly shown: boolean;
+}
+
 /** A state that ends on its own at `until`. */
 interface Timed {
   readonly since: number;
@@ -281,6 +299,7 @@ export interface CoreState {
   readonly mood: MoodState;
   readonly throttle: ThrottleState;
   readonly cursor: CursorMemory;
+  readonly presence: Presence;
   /** Last start of each activity picked so far, newest first, one entry per id (recency penalty + cooldowns). */
   readonly recent: readonly RecentActivity[];
   /** Whether the stage window currently lets clicks through (main mirrors it with setIgnoreMouseEvents). */
@@ -347,7 +366,8 @@ export type Effect =
       readonly playback: 'fwd' | 'rev';
       readonly motion: Motion;
     }
-  | { readonly type: 'Fx'; readonly mark: FxMark; readonly untilMs: number }
+  /** `untilMs` = absolute end; null = while the current state lasts (the next `Show` clears it: sleep's Zzz). */
+  | { readonly type: 'Fx'; readonly mark: FxMark; readonly untilMs: number | null }
   | { readonly type: 'SetHitThrough'; readonly ignore: boolean }
   | { readonly type: 'OpenMenu'; readonly x: number; readonly y: number }
   | { readonly type: 'LoadCharacter'; readonly id: CharacterId }

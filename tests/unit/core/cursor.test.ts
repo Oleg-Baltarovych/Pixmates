@@ -225,7 +225,7 @@ describe('cursor reactions and cooldowns', () => {
     expect(reactionOf(feed(make({ throttle: firedAt(NOW + 60_000) }), fast).state)).toBe('startle');
   });
 
-  it.each(['sleep', 'hidden'] as const)('in `%s` cursor reactions are dropped (waking is M1-11)', (kind) => {
+  it.each(['sleep', 'hidden'] as const)('in `%s` cursor reactions are dropped (waking: core/sleep.ts)', (kind) => {
     const resting: Behavior = { kind, since: NOW - 1_000, until: null };
     const { state, effects } = feed(make({ behavior: resting }), fast);
     expect(state.behavior).toEqual(resting);
@@ -489,12 +489,15 @@ describe('poke: a click on the character', () => {
     expect(onPoke(back, NOW, CTX).state.cursor.pokes).toEqual([NOW]);
   });
 
-  it.each(['sleep', 'hidden'] as const)('a poke in `%s` does nothing here, not even count (wake is M1-11)', (kind) => {
-    const resting: Behavior = { kind, since: NOW - 1_000, until: null };
-    const before = make({ behavior: resting, cursor: { trail: [], pokes: [NOW - 500] } });
-    const { state, effects } = onPoke(before, NOW, CTX);
-    expect(state).toEqual(before);
-    expect(effects).toEqual([]);
-    expect(reactionOf(onPoke(make(), NOW, CTX).state)).toBe('poked');
-  });
+  it.each(['sleep', 'hidden'] as const)(
+    'a poke in `%s` does nothing here, not even count (wake: core/sleep.ts onClick)',
+    (kind) => {
+      const resting: Behavior = { kind, since: NOW - 1_000, until: null };
+      const before = make({ behavior: resting, cursor: { trail: [], pokes: [NOW - 500] } });
+      const { state, effects } = onPoke(before, NOW, CTX);
+      expect(state).toEqual(before);
+      expect(effects).toEqual([]);
+      expect(reactionOf(onPoke(make(), NOW, CTX).state)).toBe('poked');
+    },
+  );
 });

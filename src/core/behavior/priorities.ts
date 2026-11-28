@@ -1,7 +1,7 @@
 // Interrupt priorities (SPEC §4.1, plan M1-04). Pure decisions; the engine (M1-14) applies them; the dedup queue
 // lives in `throttle.ts`. Rule: an event preempts the current state only with a higher priority; otherwise it waits
 // (equal → queue, and SPEC's menu row: cursor reactions wait while the menu is open); `hidden` and `sleep` drop
-// cursor reactions (waking is a transition, M1-11); drag beats everything.
+// cursor reactions (waking is a transition: `core/sleep.ts`); drag beats everything.
 // `defer` means two things: a reaction goes to the dedup queue; a non-reaction (hidden, switch, sleep, menu,
 // activity) is not stored — the engine re-derives it from world / idle / power state when the current timed state
 // ends (M1-14).

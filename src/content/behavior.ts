@@ -1,6 +1,6 @@
 // Behaviour numbers (SPEC §4, plan M1 Content). Data only; the core reads them, never hard-codes them.
-// M1-05…M1-13 add durations, the sleep threshold and the switch numbers here.
-import type { CursorReaction, FxMark, Interrupt, MoodState, QuietHours, ReactionKey } from '../core/types.ts';
+// M1-05…M1-13 add durations, the sleep threshold (M1-11) and the switch numbers here.
+import type { AnimName, CursorReaction, FxMark, Interrupt, MoodState, QuietHours, ReactionKey } from '../core/types.ts';
 
 /**
  * SPEC §4.1 priority table, the rows M1 builds (plan M1 Design → Priorities). Higher interrupts lower; drag beats
@@ -44,6 +44,18 @@ export const CURSOR_REACTIONS = {
 export const POKE_BURST_SHOW = { holdMs: 2_000, fx: 'sweat' } as const satisfies {
   readonly holdMs: number;
   readonly fx: FxMark | null;
+};
+
+/**
+ * User idle that sends the character to sleep (SPEC §4.1 row 40: «за замовч. 5 хв»), compared with `≥` against the
+ * `user-idle` report (main polls `powerMonitor.getSystemIdleTime`, M1-21).
+ */
+export const USER_IDLE_SLEEP_MS = 5 * 60_000;
+
+/** What sleep shows: the pack's `sleep` animation (base idle if it has none) with a Zzz above it for as long as it lasts. */
+export const SLEEP_SHOW = { anim: 'sleep', fx: 'zzz' } as const satisfies {
+  readonly anim: AnimName;
+  readonly fx: FxMark;
 };
 
 /** Per-reaction cooldowns the throttle reads; M3/M4 reactions join with the 30-min default (SPEC §4.1). */
