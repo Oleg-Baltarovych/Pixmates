@@ -4,9 +4,11 @@ import { describe, expect, it } from 'vitest';
 import { INPUT_LIMITS, SWITCH_LOAD_TIMEOUT_MS } from '../../../src/content/behavior.ts';
 import { DEFAULT_CURSOR_ANIMS } from '../../../src/content/cursor.ts';
 import { step } from '../../../src/core/behavior/engine.ts';
+import { sensingOf } from '../../../src/core/sensing.ts';
 import type { CoreEvent, CoreState, MoodState } from '../../../src/core/types.ts';
 import { PACK_LIMITS } from '../../../src/shared/limits.ts';
-import { makeCoreState, makeWindow, makeWorld, readyState } from '../../fixtures/core-state.ts';
+import { samplePath } from '../../../src/shared/motion.ts';
+import { makeCharacter, makeCoreState, makeWindow, makeWorld, readyState } from '../../fixtures/core-state.ts';
 import { drive, effectsOf, findWalk, input, shownAnims, shows, type Script } from '../../fixtures/engine.ts';
 
 const release = (overrides: Partial<{ x: number; y: number; vx: number; vy: number }> = {}): CoreEvent =>
@@ -68,6 +70,20 @@ describe('wakeAt', () => {
     expect(asked.wakeAt).toBe(3_000 + SWITCH_LOAD_TIMEOUT_MS);
     const timedOut = step(asked.state, { type: 'tick' }, 3_000 + SWITCH_LOAD_TIMEOUT_MS);
     expect(timedOut.effects).toEqual([{ type: 'AbortSwitch', id: 'pixmates.goth', reason: 'timeout' }]);
+    expect(timedOut.wakeAt).toBeNull();
+  });
+
+  it('a loading switch times out while the character rests with nothing due of its own', () => {
+    const asked = step(calm(), { type: 'switch', to: 'pixmates.goth', mood: MOOD }, 2_000);
+    expect(asked.state.behavior.kind).toBe('idle');
+    expect(asked.state.wakeAt).toBeNull();
+    expect(asked.wakeAt).toBe(2_000 + SWITCH_LOAD_TIMEOUT_MS);
+    const timedOut = step(asked.state, { type: 'tick' }, 2_000 + SWITCH_LOAD_TIMEOUT_MS);
+    expect(effectsOf(timedOut.effects, 'AbortSwitch')).toEqual([
+      { type: 'AbortSwitch', id: 'pixmates.goth', reason: 'timeout' },
+    ]);
+    expect(timedOut.state.switching).toBeNull();
+    expect(timedOut.state.character.id).toBe('pixmates.maid');
     expect(timedOut.wakeAt).toBeNull();
   });
 
@@ -143,6 +159,22 @@ describe('drag', () => {
     expect(Math.abs(grabbed.state.pos.x - walker.state.pos.x)).toBeLessThan(
       Math.abs(walker.behavior.x1 - walker.behavior.x0),
     );
+  });
+
+  it('drag-start during a fall picks it up where the flight is now, not at the planned landing', () => {
+    const dragging = step(calm(), input({ kind: 'drag-start' }), 1_000).state;
+    const falling = step(dragging, release({ x: 600, y: 100, vx: 200, vy: 0 }), 1_100).state;
+    if (falling.behavior.kind !== 'fall') throw new Error('expected a fall');
+    const mid = (falling.behavior.since + falling.behavior.until) / 2;
+    const here = samplePath(falling.behavior.path, mid - falling.behavior.since);
+    if (here === null) throw new Error('empty path');
+    const grabbed = step(falling, input({ kind: 'drag-start' }), mid);
+    expect(grabbed.state.behavior.kind).toBe('drag');
+    expect(shows(grabbed.effects)).toEqual([
+      { type: 'Show', anim: 'drag', facing: 'front', playback: 'fwd', motion: { kind: 'still', x: here.x, y: here.y } },
+    ]);
+    expect(grabbed.state.pos.x).toBe(here.x);
+    expect(here.y).toBeLessThan(falling.pos.y);
   });
 
   it('a release flies the character: fall along a path, land, then it picks what comes next', () => {
@@ -245,6 +277,57 @@ describe('hidden stage', () => {
   });
 });
 
+describe('one Show per step (tidy)', () => {
+  const types = (effects: readonly { type: string }[]): string[] => effects.map((effect) => effect.type);
+
+  it('a step that ends hidden shows nothing: the caught-up reaction and its timed Fx are dropped', () => {
+    const poked = step(calm(), input({ kind: 'click' }), 2_000).state;
+    if (poked.behavior.kind !== 'react') throw new Error('expected react');
+    // A startle waits in the queue; it would start when the poke ends.
+    const queued: CoreState = {
+      ...poked,
+      throttle: { ...poked.throttle, pending: { startle: poked.behavior.until - 50 } },
+    };
+    const result = step(queued, { type: 'visibility', shown: false }, poked.behavior.until + 100);
+    expect(result.state.behavior.kind).toBe('hidden');
+    expect(types(result.effects)).toEqual(['SetSensing']);
+  });
+
+  it('keeps the bookkeeping in order when an earlier Show (and its smoke) is dropped', () => {
+    // Mid-floor: too far from either side to walk off in time, so it poofs (D-29).
+    const leaving = drive(calm({ pos: { surface: { kind: 'floor' }, x: 960, y: 1_032 } }), [
+      [2_000, { type: 'switch', to: 'pixmates.goth', mood: MOOD }],
+      [2_100, { type: 'character-loaded', id: 'pixmates.goth', ok: true, anims: makeCharacter().anims }],
+    ]).state;
+    expect(leaving.behavior).toMatchObject({ kind: 'switch_out', mode: 'poof' });
+    // The poof ended unseen; the drag-start catches it up (commit + poof in), then picks the newcomer up.
+    const grabbed = step(leaving, input({ kind: 'drag-start' }), (leaving.wakeAt ?? 0) + 10);
+    expect(types(grabbed.effects)).toEqual([
+      'PersistMood',
+      'CommitSwitch',
+      'PersistActive',
+      'SetHitThrough',
+      'Show',
+      'SetSensing',
+    ]);
+    expect(shownAnims(grabbed.effects)).toEqual(['drag']);
+  });
+
+  it('a menu opened on a sleeper whose window is gone: OpenMenu kept, the fall shown, one net SetSensing', () => {
+    const sleeper = calm({
+      behavior: { kind: 'sleep', since: 1_000, until: null },
+      pos: { surface: { kind: 'window_top', id: 'w1', left: 400, right: 1_200, y: 500 }, x: 800, y: 500 },
+      world: makeWorld(),
+    });
+    const result = step(sleeper, input({ kind: 'context-menu', x: 900, y: 450 }), 2_000);
+    expect(result.state.behavior.kind).toBe('fall');
+    expect(types(result.effects)).toEqual(['OpenMenu', 'Show', 'SetSensing']);
+    expect(shownAnims(result.effects)).toEqual(['fall']);
+    expect(sensingOf(result.state)).not.toEqual(sensingOf(sleeper));
+    expect(effectsOf(result.effects, 'SetSensing')).toEqual([{ type: 'SetSensing', ...sensingOf(result.state) }]);
+  });
+});
+
 describe('illegal input → unchanged state + Rejected', () => {
   const tooMany = Array.from({ length: INPUT_LIMITS.windows + 1 }, (_, i) => makeWindow(`w${String(i)}`, 0, 0, 9, 9));
   it.each<[string, CoreEvent, string]>([
@@ -297,6 +380,20 @@ describe('illegal input → unchanged state + Rejected', () => {
       effects: [{ type: 'Rejected', event: 'tick', reason: 'non-finite' }],
       wakeAt: null,
     });
+  });
+
+  it('a non-finite now with a loading switch keeps the stored deadlines, never NaN', () => {
+    const asked = step(calm(), { type: 'switch', to: 'pixmates.goth', mood: MOOD }, 2_000).state;
+    const result = step(asked, { type: 'tick' }, NaN);
+    expect(result.state).toBe(asked);
+    expect(result.wakeAt).toBe(2_000 + SWITCH_LOAD_TIMEOUT_MS);
+  });
+
+  it('an invalid event at a valid now keeps the derived wakeAt', () => {
+    const asked = step(calm(), { type: 'switch', to: 'pixmates.goth', mood: MOOD }, 2_000).state;
+    const result = step(asked, input({ kind: 'pointer', x: NaN, y: 0 }), 3_000);
+    expect(effectsOf(result.effects, 'Rejected')).toHaveLength(1);
+    expect(result.wakeAt).toBe(2_000 + SWITCH_LOAD_TIMEOUT_MS);
   });
 
   it.each<[string, CoreEvent]>([

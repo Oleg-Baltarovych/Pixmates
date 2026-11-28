@@ -1,21 +1,28 @@
-// Engine replay and fuzz (plan M1-14, acceptance 1): a seeded 1 h script replays byte-identically, and long seeded
-// random event streams (windows appearing, moving and closing, work-area and scale changes, pointer gestures, drags
-// and flings, menus, idle/power/visibility reports, switches with good, failed and late loads, fractional times, the
-// clock stepping back) never break the engine's invariants after any step.
+// Engine replay and fuzz (plan M1-14, acceptance 1): a seeded 1 h script replays byte-identically, a run split in two
+// through a JSON copy of the state replays like the whole, and long seeded random event streams (windows appearing,
+// moving and closing, work-area and scale changes, pointer gestures — some aimed at the character — drags and flings,
+// menus, idle/power/visibility reports, switches with good, failed and late loads, fractional times, the clock
+// stepping back) never break the engine's invariants after any step, nor those of its effect stream.
 import { describe, expect, it } from 'vitest';
 import { USER_IDLE_SLEEP_MS } from '../../../src/content/behavior.ts';
+import { SPRITE_FRAME_HEIGHT_ART } from '../../../src/content/desktop.ts';
 import { nextFloat } from '../../../src/core/rng.ts';
+import { sensingOf, type Sensing } from '../../../src/core/sensing.ts';
 import type {
   Behavior,
   CoreEvent,
+  CoreState,
   DesktopWindow,
+  Effect,
   MoodState,
   PowerState,
   RngState,
   World,
 } from '../../../src/core/types.ts';
 import { makeCharacter, makeCoreState, makeWorld } from '../../fixtures/core-state.ts';
-import { drive, input, shows, type Entry, type Script } from '../../fixtures/engine.ts';
+import { drive, driveFrom, effectsOf, input, shows, type Entry, type Script } from '../../fixtures/engine.ts';
+
+type ShowEffect = Extract<Effect, { type: 'Show' }>;
 
 /** A tiny seeded generator for the test's own draws (the core's RNG, kept apart from the state's). */
 class Draw {
@@ -47,6 +54,11 @@ class Draw {
 const IDS = ['pixmates.goth', 'pixmates.witch', 'pixmates.maid'] as const;
 const ANIMS = makeCharacter().anims;
 const MOOD: MoodState = { mood: 60, affinity: 5, updatedAt: 0 };
+/** Aimed gestures: samples this far apart (inside the startle span), a swipe ±this far through the body, a circle. */
+const GESTURE_GAP_MS = 60;
+const SWIPE_HALF_DIP = 150;
+const CIRCLE_SAMPLES = 12;
+const CIRCLE_RADIUS_DIP = 40;
 
 function randomWorld(draw: Draw, previous: World): World {
   const workArea = draw.chance(0.1)
@@ -71,64 +83,109 @@ function randomWorld(draw: Draw, previous: World): World {
   };
 }
 
-/** A random but plausible event stream; `requested` tracks the last switch target so loads answer it (or not). */
-function randomScript(seed: number, events: number): Script {
-  const draw = new Draw(seed);
-  let now = 1_000;
-  let world = makeWorld();
-  let requested: string | null = null;
-  const script: [number, CoreEvent][] = [];
-  for (let i = 0; i < events; i += 1) {
-    now = draw.chance(0.01) ? now - draw.range(0, 60_000) : now + draw.range(0, 3_000);
+/** The body centre the cursor gestures measure against: the middle of the sprite frame above the foot pivot. */
+function centreOf({ world, pos }: CoreState): { x: number; y: number } {
+  const artDip = world.scale / world.scaleFactor;
+  return { x: pos.x, y: pos.y - (SPRITE_FRAME_HEIGHT_ART * artDip) / 2 };
+}
+
+/**
+ * A random but plausible event stream. Given the state the run has reached (the fuzz), some pointer runs are aimed at
+ * the character — a fast swipe through its body (startle) or a circle around it (petting); without one (the fixed
+ * scripts) pointers land anywhere. The last switch target is tracked so loads answer it (or not).
+ */
+class Stream {
+  readonly #draw: Draw;
+  #now = 1_000;
+  #world = makeWorld();
+  #requested: string | null = null;
+  #left: number;
+  readonly #gesture: CoreEvent[] = [];
+
+  constructor(seed: number, events: number) {
+    this.#draw = new Draw(seed);
+    this.#left = events;
+  }
+
+  next(state: CoreState | null): readonly [number, CoreEvent] | null {
+    if (this.#left <= 0) return null;
+    this.#left -= 1;
+    const queued = this.#gesture.shift();
+    if (queued !== undefined) {
+      this.#now += GESTURE_GAP_MS;
+      return [this.#now, queued];
+    }
+    const draw = this.#draw;
+    this.#now = draw.chance(0.03) ? this.#now - draw.range(0, 60_000) : this.#now + draw.range(0, 3_000);
+    if (state !== null && draw.chance(0.04)) this.#aim(state);
+    return [this.#now, this.#gesture.shift() ?? this.#event()];
+  }
+
+  /** Queues a swipe through the body or a circle around it, sampled `GESTURE_GAP_MS` apart. */
+  #aim(state: CoreState): void {
+    const { x, y } = centreOf(state);
+    const samples = this.#draw.chance(0.5)
+      ? [
+          { x: x - SWIPE_HALF_DIP, y },
+          { x: x + SWIPE_HALF_DIP, y },
+        ]
+      : Array.from({ length: CIRCLE_SAMPLES + 1 }, (_, i) => {
+          const a = (i / CIRCLE_SAMPLES) * 2 * Math.PI;
+          return { x: x + CIRCLE_RADIUS_DIP * Math.cos(a), y: y + CIRCLE_RADIUS_DIP * Math.sin(a) };
+        });
+    for (const sample of samples) this.#gesture.push(input({ kind: 'pointer', ...sample }));
+  }
+
+  #event(): CoreEvent {
+    const draw = this.#draw;
+    const { workArea } = this.#world;
     const roll = draw.float();
-    let event: CoreEvent;
     if (roll < 0.12) {
-      world = randomWorld(draw, world);
-      event = { type: 'world', world };
-    } else if (roll < 0.35) {
-      event = input({
-        kind: 'pointer',
-        x: draw.range(0, world.workArea.width),
-        y: draw.range(0, world.workArea.height),
-      });
-    } else if (roll < 0.4) {
-      event = input({ kind: 'pointer-leave' });
-    } else if (roll < 0.47) {
-      event = input({ kind: 'hover', overOpaque: draw.chance(0.5) });
-    } else if (roll < 0.55) {
-      event = input({ kind: 'click' });
-    } else if (roll < 0.6) {
-      event = input({ kind: 'drag-start' });
-    } else if (roll < 0.65) {
-      event = input({
+      this.#world = randomWorld(draw, this.#world);
+      return { type: 'world', world: this.#world };
+    }
+    if (roll < 0.35) {
+      return input({ kind: 'pointer', x: draw.range(0, workArea.width), y: draw.range(0, workArea.height) });
+    }
+    if (roll < 0.4) return input({ kind: 'pointer-leave' });
+    if (roll < 0.47) return input({ kind: 'hover', overOpaque: draw.chance(0.5) });
+    if (roll < 0.55) return input({ kind: 'click' });
+    if (roll < 0.6) return input({ kind: 'drag-start' });
+    if (roll < 0.65) {
+      return input({
         kind: 'drag-end',
-        x: draw.range(-50, world.workArea.width + 50),
-        y: draw.range(-50, world.workArea.height + 50),
+        x: draw.range(-50, workArea.width + 50),
+        y: draw.range(-50, workArea.height + 50),
         vx: draw.range(-20_000, 20_000),
         vy: draw.range(-20_000, 20_000),
       });
-    } else if (roll < 0.68) {
-      event = input({ kind: 'context-menu', x: draw.range(0, 500), y: draw.range(0, 500) });
-    } else if (roll < 0.71) {
-      event = { type: 'menu-closed' };
-    } else if (roll < 0.78) {
-      event = { type: 'user-idle', idleMs: draw.chance(0.5) ? 0 : draw.range(0, 2 * USER_IDLE_SLEEP_MS) };
-    } else if (roll < 0.82) {
-      event = { type: 'power', state: draw.pick<PowerState>(['lock', 'unlock', 'suspend', 'resume']) };
-    } else if (roll < 0.85) {
-      event = { type: 'visibility', shown: draw.chance(0.6) };
-    } else if (roll < 0.9) {
-      requested = draw.pick(IDS);
-      event = { type: 'switch', to: requested, mood: MOOD };
-    } else if (roll < 0.95 && requested !== null) {
-      event = draw.chance(0.85)
+    }
+    if (roll < 0.68) return input({ kind: 'context-menu', x: draw.range(0, 500), y: draw.range(0, 500) });
+    if (roll < 0.71) return { type: 'menu-closed' };
+    if (roll < 0.78) {
+      return { type: 'user-idle', idleMs: draw.chance(0.5) ? 0 : draw.range(0, 2 * USER_IDLE_SLEEP_MS) };
+    }
+    if (roll < 0.82) return { type: 'power', state: draw.pick<PowerState>(['lock', 'unlock', 'suspend', 'resume']) };
+    if (roll < 0.85) return { type: 'visibility', shown: draw.chance(0.6) };
+    if (roll < 0.9) {
+      this.#requested = draw.pick(IDS);
+      return { type: 'switch', to: this.#requested, mood: MOOD };
+    }
+    const requested = this.#requested;
+    if (roll < 0.95 && requested !== null) {
+      return draw.chance(0.85)
         ? { type: 'character-loaded', id: requested, ok: true, anims: draw.chance(0.8) ? ANIMS : ['idle_a'] }
         : { type: 'character-loaded', id: requested, ok: false };
-    } else {
-      event = { type: 'tick' };
     }
-    script.push([now, event]);
+    return { type: 'tick' };
   }
+}
+
+/** A fixed script (nothing aimed): the same stream whatever the state. */
+function randomScript(seed: number, events: number): Script {
+  const stream = new Stream(seed, events);
+  const script: (readonly [number, CoreEvent])[] = [];
+  for (let item = stream.next(null); item !== null; item = stream.next(null)) script.push(item);
   return script;
 }
 
@@ -142,7 +199,61 @@ const TIMED: ReadonlySet<Behavior['kind']> = new Set([
   'switch_in',
 ]);
 const RESTING: ReadonlySet<Behavior['kind']> = new Set(['idle', 'sit_edge', 'activity']);
+/** States shown as a still pose at `pos`. */
+const STILL: ReadonlySet<Behavior['kind']> = new Set([
+  'idle',
+  'sit_edge',
+  'activity',
+  'react',
+  'land',
+  'menu',
+  'sleep',
+  'turn',
+]);
 const EPS = 1e-6;
+
+/** The step's `Show` against the state it ends in: the stage shows the character where the core has it. */
+function showMismatch({ motion }: ShowEffect, state: CoreState): string | null {
+  const { behavior, pos } = state;
+  const walkFrom = (x0: number): string | null =>
+    motion.kind === 'walk' && motion.x0 === x0 ? null : `${behavior.kind} shown as ${motion.kind}`;
+  switch (behavior.kind) {
+    case 'hidden':
+      return 'Show while hidden';
+    case 'fall':
+      return motion.kind === 'path' ? null : `fall shown as ${motion.kind}`;
+    case 'walk':
+      return walkFrom(behavior.x0);
+    case 'drag':
+      return motion.kind === 'still' && motion.x === pos.x ? null : 'drag shown away from pos.x';
+    case 'switch_in':
+      if (behavior.mode === 'walk') return walkFrom(behavior.x0);
+      break;
+    case 'switch_out':
+      if (behavior.mode === 'walk' && behavior.leg === 'walk') return walkFrom(pos.x);
+      break;
+    default:
+      if (!STILL.has(behavior.kind)) return `unexpected ${behavior.kind}`;
+  }
+  if (motion.kind !== 'still') return `${behavior.kind} shown as ${motion.kind}`;
+  if (motion.x !== pos.x || motion.y !== pos.y) {
+    return `shown at (${String(motion.x)}, ${String(motion.y)}), pos (${String(pos.x)}, ${String(pos.y)})`;
+  }
+  return null;
+}
+
+/** The switch bookkeeping comes as one run: PersistMood(old) → CommitSwitch(new) → PersistActive(new). */
+function commitMismatch(effects: readonly Effect[]): string | null {
+  for (const [index, effect] of effects.entries()) {
+    if (effect.type !== 'CommitSwitch') continue;
+    const before = effects[index - 1];
+    const after = effects[index + 1];
+    if (before?.type !== 'PersistMood' || after?.type !== 'PersistActive' || after.id !== effect.id) {
+      return 'CommitSwitch not between PersistMood and PersistActive';
+    }
+  }
+  return null;
+}
 
 /** Every invariant after one step; returns the first broken one (with context) or null. */
 function broken({ now, event, result }: Entry): string | null {
@@ -179,8 +290,39 @@ function broken({ now, event, result }: Entry): string | null {
           : [motion.x, motion.y];
     if (!numbers.every(Number.isFinite)) return `non-finite motion: ${at}`;
   }
-  return null;
+  const [last] = shown;
+  const problem = (last === undefined ? null : showMismatch(last, state)) ?? commitMismatch(effects);
+  return problem === null ? null : `${problem}: ${at}`;
 }
+
+/** Replays the net `SetSensing`s from the start's cadence: after every step it must equal `sensingOf` the state. */
+function sensingTracker(start: CoreState): (entry: Entry) => string | null {
+  let current: Sensing = sensingOf(start);
+  return ({ now, result }) => {
+    const set = effectsOf(result.effects, 'SetSensing');
+    if (set.length > 1) return `${String(set.length)} SetSensing at ${String(now)}`;
+    const [change] = set;
+    if (change !== undefined) current = { desktop: change.desktop, idle: change.idle };
+    const want = sensingOf(result.state);
+    return current.desktop === want.desktop && current.idle === want.idle
+      ? null
+      : `sensing ${JSON.stringify(current)} ≠ ${JSON.stringify(want)} at ${String(now)}`;
+  };
+}
+
+/** States the fuzz must reach across its seeds, so the invariants were checked in each. */
+const REQUIRED_KINDS: readonly Behavior['kind'][] = [
+  'drag',
+  'menu',
+  'switch_in',
+  'switch_out',
+  'sleep',
+  'hidden',
+  'react',
+  'fall',
+  'land',
+  'walk',
+];
 
 describe('replay determinism', () => {
   it('a seeded 1 h script replays to a byte-identical effect log', () => {
@@ -192,20 +334,51 @@ describe('replay determinism', () => {
     expect(a.log.length).toBeGreaterThan(hour.length);
     expect(JSON.stringify(a.log)).toBe(JSON.stringify(b.log));
   });
+
+  it('a run stopped, its state JSON round-tripped and carried on matches the uninterrupted run', () => {
+    const script = randomScript(31, 3_000);
+    const endAt = (script.at(-1)?.[0] ?? 0) + 60_000;
+    const start = makeCoreState({}, { seed: 31 });
+    const whole = drive(start, script, endAt);
+    const half = drive(start, script.slice(0, 1_500));
+    // The state is plain data (what M1-19 persists): a JSON copy is the same state.
+    // JSON.parse is untyped; the toEqual right after checks the copy is the same state.
+    const copy = JSON.parse(JSON.stringify(half.state)) as CoreState;
+    expect(copy).toEqual(half.state);
+    const rest = driveFrom({ ...half, state: copy }, script.slice(1_500), endAt);
+    expect(half.log.length).toBeGreaterThan(1_500);
+    expect(JSON.stringify([...half.log, ...rest.log])).toBe(JSON.stringify(whole.log));
+  });
 });
 
 describe('fuzz: invariants after every step', () => {
+  const kindsSeen = new Set<string>();
+  const reactionsSeen = new Set<string>();
+
   it.each([1, 2, 3, 4, 5, 6, 7, 8])('seed %i: 5 000 random events', (seed) => {
     const failures: string[] = [];
-    const kinds = new Set<string>();
-    const run = drive(makeCoreState({}, { seed }), randomScript(seed, 5_000), undefined, (entry) => {
-      kinds.add(entry.result.state.behavior.kind);
-      const problem = broken(entry);
-      if (problem !== null && failures.length < 5) failures.push(problem);
-    });
+    const start = makeCoreState({}, { seed });
+    const sensing = sensingTracker(start);
+    const stream = new Stream(seed, 5_000);
+    const from = { state: start, wakeAt: start.wakeAt, clock: Number.NEGATIVE_INFINITY };
+    const run = driveFrom(
+      from,
+      (state) => stream.next(state),
+      undefined,
+      (entry) => {
+        const { behavior } = entry.result.state;
+        kindsSeen.add(behavior.kind);
+        if (behavior.kind === 'react') reactionsSeen.add(behavior.reaction);
+        const problem = broken(entry) ?? sensing(entry);
+        if (problem !== null && failures.length < 5) failures.push(problem);
+      },
+    );
     expect(failures).toEqual([]);
     expect(run.log.length).toBeGreaterThan(5_000);
-    // The stream reaches most states, so the invariants were checked against them.
-    expect(kinds.size).toBeGreaterThanOrEqual(10);
+  });
+
+  it('across the seeds the streams reached every state and gesture the invariants must hold in', () => {
+    expect(REQUIRED_KINDS.filter((kind) => !kindsSeen.has(kind))).toEqual([]);
+    expect([...reactionsSeen].sort()).toEqual(['petted', 'poked', 'startle']);
   });
 });

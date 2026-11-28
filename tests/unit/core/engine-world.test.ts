@@ -146,6 +146,52 @@ describe('the work area changes', () => {
     expect(shows(result.effects)).toHaveLength(1);
   });
 
+  it('narrows past a walker on the floor → it turns back inside the new area, not at its live x outside it', () => {
+    const walk: Behavior = {
+      kind: 'walk',
+      dir: 'right',
+      x0: 1_000,
+      x1: 1_800,
+      steps: 100,
+      stepDip: 8,
+      since: 2_000,
+      until: 12_000,
+    };
+    const start = makeCoreState({
+      pos: { surface: { kind: 'floor' }, x: 1_000, y: 1_032 },
+      behavior: walk,
+      wakeAt: 12_000,
+    });
+    const narrow = makeWorld({ workArea: { width: 1_280, height: 1_032 } });
+    const result = step(start, worldEvent(narrow), 7_000);
+    expect(result.state.behavior).toMatchObject({ kind: 'turn', then: { kind: 'front' } });
+    expect(result.state.pos.x).toBeLessThanOrEqual(1_280);
+    expect(shows(result.effects)).toEqual([
+      {
+        type: 'Show',
+        anim: 'turn',
+        facing: 'right',
+        playback: 'rev',
+        motion: { kind: 'still', x: result.state.pos.x, y: 1_032 },
+      },
+    ]);
+  });
+
+  it('shrinks during a turn toward a walk → the walk that follows stays inside the new area', () => {
+    const start = makeCoreState({
+      pos: { surface: { kind: 'floor' }, x: 1_000, y: 1_032 },
+      behavior: { kind: 'turn', dir: 'right', then: { kind: 'walk', x1: 1_800 }, since: 2_000, until: 2_200 },
+      wakeAt: 2_200,
+    });
+    const narrow = makeWorld({ workArea: { width: 1_280, height: 1_032 } });
+    const shrunk = step(start, worldEvent(narrow), 2_100);
+    const walked = drive(shrunk.state, [], 2_300);
+    const walk = walked.log.map((entry) => entry.result.state.behavior).find((b) => b.kind === 'walk');
+    if (walk?.kind !== 'walk') throw new Error('expected a walk');
+    expect(walk.x1).toBeLessThanOrEqual(1_280);
+    expect(walk.x1).toBeGreaterThan(1_000);
+  });
+
   it('a sleeper whose window closed falls, lands and goes back to sleep', () => {
     const asleep = step(onTop(), { type: 'user-idle', idleMs: USER_IDLE_SLEEP_MS }, 2_000).state;
     const run = drive(asleep, [[3_000, gone]], 10_000);
@@ -190,6 +236,39 @@ describe('after a wake, the pick waits for the first world snapshot', () => {
     const woken = step(asleep(), { type: 'power', state: 'unlock' }, 10_000);
     const late = step(woken.state, TICK, woken.wakeAt ?? 0);
     expect(late.state.behavior.kind).not.toBe('idle');
+  });
+
+  it('a reaction during the held rest: a snapshot arriving during it releases the hold, the end re-picks at once', () => {
+    const woken = step(asleep(), { type: 'power', state: 'unlock' }, 10_000).state;
+    const poked = step(woken, input({ kind: 'click' }), 10_100).state;
+    expect(poked.behavior.kind).toBe('react');
+    const seen = step(poked, worldEvent(onWindow), 10_150).state;
+    expect(seen.behavior.kind).toBe('react');
+    const after = step(seen, TICK, seen.behavior.until ?? 0);
+    expect(after.state.behavior.kind).not.toBe('idle');
+    expect(after.state.behavior.kind).not.toBe('react');
+    expect(after.state.recent).toHaveLength(1);
+  });
+
+  it('a reaction that outlasts the wait with no snapshot: its end picks at once, no second hold', () => {
+    const woken = step(asleep(), { type: 'power', state: 'unlock' }, 10_000).state;
+    const poked = step(woken, input({ kind: 'click' }), 10_100).state;
+    const end = poked.behavior.until ?? 0;
+    expect(end).toBeGreaterThan(10_000 + WAKE_WORLD_WAIT_MS);
+    const after = step(poked, TICK, end);
+    expect(after.state.behavior.kind).not.toBe('idle');
+    expect(after.state.recent).toHaveLength(1);
+  });
+
+  it('the hold ends when the rest is left for a drag: a later activity keeps its own deadline on a snapshot', () => {
+    const woken = step(asleep(), { type: 'power', state: 'unlock' }, 10_000).state;
+    const dragged = step(woken, input({ kind: 'drag-start' }), 10_100).state;
+    // No snapshot during the drag; the release lands on the floor; the wait is over by then.
+    const landed = drive(dragged, [[10_200, input({ kind: 'drag-end', x: 800, y: 1_032, vx: 0, vy: 0 })]], 12_500);
+    expect(['activity', 'sit_edge', 'idle', 'turn', 'walk']).toContain(landed.state.behavior.kind);
+    const { wakeAt } = landed;
+    const seen = step(landed.state, worldEvent(makeWorld()), 12_600);
+    expect(seen.wakeAt).toBe(wakeAt);
   });
 
   it('on the desktop-only layer (no desktop sensing, floor only) it picks at once', () => {

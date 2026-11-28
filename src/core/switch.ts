@@ -54,7 +54,9 @@ const loadExpired = (request: Extract<SwitchRequest, { kind: 'loading' }>, now: 
  */
 export function switchDueAt({ switching }: CoreState, now: number): number | null {
   if (switching?.kind !== 'loading') return null;
-  return loadExpired(switching, now) ? now : switching.requestedAt + SWITCH_LOAD_TIMEOUT_MS;
+  const deadline = switching.requestedAt + SWITCH_LOAD_TIMEOUT_MS;
+  // A non-finite `now` (a rejected step) cannot expire anything: the stored deadline, never NaN.
+  return Number.isFinite(now) && loadExpired(switching, now) ? now : deadline;
 }
 
 type AbortReason = Extract<Effect, { type: 'AbortSwitch' }>['reason'];
@@ -323,10 +325,24 @@ export function commitSwitchNow(state: CoreState, now: number): StepResult {
     switching?.kind === 'ready'
       ? commitTo({ ...out.state, switching: null }, { character: switching.character, mood: switching.mood })
       : out;
-  if (ready.state === state) return ready;
-  const anim = ready.state.character.idle;
-  return {
-    state: { ...ready.state, behavior: { kind: 'idle', anim, since: now, until: null }, wakeAt: now },
-    effects: out === ready ? out.effects : [...out.effects, ...ready.effects],
-  };
+  return atRest(state, ready.state, out === ready ? out.effects : [...out.effects, ...ready.effects], now);
+}
+
+/**
+ * The transition on stage ends at once without the hand (its window vanished): a `switch_out` commits its own target
+ * only — a ready request still waiting is left for `settle` once the character stands again; a `switch_in` is already
+ * committed. Same contract as `commitSwitchNow`: base idle, due now, no `Show`; the caller replaces the behaviour.
+ */
+export function commitLeaving(state: CoreState, now: number): StepResult {
+  const { behavior } = state;
+  if (behavior.kind !== 'switch_out') return { state, effects: NOTHING };
+  const out = commitTo(state, behavior.to);
+  return atRest(state, out.state, out.effects, now);
+}
+
+/** The committed character at rest (base idle, due now); unchanged when nothing committed. */
+function atRest(before: CoreState, after: CoreState, effects: readonly Effect[], now: number): StepResult {
+  if (after === before) return { state: before, effects: NOTHING };
+  const anim = after.character.idle;
+  return { state: { ...after, behavior: { kind: 'idle', anim, since: now, until: null }, wakeAt: now }, effects };
 }

@@ -6,10 +6,11 @@ import { PENDING_MAX_AGE_MS, USER_IDLE_SLEEP_MS } from '../../../src/content/beh
 import { MOOD_BANDS } from '../../../src/content/mood.ts';
 import { step } from '../../../src/core/behavior/engine.ts';
 import type { Behavior, CoreEvent, CoreState } from '../../../src/core/types.ts';
-import { makeCoreState } from '../../fixtures/core-state.ts';
+import { makeCharacter, makeCoreState } from '../../fixtures/core-state.ts';
 import { drive, findWalk, input, shownAnims, shows, TICK } from '../../fixtures/engine.ts';
 
 const poke = input({ kind: 'click' });
+const MOOD = { mood: 50, affinity: 0, updatedAt: 0 };
 const calm = (overrides: Partial<CoreState> = {}): CoreState => makeCoreState({ wakeAt: null, ...overrides });
 
 /** Resting in `fidget` (idle_b) from 1 000 until `until`. */
@@ -206,6 +207,64 @@ describe('clock', () => {
     expect(result.state.behavior.kind).not.toBe('react');
     expect(result.wakeAt ?? 0).toBeGreaterThanOrEqual(10_000);
     expect(result.wakeAt ?? 0).toBeLessThan(50_000);
+  });
+
+  // Every timed or resting state that started after the clock's new `now` ends at once: its deadline is re-based to
+  // `now`, so the successor is stamped at `now` (a resumed rest keeps the rest of its time).
+  const BACK = 10_000;
+  const goth = { character: { id: 'pixmates.goth', anims: makeCharacter().anims, idle: 'idle_a' }, mood: MOOD };
+  const flung = (): CoreState => {
+    const dragged = step(calm(), input({ kind: 'drag-start' }), 40_000).state;
+    return step(dragged, input({ kind: 'drag-end', x: 600, y: 100, vx: 0, vy: 0 }), 40_000).state;
+  };
+  it.each<[string, () => CoreState]>([
+    [
+      'a rest with its own deadline',
+      () =>
+        makeCoreState({
+          behavior: { kind: 'activity', id: 'fidget', anim: 'idle_b', since: 40_000, until: null },
+          wakeAt: 50_000,
+        }),
+    ],
+    ['a fall', flung],
+    ['a landing', () => makeCoreState({ behavior: { kind: 'land', since: 40_000, until: 40_500 }, wakeAt: 40_500 })],
+    [
+      'a switch_in',
+      () =>
+        makeCoreState({ behavior: { kind: 'switch_in', mode: 'poof', since: 40_000, until: 40_300 }, wakeAt: 40_300 }),
+    ],
+    [
+      'a switch_out',
+      () =>
+        makeCoreState({
+          behavior: { kind: 'switch_out', mode: 'poof', to: goth, since: 40_000, until: 40_300 },
+          wakeAt: 40_300,
+        }),
+    ],
+  ])('a clock stepped back past %s ends it now', (_name, make) => {
+    const start = make();
+    const result = step(start, TICK, BACK);
+    expect(result.state.behavior).not.toEqual(start.behavior);
+    expect(result.state.behavior.since).toBe(BACK);
+    expect(result.wakeAt ?? 0).toBeGreaterThan(BACK);
+  });
+
+  it('a clock stepped back past a reaction with a rest deadline resumes the rest for the time it had left', () => {
+    const start = makeCoreState({
+      behavior: {
+        kind: 'react',
+        reaction: 'poked',
+        anim: 'happy',
+        resume: { kind: 'activity', id: 'fidget', anim: 'idle_b' },
+        restUntil: 60_000,
+        since: 40_000,
+        until: 41_500,
+      },
+      wakeAt: 41_500,
+    });
+    const result = step(start, TICK, BACK);
+    expect(result.state.behavior).toEqual({ kind: 'activity', id: 'fidget', anim: 'idle_b', since: BACK, until: null });
+    expect(result.wakeAt).toBe(BACK + (60_000 - 41_500));
   });
 
   it('fractional times keep every deadline ahead and every position finite', () => {

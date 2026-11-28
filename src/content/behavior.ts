@@ -123,6 +123,10 @@ export const WAKE_WORLD_WAIT_MS = 1_000;
 
 /**
  * Safety bound on the deadline transitions the engine runs within one step (a walk's arrival → reversed turn → idle →
- * pick is the longest chain M1 has, 3–4). Never reached; if it were, the returned `wakeAt` is due and main ticks again.
+ * pick is the longest chain M1 has, 3–4). Never reached; if it were, the engine returns `now + ENGINE_RETRY_MS` and
+ * the next tick carries on with the chain.
  */
 export const ENGINE_CHAIN_MAX = 16;
+
+/** The engine's retry delay when a due chain hit `ENGINE_CHAIN_MAX` (one 10 Hz tick): never a hot timer loop. */
+export const ENGINE_RETRY_MS = 100;

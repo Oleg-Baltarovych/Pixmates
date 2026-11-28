@@ -1,18 +1,22 @@
 // The behaviour engine (ADR 002, SPEC §4, plan M1-14): `step(state, event, now)` → `{ state, effects, wakeAt }`. Pure
 // and deterministic. It checks the event, catches up on deadlines that passed before it, routes it to its core module
 // (input → cursor / sleep / physics, presence → sleep, switch → switch), runs whatever became due at `now`, and
-// returns the effects with one `Show` at most and one `SetSensing` when the cadence changed. When a timed state ends
-// into a resting one, presence and a waiting switch are settled first (`settle`), then the dedup queue, then the next
-// activity is picked (only from a resting state). `wakeAt` = min(the behaviour's own deadline, a loading switch's
-// timeout): the core modules never write the switch timeout into `CoreState.wakeAt`, so nothing stale is left behind.
+// returns the effects with one `Show` at most (none when the step ends hidden) and one `SetSensing` when the cadence
+// changed. When a timed state ends into a resting one, presence and a waiting switch are settled first (`settle`), then
+// the dedup queue, then the next activity is picked (only from a resting state). `wakeAt` = min(the behaviour's own
+// deadline, a loading switch's timeout), null or strictly after `now`: the core modules never write the switch timeout
+// into `CoreState.wakeAt`, so nothing stale is left behind.
 import { SHARED_ACTIVITIES } from '../../content/activities.ts';
 import {
   ENGINE_CHAIN_MAX,
+  ENGINE_RETRY_MS,
   PENDING_MAX_AGE_MS,
   REACTION_COOLDOWN_MS,
   WAKE_WORLD_WAIT_MS,
 } from '../../content/behavior.ts';
 import { CURSOR_ANIMS, DEFAULT_CURSOR_ANIMS } from '../../content/cursor.ts';
+import { WALK_TRAVEL } from '../../content/stage.ts';
+import { samplePath, walkX } from '../../shared/motion.ts';
 import { startActivity } from '../activities.ts';
 import { enterReaction, onPointer, onPointerLeave, type CursorContext } from '../cursor.ts';
 import { bandOf } from '../mood.ts';
@@ -21,7 +25,7 @@ import { advanceFlight, checkSupport, replanFlight, startFlight, supportOf } fro
 import { sensingChange, sensingOf } from '../sensing.ts';
 import { markPresent, onClick, onPower, onUserIdle, onVisibility, settle, sleepShow } from '../sleep.ts';
 import { NOTHING, resumeBehavior } from '../state.ts';
-import { advanceSwitch, commitSwitchNow, onCharacterLoaded, onSwitch, switchDueAt } from '../switch.ts';
+import { advanceSwitch, commitLeaving, commitSwitchNow, onCharacterLoaded, onSwitch, switchDueAt } from '../switch.ts';
 import { advanceTravel, travelX, turnBack } from '../travel.ts';
 import type {
   AnimName,
@@ -32,6 +36,7 @@ import type {
   EngineStep,
   PointerInput,
   StepResult,
+  SwitchWalk,
   World,
 } from '../types.ts';
 import { checkEvent } from '../validate.ts';
@@ -50,7 +55,10 @@ function then(first: StepResult, next: (state: CoreState) => StepResult): StepRe
   return { state: second.state, effects: [...first.effects, ...second.effects] };
 }
 
-/** When main must wake the core next: the behaviour's deadline or a loading switch's timeout, whichever comes first. */
+/**
+ * When main must wake the core next: the behaviour's deadline or a loading switch's timeout, whichever comes first.
+ * Never NaN: at a non-finite `now` (a rejected step) the stored deadlines as they are.
+ */
 export function wakeAtOf(state: CoreState, now: number): number | null {
   const own = state.wakeAt;
   const switchDue = switchDueAt(state, now);
@@ -68,28 +76,36 @@ export function step(state: CoreState, event: CoreEvent, now: number): EngineSte
   if (reason !== undefined) {
     return { state, effects: [{ type: 'Rejected', event: event.type, reason }], wakeAt: wakeAtOf(state, now) };
   }
-  const result = then(
-    then(advance(rebase(state, now), now), (caught) =>
-      then(route(caught, event, now), (routed) => afterWake(caught, routed, now)),
-    ),
-    (routed) => advance(routed, now),
-  );
-  return {
-    state: result.state,
-    effects: tidy(result.effects, state, result.state),
-    wakeAt: wakeAtOf(result.state, now),
-  };
+  const caught = advance(rebase(state, now), now);
+  const routed = then(caught, (from) => route(from, event, now));
+  const woken = then(routed, (from) => afterWake(caught.state, from, now));
+  const result = then(woken, (from) => advance(from, now));
+  const after = keepHoldHonest(result.state);
+  return { state: after, effects: tidy(result.effects, state, after), wakeAt: ahead(wakeAtOf(after, now), now) };
 }
 
 /**
+ * The deadline handed to main is null or strictly after `now`: one still due here means the chain hit
+ * `ENGINE_CHAIN_MAX`, so it carries on at the next tick, `ENGINE_RETRY_MS` later, instead of a hot timer loop.
+ */
+const ahead = (wakeAt: number | null, now: number): number | null =>
+  wakeAt === null || wakeAt > now ? wakeAt : now + ENGINE_RETRY_MS;
+
+/**
  * One `Show` per step (the stage applies the last as a snapshot, M1-22; a dropped earlier one changes nothing: every
- * `Show` replaces the pose and clears a null-FX), and the module `SetSensing`s replaced by one for the step's net change.
+ * `Show` replaces the pose and clears a null-FX), none when the step ends `hidden` (the stage shows nothing; the show
+ * on the way back emits its own), and the `Fx`s right after a dropped `Show` go with it (they belong to that pose).
+ * Every other effect keeps its order; the module `SetSensing`s are replaced by one for the step's net change.
  */
 function tidy(effects: readonly Effect[], before: CoreState, after: CoreState): readonly Effect[] {
-  const lastShow = effects.findLastIndex((effect) => effect.type === 'Show');
-  const kept = effects.filter(
-    (effect, index) => effect.type !== 'SetSensing' && (effect.type !== 'Show' || index === lastShow),
-  );
+  const lastShow = after.behavior.kind === 'hidden' ? -1 : effects.findLastIndex((effect) => effect.type === 'Show');
+  const kept: Effect[] = [];
+  let dropping = false;
+  for (const [index, effect] of effects.entries()) {
+    if (effect.type === 'Show') dropping = index !== lastShow;
+    else if (effect.type !== 'Fx') dropping = false;
+    if (!dropping && effect.type !== 'SetSensing') kept.push(effect);
+  }
   const sensing = sensingChange(before, after);
   if (kept.length === effects.length && sensing.length === 0) return effects;
   return [...kept, ...sensing];
@@ -152,8 +168,11 @@ function onInput(state: CoreState, input: PointerInput, now: number): StepResult
       return onClick(kind === 'sleep' ? state : markPresent(state), now, ctx);
     case 'drag-start':
       return startDrag(state, now);
-    case 'drag-end':
-      return kind === 'drag' ? startFlight(state, input, input, now) : unchanged(state);
+    case 'drag-end': {
+      if (kind !== 'drag') return unchanged(state);
+      const { x, y, vx, vy } = input;
+      return startFlight(state, { x, y }, { vx, vy }, now);
+    }
     case 'context-menu':
       return openMenu(markPresent(state), input.x, input.y, now);
   }
@@ -161,15 +180,15 @@ function onInput(state: CoreState, input: PointerInput, now: number): StepResult
 
 /**
  * Picked up (drag beats everything): the user is present; a switch on stage or ready commits at once, so the new
- * character is the one in the hand (SPEC §4.4); a walker stops at its live stride x. A second drag-start is a no-op.
+ * character is the one in the hand (SPEC §4.4); it is picked up where the stage shows it now (`shownAt`). A second
+ * drag-start is a no-op.
  */
 function startDrag(state: CoreState, now: number): StepResult {
   if (state.behavior.kind === 'drag') return unchanged(state);
+  const { x, y } = shownAt(state, now);
   const committed = commitSwitchNow(markPresent(state), now);
   return then(committed, (from) => {
     const captured = setHitThrough(from, false);
-    const x = travelX(from, now);
-    const { y } = from.pos;
     return {
       state: {
         ...captured.state,
@@ -180,6 +199,29 @@ function startDrag(state: CoreState, now: number): StepResult {
       effects: [...captured.effects, still('drag', x, y)],
     };
   });
+}
+
+/**
+ * Where the stage shows the character at `now` (x kept inside the work area): a flight's sampled point (while falling
+ * `pos` is the planned landing), a walk's last whole stride, a switch walk-off / walk-in's sampled stride; else `pos`.
+ */
+function shownAt(state: CoreState, now: number): { readonly x: number; readonly y: number } {
+  const { behavior, pos, world } = state;
+  const at = (x: number, y: number): { readonly x: number; readonly y: number } => ({ x: clampX(world, x), y });
+  const stride = (x0: number, walk: SwitchWalk): number =>
+    walkX({ kind: 'walk', x0, y: pos.y, ...walk }, now - behavior.since, WALK_TRAVEL.fps);
+  switch (behavior.kind) {
+    case 'fall': {
+      const here = samplePath(behavior.path, now - behavior.since);
+      return here === null ? at(pos.x, pos.y) : at(here.x, here.y);
+    }
+    case 'switch_out':
+      return at(behavior.mode === 'walk' && behavior.leg === 'walk' ? stride(pos.x, behavior) : pos.x, pos.y);
+    case 'switch_in':
+      return at(behavior.mode === 'walk' ? stride(behavior.x0, behavior) : pos.x, pos.y);
+    default:
+      return at(travelX(state, now), pos.y);
+  }
 }
 
 /**
@@ -312,11 +354,16 @@ function afterRest(state: CoreState, now: number, entered: boolean): StepResult 
     if (next !== null) return enterReaction(queued, next.reaction, now, cursorContext(queued));
     const shown = entered ? reshow(queued, now).effects : NOTHING;
     if (queued.wakeAt === null || queued.wakeAt > now) return { state: queued, effects: shown };
-    const waitingSince = queued.worldWaitSince;
-    if (waitingSince !== null && runsAt(now, waitingSince, WAKE_WORLD_WAIT_MS)) {
-      return { state: { ...queued, wakeAt: waitingSince + WAKE_WORLD_WAIT_MS }, effects: shown };
+    const wait = queued.worldWait;
+    if (wait !== null && runsAt(now, wait.since, WAKE_WORLD_WAIT_MS)) {
+      const held: CoreState = {
+        ...queued,
+        worldWait: { kind: 'holding', since: wait.since },
+        wakeAt: wait.since + WAKE_WORLD_WAIT_MS,
+      };
+      return { state: held, effects: shown };
     }
-    return pick({ ...queued, worldWaitSince: null }, now);
+    return pick({ ...queued, worldWait: null }, now);
   });
 }
 
@@ -330,13 +377,28 @@ const isDormant = ({ kind }: Behavior): boolean => kind === 'sleep' || kind === 
 const clampX = ({ workArea }: World, x: number): number => Math.min(workArea.width, Math.max(0, x));
 
 /**
- * A fresh desktop snapshot: the post-wake pick no longer waits for it (a held rest becomes due now), and the
- * character is checked against it (`restand`).
+ * A fresh desktop snapshot: the post-wake pick no longer waits for it — a held rest becomes due now, and a reaction
+ * that interrupted it re-picks when it ends instead of resuming the hold — and the character is checked against it
+ * (`restand`).
  */
 function onWorld(state: CoreState, world: World, now: number): StepResult {
-  const since = state.worldWaitSince;
-  const held = since !== null && isResting(state.behavior) && state.wakeAt === since + WAKE_WORLD_WAIT_MS;
-  return restand({ ...state, world, worldWaitSince: null, wakeAt: held ? now : state.wakeAt }, state.pos.y, now);
+  const seen: CoreState = { ...state, world, worldWait: null };
+  return restand(state.worldWait?.kind === 'holding' ? releaseHold(seen, now) : seen, state.pos.y, now);
+}
+
+/** A `holding` wait is only ever on a rest or a reaction (`keepHoldHonest`): the rest is due now, the reaction re-picks. */
+function releaseHold(state: CoreState, now: number): CoreState {
+  const { behavior } = state;
+  return behavior.kind === 'react'
+    ? { ...state, behavior: { ...behavior, restUntil: null } }
+    : { ...state, wakeAt: isResting(behavior) ? now : state.wakeAt };
+}
+
+/** A hold lasts only through its rest and the reactions that interrupt it; leaving for anything else ends it. */
+function keepHoldHonest(state: CoreState): CoreState {
+  const wait = state.worldWait;
+  if (wait?.kind !== 'holding' || isResting(state.behavior) || state.behavior.kind === 'react') return state;
+  return { ...state, worldWait: { kind: 'waiting', since: wait.since } };
 }
 
 /**
@@ -360,7 +422,8 @@ function restand(state: CoreState, prevY: number, now: number): StepResult {
     case 'switch_in': {
       const placed = supportOf(world, pos);
       if (placed !== null) return unchanged({ ...state, pos: { ...placed, x: clampX(world, placed.x) } });
-      return then(commitSwitchNow(state, now), (committed) => checkSupport(committed, now));
+      // Only the transition on stage commits; a ready request waits for `settle` once the newcomer stands again.
+      return then(commitLeaving(state, now), (committed) => checkSupport(committed, now));
     }
     case 'idle':
     case 'sit_edge':
@@ -372,7 +435,9 @@ function restand(state: CoreState, prevY: number, now: number): StepResult {
     case 'sleep':
     case 'menu': {
       const supported = checkSupport(state, now);
-      return supported.effects.length > 0 ? supported : reclamp(supported.state, prevY, now);
+      if (supported.effects.length === 0) return reclamp(supported.state, prevY, now);
+      // A walk cut short turns back at its live x, which a narrower work area may have left behind.
+      return then(supported, (moved) => reclamp(moved, moved.pos.y, now));
     }
   }
 }
@@ -392,12 +457,12 @@ function reclamp(state: CoreState, prevY: number, now: number): StepResult {
 
 /**
  * Leaving `sleep` / `hidden` (sensing was off): support is checked against the world as known, and while desktop
- * sensing runs again the next pick waits for the first snapshot (`worldWaitSince`, at most `WAKE_WORLD_WAIT_MS`).
+ * sensing runs again the next pick waits for the first snapshot (`worldWait`, at most `WAKE_WORLD_WAIT_MS`).
  */
 function afterWake(before: CoreState, state: CoreState, now: number): StepResult {
   if (!isDormant(before.behavior) || isDormant(state.behavior)) return unchanged(state);
   return then(restand(state, state.pos.y, now), (stood) =>
-    unchanged(sensingOf(stood).desktop === 'off' ? stood : { ...stood, worldWaitSince: now }),
+    unchanged(sensingOf(stood).desktop === 'off' ? stood : { ...stood, worldWait: { kind: 'waiting', since: now } }),
   );
 }
 

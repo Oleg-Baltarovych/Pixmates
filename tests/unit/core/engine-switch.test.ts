@@ -6,7 +6,7 @@ import { SWITCH_LOAD_TIMEOUT_MS, USER_IDLE_SLEEP_MS } from '../../../src/content
 import { step } from '../../../src/core/behavior/engine.ts';
 import type { CoreEvent, CoreState, MoodState } from '../../../src/core/types.ts';
 import { makeCharacter, makeCoreState, makeWindow, makeWorld } from '../../fixtures/core-state.ts';
-import { drive, effectsOf, input, shownAnims, TICK } from '../../fixtures/engine.ts';
+import { drive, effectsOf, input, shownAnims, shows, TICK } from '../../fixtures/engine.ts';
 
 const GOTH = 'pixmates.goth';
 const GOTH_MOOD: MoodState = { mood: 70, affinity: 12, updatedAt: 500 };
@@ -94,6 +94,25 @@ describe('a switch through step', () => {
     expect(shownAnims(grabbed.effects)).toEqual(['drag']);
   });
 
+  it('a drag during the walk-off picks the newcomer up where the walker is shown, not where it started', () => {
+    const turning = drive(calm({ pos: { surface: { kind: 'floor' }, x: 100, y: 1_032 } }), [
+      [2_000, ask],
+      [2_100, loaded],
+    ]).state;
+    expect(turning.behavior).toMatchObject({ kind: 'switch_out', mode: 'walk', leg: 'turn' });
+    const walking = step(turning, TICK, turning.wakeAt ?? 0).state;
+    if (walking.behavior.kind !== 'switch_out') throw new Error('expected the walk-off');
+    expect(walking.behavior).toMatchObject({ mode: 'walk', leg: 'walk' });
+    const mid = (walking.behavior.since + walking.behavior.until) / 2;
+    const grabbed = step(walking, input({ kind: 'drag-start' }), mid);
+    expect(grabbed.state.character.id).toBe(GOTH);
+    const [shown] = shows(grabbed.effects);
+    if (shown?.motion.kind !== 'still') throw new Error('expected a still drag pose');
+    expect(shown.motion.x).toBeLessThan(walking.pos.x);
+    expect(shown.motion.x).toBeGreaterThanOrEqual(0);
+    expect(grabbed.state.pos.x).toBe(shown.motion.x);
+  });
+
   it('hidden during the transition commits it; shown again, the new character is on stage', () => {
     const leaving = drive(calm(), [
       [2_000, ask],
@@ -123,6 +142,60 @@ describe('a switch through step', () => {
     expect(fell.state.character.id).toBe(GOTH);
     expect(fell.state.behavior.kind).toBe('fall');
     expect(bookkeeping(fell.effects)).toEqual(['PersistMood', 'CommitSwitch', 'PersistActive']);
+  });
+
+  describe('a window vanishing under a transition with another request ready', () => {
+    const WITCH = 'pixmates.witch';
+    const askWitch: CoreEvent = { type: 'switch', to: WITCH, mood: GOTH_MOOD };
+    const witchLoaded: CoreEvent = { type: 'character-loaded', id: WITCH, ok: true, anims: makeCharacter().anims };
+    const world = makeWorld({ windows: [makeWindow('w1', 400, 500, 800, 400)] });
+    const onTop = (): CoreState =>
+      calm({
+        world,
+        pos: { surface: { kind: 'window_top', id: 'w1', left: 400, right: 1_200, y: 500 }, x: 800, y: 500 },
+      });
+    const gone: CoreEvent = { type: 'world', world: makeWorld() };
+
+    it('switch_out: only its own target commits; the ready request waits for the landing', () => {
+      const leaving = drive(onTop(), [
+        [2_000, ask],
+        [2_100, loaded],
+        [2_150, askWitch],
+        [2_200, witchLoaded],
+      ]).state;
+      expect(leaving.behavior.kind).toBe('switch_out');
+      expect(leaving.switching?.kind).toBe('ready');
+      const fell = step(leaving, gone, 2_250);
+      expect(fell.state.character.id).toBe(GOTH);
+      expect(fell.state.behavior.kind).toBe('fall');
+      expect(effectsOf(fell.effects, 'CommitSwitch')).toEqual([{ type: 'CommitSwitch', id: GOTH }]);
+      expect(fell.state.switching).toMatchObject({ kind: 'ready', character: { id: WITCH } });
+      const after = drive(fell.state, [], 30_000);
+      expect(kindsOf(after)).toContain('switch_out');
+      expect(after.state.character.id).toBe(WITCH);
+    });
+
+    it('switch_in: nothing commits; the newcomer falls and the ready request waits for the landing', () => {
+      const leaving = drive(onTop(), [
+        [2_000, ask],
+        [2_100, loaded],
+      ]).state;
+      // The poof out ends: the switch commits and the newcomer poofs in.
+      const arriving = step(leaving, TICK, leaving.wakeAt ?? 0).state;
+      expect(arriving.behavior.kind).toBe('switch_in');
+      const at = arriving.behavior.since + 1;
+      const ready = drive(arriving, [
+        [at, askWitch],
+        [at + 1, witchLoaded],
+      ]).state;
+      expect(ready.behavior.kind).toBe('switch_in');
+      expect(ready.switching?.kind).toBe('ready');
+      const fell = step(ready, gone, at + 2);
+      expect(fell.state.character.id).toBe(GOTH);
+      expect(fell.state.behavior.kind).toBe('fall');
+      expect(bookkeeping(fell.effects)).toEqual([]);
+      expect(fell.state.switching).toMatchObject({ kind: 'ready', character: { id: WITCH } });
+    });
   });
 
   it('a loading request times out while hidden; nothing fires after it', () => {

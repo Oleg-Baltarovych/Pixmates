@@ -25,7 +25,13 @@ export const STARTLE = { speedDipS: 1_600, nearArt: 40, minSpanMs: 50, maxSpanMs
  * pass through the centre, not a turn, and breaks the run: near a half turn the shorter way round has no reliable
  * sign (0° ↔ 180° strokes would otherwise sum to circles). Geometry, not tuning: kept here so core stays literal-free.
  */
-export const PETTING = { turns: 1, windowMs: 2_000, minRadiusArt: 4, throughCentreRad: 0.9 * Math.PI } as const;
+export const PETTING = {
+  turns: 1,
+  windowMs: 2_000,
+  minRadiusArt: 4,
+  // 0.9 π: just short of a half turn (π), where the shorter way round flips sign; a 10 % margin for sample jitter.
+  throughCentreRad: 0.9 * Math.PI,
+} as const;
 
 /** Poke burst: the `burst`-th click within `windowMs` (counting it) makes the poke reaction `worried`. */
 export const POKE = { burst: 3, windowMs: 3_000 } as const;

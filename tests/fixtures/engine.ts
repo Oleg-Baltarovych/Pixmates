@@ -14,6 +14,8 @@ export interface Entry {
 export interface Run {
   readonly state: CoreState;
   readonly wakeAt: number | null;
+  /** The last `now` a step ran at (−∞ before the first). */
+  readonly clock: number;
   readonly log: readonly Entry[];
   readonly effects: readonly Effect[];
 }
@@ -24,6 +26,9 @@ export const input = (value: PointerInput): CoreEvent => ({ type: 'input', input
 
 /** More ticks than this before one scripted event = the engine keeps scheduling the past (a stale `wakeAt`). */
 const TICK_GUARD = 10_000;
+
+/** The next scripted event for the state the run has reached (null = the script is over). */
+export type NextEvent = (state: CoreState, clock: number) => readonly [number, CoreEvent] | null;
 
 /**
  * Runs `script` from `start`: before each event at time t, every `wakeAt` ≤ t is served with a tick at that time (at the
@@ -36,9 +41,17 @@ export function drive(
   endAt?: number,
   onStep?: (entry: Entry, before: CoreState) => void,
 ): Run {
-  let state = start;
-  let wakeAt: number | null = start.wakeAt;
-  let clock = Number.NEGATIVE_INFINITY;
+  return driveFrom({ state: start, wakeAt: start.wakeAt, clock: Number.NEGATIVE_INFINITY }, script, endAt, onStep);
+}
+
+/** `drive` carried on from where a run stopped (its state, scheduled `wakeAt` and clock); the log holds the new steps. */
+export function driveFrom(
+  from: Pick<Run, 'state' | 'wakeAt' | 'clock'>,
+  script: Script | NextEvent,
+  endAt?: number,
+  onStep?: (entry: Entry, before: CoreState) => void,
+): Run {
+  let { state, wakeAt, clock } = from;
   const log: Entry[] = [];
   const apply = (now: number, event: CoreEvent): void => {
     const result = step(state, event, now);
@@ -55,12 +68,15 @@ export function drive(
       apply(Math.max(wakeAt, clock), TICK);
     }
   };
-  for (const [now, event] of script) {
+  let index = 0;
+  const next: NextEvent = typeof script === 'function' ? script : () => script[index++] ?? null;
+  for (let item = next(state, clock); item !== null; item = next(state, clock)) {
+    const [now, event] = item;
     ticksUntil(now);
     apply(now, event);
   }
   if (endAt !== undefined) ticksUntil(endAt);
-  return { state, wakeAt, log, effects: log.flatMap((entry) => entry.result.effects) };
+  return { state, wakeAt, clock, log, effects: log.flatMap((entry) => entry.result.effects) };
 }
 
 /** The `Show` effects, in order. */

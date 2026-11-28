@@ -327,6 +327,15 @@ export type BehaviorKind = Behavior['kind'];
  */
 export type Interrupt = 'drag' | 'hidden' | 'switch' | 'menu' | 'cursor' | 'sleep' | 'activity';
 
+/**
+ * After a wake from `sleep` / `hidden` (desktop sensing was off, SPEC §4.2) the next activity pick waits for the first
+ * `world` snapshot, so it sees the current surfaces, at most `WAKE_WORLD_WAIT_MS` from `since` (plan M1-14). `waiting`:
+ * no pick has come due yet. `holding`: a resting state came due and is held — its `wakeAt` (or, while a reaction
+ * interrupts it, the reaction's `restUntil` when it carries one) is the end of the wait, released to now by the
+ * snapshot. The engine turns `holding` back into `waiting` whenever the behaviour is neither resting nor a reaction.
+ */
+export type WorldWait = { readonly kind: 'waiting' | 'holding'; readonly since: number };
+
 export interface CoreState {
   readonly rng: RngState;
   readonly character: CharacterRef;
@@ -345,12 +354,8 @@ export interface CoreState {
   readonly recent: readonly RecentActivity[];
   /** Whether the stage window currently lets clicks through (main mirrors it with setIgnoreMouseEvents). */
   readonly hitThrough: boolean;
-  /**
-   * After a wake from `sleep` / `hidden` (desktop sensing was off, SPEC §4.2): when it woke. The next activity pick waits
-   * for the first `world` snapshot (it clears this) so it sees the current surfaces, at most `WAKE_WORLD_WAIT_MS`
-   * (plan M1-14); null = no wait.
-   */
-  readonly worldWaitSince: number | null;
+  /** The post-wake wait for the first `world` snapshot (`WorldWait`); null = no wait. */
+  readonly worldWait: WorldWait | null;
   /**
    * The behaviour's own next deadline (D-27, F2), as the core modules write it; null = nothing due of its own. Main
    * schedules the engine's `EngineStep.wakeAt` instead, which also covers a loading switch's timeout (`core/switch.ts`).
