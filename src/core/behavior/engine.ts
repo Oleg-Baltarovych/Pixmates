@@ -17,7 +17,16 @@ import { markPresent, onClick, onPower, onUserIdle, onVisibility, settle, sleepS
 import { NOTHING, resumeBehavior } from '../state.ts';
 import { advanceSwitch, commitSwitchNow, onCharacterLoaded, onSwitch, switchDueAt } from '../switch.ts';
 import { advanceTravel, travelX, turnBack } from '../travel.ts';
-import type { AnimName, CoreEvent, CoreState, Effect, EngineStep, PointerInput, StepResult } from '../types.ts';
+import type {
+  AnimName,
+  Behavior,
+  CoreEvent,
+  CoreState,
+  Effect,
+  EngineStep,
+  PointerInput,
+  StepResult,
+} from '../types.ts';
 import { checkEvent } from '../validate.ts';
 import { arbitrate } from './priorities.ts';
 import { dequeueReady } from './throttle.ts';
@@ -53,7 +62,7 @@ export function step(state: CoreState, event: CoreEvent, now: number): EngineSte
     return { state, effects: [{ type: 'Rejected', event: event.type, reason }], wakeAt: wakeAtOf(state, now) };
   }
   const result = then(
-    then(advance(state, now), (caught) => route(caught, event, now)),
+    then(advance(rebase(state, now), now), (caught) => route(caught, event, now)),
     (routed) => advance(routed, now),
   );
   return {
@@ -193,6 +202,31 @@ function closeMenu(state: CoreState, now: number): StepResult {
 }
 
 // --- deadlines ---------------------------------------------------------------------------------------------------
+
+/**
+ * The clock stepped back past the start of a state with a deadline (NTP, a manual change): its times are shifted so
+ * its deadline is `now`, and it ends at once, instead of holding a timed state until the clock catches up
+ * (`core/clock.ts` `runsAt` covers the "since the last X" limits the same way). Event-ended states are left alone.
+ */
+function rebase(state: CoreState, now: number): CoreState {
+  const { behavior, wakeAt } = state;
+  if (behavior.since <= now || wakeAt === null) return state;
+  const shift = Math.min(0, now - wakeAt);
+  const by = (time: number): number => time + shift;
+  const since = by(behavior.since);
+  const shifted: Behavior =
+    behavior.kind === 'react'
+      ? {
+          ...behavior,
+          since,
+          until: by(behavior.until),
+          restUntil: behavior.restUntil === null ? null : by(behavior.restUntil),
+        }
+      : behavior.until === null
+        ? { ...behavior, since }
+        : { ...behavior, since, until: by(behavior.until) };
+  return { ...state, behavior: shifted, wakeAt: by(wakeAt) };
+}
 
 /** Runs every transition due at `now`, in order (bounded by `ENGINE_CHAIN_MAX`). */
 function advance(state: CoreState, now: number): StepResult {

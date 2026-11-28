@@ -7,7 +7,7 @@ import { step } from '../../../src/core/behavior/engine.ts';
 import type { CoreEvent, CoreState, MoodState } from '../../../src/core/types.ts';
 import { PACK_LIMITS } from '../../../src/shared/limits.ts';
 import { makeCoreState, makeWindow, makeWorld, readyState } from '../../fixtures/core-state.ts';
-import { drive, effectsOf, input, shownAnims, shows, type Script } from '../../fixtures/engine.ts';
+import { drive, effectsOf, findWalk, input, shownAnims, shows, type Script } from '../../fixtures/engine.ts';
 
 const release = (overrides: Partial<{ x: number; y: number; vx: number; vy: number }> = {}): CoreEvent =>
   input({ kind: 'drag-end', x: 300, y: 400, vx: 0, vy: 0, ...overrides });
@@ -310,17 +310,3 @@ describe('illegal input → unchanged state + Rejected', () => {
     expect(effectsOf(step(makeCoreState(), event, 1_000).effects, 'Rejected')).toEqual([]);
   });
 });
-
-type Walking = Extract<CoreState['behavior'], { kind: 'walk' }>;
-
-/** Drives a fresh state (seed 7) until it walks; returns the walking state. */
-function findWalk(start: CoreState): { state: CoreState; behavior: Walking } {
-  for (const seed of [7, 1, 2, 3, 4, 5, 6, 8, 9, 10]) {
-    const run = drive({ ...start, rng: seed }, [], 120_000);
-    for (const entry of run.log) {
-      const { behavior } = entry.result.state;
-      if (behavior.kind === 'walk') return { state: entry.result.state, behavior };
-    }
-  }
-  throw new Error('no walk in 10 seeds');
-}

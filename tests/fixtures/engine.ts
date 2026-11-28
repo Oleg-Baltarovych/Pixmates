@@ -72,3 +72,17 @@ export const shownAnims = (effects: readonly Effect[]): string[] => shows(effect
 /** Effects of one type, in order. */
 export const effectsOf = <T extends Effect['type']>(effects: readonly Effect[], type: T): Extract<Effect, { type: T }>[] =>
   effects.filter((effect): effect is Extract<Effect, { type: T }> => effect.type === type);
+
+type Walking = Extract<CoreState['behavior'], { kind: 'walk' }>;
+
+/** Drives a fresh state (seed 7) until it walks; returns the walking state. */
+export function findWalk(start: CoreState): { state: CoreState; behavior: Walking } {
+  for (const seed of [7, 1, 2, 3, 4, 5, 6, 8, 9, 10]) {
+    const run = drive({ ...start, rng: seed }, [], 120_000);
+    for (const entry of run.log) {
+      const { behavior } = entry.result.state;
+      if (behavior.kind === 'walk') return { state: entry.result.state, behavior };
+    }
+  }
+  throw new Error('no walk in 10 seeds');
+}
