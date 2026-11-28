@@ -14,5 +14,21 @@
   "tray.size.bigger": "Більше",
   "tray.size.smaller": "Менше",
   "tray.quit": "Вийти",
-  "hotkey.conflict": "Хоткей {{accelerator}} зайнятий іншою програмою"
+  "hotkey.conflict": "Хоткей {{accelerator}} зайнятий іншою програмою",
+  "character.maid.name": "Марта",
+  "character.maid.trait": "Сувора демониця-економка з добрим серцем",
+  "character.kitsune.name": "Юдзу",
+  "character.kitsune.trait": "Непосидюча лисиця-ніндзя, любить похизуватись",
+  "character.witch.name": "Ліска",
+  "character.witch.trait": "Учениця-відьма: невпевнена, але вперто вчиться",
+  "character.goth.name": "Нікс",
+  "character.goth.trait": "Спокійна й іронічна, тепла до своїх",
+  "character.ronin.name": "Тецу",
+  "character.ronin.trait": "Мовчазний ронін, говорить поглядом",
+  "character.coder.name": "Декс",
+  "character.coder.trait": "Сонний нічний кодер із сухим гумором",
+  "character.knight.name": "Сер Одо",
+  "character.knight.trait": "Шляхетний лицар, якому трохи страшно від усього",
+  "character.vampire.name": "Граф Веспер",
+  "character.vampire.trait": "Театральний граф, що оживає вночі"
 }

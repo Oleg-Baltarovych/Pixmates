@@ -73,3 +73,25 @@ export const SHARED_ACTIVITIES = [
   },
   // `ActivityDef<string>`: `ActivityId` is derived from this list, so the list cannot be checked against it.
 ] as const satisfies readonly ActivityDef<string>[];
+
+/** The ids of the shared set. */
+export type SharedActivityId = (typeof SHARED_ACTIVITIES)[number]['id'];
+
+/** What a character may change of a shared activity: how often, in which mood, how soon again. Never its animation. */
+export interface SharedTuning {
+  readonly weight?: number;
+  readonly moodWeight?: NonNullable<ActivityDef['moodWeight']>;
+  readonly moods?: NonNullable<ActivityDef['moods']>;
+  readonly cooldownMs?: number;
+}
+
+/**
+ * A character's catalogue (M1-15): the shared set with that character's tuning applied, then its own activities. A tiny
+ * pure merge, so every number stays in `content/characters/<id>.ts`.
+ */
+export function catalogueOf(
+  tuning: Readonly<Partial<Record<SharedActivityId, SharedTuning>>>,
+  own: readonly ActivityDef[],
+): readonly ActivityDef[] {
+  return [...SHARED_ACTIVITIES.map((def): ActivityDef => ({ ...def, ...tuning[def.id] })), ...own];
+}

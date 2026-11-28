@@ -2,6 +2,7 @@
 // owner tune them by feel (M1-27/28 on the real stage). Distances around the sprite are in art px (× the sprite's DIP
 // per art px, so they scale with the size preset); pointer speed is in DIP/s (a property of the hand, not the sprite).
 import type { AnimName, CharacterId } from '../core/types.ts';
+import { CURSOR_OVERRIDES } from './characters/index.ts';
 
 /**
  * Pointer samples the core keeps (`CoreState.cursor.trail`, oldest dropped first): 2 s at the 30 Hz near-sampling
@@ -53,7 +54,9 @@ export const DEFAULT_CURSOR_ANIMS: CursorAnims = {
 };
 
 /**
- * Per-character cursor anims (`{ ...DEFAULT_CURSOR_ANIMS, ...overrides }`); a character without an entry uses the
- * defaults. Filled by M1-15 (persona poke anim) and M1-32 (vampire `startle: 'cloak_hide'`); the engine reads it.
+ * Per-character cursor anims = the defaults plus the persona's overrides (`content/characters/`, M1-15: the poke anim;
+ * M1-32 adds the vampire's `startle: 'cloak_hide'`). A pack without an entry (imported) uses the defaults; the engine reads it.
  */
-export const CURSOR_ANIMS: Readonly<Partial<Record<CharacterId, CursorAnims>>> = {};
+export const CURSOR_ANIMS: Readonly<Partial<Record<CharacterId, CursorAnims>>> = Object.fromEntries(
+  Object.entries(CURSOR_OVERRIDES).map(([id, overrides]) => [id, { ...DEFAULT_CURSOR_ANIMS, ...overrides }]),
+);

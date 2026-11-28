@@ -14,5 +14,21 @@
   "tray.size.bigger": "Bigger",
   "tray.size.smaller": "Smaller",
   "tray.quit": "Quit",
-  "hotkey.conflict": "Hotkey {{accelerator}} is taken by another app"
+  "hotkey.conflict": "Hotkey {{accelerator}} is taken by another app",
+  "character.maid.name": "Marta",
+  "character.maid.trait": "Strict housekeeper demon, secretly caring",
+  "character.kitsune.name": "Yuzu",
+  "character.kitsune.trait": "Hyperactive fox ninja, loves to show off",
+  "character.witch.name": "Hazel",
+  "character.witch.trait": "Apprentice witch, unsure but eager to learn",
+  "character.goth.name": "Nyx",
+  "character.goth.trait": "Calm and ironic, warm to her own",
+  "character.ronin.name": "Tetsu",
+  "character.ronin.trait": "Quiet ronin who speaks with his eyes",
+  "character.coder.name": "Dex",
+  "character.coder.trait": "Sleepy night coder with dry humour",
+  "character.knight.name": "Sir Odo",
+  "character.knight.trait": "Noble knight, a little afraid of everything",
+  "character.vampire.name": "Count Vesper",
+  "character.vampire.trait": "Theatrical count who comes alive at night"
 }

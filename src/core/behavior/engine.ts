@@ -7,6 +7,7 @@
 // deadline, a loading switch's timeout), null or strictly after `now`: the core modules never write the switch timeout
 // into `CoreState.wakeAt`, so nothing stale is left behind.
 import { SHARED_ACTIVITIES } from '../../content/activities.ts';
+import { ACTIVITY_CATALOGUES } from '../../content/characters/index.ts';
 import {
   ENGINE_CHAIN_MAX,
   ENGINE_RETRY_MS,
@@ -468,7 +469,10 @@ function afterWake(before: CoreState, state: CoreState, now: number): StepResult
 
 /** The next activity, picked in the mood band at `now` (SPEC §4.5) from the character's catalogue. */
 function pick(state: CoreState, now: number): StepResult {
-  return startActivity(state, now, { band: bandOf(state.mood, now), catalogue: SHARED_ACTIVITIES });
+  return startActivity(state, now, {
+    band: bandOf(state.mood, now),
+    catalogue: ACTIVITY_CATALOGUES[state.character.id] ?? SHARED_ACTIVITIES,
+  });
 }
 
 /**

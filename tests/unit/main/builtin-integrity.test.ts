@@ -6,8 +6,8 @@ import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { PACKS } from '../../../assets-src/packs.ts';
-import { SHARED_ACTIVITIES } from '../../../src/content/activities.ts';
-import { DEFAULT_CURSOR_ANIMS, type CursorAnims } from '../../../src/content/cursor.ts';
+import { ACTIVITY_CATALOGUES } from '../../../src/content/characters/index.ts';
+import { CURSOR_ANIMS } from '../../../src/content/cursor.ts';
 import { SLEEP_SHOW } from '../../../src/content/behavior.ts';
 import { DEFAULT_CHARACTER, DEV_ANIM_CYCLE } from '../../../src/content/stage.ts';
 import { loadRegistry } from '../../../src/main/characters/registry.ts';
@@ -23,23 +23,19 @@ const RIGHT_FACING = new Set(['walk', 'turn']);
  */
 const CORE_ANIMS = ['idle_a', 'drag', 'fall', 'land', 'turn', 'walk', SLEEP_SHOW.anim];
 
-/** Animations `core/activities.ts` asks for: each `play` anim of the shared set, `walk` + `turn` (stroll), `sit_edge`. */
-const ACTIVITY_ANIMS = [
-  ...new Set([
-    ...SHARED_ACTIVITIES.flatMap((a) => (a.does.kind === 'play' ? [a.does.anim] : [])),
-    'walk',
-    'turn',
-    'sit_edge',
-  ]),
-];
-
-/**
- * Cursor-reaction anims per character. Today every character uses the defaults; M1-15 replaces this with the content
- * table `CURSOR_ANIMS` (defaults + persona poke anim), and M1-32 adds the vampire's `startle: 'cloak_hide'`.
- */
-const CURSOR_ANIMS: Readonly<Record<string, CursorAnims>> = Object.fromEntries(
-  ROSTER.map((id) => [id, DEFAULT_CURSOR_ANIMS]),
-);
+/** Animations `core/activities.ts` asks for from a catalogue: each `play` anim, `walk` + `turn` (stroll), `sit_edge`. */
+const activityAnims = (id: string): string[] => {
+  const catalogue = ACTIVITY_CATALOGUES[builtinPackId(id)];
+  if (catalogue === undefined) throw new Error(`no activity catalogue for ${id}`);
+  return [
+    ...new Set([
+      ...catalogue.flatMap((a) => (a.does.kind === 'play' ? [a.does.anim] : [])),
+      'walk',
+      'turn',
+      'sit_edge',
+    ]),
+  ];
+};
 
 const registry = loadRegistry(writeBuiltinPacks());
 const manifestOf = (rosterId: string): Manifest => {
@@ -70,12 +66,13 @@ describe('built-in pack content integrity (MA-32)', () => {
       for (const { anim } of DEV_ANIM_CYCLE) expect(has(m, anim), `dev cycle ${anim}`).toBe(true);
     });
 
-    it('every animation the shared activities use exists (play anims, plus walk/turn for a stroll, sit_edge)', () => {
-      for (const name of ACTIVITY_ANIMS) expect(has(m, name), name).toBe(true);
+    it("every animation the character's activities use exists (play anims, plus walk/turn for a stroll, sit_edge)", () => {
+      expect(activityAnims(id).length).toBeGreaterThan(3);
+      for (const name of activityAnims(id)) expect(has(m, name), name).toBe(true);
     });
 
     it("every anim of the character's cursor table exists (startle, petted, poke, poke burst)", () => {
-      const anims = CURSOR_ANIMS[id];
+      const anims = CURSOR_ANIMS[builtinPackId(id)];
       if (anims === undefined) throw new Error(`no cursor anims for ${id}`);
       const { startle, petted, poked, pokeBurst } = anims;
       for (const name of [startle, petted, poked, pokeBurst]) expect(has(m, name), name).toBe(true);
