@@ -19,3 +19,9 @@ export const PACK_LIMITS = {
 
 /** Longest animation name `ANIM_NAME` (`shared/pack.ts`) admits: 32-char name + `:` + 32-char namespace part. */
 export const ANIM_NAME_MAX = 65;
+
+/**
+ * |x|, |y| of any point or work-area side, DIP: the bound the core checks its input against (`INPUT_LIMITS.coordDip`)
+ * and the IPC contracts admit (plan M1 IPC `drag-end`), so whatever passes IPC is not refused by the core.
+ */
+export const COORD_MAX_DIP = 16_384;

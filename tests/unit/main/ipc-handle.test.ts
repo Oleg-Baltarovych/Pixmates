@@ -13,8 +13,9 @@ const URLS: Record<WindowRole, string> = {
   stage: 'app://renderer/stage/index.html',
   chat: 'app://renderer/chat/index.html',
   settings: 'app://renderer/settings/index.html',
+  menu: 'app://renderer/menu/index.html',
 };
-const ID_OF: Record<WindowRole, number> = { stage: 1, chat: 2, settings: 3 };
+const ID_OF: Record<WindowRole, number> = { stage: 1, chat: 2, settings: 3, menu: 4 };
 const registry: SenderRegistry = {
   roleOf: (id) => (Object.keys(ID_OF) as WindowRole[]).find((role) => ID_OF[role] === id),
   expectedUrl: (role) => URLS[role],
@@ -77,11 +78,54 @@ describe('checkMessage', () => {
 
   it('accepts only the declared stage input kinds', () => {
     expect(checkMessage(CHANNEL.stageInput, from('stage'), { kind: 'drag-start' }, registry).ok).toBe(true);
+    const dragEnd = { kind: 'drag-end', x: 1, y: 2, vx: 0, vy: 0 };
+    expect(checkMessage(CHANNEL.stageInput, from('stage'), dragEnd, registry)).toEqual({
+      ok: true,
+      data: dragEnd,
+      role: 'stage',
+    });
     expect(checkMessage(CHANNEL.stageInput, from('stage'), { kind: 'drop-table' }, registry)).toEqual({
       ok: false,
       code: 'invalid',
     });
   });
+});
+
+describe('checkMessage: M1 channel roles (M1-17)', () => {
+  const MESSAGES = {
+    [CHANNEL.stageInput]: { kind: 'click' },
+    [CHANNEL.stageLoaded]: { key: 'pixmates.maid', ok: true },
+    [CHANNEL.menuAction]: { kind: 'close' },
+  } as const;
+  const SENDERS = {
+    [CHANNEL.stageInput]: 'stage',
+    [CHANNEL.stageLoaded]: 'stage',
+    [CHANNEL.menuAction]: 'menu',
+  } as const;
+  const ROLES = ['stage', 'chat', 'settings', 'menu'] as const;
+
+  it.each(Object.keys(MESSAGES) as (keyof typeof MESSAGES)[])('%s: only its own window may send', (channel) => {
+    for (const role of ROLES) {
+      const result = checkMessage(channel, from(role), MESSAGES[channel], registry);
+      expect(result.ok, `${channel} from ${role}`).toBe(role === SENDERS[channel]);
+      if (!result.ok) expect(result.code).toBe('forbidden');
+    }
+  });
+
+  it('the menu window is held to its own page URL', () => {
+    const action = MESSAGES[CHANNEL.menuAction];
+    expect(checkMessage(CHANNEL.menuAction, from('menu', { frameUrl: URLS.stage }), action, registry).ok).toBe(false);
+    expect(checkMessage(CHANNEL.menuAction, from('menu', { isMainFrame: false }), action, registry).ok).toBe(false);
+  });
+
+  it.each([CHANNEL.stageFrameState, CHANNEL.menuState, CHANNEL.stageCharacters])(
+    '%s flows main → renderer only: a renderer sending on it is forbidden',
+    (channel) => {
+      for (const role of ROLES) {
+        expect(checkMessage(channel, from(role), {}, registry)).toEqual({ ok: false, code: 'forbidden' });
+      }
+    },
+  );
 });
 
 type InvokeListener = (event: unknown, payload: unknown) => Promise<unknown>;

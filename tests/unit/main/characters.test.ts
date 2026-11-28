@@ -265,6 +265,7 @@ describe('stage:characters contract (MA-11)', () => {
   const schema = IPC['stage:characters'].payload;
   const entry = {
     key: 'A',
+    slot: 'active',
     label: 'A',
     frameSize: { w: 48, h: 48 },
     anchor: { x: 0.5, y: 1 },
@@ -274,15 +275,15 @@ describe('stage:characters contract (MA-11)', () => {
     scale: 4,
   };
   it('accepts up to four entries from app://characters', () => {
-    expect(schema.safeParse({ entries: [entry], animCycle: true }).success).toBe(true);
+    expect(schema.safeParse({ entries: [entry], fx: null, animCycle: true }).success).toBe(true);
     const seat = (anchor: unknown) => ({
       ...entry,
       animations: { ...entry.animations, sit_edge: { frames: 6, fps: 6, loop: true, origin: { x: 0, y: 56 }, anchor } },
     });
-    expect(schema.safeParse({ entries: [seat({ x: 0.5, y: 0.8 })], animCycle: false }).success).toBe(true);
-    expect(schema.safeParse({ entries: [seat({ x: 0.5, y: 1.1 })], animCycle: false }).success).toBe(false);
-    expect(schema.safeParse({ entries: [seat({ x: -0.1, y: 0.5 })], animCycle: false }).success).toBe(false);
-    expect(schema.safeParse({ entries: [], animCycle: false }).success).toBe(true);
+    expect(schema.safeParse({ entries: [seat({ x: 0.5, y: 0.8 })], fx: null, animCycle: false }).success).toBe(true);
+    expect(schema.safeParse({ entries: [seat({ x: 0.5, y: 1.1 })], fx: null, animCycle: false }).success).toBe(false);
+    expect(schema.safeParse({ entries: [seat({ x: -0.1, y: 0.5 })], fx: null, animCycle: false }).success).toBe(false);
+    expect(schema.safeParse({ entries: [], fx: null, animCycle: false }).success).toBe(true);
   });
   it('carries the manifest facing from main to the renderer and rejects unknown facings (MA-27a)', () => {
     const manifest = manifestSchema.parse(
@@ -293,13 +294,13 @@ describe('stage:characters contract (MA-11)', () => {
     );
     expect(animations.walk?.facing).toBe('right');
     expect(animations.idle_a && 'facing' in animations.idle_a).toBe(false);
-    const parsed = schema.parse({ entries: [{ ...entry, animations }], animCycle: false });
+    const parsed = schema.parse({ entries: [{ ...entry, animations }], fx: null, animCycle: false });
     expect(parsed.entries[0]?.animations.walk?.facing).toBe('right');
     const bad = { ...entry, animations: { walk: { ...entry.animations.idle_a, facing: 'up' } } };
-    expect(schema.safeParse({ entries: [bad], animCycle: false }).success).toBe(false);
+    expect(schema.safeParse({ entries: [bad], fx: null, animCycle: false }).success).toBe(false);
   });
   it('rejects foreign atlas URLs, five entries, bad scale and extra fields', () => {
-    const bad = (e: object) => schema.safeParse({ entries: [{ ...entry, ...e }], animCycle: false });
+    const bad = (e: object) => schema.safeParse({ entries: [{ ...entry, ...e }], fx: null, animCycle: false });
     expect(bad({ atlasUrl: 'https://evil.example/a.png' }).success).toBe(false);
     expect(bad({ atlasUrl: 'app://renderer/stage/a.png' }).success).toBe(false);
     expect(bad({ atlasUrl: 'app://characters/../x/sprites/a.png' }).success).toBe(false);
@@ -307,8 +308,10 @@ describe('stage:characters contract (MA-11)', () => {
     expect(bad({ label: 'E' }).success).toBe(false);
     expect(bad({ extra: 1 }).success).toBe(false);
     // MA-30: the M0 placeholder field is gone from the contract.
-    expect(schema.safeParse({ entries: [], placeholderScale: 4, animCycle: false }).success).toBe(false);
-    expect(schema.safeParse({ entries: Array(5).fill(entry), animCycle: false }).success).toBe(false);
+    expect(schema.safeParse({ entries: [], placeholderScale: 4, fx: null, animCycle: false }).success).toBe(false);
+    const five = Array.from({ length: 5 }, (_, i) => ({ ...entry, key: `k${String(i)}` }));
+    expect(schema.safeParse({ entries: five.slice(0, 4), fx: null, animCycle: false }).success).toBe(true);
+    expect(schema.safeParse({ entries: five, fx: null, animCycle: false }).success).toBe(false);
   });
 });
 
@@ -451,17 +454,32 @@ describe('per-animation fx anchors (M1-16)', () => {
     }
     expect(manifestSchema.safeParse(withFx({ 0: ok, 1: ok })).success).toBe(false);
   });
-  // Temporary: remove in M1-17, when `fx` joins the stage:characters contract (same bounds and length rule).
-  it('stays out of stage:characters until its IPC contract lands (remove in M1-17)', () => {
-    const m = manifestSchema.parse(
-      withFx([
-        { x: 1, y: 1 },
-        { x: 2, y: 2 },
-      ]),
-    );
+  it('joins stage:characters through stageAnimation under the same rule (M1-17)', () => {
+    const points = [
+      { x: 1, y: 1 },
+      { x: 15, y: 15 },
+    ];
+    const m = manifestSchema.parse(withFx(points));
     const walk = m.animations.walk;
     if (!walk) throw new Error('walk missing');
-    expect(stageAnimation(walk)).not.toHaveProperty('fx');
+    expect(stageAnimation(walk).fx).toEqual(points);
+    expect(stageAnimation(manifestSchema.parse(makeManifest()).animations.walk ?? walk)).not.toHaveProperty('fx');
+    const animations = Object.fromEntries(Object.entries(m.animations).map(([n, a]) => [n, stageAnimation(a)]));
+    const entry = {
+      key: 'pixmates.maid',
+      slot: 'active',
+      frameSize: m.frameSize,
+      anchor: m.anchor,
+      animations,
+      fallbacks: m.fallbacks,
+      atlasUrl: 'app://characters/pixmates.maid/sprites/atlas.png',
+      scale: 4,
+    };
+    const schema = IPC['stage:characters'].payload;
+    expect(schema.safeParse({ entries: [entry], fx: null, animCycle: false }).success).toBe(true);
+    // The manifest frame bounds the anchors on the wire too: a 15-px frame no longer holds (15, 15).
+    const smaller = { ...entry, frameSize: { w: 15, h: 16 } };
+    expect(schema.safeParse({ entries: [smaller], fx: null, animCycle: false }).success).toBe(false);
   });
 });
 

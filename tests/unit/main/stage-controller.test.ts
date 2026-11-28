@@ -10,6 +10,8 @@ const chibi = (): CharacterPack => {
   return { id: 'pixmates.maid', dir: '', manifest, atlas: 'sprites/atlas.png', atlasSize: { width: 48, height: 56 } };
 };
 
+let cursor = { x: 0, y: 0 };
+
 const controllerOn = (
   height: number,
   scaleFactor = 1,
@@ -19,6 +21,7 @@ const controllerOn = (
   return new StageController({
     stage: () => undefined,
     display: () => display,
+    cursor: () => cursor,
     now: () => 0,
     seed: 1,
     characters: () => packs.map((pack) => ({ key: pack.id, pack })),
@@ -93,6 +96,7 @@ function rig(packs: CharacterPack[] = [chibi()]): Rig {
   const stage = new StageController({
     stage: () => undefined,
     display: () => display,
+    cursor: () => cursor,
     now: () => 0,
     seed: 1,
     characters: () => packs.map((pack) => ({ key: pack.id, pack })),
@@ -174,5 +178,41 @@ describe('StageController with a pack the core refuses', () => {
     } finally {
       error.mockRestore();
     }
+  });
+});
+
+describe('StageController stage:input (M1-17 contract)', () => {
+  type Handler = (request: unknown, role: 'stage') => void;
+  const registered = (stage: StageController): Map<string, Handler> => {
+    const handlers = new Map<string, Handler>();
+    // test stub: register only calls `on(channel, handler)` on the router
+    stage.register({
+      on: (channel: string, handler: Handler) => handlers.set(channel, handler),
+    } as unknown as Parameters<StageController['register']>[0]);
+    return handlers;
+  };
+
+  it('feeds the drag-end release point and fling from the payload into the core', () => {
+    const { stage } = rig();
+    stage.attach(fakeWindow());
+    const input = registered(stage).get('stage:input');
+    input?.({ kind: 'drag-start' }, 'stage');
+    expect(stage.core?.behavior.kind).toBe('drag');
+    input?.({ kind: 'drag-end', x: 300, y: 200, vx: 0, vy: 0 }, 'stage');
+    const behavior = stage.core?.behavior;
+    expect(behavior?.kind).toBe('fall');
+    if (behavior?.kind !== 'fall') return;
+    expect(behavior.path[0]).toMatchObject({ x0: 300, y0: 200, vx: 0, vy: 0 });
+  });
+
+  it('opens the menu for a context-menu at the cursor main reads, in overlay DIP', () => {
+    const { stage, display } = rig();
+    // A screen point past the core's coordinate bound that lands inside it once the work-area origin is taken off:
+    // the core opens the menu only for the overlay-DIP point (the raw screen point would be refused as out of range).
+    display.workArea = { x: 3000, y: 48, width: 1920, height: 1032 };
+    cursor = { x: 3000 + 16_000, y: 1000 };
+    stage.attach(fakeWindow());
+    registered(stage).get('stage:input')?.({ kind: 'context-menu' }, 'stage');
+    expect(stage.core?.behavior.kind).toBe('menu');
   });
 });

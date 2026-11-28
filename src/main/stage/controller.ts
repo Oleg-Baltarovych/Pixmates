@@ -12,7 +12,7 @@ import { maxScale, presetScales, stepScale, type ScaleInput } from '../../core/s
 import { initialState } from '../../core/state.ts';
 import { step } from '../../core/behavior/engine.ts';
 import type { CoreEvent, CoreState, Effect, Layer, PointerInput, World } from '../../core/types.ts';
-import { CHANNEL, type StageAnimation } from '../../shared/ipc.ts';
+import { CHANNEL, type StageAnimation, type StageInput } from '../../shared/ipc.ts';
 import type { Manifest } from '../../shared/pack.ts';
 import { sendEvent, type IpcRouter } from '../ipc/handle.ts';
 import type { StageCharacter } from '../characters/selection.ts';
@@ -28,6 +28,8 @@ export function stageAnimation(a: Manifest['animations'][string]): StageAnimatio
     // (MA-33) and applies the pivot from M1.
     ...(a.anchor ? { anchor: a.anchor } : {}),
     ...(a.facing ? { facing: a.facing } : {}),
+    // FX anchors (M1-16), checked against the frame again by the stage:characters contract (M1-17).
+    ...(a.fx ? { fx: a.fx } : {}),
   };
 }
 
@@ -63,6 +65,8 @@ export function stageWindowOptions(
 export interface StageControllerDeps {
   readonly stage: () => BrowserWindow | undefined;
   readonly display: () => Pick<Display, 'workArea' | 'scaleFactor'>;
+  /** The cursor in screen DIP (`screen.getCursorScreenPoint`): where a right-click opens the menu. */
+  readonly cursor: () => { readonly x: number; readonly y: number };
   readonly now: () => number;
   readonly seed: number;
   /** Packs on stage (1 in product; ≤ 4 in the dev lineup). Empty = no valid pack: nothing to draw or size. */
@@ -106,10 +110,17 @@ export class StageController {
     ipc.on(CHANNEL.stageHit, ({ overOpaque }) => {
       this.#dispatch({ type: 'input', input: { kind: 'hover', overOpaque } });
     });
-    ipc.on(CHANNEL.stageInput, ({ kind }) => {
-      const core = this.#ensureCore();
-      if (core) this.#dispatch({ type: 'input', input: stageInput(core, kind) });
+    ipc.on(CHANNEL.stageInput, (input) => {
+      this.#dispatch({ type: 'input', input: this.#pointerInput(input) });
     });
+  }
+
+  /** Stage input as the core takes it; a right-click opens the menu at the cursor main reads, in overlay DIP. */
+  #pointerInput(input: StageInput): PointerInput {
+    if (input.kind !== 'context-menu') return input;
+    const cursor = this.#deps.cursor();
+    const { workArea } = this.#deps.display();
+    return { kind: 'context-menu', x: cursor.x - workArea.x, y: cursor.y - workArea.y };
   }
 
   /** Called once the stage window exists: click-through on, layer, scale. */
@@ -195,6 +206,8 @@ export class StageController {
       );
       return {
         key,
+        // Every entry is on stage until the switch renderer builds an incoming one (M1-30).
+        slot: 'active' as const,
         ...(label === undefined ? {} : { label }),
         frameSize: manifest.frameSize,
         anchor: manifest.anchor,
@@ -208,7 +221,8 @@ export class StageController {
             : this.#presetScale(this.#preset, { frameH: manifest.frameSize.h, refH: manifest.scaleRef }),
       };
     });
-    const payload = { entries, animCycle: this.#deps.animCycle ?? false };
+    // The FX atlas joins once its host serves it (M1-24) and the stage draws marks (M1-29).
+    const payload = { entries, fx: null, animCycle: this.#deps.animCycle ?? false };
     if (!sendEvent(win.webContents, CHANNEL.stageCharacters, payload)) {
       console.error('[stage] stage:characters payload failed its contract');
     }
@@ -293,11 +307,4 @@ export class StageController {
         return;
     }
   }
-}
-
-/** The M0 `stage:input` contract has no release point or fling velocity yet (M1-17/M1-28 add them): report the
- * release at rest where the core stands. */
-function stageInput(core: CoreState, kind: 'drag-start' | 'drag-end' | 'click'): PointerInput {
-  if (kind !== 'drag-end') return { kind };
-  return { kind, x: core.pos.x, y: core.pos.y, vx: 0, vy: 0 };
 }

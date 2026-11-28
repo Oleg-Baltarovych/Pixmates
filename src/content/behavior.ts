@@ -1,5 +1,6 @@
 // Behaviour numbers (SPEC §4, plan M1 Content). Data only; the core reads them, never hard-codes them.
 import type { AnimName, CursorReaction, FxMark, Interrupt, QuietHours, ReactionKey } from '../core/types.ts';
+import { COORD_MAX_DIP } from '../shared/limits.ts';
 
 /**
  * SPEC §4.1 priority table, the rows M1 builds (plan M1 Design → Priorities). Higher interrupts lower; drag beats
@@ -103,8 +104,8 @@ export const THROTTLE: { readonly lineGapMs: number; readonly quietHours: QuietH
  * reject broken data, not unusual data: a fast fling is clamped by physics, not refused here.
  */
 export const INPUT_LIMITS = {
-  /** |x|, |y| of any point or work-area side, DIP (plan M1 IPC `drag-end` bound). */
-  coordDip: 16_384,
+  /** |x|, |y| of any point or work-area side, DIP (plan M1 IPC `drag-end` bound; one value with `shared/ipc.ts`). */
+  coordDip: COORD_MAX_DIP,
   /** Windows per world snapshot (SPEC §4.2, ADR 014). */
   windows: 64,
   /** Smallest window side, DIP (SPEC §4.2: ≥ 1 px). */

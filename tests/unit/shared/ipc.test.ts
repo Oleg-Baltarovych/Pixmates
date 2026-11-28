@@ -1,0 +1,400 @@
+// M1-17: the M1 IPC contracts (plan M1 Design → IPC, SPEC §3.2) accept what the two ends need and reject malformed,
+// out-of-bounds, oversize or mis-tagged payloads. Sender role checks: tests/unit/main/ipc-handle.test.ts.
+import { describe, expect, expectTypeOf, it } from 'vitest';
+import { PHYSICS } from '../../../src/content/physics.ts';
+import type { FxMark } from '../../../src/core/types.ts';
+import { CHANNEL, FRAME_FX_MARKS, FX_ATLAS_URL, IPC, LIMITS, MENU_ITEMS } from '../../../src/shared/ipc.ts';
+import { FX_LIMITS, PACK_LIMITS } from '../../../src/shared/pack.ts';
+
+const accepts = (schema: { safeParse(v: unknown): { success: boolean } }, value: unknown): boolean =>
+  schema.safeParse(value).success;
+
+const NON_FINITE = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY] as const;
+
+describe('stage:input (renderer → main union)', () => {
+  const schema = IPC[CHANNEL.stageInput].request;
+  const dragEnd = { kind: 'drag-end', x: 10, y: 20, vx: -300, vy: 1200 };
+
+  it('accepts every input kind with its own payload', () => {
+    for (const input of [
+      { kind: 'pointer', x: 12.5, y: -3 },
+      { kind: 'pointer-leave' },
+      { kind: 'click' },
+      { kind: 'drag-start' },
+      dragEnd,
+      { kind: 'drag-end', x: LIMITS.coordMax, y: -LIMITS.coordMax, vx: LIMITS.flingMax, vy: -LIMITS.flingMax },
+      { kind: 'context-menu' },
+    ]) {
+      expect(accepts(schema, input), JSON.stringify(input)).toBe(true);
+    }
+  });
+
+  it('rejects non-finite and out-of-range coordinates and speeds', () => {
+    for (const bad of NON_FINITE) {
+      expect(accepts(schema, { kind: 'pointer', x: bad, y: 0 })).toBe(false);
+      for (const field of ['x', 'y', 'vx', 'vy']) expect(accepts(schema, { ...dragEnd, [field]: bad })).toBe(false);
+    }
+    expect(accepts(schema, { kind: 'pointer', x: 0, y: LIMITS.coordMax + 1 })).toBe(false);
+    expect(accepts(schema, { ...dragEnd, x: -LIMITS.coordMax - 1 })).toBe(false);
+    expect(accepts(schema, { ...dragEnd, vx: LIMITS.flingMax + 1 })).toBe(false);
+    expect(accepts(schema, { ...dragEnd, vy: -LIMITS.flingMax - 1 })).toBe(false);
+  });
+
+  it('rejects unknown kinds, missing fields, extra keys and the bare M0 drag-end', () => {
+    for (const bad of [
+      { kind: 'drop-table' },
+      { kind: 'hover', overOpaque: true }, // hover has its own channel (stage:hit)
+      { kind: 'drag-end' },
+      { kind: 'pointer', x: 1 },
+      { kind: 'pointer', x: '1', y: 2 },
+      { kind: 'click', x: 1, y: 2 },
+      { kind: 'context-menu', x: 1, y: 2 },
+      { ...dragEnd, extra: 1 },
+      { x: 1, y: 2 },
+      null,
+      'click',
+    ]) {
+      expect(accepts(schema, bad), JSON.stringify(bad)).toBe(false);
+    }
+  });
+});
+
+describe('stage:frame-state (main → stage snapshot)', () => {
+  const schema = IPC[CHANNEL.stageFrameState].payload;
+  const segment = { durationMs: 400, x0: 100, y0: 200, vx: 300, vy: -500, gravity: 9600 };
+  const base = {
+    seq: 7,
+    key: 'pixmates.maid',
+    anim: 'idle_a',
+    facing: 'front',
+    playback: 'fwd',
+    motion: { kind: 'still', x: 640, y: 1032 },
+    fx: [],
+  };
+
+  it('accepts still, walk and path motion with fx marks', () => {
+    expect(accepts(schema, base)).toBe(true);
+    const walk = { kind: 'walk', x0: 100, y: 1032, dir: 'left', steps: 40, stepDip: 6.4 };
+    expect(accepts(schema, { ...base, anim: 'walk', facing: 'left', motion: walk })).toBe(true);
+    expect(accepts(schema, { ...base, anim: 'turn', playback: 'rev' })).toBe(true);
+    const path = { kind: 'path', segments: Array(PHYSICS.maxBounces + 1).fill(segment) };
+    expect(accepts(schema, { ...base, anim: 'fall', motion: path })).toBe(true);
+    const fx = [
+      { mark: 'zzz', untilMs: null },
+      { mark: 'sweat', untilMs: 1_764_000_000_000 },
+    ];
+    expect(accepts(schema, { ...base, fx })).toBe(true);
+  });
+
+  it('admits exactly the core FX marks, each once', () => {
+    expectTypeOf<(typeof FRAME_FX_MARKS)[number]>().toEqualTypeOf<FxMark>();
+    expect(LIMITS.frameFxMax).toBe(FRAME_FX_MARKS.length);
+  });
+
+  it('bounds the path: one segment at least, at most maxBounces + 1, finite numbers in range', () => {
+    expect(LIMITS.pathSegmentsMax).toBe(PHYSICS.maxBounces + 1);
+    const withPath = (segments: unknown) => ({ ...base, motion: { kind: 'path', segments } });
+    expect(accepts(schema, withPath([]))).toBe(false);
+    expect(accepts(schema, withPath(Array(LIMITS.pathSegmentsMax + 1).fill(segment)))).toBe(false);
+    for (const field of Object.keys(segment)) {
+      for (const bad of NON_FINITE) {
+        expect(accepts(schema, withPath([{ ...segment, [field]: bad }])), `${field}=${String(bad)}`).toBe(false);
+      }
+    }
+    expect(accepts(schema, withPath([{ ...segment, durationMs: 0 }]))).toBe(false);
+    expect(accepts(schema, withPath([{ ...segment, durationMs: LIMITS.segmentMsMax + 1 }]))).toBe(false);
+    expect(accepts(schema, withPath([{ ...segment, x0: LIMITS.coordMax + 1 }]))).toBe(false);
+    expect(accepts(schema, withPath([{ ...segment, vy: LIMITS.speedMax + 1 }]))).toBe(false);
+    expect(accepts(schema, withPath([{ ...segment, gravity: -1 }]))).toBe(false);
+    expect(accepts(schema, withPath([{ ...segment, gravity: LIMITS.gravityMax + 1 }]))).toBe(false);
+    expect(accepts(schema, withPath([{ ...segment, extra: 1 }]))).toBe(false);
+  });
+
+  it('bounds the walk and the still point', () => {
+    const walk = { kind: 'walk', x0: 100, y: 1032, dir: 'right', steps: 40, stepDip: 6.4 };
+    const withWalk = (patch: object) => ({ ...base, motion: { ...walk, ...patch } });
+    expect(accepts(schema, withWalk({}))).toBe(true);
+    expect(accepts(schema, withWalk({ steps: 1.5 }))).toBe(false);
+    expect(accepts(schema, withWalk({ steps: -1 }))).toBe(false);
+    expect(accepts(schema, withWalk({ steps: LIMITS.walkStepsMax + 1 }))).toBe(false);
+    expect(accepts(schema, withWalk({ stepDip: 0 }))).toBe(false);
+    expect(accepts(schema, withWalk({ stepDip: LIMITS.stepDipMax + 1 }))).toBe(false);
+    expect(accepts(schema, withWalk({ dir: 'up' }))).toBe(false);
+    expect(accepts(schema, withWalk({ y: Number.NaN }))).toBe(false);
+    expect(accepts(schema, { ...base, motion: { kind: 'still', x: Number.POSITIVE_INFINITY, y: 0 } })).toBe(false);
+    expect(accepts(schema, { ...base, motion: { kind: 'still', x: 0, y: 0, extra: 1 } })).toBe(false);
+    expect(accepts(schema, { ...base, motion: { kind: 'teleport', x: 0, y: 0 } })).toBe(false);
+  });
+
+  it('rejects bad seq, key, anim, facing, playback, fx and extra keys', () => {
+    for (const patch of [
+      { seq: -1 },
+      { seq: 1.5 },
+      { seq: Number.MAX_SAFE_INTEGER + 2 },
+      { key: '' },
+      { key: '../x' },
+      { anim: '__proto__' },
+      { anim: 'Idle' },
+      { facing: 'up' },
+      { playback: 'back' },
+      { fx: [{ mark: 'vein', untilMs: null }] }, // not an M1 mark
+      { fx: [{ mark: 'zzz' }] },
+      { fx: [{ mark: 'zzz', untilMs: Number.NaN }] },
+      { fx: [{ mark: 'zzz', untilMs: -1 }] },
+      { fx: [{ mark: 'zzz', untilMs: null, extra: 1 }] },
+      {
+        fx: [
+          { mark: 'zzz', untilMs: null },
+          { mark: 'zzz', untilMs: 5 },
+        ],
+      },
+      { fx: Array(LIMITS.frameFxMax + 1).fill({ mark: 'heart', untilMs: 1 }) },
+      { extra: true },
+    ]) {
+      expect(accepts(schema, { ...base, ...patch }), JSON.stringify(patch)).toBe(false);
+    }
+    expect(accepts(schema, { ...base, fx: undefined })).toBe(false);
+  });
+});
+
+describe('stage:loaded (stage → main)', () => {
+  const schema = IPC[CHANNEL.stageLoaded].request;
+  it('accepts a key and a result, nothing else', () => {
+    expect(accepts(schema, { key: 'pixmates.witch', ok: true })).toBe(true);
+    expect(accepts(schema, { key: 'pixmates.witch', ok: false })).toBe(true);
+    for (const bad of [
+      { key: 'pixmates.witch' },
+      { key: 'pixmates.witch', ok: 'yes' },
+      { key: 'x'.repeat(65), ok: true },
+      { key: 'a/b', ok: true },
+      { key: 'pixmates.witch', ok: true, error: 'stack' },
+    ]) {
+      expect(accepts(schema, bad), JSON.stringify(bad)).toBe(false);
+    }
+  });
+});
+
+describe('stage:characters (M1-17: fx anchors, fx atlas, slots)', () => {
+  const schema = IPC[CHANNEL.stageCharacters].payload;
+  const walk = { frames: 2, fps: 10, loop: true, origin: { x: 0, y: 56 }, facing: 'right' };
+  const entry = {
+    key: 'pixmates.maid',
+    slot: 'active',
+    frameSize: { w: 48, h: 56 },
+    anchor: { x: 0.5, y: 1 },
+    animations: {
+      idle_a: { frames: 1, fps: 6, loop: true, origin: { x: 0, y: 0 } },
+      walk: {
+        ...walk,
+        fx: [
+          { x: 24, y: 9 },
+          { x: 25, y: 10 },
+        ],
+      },
+    },
+    fallbacks: { '*': 'idle_a' },
+    atlasUrl: 'app://characters/pixmates.maid/sprites/atlas.png',
+    scale: 4,
+  };
+  const atlas = {
+    url: FX_ATLAS_URL,
+    frameSize: { w: 16, h: 16 },
+    marks: {
+      zzz: { frames: 4, fps: 4, loop: true, origin: { x: 0, y: 80 } },
+      heart: { frames: 4, fps: 8, loop: false, origin: { x: 0, y: 96 } },
+    },
+  };
+  const payload = (entries: unknown[], fx: unknown = atlas) => ({ entries, fx, animCycle: false });
+  const withWalkFx = (fx: unknown) => ({ ...entry, animations: { ...entry.animations, walk: { ...walk, fx } } });
+
+  it('accepts fx anchors (one integer frame px per frame inside frameSize), the fx atlas or none', () => {
+    expect(accepts(schema, payload([entry]))).toBe(true);
+    expect(accepts(schema, payload([entry], null))).toBe(true);
+    expect(accepts(schema, payload([{ ...entry, animations: { idle_a: entry.animations.idle_a, walk } }]))).toBe(true);
+    const corners = [
+      { x: 0, y: 0 },
+      { x: 47, y: 55 },
+    ];
+    expect(accepts(schema, payload([withWalkFx(corners)]))).toBe(true);
+  });
+
+  it('rejects fx anchors with the wrong count, outside the frame, fractional, negative or with extra keys', () => {
+    for (const fx of [
+      [{ x: 1, y: 1 }],
+      [],
+      [1, 2, 3].map((x) => ({ x, y: 1 })),
+      [
+        { x: 48, y: 1 },
+        { x: 1, y: 1 },
+      ],
+      [
+        { x: 1, y: 56 },
+        { x: 1, y: 1 },
+      ],
+      [
+        { x: 1.5, y: 1 },
+        { x: 1, y: 1 },
+      ],
+      [
+        { x: -1, y: 1 },
+        { x: 1, y: 1 },
+      ],
+      [
+        { x: Number.NaN, y: 1 },
+        { x: 1, y: 1 },
+      ],
+      [
+        { x: 1, y: 1, z: 0 },
+        { x: 1, y: 1 },
+      ],
+    ]) {
+      expect(accepts(schema, payload([withWalkFx(fx)])), JSON.stringify(fx)).toBe(false);
+    }
+  });
+
+  it('tags entries active | incoming: a known slot, at most one incoming, unique keys', () => {
+    const incoming = { ...entry, key: 'pixmates.witch', slot: 'incoming' };
+    expect(accepts(schema, payload([entry, incoming]))).toBe(true);
+    expect(accepts(schema, payload([{ ...entry, slot: 'leaving' }]))).toBe(false);
+    expect(accepts(schema, payload([{ ...entry, slot: undefined }]))).toBe(false);
+    expect(accepts(schema, payload([entry, incoming, { ...incoming, key: 'pixmates.goth' }]))).toBe(false);
+    expect(accepts(schema, payload([entry, { ...entry }]))).toBe(false);
+  });
+
+  it('serves the fx atlas only from its own host, with bounded marks inside the atlas', () => {
+    const bad = (patch: object) => accepts(schema, payload([entry], { ...atlas, ...patch }));
+    expect(bad({ url: 'app://characters/fx/sprites/fx.png' })).toBe(false);
+    expect(bad({ url: 'app://fx/sprites/other.png' })).toBe(false);
+    expect(bad({ url: 'https://evil.example/fx.png' })).toBe(false);
+    expect(bad({ frameSize: { w: FX_LIMITS.frameMax + 1, h: 16 } })).toBe(false);
+    expect(bad({ marks: { zzz: { ...atlas.marks.zzz, frames: FX_LIMITS.framesMax + 1 } } })).toBe(false);
+    expect(bad({ marks: { zzz: { ...atlas.marks.zzz, origin: { x: FX_LIMITS.atlasMax - 16, y: 0 } } } })).toBe(false);
+    expect(bad({ marks: { __proto__x: atlas.marks.zzz } })).toBe(false);
+    const many = Object.fromEntries(
+      Array.from({ length: FX_LIMITS.marksMax + 1 }, (_, i) => [`m${String(i)}`, atlas.marks.zzz]),
+    );
+    expect(bad({ marks: many })).toBe(false);
+    expect(bad({ extra: 1 })).toBe(false);
+    expect(accepts(schema, { entries: [entry], animCycle: false })).toBe(false); // fx is required (null = none)
+  });
+});
+
+describe('menu:state (main → menu)', () => {
+  const schema = IPC[CHANNEL.menuState].payload;
+  const character = (id: string) => ({
+    key: `pixmates.${id}`,
+    nameKey: `character.${id}.name`,
+    thumb: { url: `app://characters/pixmates.${id}/sprites/atlas.png`, rect: { x: 0, y: 0, w: 48, h: 56 } },
+  });
+  const state = {
+    items: [
+      { id: 'switch', enabled: true },
+      { id: 'quiet', enabled: false, reason: 'menu.quiet.soon' },
+      { id: 'settings', enabled: true },
+      { id: 'hide', enabled: true },
+    ],
+    characters: [character('maid'), character('witch')],
+    current: 'pixmates.maid',
+    switching: { kind: 'none' },
+  };
+
+  it('accepts items with enabled/reason, the gallery, the current character and the switch phase', () => {
+    expect(accepts(schema, state)).toBe(true);
+    expect(MENU_ITEMS).toEqual(['switch', 'quiet', 'settings', 'hide']);
+    for (const switching of [
+      { kind: 'loading', key: 'pixmates.witch' },
+      { kind: 'failed', key: 'pixmates.witch' },
+    ]) {
+      expect(accepts(schema, { ...state, switching })).toBe(true);
+    }
+    const allOff = state.items.map(({ id }) => ({ id, enabled: false, reason: null }));
+    expect(accepts(schema, { ...state, items: allOff })).toBe(true);
+  });
+
+  it('rejects unknown or repeated items, a reason on an enabled item and a reason outside the allow-list', () => {
+    for (const items of [
+      [{ id: 'pomodoro', enabled: true }],
+      [
+        { id: 'hide', enabled: true },
+        { id: 'hide', enabled: true },
+      ],
+      [{ id: 'hide', enabled: true, reason: 'menu.quiet.soon' }],
+      [{ id: 'quiet', enabled: false, reason: 'Quiet <b>soon</b>' }],
+      [{ id: 'quiet', enabled: false }],
+      [{ id: 'quiet', enabled: 'no', reason: null }],
+      [{ id: 'hide', enabled: true, label: 'Hide' }],
+    ]) {
+      expect(accepts(schema, { ...state, items }), JSON.stringify(items)).toBe(false);
+    }
+  });
+
+  it('rejects a current or switching key outside the gallery, repeated or oversize galleries, bad cells', () => {
+    expect(accepts(schema, { ...state, current: 'pixmates.goth' })).toBe(false);
+    expect(accepts(schema, { ...state, switching: { kind: 'loading', key: 'pixmates.goth' } })).toBe(false);
+    expect(accepts(schema, { ...state, switching: { kind: 'loading' } })).toBe(false);
+    expect(accepts(schema, { ...state, switching: { kind: 'none', key: 'pixmates.maid' } })).toBe(false);
+    expect(accepts(schema, { ...state, switching: null })).toBe(false);
+    expect(accepts(schema, { ...state, characters: [character('maid'), character('maid')] })).toBe(false);
+    const big = Array.from({ length: LIMITS.menuCharactersMax + 1 }, (_, i) => character(`c${String(i)}`));
+    expect(accepts(schema, { ...state, characters: big, current: 'pixmates.c0' })).toBe(false);
+    const cell = (patch: object) => ({ ...state, characters: [{ ...character('maid'), ...patch }] });
+    expect(accepts(schema, cell({ nameKey: 'Maid' }))).toBe(false);
+    expect(accepts(schema, cell({ nameKey: 'character.maid.trait' }))).toBe(false);
+    const thumb = character('maid').thumb;
+    expect(accepts(schema, cell({ thumb: { ...thumb, url: 'https://evil.example/a.png' } }))).toBe(false);
+    expect(accepts(schema, cell({ thumb: { ...thumb, rect: { x: -1, y: 0, w: 48, h: 56 } } }))).toBe(false);
+    expect(accepts(schema, cell({ thumb: { ...thumb, rect: { x: 0, y: 0, w: 48.5, h: 56 } } }))).toBe(false);
+    const tooWide = { x: 0, y: 0, w: PACK_LIMITS.frameMax + 1, h: 56 };
+    expect(accepts(schema, cell({ thumb: { ...thumb, rect: tooWide } }))).toBe(false);
+    expect(
+      accepts(schema, cell({ thumb: { ...thumb, rect: { x: PACK_LIMITS.textureMax, y: 0, w: 48, h: 56 } } })),
+    ).toBe(false);
+    expect(accepts(schema, cell({ path: 'C:\\x' }))).toBe(false);
+    expect(accepts(schema, { ...state, extra: 1 })).toBe(false);
+  });
+});
+
+describe('menu:action (menu → main union)', () => {
+  const schema = IPC[CHANNEL.menuAction].request;
+  it('accepts switch{key} | hide | settings | close', () => {
+    for (const action of [
+      { kind: 'switch', key: 'pixmates.ronin' },
+      { kind: 'hide' },
+      { kind: 'settings' },
+      { kind: 'close' },
+    ]) {
+      expect(accepts(schema, action), JSON.stringify(action)).toBe(true);
+    }
+  });
+  it('rejects unknown kinds, a switch without a valid key and extra keys', () => {
+    for (const bad of [
+      { kind: 'quit' },
+      { kind: 'quiet' },
+      { kind: 'switch' },
+      { kind: 'switch', key: '' },
+      { kind: 'switch', key: '../../x' },
+      { kind: 'switch', key: 'x'.repeat(65) },
+      { kind: 'hide', key: 'pixmates.maid' },
+      { kind: 'settings', page: 'ai' },
+      null,
+    ]) {
+      expect(accepts(schema, bad), JSON.stringify(bad)).toBe(false);
+    }
+  });
+});
+
+describe('channel directions and window roles', () => {
+  it('declares each M1 channel with its direction and the only role that uses it', () => {
+    expect([IPC[CHANNEL.stageInput].kind, IPC[CHANNEL.stageInput].windows]).toEqual(['send', ['stage']]);
+    expect([IPC[CHANNEL.stageLoaded].kind, IPC[CHANNEL.stageLoaded].windows]).toEqual(['send', ['stage']]);
+    expect([IPC[CHANNEL.stageFrameState].kind, IPC[CHANNEL.stageFrameState].windows]).toEqual(['event', ['stage']]);
+    expect([IPC[CHANNEL.stageCharacters].kind, IPC[CHANNEL.stageCharacters].windows]).toEqual(['event', ['stage']]);
+    expect([IPC[CHANNEL.menuState].kind, IPC[CHANNEL.menuState].windows]).toEqual(['event', ['menu']]);
+    expect([IPC[CHANNEL.menuAction].kind, IPC[CHANNEL.menuAction].windows]).toEqual(['send', ['menu']]);
+  });
+  it('keeps the menu window off every other channel', () => {
+    for (const [name, def] of Object.entries(IPC)) {
+      if (!name.startsWith('menu:')) expect(def.windows, name).not.toContain('menu');
+    }
+  });
+});

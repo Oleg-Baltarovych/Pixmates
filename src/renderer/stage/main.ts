@@ -30,7 +30,7 @@ if (!stageApi) throw new Error('stage preload API missing');
 const api = stageApi;
 
 // Subscribe before any await: main pushes on did-finish-load, which can fire while Pixi initialises.
-let latest: Payload = { entries: [], animCycle: false };
+let latest: Payload = { entries: [], fx: null, animCycle: false };
 let onPayload = (): void => undefined;
 api.onCharacters((payload) => {
   latest = payload;
@@ -388,7 +388,7 @@ async function start(): Promise<void> {
     if (drag?.pointerId !== event.pointerId) return;
     if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) >= CLICK_SLOP_DIP) {
       drag.moved = true;
-      api.sendInput('drag-start');
+      api.sendInput({ kind: 'drag-start' });
       app.ticker.start();
     }
     if (drag.moved) {
@@ -404,14 +404,23 @@ async function start(): Promise<void> {
   const endDrag = (event: PointerEvent): void => {
     if (drag?.pointerId !== event.pointerId) return;
     const wasDrag = drag.moved;
+    const released = drag.actor;
     drag = undefined;
     if (app.canvas.hasPointerCapture(event.pointerId)) app.canvas.releasePointerCapture(event.pointerId);
     if (wasDrag) {
       app.ticker.stop();
+      // Release point = the foot pivot where the sprite was dropped; fling velocity arrives with M1-28.
+      const { sprite, entry } = released;
+      api.sendInput({
+        kind: 'drag-end',
+        x: sprite.x + entry.anchor.x * sprite.width,
+        y: sprite.y + entry.anchor.y * sprite.height,
+        vx: 0,
+        vy: 0,
+      });
       layout();
-      api.sendInput('drag-end');
     } else {
-      api.sendInput('click');
+      api.sendInput({ kind: 'click' });
     }
     overOpaque = !overOpaque; // force a fresh report for where the cursor is now
     hitAt(event.clientX, event.clientY);

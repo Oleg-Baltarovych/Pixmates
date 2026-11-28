@@ -47,8 +47,8 @@ const point = z.object({
   x: z.int().min(0).max(PACK_LIMITS.textureMax),
   y: z.int().min(0).max(PACK_LIMITS.textureMax),
 });
-/** A point inside a frame (`frameSize` ≤ `frameMax`); the manifest refinement checks the real frame. */
-const framePoint = z
+/** A point inside a frame (`frameSize` ≤ `frameMax`); `fxAnchorProblems` checks the real frame. */
+export const framePoint = z
   .object({
     x: z
       .int()
@@ -68,6 +68,7 @@ const framePoint = z
 export const FACINGS = ['front', 'right', 'left'] as const;
 export type Facing = (typeof FACINGS)[number];
 export const facingSchema = z.enum(FACINGS);
+export type FramePoint = z.infer<typeof framePoint>;
 
 export const animationSchema = z
   .object({
@@ -90,6 +91,32 @@ export const animationSchema = z
     fx: z.array(framePoint).min(1).max(PACK_LIMITS.framesMax).optional(),
   })
   .strict();
+
+interface FrameSize {
+  readonly w: number;
+  readonly h: number;
+}
+
+/**
+ * The fx anchor rule (M1-16), shared by the manifest and the `stage:characters` contract (M1-17): one point per frame,
+ * each inside `frameSize`. Returns the problems (empty = fine).
+ */
+export function fxAnchorProblems(
+  animations: Readonly<Record<string, { readonly frames: number; readonly fx?: readonly FramePoint[] | undefined }>>,
+  frameSize: FrameSize,
+): string[] {
+  const problems: string[] = [];
+  for (const [name, anim] of Object.entries(animations)) {
+    if (!anim.fx) continue;
+    if (anim.fx.length !== anim.frames) {
+      problems.push(`"${name}": ${String(anim.fx.length)} fx anchors for ${String(anim.frames)} frames`);
+    }
+    if (anim.fx.some((p) => p.x >= frameSize.w || p.y >= frameSize.h)) {
+      problems.push(`"${name}": fx anchor outside the frame`);
+    }
+  }
+  return problems;
+}
 
 /** The facing of an animation entry, `front` when the manifest omits it. */
 export const facingOf = (a: { facing?: Facing | undefined }): Facing => a.facing ?? 'front';
@@ -133,18 +160,7 @@ export const manifestSchema = z
     if (!IDLE_NAMES.some((n) => n in m.animations)) {
       ctx.addIssue({ code: 'custom', message: 'missing required animation "idle" (or "idle_a")' });
     }
-    for (const [name, anim] of Object.entries(m.animations)) {
-      if (!anim.fx) continue;
-      if (anim.fx.length !== anim.frames) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `"${name}": ${String(anim.fx.length)} fx anchors for ${String(anim.frames)} frames`,
-        });
-      }
-      if (anim.fx.some((p) => p.x >= m.frameSize.w || p.y >= m.frameSize.h)) {
-        ctx.addIssue({ code: 'custom', message: `"${name}": fx anchor outside the frame` });
-      }
-    }
+    for (const message of fxAnchorProblems(m.animations, m.frameSize)) ctx.addIssue({ code: 'custom', message });
     for (const [key, target] of Object.entries(m.fallbacks)) {
       if (resolveAnim(target, m) === undefined) {
         ctx.addIssue({ code: 'custom', message: `fallback "${key}" → "${target}" resolves to no animation` });
@@ -157,42 +173,53 @@ export type Manifest = z.infer<typeof manifestSchema>;
 /** FX marks atlas (plan M-ART MA-26): built by `pnpm sprites` into resources/fx/, served as `app://fx/` (M1-24). */
 export const FX_LIMITS = { frameMax: 16, framesMax: 6, marksMax: 32, atlasMax: 512 } as const;
 
+export const fxFrameSizeSchema = z
+  .object({ w: z.int().min(4).max(FX_LIMITS.frameMax), h: z.int().min(4).max(FX_LIMITS.frameMax) })
+  .strict();
+
+/** FX marks by name: strip origin, frames, playback. Shared by the FX manifest and `stage:characters` (M1-17). */
+export const fxMarksSchema = z
+  .record(
+    z.string().regex(/^[a-z][a-z0-9_]{0,31}$/),
+    z
+      .object({
+        frames: z.int().min(1).max(FX_LIMITS.framesMax),
+        fps: z.number().min(1).max(PACK_LIMITS.fpsMax),
+        loop: z.boolean(),
+        origin: z
+          .object({ x: z.int().min(0).max(FX_LIMITS.atlasMax), y: z.int().min(0).max(FX_LIMITS.atlasMax) })
+          .strict(),
+      })
+      .strict(),
+  )
+  .refine((m) => Object.keys(m).length <= FX_LIMITS.marksMax, 'too many marks');
+
+/** Strip check against the atlas bound (the loader also checks strips against the real PNG size). */
+export function fxStripProblems(atlas: {
+  readonly frameSize: FrameSize;
+  readonly marks: z.infer<typeof fxMarksSchema>;
+}): string[] {
+  const problems: string[] = [];
+  for (const [name, mark] of Object.entries(atlas.marks)) {
+    const right = mark.origin.x + mark.frames * atlas.frameSize.w;
+    const bottom = mark.origin.y + atlas.frameSize.h;
+    if (right > FX_LIMITS.atlasMax || bottom > FX_LIMITS.atlasMax) {
+      problems.push(`fx mark "${name}" strip leaves the ${String(FX_LIMITS.atlasMax)}² atlas`);
+    }
+  }
+  return problems;
+}
+
 export const fxManifestSchema = z
   .object({
     version: z.string().min(1).max(32),
-    frameSize: z
-      .object({ w: z.int().min(4).max(FX_LIMITS.frameMax), h: z.int().min(4).max(FX_LIMITS.frameMax) })
-      .strict(),
-    marks: z
-      .record(
-        z.string().regex(/^[a-z][a-z0-9_]{0,31}$/),
-        z
-          .object({
-            frames: z.int().min(1).max(FX_LIMITS.framesMax),
-            fps: z.number().min(1).max(PACK_LIMITS.fpsMax),
-            loop: z.boolean(),
-            origin: z
-              .object({ x: z.int().min(0).max(FX_LIMITS.atlasMax), y: z.int().min(0).max(FX_LIMITS.atlasMax) })
-              .strict(),
-          })
-          .strict(),
-      )
-      .refine((m) => Object.keys(m).length <= FX_LIMITS.marksMax, 'too many marks'),
+    frameSize: fxFrameSizeSchema,
+    marks: fxMarksSchema,
     files: z.record(z.string().regex(SPRITE_FILE), z.string().regex(/^[0-9a-f]{64}$/)),
   })
   .strict()
   .superRefine((m, ctx) => {
-    // Strip check against the atlas bound; the loader (M1) also checks strips against the real PNG size.
-    for (const [name, mark] of Object.entries(m.marks)) {
-      const right = mark.origin.x + mark.frames * m.frameSize.w;
-      const bottom = mark.origin.y + m.frameSize.h;
-      if (right > FX_LIMITS.atlasMax || bottom > FX_LIMITS.atlasMax) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `fx mark "${name}" strip leaves the ${String(FX_LIMITS.atlasMax)}² atlas`,
-        });
-      }
-    }
+    for (const message of fxStripProblems(m)) ctx.addIssue({ code: 'custom', message });
   });
 
 export type FxManifest = z.infer<typeof fxManifestSchema>;

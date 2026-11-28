@@ -8,6 +8,7 @@ import {
   trustedDevServerUrl,
   type PathContext,
 } from '../../../src/main/windows/paths.ts';
+import { WINDOW_ROLES } from '../../../src/shared/windows.ts';
 
 const mainDir = join('C:', 'app', 'out', 'main');
 const prod: PathContext = { mainDir, dev: false, devServerUrl: undefined };
@@ -52,5 +53,12 @@ describe('pageSource / expectedPageUrl / preloadPath', () => {
 
   it('uses the CommonJS preload bundle of the role', () => {
     expect(preloadPath('chat', prod)).toBe(join(mainDir, '..', 'preload', 'chat.cjs'));
+  });
+
+  it('gives the menu window (ADR 015) its own page and preload like every role', () => {
+    expect(WINDOW_ROLES).toEqual(['stage', 'chat', 'settings', 'menu']);
+    expect(expectedPageUrl('menu', prod)).toBe('app://renderer/menu/index.html');
+    expect(pageSource('menu', dev)).toEqual({ url: 'http://localhost:5173/menu/index.html' });
+    expect(preloadPath('menu', prod)).toBe(join(mainDir, '..', 'preload', 'menu.cjs'));
   });
 });

@@ -142,7 +142,13 @@ describe('trayTemplate', () => {
 describe('StageController', () => {
   it('does not read display metrics before attach (screen is unavailable before app ready)', () => {
     const display = vi.fn(() => ({ workArea: { x: 0, y: 0, width: 1536, height: 816 }, scaleFactor: 1.25 }));
-    const controller = new StageController({ stage: () => undefined, display, now: () => 0, seed: 1 });
+    const controller = new StageController({
+      stage: () => undefined,
+      display,
+      cursor: () => ({ x: 0, y: 0 }),
+      now: () => 0,
+      seed: 1,
+    });
     expect(display).not.toHaveBeenCalled();
     expect(controller.preset).toBe('m');
     expect(controller.layer).toBe('on-top');
@@ -162,6 +168,7 @@ describe('StageController', () => {
     const controller = new StageController({
       stage: () => undefined,
       display,
+      cursor: () => ({ x: 0, y: 0 }),
       now: () => 0,
       seed: 1,
       characters: () => [{ key: pack.id, pack }],

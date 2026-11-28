@@ -93,6 +93,7 @@ function main(): void {
   const stage = new StageController({
     stage: () => windows.windowOf('stage'),
     display: displayForStage,
+    cursor: () => screen.getCursorScreenPoint(),
     now: () => Date.now(),
     seed,
     characters: () => onStage,

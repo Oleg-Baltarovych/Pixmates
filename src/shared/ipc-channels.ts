@@ -5,4 +5,8 @@ export const CHANNEL = {
   stageHit: 'stage:hit',
   stageInput: 'stage:input',
   stageCharacters: 'stage:characters',
+  stageFrameState: 'stage:frame-state',
+  stageLoaded: 'stage:loaded',
+  menuState: 'menu:state',
+  menuAction: 'menu:action',
 } as const;

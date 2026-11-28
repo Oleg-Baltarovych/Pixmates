@@ -26,8 +26,22 @@ export class WindowManager {
 
   /** The window that currently owns a role, if alive. Used by the IPC sender check. */
   windowOf(role: WindowRole): BrowserWindow | undefined {
-    const win = role === 'stage' ? this.#stage : role === 'chat' ? this.#chat : this.#settings;
+    const win = this.#slot(role);
     return win !== undefined && !win.isDestroyed() ? win : undefined;
+  }
+
+  #slot(role: WindowRole): BrowserWindow | undefined {
+    switch (role) {
+      case 'stage':
+        return this.#stage;
+      case 'chat':
+        return this.#chat;
+      case 'settings':
+        return this.#settings;
+      case 'menu':
+        // The radial menu window is created on open and destroyed on close from M1-25 (ADR 015).
+        return undefined;
+    }
   }
 
   createStage(): BrowserWindow {

@@ -9,8 +9,8 @@ const api: PixmatesApi = {
     reportHit: (overOpaque) => {
       ipcRenderer.send(CHANNEL.stageHit, { overOpaque });
     },
-    sendInput: (kind) => {
-      ipcRenderer.send(CHANNEL.stageInput, { kind });
+    sendInput: (input) => {
+      ipcRenderer.send(CHANNEL.stageInput, input);
     },
     onCharacters: (listener) => {
       // Only the payload reaches the page, never the IpcRendererEvent (it carries the sender object).
