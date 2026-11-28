@@ -240,6 +240,36 @@ export type Resume = Untimed<RestingBehavior>;
 
 export type SwitchMode = 'walk' | 'poof';
 
+/** A character ready to take over (SPEC §4.4): its checked pack and the mood stored for it (per character, §4.5). */
+export interface Arrival {
+  readonly character: CharacterRef;
+  readonly mood: MoodState;
+}
+
+/**
+ * A switch the user asked for that has not started on stage (`core/switch.ts`): its pack is loading (refused once
+ * `now ≥ loadBy`: the current character stays, SPEC §4.4), or it is loaded and waits until a switch may preempt.
+ */
+export type SwitchRequest =
+  | { readonly kind: 'loading'; readonly id: CharacterId; readonly mood: MoodState; readonly loadBy: number }
+  | ({ readonly kind: 'ready' } & Arrival);
+
+/** Whole walk strides off (or back onto) the stage past its nearest side, as `core/travel.ts` plans them. */
+export interface SwitchWalk {
+  readonly dir: Direction;
+  readonly steps: number;
+  readonly stepDip: number;
+}
+
+/**
+ * How the old character leaves (D-8): a poof (smoke) where it stands, or a turn then a walk past the nearest side of
+ * the stage. `pos` keeps the spot it left from, where the new one arrives.
+ */
+type SwitchOut = { readonly mode: 'poof' } | (SwitchWalk & { readonly mode: 'walk'; readonly leg: 'turn' | 'walk' });
+
+/** How the new one arrives at `pos`: a poof, or a walk in from `x0` (off stage, the side the old one left by). */
+type SwitchIn = { readonly mode: 'poof' } | (SwitchWalk & { readonly mode: 'walk'; readonly x0: number });
+
 /**
  * SPEC §4.1 states as built in M1 (run/climb/hang/peek wait for the M1b art pass; talk/think/focus for M2/M3).
  * `turn` plays forward before a walk and reversed after it (`then: front`); a walk lasts `since` → `until` (arrival).
@@ -277,9 +307,10 @@ export type Behavior =
   | (Open & { readonly kind: 'sleep' })
   /** Radial menu open: attending, front-facing (SPEC §4.1, priority 60). */
   | (Open & { readonly kind: 'menu' })
-  /** `until` = the load timeout (`SWITCH_LOAD_TIMEOUT_MS`) or the walk-off arrival. */
-  | (Timed & { readonly kind: 'switch_out'; readonly mode: SwitchMode; readonly to: CharacterId })
-  | (Timed & { readonly kind: 'switch_in'; readonly mode: SwitchMode })
+  /** The old character leaving for `to` (already loaded); `until` = the end of the poof or of the current leg. */
+  | (Timed & { readonly kind: 'switch_out'; readonly to: Arrival } & SwitchOut)
+  /** The new character arriving (committed); `until` = the end of the poof or the walk-in arrival. */
+  | (Timed & { readonly kind: 'switch_in' } & SwitchIn)
   | (Open & { readonly kind: 'hidden' });
 
 export type BehaviorKind = Behavior['kind'];
@@ -302,6 +333,8 @@ export interface CoreState {
   readonly throttle: ThrottleState;
   readonly cursor: CursorMemory;
   readonly presence: Presence;
+  /** A requested switch not yet on stage (`core/switch.ts`); null = none. */
+  readonly switching: SwitchRequest | null;
   /** Last start of each activity picked so far, newest first, one entry per id (recency penalty + cooldowns). */
   readonly recent: readonly RecentActivity[];
   /** Whether the stage window currently lets clicks through (main mirrors it with setIgnoreMouseEvents). */
@@ -377,6 +410,11 @@ export type Effect =
   | { readonly type: 'OpenMenu'; readonly x: number; readonly y: number }
   | { readonly type: 'LoadCharacter'; readonly id: CharacterId }
   | { readonly type: 'CommitSwitch'; readonly id: CharacterId }
+  /**
+   * A requested switch to `id` will not happen (its load timed out, or a newer request replaced it): main logs it and
+   * drops that pack's loading or loaded atlas. A load that failed needs none: main reported it.
+   */
+  | { readonly type: 'AbortSwitch'; readonly id: CharacterId; readonly reason: 'timeout' | 'superseded' }
   | { readonly type: 'PersistMood'; readonly id: CharacterId; readonly mood: MoodState }
   | { readonly type: 'PersistActive'; readonly id: CharacterId }
   | { readonly type: 'SetSensing'; readonly desktop: SensingRate; readonly idle: Exclude<SensingRate, 'off'> }

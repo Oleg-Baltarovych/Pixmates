@@ -1,0 +1,296 @@
+// Character switch (SPEC §4.4, D-8, plan M1-13). Pure transitions the engine (M1-14) routes `switch`,
+// `character-loaded` and the switch deadlines to.
+// Order: the request asks main to load the new pack while the current character carries on; once it is loaded and a
+// switch may preempt (priority 92), the old one leaves — a turn and a walk past the nearest side of the stage when that
+// walk is short enough, else a poof — then `PersistMood` (old) → `CommitSwitch` → `PersistActive`, and the new one
+// arrives at the same spot the same way. A load that fails or times out drops the request: the current character
+// never left, so it simply stays. A drag or a hide during the transition commits at once (`commitSwitchNow`). A
+// request that has to wait (drag, fall, land, another transition) stays in `CoreState.switching`, and `settle`
+// (`core/sleep.ts`) starts it when the current timed state ends.
+import { SWITCH_LOAD_TIMEOUT_MS, SWITCH_POOF, SWITCH_WALK_MAX_MS } from '../content/behavior.ts';
+import { SPRITE_FRAME_WIDTH_ART } from '../content/desktop.ts';
+import { WALK_TRAVEL } from '../content/stage.ts';
+import { dirSign, MS_PER_S } from '../shared/motion.ts';
+import { arbitrate } from './behavior/priorities.ts';
+import { sensingChange } from './sensing.ts';
+import { NOTHING } from './state.ts';
+import { artPxDipOf } from './surfaces.ts';
+import { stepDipOf, toDeviceGrid, travelX, turnBack, turnMs } from './travel.ts';
+import type {
+  Arrival,
+  CharacterId,
+  CoreEvent,
+  CoreState,
+  Direction,
+  Effect,
+  MoodState,
+  StepResult,
+  SwitchWalk,
+} from './types.ts';
+import { toCharacterRef } from './validate.ts';
+
+export type LoadedEvent = Extract<CoreEvent, { type: 'character-loaded' }>;
+
+const WALK_ANIM = 'walk';
+const HALF = 2;
+
+const unchanged = (state: CoreState): StepResult => ({ state, effects: NOTHING });
+
+const opposite = (dir: Direction): Direction => (dir === 'left' ? 'right' : 'left');
+
+const walkMs = (steps: number): number => (steps * MS_PER_S) / WALK_TRAVEL.fps;
+
+const earliest = (a: number | null, b: number): number => (a === null ? b : Math.min(a, b));
+
+/** When the core must look at the switch again: a still-loading request's timeout; null = nothing due. */
+export const switchDueAt = ({ switching }: CoreState): number | null =>
+  switching?.kind === 'loading' ? switching.loadBy : null;
+
+const abort = (id: CharacterId, reason: 'timeout' | 'superseded'): Effect => ({ type: 'AbortSwitch', id, reason });
+
+/**
+ * The user asked for `to`, which arrives with its stored `mood`. Main loads the pack (`LoadCharacter`) while the
+ * current character carries on; the request is due at its load timeout. Asking for the active character, or for the
+ * one already requested, changes nothing, except that the active one cancels a request still waiting; a request for
+ * another character replaces a waiting one (`AbortSwitch: superseded`, so main drops that pack). A transition already
+ * on stage is not cancelled: a new request waits for it to end.
+ */
+export function onSwitch(state: CoreState, to: CharacterId, mood: MoodState, now: number): StepResult {
+  const waiting = state.switching;
+  const waitingId = waiting === null ? null : waiting.kind === 'loading' ? waiting.id : waiting.character.id;
+  if (waitingId === to) return unchanged(state);
+  const dropped = waitingId === null ? NOTHING : [abort(waitingId, 'superseded')];
+  if (to === state.character.id) return { state: { ...state, switching: null }, effects: dropped };
+  const loadBy = now + SWITCH_LOAD_TIMEOUT_MS;
+  return {
+    state: { ...state, switching: { kind: 'loading', id: to, mood, loadBy }, wakeAt: earliest(state.wakeAt, loadBy) },
+    effects: [...dropped, { type: 'LoadCharacter', id: to }],
+  };
+}
+
+/**
+ * Main reports the requested pack loaded (or not). A result for any other pack, or none requested, is ignored; one at
+ * or after `loadBy` is too late (the same boundary as the timeout in `advanceSwitch`). A failed load drops the request
+ * (main already knows and logs it). A loaded one is ready and proceeds at once when it can (`proceedSwitch`).
+ */
+export function onCharacterLoaded(state: CoreState, event: LoadedEvent, now: number): StepResult {
+  const waiting = state.switching;
+  if (waiting?.kind !== 'loading' || waiting.id !== event.id) return unchanged(state);
+  if (now >= waiting.loadBy) return { state: { ...state, switching: null }, effects: [abort(waiting.id, 'timeout')] };
+  // `checkEvent` has refused a broken pack already; a refusal here is treated as the failed load it is.
+  const checked = event.ok ? toCharacterRef(event.id, event.anims) : null;
+  if (checked === null || !checked.ok) return { state: { ...state, switching: null }, effects: NOTHING };
+  const ready: CoreState = { ...state, switching: { kind: 'ready', character: checked.character, mood: waiting.mood } };
+  return proceedSwitch(ready, now);
+}
+
+/**
+ * A ready request goes ahead when it can: while hidden it commits in place (nothing to show; SPEC §4.1 hidden 95 >
+ * switch 92); where a switch preempts (everything below 92, sleep included) the old character starts to leave;
+ * otherwise (drag, fall, land, a transition on stage) it waits, and `settle` calls this again when that ends.
+ */
+export function proceedSwitch(state: CoreState, now: number): StepResult {
+  const ready = state.switching;
+  if (ready?.kind !== 'ready') return unchanged(state);
+  if (state.behavior.kind === 'hidden') return commitTo({ ...state, switching: null }, ready);
+  if (arbitrate(state.behavior, 'switch') !== 'preempt') return unchanged(state);
+  return leave(state, ready, now);
+}
+
+/**
+ * The walk off past the nearest side of the stage from `x`: whole strides until the whole frame is past it, when the
+ * pack has `walk`, the surface runs to that side (a window top that stops short would be walked off into the air) and
+ * the strides take ≤ `SWITCH_WALK_MAX_MS`. Null = poof.
+ */
+function walkOff(state: CoreState, x: number): SwitchWalk | null {
+  const { world, pos, character } = state;
+  if (!character.anims.includes(WALK_ANIM)) return null;
+  const { width } = world.workArea;
+  const half = (SPRITE_FRAME_WIDTH_ART / HALF) * artPxDipOf(world);
+  const toLeft = x + half;
+  const toRight = width + half - x;
+  const dir: Direction = toLeft <= toRight ? 'left' : 'right';
+  const { surface } = pos;
+  if (surface.kind === 'window_top' && (dir === 'left' ? surface.left > 0 : surface.right < width)) return null;
+  const stepDip = stepDipOf(world);
+  const steps = Math.max(1, Math.ceil(Math.min(toLeft, toRight) / stepDip));
+  return walkMs(steps) <= SWITCH_WALK_MAX_MS ? { dir, steps, stepDip } : null;
+}
+
+const smoke = (untilMs: number): Effect => ({ type: 'Fx', mark: SWITCH_POOF.fx, untilMs });
+
+const showStill = (anim: string, x: number, y: number): Effect => ({
+  type: 'Show',
+  anim,
+  facing: 'front',
+  playback: 'fwd',
+  motion: { kind: 'still', x, y },
+});
+
+/**
+ * The old character starts to leave from where it stands (a walker at its live stride x, snapped to the device-px
+ * grid): a turn toward the side it walks off by, or a poof. The request moves into the behaviour.
+ */
+function leave(state: CoreState, to: Arrival, now: number): StepResult {
+  const x = toDeviceGrid(travelX(state, now), state.world);
+  const { y } = state.pos;
+  const at: CoreState = { ...state, pos: { ...state.pos, x }, switching: null };
+  const walk = walkOff(at, x);
+  const target: Arrival = { character: to.character, mood: to.mood };
+  if (walk === null) {
+    const until = now + SWITCH_POOF.outMs;
+    const next: CoreState = {
+      ...at,
+      behavior: { kind: 'switch_out', mode: 'poof', to: target, since: now, until },
+      wakeAt: until,
+    };
+    return {
+      state: next,
+      effects: [showStill(state.character.idle, x, y), smoke(until), ...sensingChange(state, next)],
+    };
+  }
+  const until = now + turnMs;
+  const next: CoreState = {
+    ...at,
+    facing: walk.dir,
+    behavior: { kind: 'switch_out', mode: 'walk', leg: 'turn', ...walk, to: target, since: now, until },
+    wakeAt: until,
+  };
+  return {
+    state: next,
+    effects: [
+      { type: 'Show', anim: 'turn', facing: walk.dir, playback: 'fwd', motion: { kind: 'still', x, y } },
+      ...sensingChange(state, next),
+    ],
+  };
+}
+
+/**
+ * The new character takes over: the old one's mood is persisted first (as stored: unrounded, its own stamp, D-28),
+ * then main commits the pack and stores it as active. The newcomer brings its stored mood and starts with fresh
+ * per-character memory (cursor trail and pokes, queued reactions, recent activities); cooldowns and the line gap
+ * concern the user, not the character, so they carry over. The behaviour is the caller's to set.
+ */
+function commitTo(state: CoreState, to: Arrival): StepResult {
+  const old = state.character;
+  return {
+    state: {
+      ...state,
+      character: to.character,
+      mood: to.mood,
+      cursor: { trail: [], pokes: [] },
+      throttle: { ...state.throttle, pending: {} },
+      recent: [],
+    },
+    effects: [
+      { type: 'PersistMood', id: old.id, mood: state.mood },
+      { type: 'CommitSwitch', id: to.character.id },
+      { type: 'PersistActive', id: to.character.id },
+    ],
+  };
+}
+
+/** The new one arrives at `pos`: walks back in from off stage the way the old one left, or poofs in. */
+function arrive(state: CoreState, walk: SwitchWalk | null, now: number): StepResult {
+  const { x, y } = state.pos;
+  if (walk === null || !state.character.anims.includes(WALK_ANIM)) {
+    const until = now + SWITCH_POOF.inMs;
+    return {
+      state: { ...state, behavior: { kind: 'switch_in', mode: 'poof', since: now, until }, wakeAt: until },
+      effects: [showStill(state.character.idle, x, y), smoke(until)],
+    };
+  }
+  const dir = opposite(walk.dir);
+  const { steps, stepDip } = walk;
+  const x0 = x - dirSign(dir) * steps * stepDip;
+  const until = now + walkMs(steps);
+  return {
+    state: {
+      ...state,
+      facing: dir,
+      behavior: { kind: 'switch_in', mode: 'walk', x0, dir, steps, stepDip, since: now, until },
+      wakeAt: until,
+    },
+    effects: [
+      {
+        type: 'Show',
+        anim: WALK_ANIM,
+        facing: dir,
+        playback: 'fwd',
+        motion: { kind: 'walk', x0, y, dir, steps, stepDip },
+      },
+    ],
+  };
+}
+
+/** Drops a still-loading request at its timeout (`now ≥ loadBy`); the current character stays. */
+function expire(state: CoreState, now: number): StepResult {
+  const waiting = state.switching;
+  if (waiting?.kind !== 'loading' || now < waiting.loadBy) return unchanged(state);
+  return { state: { ...state, switching: null }, effects: [abort(waiting.id, 'timeout')] };
+}
+
+/** Moves the transition on at its deadline (each phase stamped at `now`, as travel does). */
+function advanceBehavior(state: CoreState, now: number): StepResult {
+  const { behavior, pos } = state;
+  if (behavior.kind === 'switch_out' && now >= behavior.until) {
+    if (behavior.mode === 'walk' && behavior.leg === 'turn') {
+      const { dir, steps, stepDip } = behavior;
+      const until = now + walkMs(steps);
+      return {
+        state: { ...state, behavior: { ...behavior, leg: 'walk', since: now, until }, wakeAt: until },
+        effects: [
+          {
+            type: 'Show',
+            anim: WALK_ANIM,
+            facing: dir,
+            playback: 'fwd',
+            motion: { kind: 'walk', x0: pos.x, y: pos.y, dir, steps, stepDip },
+          },
+        ],
+      };
+    }
+    const committed = commitTo(state, behavior.to);
+    const arrived = arrive(committed.state, behavior.mode === 'walk' ? behavior : null, now);
+    return { state: arrived.state, effects: [...committed.effects, ...arrived.effects] };
+  }
+  if (behavior.kind === 'switch_in' && now >= behavior.until) {
+    if (behavior.mode === 'walk') return turnBack(state, behavior.dir, pos.x, now);
+    const anim = state.character.idle;
+    return {
+      state: { ...state, behavior: { kind: 'idle', anim, since: now, until: null }, wakeAt: now },
+      effects: [showStill(anim, pos.x, pos.y)],
+    };
+  }
+  return unchanged(state);
+}
+
+/**
+ * At a deadline: a still-loading request times out (`AbortSwitch: timeout`), and the transition on stage moves on —
+ * turn → walk off → commit → walk in → reversed turn (`core/travel.ts`) → front idle, or poof out → commit → poof in
+ * → idle (`wakeAt = now`: the engine settles and picks what comes next). Anything not yet due is left as it is.
+ */
+export function advanceSwitch(state: CoreState, now: number): StepResult {
+  const expired = expire(state, now);
+  const advanced = advanceBehavior(expired.state, now);
+  if (expired.effects.length === 0) return advanced;
+  return { state: advanced.state, effects: [...expired.effects, ...advanced.effects] };
+}
+
+/**
+ * A drag or a hide interrupts the transition (SPEC §4.4: «переривається drag-ом — тоді новий персонаж одразу в
+ * руці»): whatever is ready commits at once — the target of a `switch_out` on stage, then a ready request still
+ * waiting — and the new character is at rest at the spot (base idle, due now, nothing shown): the caller enters what
+ * comes next (`drag`, `hidden`). Nothing ready: unchanged. A `switch_in` is already committed.
+ */
+export function commitSwitchNow(state: CoreState, now: number): StepResult {
+  const { behavior, switching } = state;
+  const out = behavior.kind === 'switch_out' ? commitTo(state, behavior.to) : unchanged(state);
+  const ready = switching?.kind === 'ready' ? commitTo({ ...out.state, switching: null }, switching) : out;
+  if (ready.state === state) return ready;
+  const anim = ready.state.character.idle;
+  return {
+    state: { ...ready.state, behavior: { kind: 'idle', anim, since: now, until: null }, wakeAt: now },
+    effects: out === ready ? out.effects : [...out.effects, ...ready.effects],
+  };
+}

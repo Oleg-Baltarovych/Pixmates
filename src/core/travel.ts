@@ -27,7 +27,7 @@ export const turnMs = (TURN_PLAY.frames * MS_PER_S) / TURN_PLAY.fps;
 export const stepDipOf = ({ scale, scaleFactor }: World): number => (WALK_TRAVEL.pxPerFrame * scale) / scaleFactor;
 
 /** `x` on the device-pixel grid (a DIP multiple of 1 / scaleFactor): strides are whole device px, so all land on it. */
-const toDeviceGrid = (x: number, { scaleFactor }: World): number => Math.round(x * scaleFactor) / scaleFactor;
+export const toDeviceGrid = (x: number, { scaleFactor }: World): number => Math.round(x * scaleFactor) / scaleFactor;
 
 /**
  * Where the foot pivot may walk on `surface`. The floor (the work-area width) is inset by half the frame width so the
@@ -77,7 +77,7 @@ const turnShow = (dir: Direction, playback: 'fwd' | 'rev', x: number, y: number)
 });
 
 /** The reversed turn back to front after a walk (or instead of one), in place at `x`. */
-function turnBack(state: CoreState, dir: Direction, x: number, now: number): StepResult {
+export function turnBack(state: CoreState, dir: Direction, x: number, now: number): StepResult {
   const until = now + turnMs;
   return {
     state: {

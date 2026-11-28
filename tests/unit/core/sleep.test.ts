@@ -33,10 +33,12 @@ const reacting = (until = NOW + 1_000): Behavior => ({
 const falling = (until = NOW + 400): Behavior => ({ kind: 'fall', path: [], since: NOW - 100, until });
 const landing = (until = NOW + 200): Behavior => ({ kind: 'land', since: NOW - 50, until });
 const menu = (): Behavior => ({ kind: 'menu', since: NOW - 100, until: null });
+const GOTH_MOOD = { mood: 72.25, affinity: 3.125, updatedAt: NOW - 3_600_000 };
+const GOTH = { id: 'pixmates.goth', anims: ['idle_a', 'walk'], idle: 'idle_a' };
 const switchOut = (): Behavior => ({
   kind: 'switch_out',
   mode: 'poof',
-  to: 'pixmates.goth',
+  to: { character: GOTH, mood: GOTH_MOOD },
   since: NOW - 100,
   until: NOW + 500,
 });
@@ -127,10 +129,7 @@ describe('sleep on user idle (SPEC §4.1 row 40)', () => {
     ['react', reacting()],
     ['drag', { kind: 'drag', since: NOW - 100, until: null } as const],
     ['menu', { kind: 'menu', since: NOW - 100, until: null } as const],
-    [
-      'switch_out',
-      { kind: 'switch_out', mode: 'poof', to: 'pixmates.goth', since: NOW - 100, until: NOW + 500 } as const,
-    ],
+    ['switch_out', switchOut()],
   ] satisfies [string, Behavior][])('waits behind %s, remembering the idle for later', (_kind, behavior) => {
     const before = make({ behavior });
     const { state, effects } = onUserIdle(before, USER_IDLE_SLEEP_MS, NOW);
@@ -337,14 +336,28 @@ describe('hidden (SPEC §4.1 row 95)', () => {
   });
 
   // Hidden (95) outranks a character switch (92) and the menu (60): main closes the menu window whenever the stage
-  // hides (M1-25), and the engine commits an open switch before hiding (M1-13).
-  it.each([
-    ['menu', menu()],
-    ['switch_out', switchOut()],
-  ] satisfies [string, Behavior][])('preempts %s', (_kind, behavior) => {
-    const { state, effects } = onVisibility(make({ behavior }), false, NOW);
+  // hides (M1-25).
+  it('preempts the menu', () => {
+    const { state, effects } = onVisibility(make({ behavior: menu() }), false, NOW);
     expect(state.behavior).toEqual({ kind: 'hidden', since: NOW, until: null });
     expect(effects).toEqual([HIDDEN_SENSING]);
+  });
+
+  // An open switch commits before hiding (M1-13), the same path as a drag ending it (SPEC §4.4): shown again, the
+  // stage holds the new character.
+  it('preempts switch_out by committing it first: the new character, then hidden', () => {
+    const before = make({ behavior: switchOut() });
+    const { state, effects } = onVisibility(before, false, NOW);
+    expect(effects).toEqual([
+      { type: 'PersistMood', id: 'pixmates.maid', mood: before.mood },
+      { type: 'CommitSwitch', id: 'pixmates.goth' },
+      { type: 'PersistActive', id: 'pixmates.goth' },
+      HIDDEN_SENSING,
+    ]);
+    expect(state.behavior).toEqual({ kind: 'hidden', since: NOW, until: null });
+    expect(state.character).toEqual(GOTH);
+    expect(state.mood).toBe(GOTH_MOOD);
+    expect(state.pos.x).toBe(X);
   });
 
   it.each([

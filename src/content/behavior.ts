@@ -1,5 +1,4 @@
 // Behaviour numbers (SPEC §4, plan M1 Content). Data only; the core reads them, never hard-codes them.
-// M1-05…M1-13 add durations, the sleep threshold (M1-11) and the switch numbers here.
 import type { AnimName, CursorReaction, FxMark, Interrupt, QuietHours, ReactionKey } from '../core/types.ts';
 
 /**
@@ -55,6 +54,30 @@ export const USER_IDLE_SLEEP_MS = 5 * 60_000;
 /** What sleep shows: the pack's `sleep` animation (base idle if it has none) with a Zzz above it for as long as it lasts. */
 export const SLEEP_SHOW = { anim: 'sleep', fx: 'zzz' } as const satisfies {
   readonly anim: AnimName;
+  readonly fx: FxMark;
+};
+
+/**
+ * Character switch (SPEC §4.4, D-8). The old character walks off past the nearest side of the stage when that walk
+ * (whole strides until the whole frame is off, at the foot-planted `WALK_TRAVEL` speed, the turn before it not counted)
+ * takes ≤ `SWITCH_WALK_MAX_MS`; otherwise it vanishes in a poof. The new one walks back in the same way or poofs in.
+ * 1 800 ms keeps each half of the transition (turn + walk) within SPEC's «до 2 с»; at 20 art px/s the floor needs
+ * ≥ 2 400 ms (half a frame inside, half a frame beyond the side), so in practice only a window top that runs to the
+ * side of the stage walks off; owner tunes it by eye (M1-33).
+ */
+export const SWITCH_WALK_MAX_MS = 1_800;
+
+/**
+ * How long the new pack may take to load (`LoadCharacter` → `character-loaded`) before the switch is dropped and the
+ * current character stays (SPEC §4.4). The old one only leaves once the new pack is loaded, so a slow load never
+ * leaves the stage empty; a local atlas loads in ≪ 1 s.
+ */
+export const SWITCH_LOAD_TIMEOUT_MS = 3_000;
+
+/** A poof: the smoke mark (4 frames at 10 fps) over the old character, then over the new one, each this long. */
+export const SWITCH_POOF = { outMs: 400, inMs: 400, fx: 'smoke' } as const satisfies {
+  readonly outMs: number;
+  readonly inMs: number;
   readonly fx: FxMark;
 };
 

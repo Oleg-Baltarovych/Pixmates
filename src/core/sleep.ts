@@ -6,11 +6,15 @@
 // state ends once its cause is gone. A click on a sleeper wakes it with a startle (plan M1-04/M1-10: cursor reactions
 // are dropped while asleep, so the click never reaches `arbitrate` or the poke count).
 import { SLEEP_SHOW, USER_IDLE_SLEEP_MS } from '../content/behavior.ts';
-import { arbitrate, queueAfterEnter, rowOf } from './behavior/priorities.ts';
+import { arbitrate, queueAfterEnter } from './behavior/priorities.ts';
 import { enterReaction, onPoke, type CursorContext } from './cursor.ts';
+import { sensingEffect } from './sensing.ts';
 import { NOTHING } from './state.ts';
+import { commitSwitchNow, proceedSwitch, switchDueAt } from './switch.ts';
 import { travelX } from './travel.ts';
-import type { CoreState, Effect, Interrupt, PowerState, Presence, SensingRate, StepResult } from './types.ts';
+import type { CoreState, Interrupt, PowerState, Presence, StepResult } from './types.ts';
+
+export { sensingOf, type Sensing } from './sensing.ts';
 
 type Demand = Extract<Interrupt, 'hidden' | 'sleep'> | 'awake';
 
@@ -21,26 +25,10 @@ function demandOf({ shown, away, idleMs }: Presence): Demand {
   return 'awake';
 }
 
-export interface Sensing {
-  readonly desktop: SensingRate;
-  readonly idle: Exclude<SensingRate, 'off'>;
-}
-
 /**
- * Sensor cadence for the state (SPEC §4.2, plan M1 Main): desktop sensing off while asleep, hidden or on the
- * desktop-only layer, fast while dragged / flung or standing on a window (it must fall within 250 ms when the window
- * moves), slow on the floor; idle polling fast only while asleep (to wake promptly).
+ * Stops where it stands (a walk at its live stride x), front-facing; nothing due until an event ends it, except a
+ * switch request still loading (its timeout, `core/switch.ts`).
  */
-export function sensingOf({ behavior, pos, world }: CoreState): Sensing {
-  if (behavior.kind === 'sleep') return { desktop: 'off', idle: 'fast' };
-  if (behavior.kind === 'hidden' || world.layer === 'desktop') return { desktop: 'off', idle: 'slow' };
-  const fast = rowOf(behavior) === 'drag' || pos.surface.kind === 'window_top';
-  return { desktop: fast ? 'fast' : 'slow', idle: 'slow' };
-}
-
-const sensingEffect = (state: CoreState): Effect => ({ type: 'SetSensing', ...sensingOf(state) });
-
-/** Stops where it stands (a walk at its live stride x), front-facing; nothing due until an event ends it. */
 function enterSleep(state: CoreState, now: number): StepResult {
   const x = travelX(state, now);
   const { y } = state.pos;
@@ -49,7 +37,7 @@ function enterSleep(state: CoreState, now: number): StepResult {
     ...state,
     pos: { ...state.pos, x },
     behavior: { kind: 'sleep', since: now, until: null },
-    wakeAt: null,
+    wakeAt: switchDueAt(state),
   };
   return {
     state: next,
@@ -61,17 +49,23 @@ function enterSleep(state: CoreState, now: number): StepResult {
   };
 }
 
-/** The stage window is gone: nothing shown, every waiting reaction dropped (SPEC §4.1), nothing due. */
+/**
+ * The stage window is gone: nothing shown, every waiting reaction dropped (SPEC §4.1), nothing due but a still-loading
+ * switch's timeout. A switch on stage or ready to go commits first (hidden 95 > switch 92: plan M1-11/13), the same
+ * path as a drag interrupting it, so the new character is the one shown again.
+ */
 function enterHidden(state: CoreState, now: number): StepResult {
+  const committed = commitSwitchNow(state, now);
+  const from = committed.state;
   const behavior = { kind: 'hidden', since: now, until: null } as const;
   const next: CoreState = {
-    ...state,
-    pos: { ...state.pos, x: travelX(state, now) },
+    ...from,
+    pos: { ...from.pos, x: travelX(from, now) },
     behavior,
-    throttle: { ...state.throttle, pending: queueAfterEnter(behavior, state.throttle.pending) },
-    wakeAt: null,
+    throttle: { ...from.throttle, pending: queueAfterEnter(behavior, from.throttle.pending) },
+    wakeAt: switchDueAt(from),
   };
-  return { state: next, effects: [sensingEffect(next)] };
+  return { state: next, effects: [...committed.effects, sensingEffect(next)] };
 }
 
 /** Back to the base idle where it stands, due at once so the engine picks an activity. */
@@ -103,9 +97,11 @@ function enter(state: CoreState, demand: Demand, now: number): StepResult {
 }
 
 /**
- * Brings the state in line with `presence`: leaves `sleep` / `hidden` once its cause is gone (into whatever presence
- * now demands), enters a demanded `hidden` / `sleep` when it preempts the current state, and otherwise leaves the
- * state alone (the engine settles again when a timed state ends). A no-op when the state already matches.
+ * Brings the state in line with `presence` and a waiting switch, in priority order (hidden 95 > switch 92 > sleep
+ * 40): leaves `sleep` / `hidden` once its cause is gone (into whatever presence now demands), enters a demanded
+ * `hidden` when it preempts the current state, else starts a ready switch when it preempts (`proceedSwitch`), else
+ * enters a demanded `sleep` when it preempts; otherwise leaves the state alone (the engine settles again when a timed
+ * state ends). A no-op when the state already matches.
  */
 export function settle(state: CoreState, now: number): StepResult {
   const demand = demandOf(state.presence);
@@ -113,7 +109,12 @@ export function settle(state: CoreState, now: number): StepResult {
   // `Demand` reuses the behaviour kinds `hidden` / `sleep` by name ('awake' is no kind), so equal means "already there".
   if (kind === demand) return { state, effects: NOTHING };
   if (kind === 'sleep' || kind === 'hidden') return enter(state, demand, now);
-  if (demand !== 'awake' && arbitrate(state.behavior, demand) === 'preempt') return enter(state, demand, now);
+  if (demand === 'hidden') {
+    return arbitrate(state.behavior, demand) === 'preempt' ? enter(state, demand, now) : { state, effects: NOTHING };
+  }
+  const switched = proceedSwitch(state, now);
+  if (switched.state !== state) return switched;
+  if (demand === 'sleep' && arbitrate(state.behavior, demand) === 'preempt') return enter(state, demand, now);
   return { state, effects: NOTHING };
 }
 

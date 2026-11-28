@@ -28,7 +28,15 @@ const B = {
   land: { ...timed, kind: 'land' },
   sleep: { ...open, kind: 'sleep' },
   menu: { ...open, kind: 'menu' },
-  switch_out: { ...timed, kind: 'switch_out', mode: 'poof', to: 'pixmates.goth' },
+  switch_out: {
+    ...timed,
+    kind: 'switch_out',
+    mode: 'poof',
+    to: {
+      character: { id: 'pixmates.goth', anims: ['idle_a'], idle: 'idle_a' },
+      mood: { mood: 50, affinity: 0, updatedAt: 0 },
+    },
+  },
   switch_in: { ...timed, kind: 'switch_in', mode: 'poof' },
   hidden: { ...open, kind: 'hidden' },
 } as const satisfies { readonly [K in Behavior['kind']]: Extract<Behavior, { kind: K }> };
