@@ -245,6 +245,11 @@ export type Behavior =
       readonly reaction: CursorReaction;
       readonly anim: AnimName;
       readonly resume: Resume;
+      /**
+       * Absolute deadline of the interrupted rest (the `wakeAt` a `sit_edge`/`activity` had, carried through chained
+       * reactions); null = none, the engine re-picks when the reaction ends (M1-14).
+       */
+      readonly restUntil: number | null;
     })
   | (Open & { readonly kind: 'drag' })
   | (Timed & { readonly kind: 'fall'; readonly path: readonly PathSegment[] })

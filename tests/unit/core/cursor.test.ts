@@ -78,6 +78,7 @@ describe('startle: a sharp pass near the character', () => {
       reaction: 'startle',
       anim: 'startle',
       resume: { kind: 'idle', anim: 'idle_a' },
+      restUntil: null,
       since: NOW,
       until: NOW + CURSOR_REACTIONS.startle.holdMs,
     });
@@ -162,6 +163,28 @@ describe('startle: a sharp pass near the character', () => {
     expect(reactionOf(feed(before, [second]).state)).toBe('startle');
   });
 
+  it('one motion is one gesture: a startle uses up the trail, so the circle it also closed never fires `petted`', () => {
+    // r 90, 25 slow steps (≈ 247°) at 50 ms, then a 120° jump in 50 ms: a fast pass (156 DIP / 50 ms) that also
+    // closes the turn. Without the startle the same samples are a petting circle.
+    const step = (2 * Math.PI) / 36.5;
+    const slow: Pt[] = Array.from({ length: 26 }, (_, i) => [
+      CX + 90 * Math.cos(i * step),
+      CY + 90 * Math.sin(i * step),
+      NOW - 1_300 + i * 50,
+    ]);
+    const jump = 25 * step + (2 * Math.PI) / 3;
+    const last: Pt = [CX + 90 * Math.cos(jump), CY + 90 * Math.sin(jump), NOW];
+    const { state } = feed(make(), [...slow, last]);
+    expect(reactionOf(state)).toBe('startle');
+    expect(state.cursor.trail).toEqual([]);
+    const next = jump + step;
+    const after = feed(state, [[CX + 90 * Math.cos(next), CY + 90 * Math.sin(next), NOW + 50]]).state;
+    expect(after.throttle.pending).toEqual({});
+    // Positive control: the same jump taken slowly (350 ms, past the span ceiling) is no startle, and closes the circle.
+    const [lx, ly] = last;
+    expect(reactionOf(feed(make(), [...slow, [lx, ly, NOW + 300]]).state)).toBe('petted');
+  });
+
   it('the trail stays bounded by CURSOR_TRAIL.samples, oldest dropped', () => {
     const many: Pt[] = Array.from({ length: CURSOR_TRAIL.samples + 10 }, (_, i) => [100, 100, NOW + i * 33]);
     const { trail } = feed(make(), many).state.cursor;
@@ -173,6 +196,17 @@ describe('startle: a sharp pass near the character', () => {
 describe('cursor reactions and cooldowns', () => {
   const fast = pass(CY, 700, 1_200, 100);
   const firedAt = (at: number): CoreState['throttle'] => ({ firedAt: { startle: at }, lastLineAt: null, pending: {} });
+
+  it('a petted still cooling down is dropped; its 6 s cooldown ends exactly at last fire + cooldownMs', () => {
+    const cd = CURSOR_REACTIONS.petted.cooldownMs;
+    expect(cd).toBe(6_000);
+    const circleAt = circle(50, 37, (2 * Math.PI) / 36.5, 33);
+    const at = (t: number): CoreState => make({ throttle: { firedAt: { petted: t }, lastLineAt: null, pending: {} } });
+    const cooling = feed(at(NOW - cd + 0.5), circleAt).state;
+    expect(reactionOf(cooling)).toBeNull();
+    expect(cooling.throttle.pending).toEqual({});
+    expect(reactionOf(feed(at(NOW - cd), circleAt).state)).toBe('petted');
+  });
 
   it('a startle still cooling down is dropped, not queued', () => {
     const { state, effects } = feed(make({ throttle: firedAt(NOW - 5_000) }), fast);
@@ -256,6 +290,24 @@ describe('cursor reactions and cooldowns', () => {
     expect(onPoke(state, NOW, CTX).state.behavior).toMatchObject({ kind: 'react', resume });
   });
 
+  it.each<[string, Behavior]>([
+    ['sit_edge', { kind: 'sit_edge', since: NOW - 1_000, until: null }],
+    ['activity', { kind: 'activity', id: 'think', anim: 'think', since: NOW - 1_000, until: null }],
+  ])('an interrupted `%s` keeps its rest deadline, and a chained reaction carries it on', (_, behavior) => {
+    const rest = NOW + 9_000;
+    const poked = onPoke(make({ behavior, wakeAt: rest }), NOW, CTX).state;
+    expect(poked.behavior).toMatchObject({ kind: 'react', restUntil: rest });
+    expect(poked.wakeAt).toBe(NOW + CURSOR_REACTIONS.poked.holdMs);
+    const petted = enterReaction(poked, 'petted', NOW + 1_000, CTX).state;
+    expect(petted.behavior).toMatchObject({ kind: 'react', reaction: 'petted', restUntil: rest });
+  });
+
+  it('a reaction from idle or a walk has no rest deadline (the engine re-picks when it ends)', () => {
+    expect(onPoke(make({ wakeAt: NOW + 9_000 }), NOW, CTX).state.behavior).toMatchObject({ restUntil: null });
+    const walking = startTravel(make(), 400, NOW - 1_000).state;
+    expect(onPoke(walking, NOW, CTX).state.behavior).toMatchObject({ restUntil: null });
+  });
+
   it('a reaction entered from another reaction resumes what the first one would have', () => {
     const sit = make({ behavior: { kind: 'sit_edge', since: NOW - 1_000, until: null } });
     const poked = onPoke(sit, NOW - 2_000, CTX).state;
@@ -284,6 +336,28 @@ describe('petting: circling over the sprite', () => {
   it('just under a full turn does not', () => {
     expect(reactionOf(feed(make(), circle(50, 36, STEP, 33)).state)).toBeNull();
     expect(reactionOf(feed(make(), circle(50, 37, STEP, 33)).state)).toBe('petted');
+  });
+
+  it('strokes straight through the centre (0° ↔ 180°) are no circle, though the wrap could sum them as one', () => {
+    const through: Pt[] = Array.from({ length: 50 }, (_, i) => [
+      CX + (i % 2 === 0 ? 50 : -50),
+      CY,
+      NOW - 50 * 33 + i * 33,
+    ]);
+    expect(reactionOf(feed(make(), through).state)).toBeNull();
+    // A pass through the centre also breaks a run: a turn before it is not added to a turn after it.
+    // Two 20-step arcs (≈ 197° each) joined by a 0.95π hop across the centre: summed they would be 1.5 turns.
+    const step = (2 * Math.PI) / 36.5;
+    const angleAt = (i: number): number => (i <= 20 ? i * step : 20 * step + 0.95 * Math.PI + (i - 21) * step);
+    const arcs: Pt[] = Array.from({ length: 42 }, (_, i) => [
+      CX + 50 * Math.cos(angleAt(i)),
+      CY + 50 * Math.sin(angleAt(i)),
+      NOW - 41 * 40 + i * 40,
+    ]);
+    expect(reactionOf(feed(make(), arcs).state)).toBeNull();
+    // Positive control: the same samples without the hop are a circle.
+    const round: Pt[] = arcs.map(([, , at], i): Pt => [CX + 50 * Math.cos(i * step), CY + 50 * Math.sin(i * step), at]);
+    expect(reactionOf(feed(make(), round).state)).toBe('petted');
   });
 
   it('back-and-forth strokes cancel out', () => {
@@ -356,6 +430,16 @@ describe('poke: a click on the character', () => {
     expect(onPoke(bare, NOW, CTX).state.behavior).toMatchObject({ anim: 'idle_b' });
   });
 
+  it('an override the pack lacks falls back to the default anim, then to the base idle', () => {
+    const cloak: CursorContext = { anims: { ...DEFAULT_CURSOR_ANIMS, startle: 'cloak_hide' } };
+    const fast = pass(CY, 700, 1_200, 100);
+    expect(feed(make(), fast, cloak).state.behavior).toMatchObject({ reaction: 'startle', anim: 'startle' });
+    const caped = make({ character: { ...makeCharacter([...ANIMS, 'cloak_hide']), idle: 'idle_a' } });
+    expect(feed(caped, fast, cloak).state.behavior).toMatchObject({ anim: 'cloak_hide' });
+    const bare = make({ character: { ...makeCharacter(['idle_b', 'walk']), idle: 'idle_b' } });
+    expect(feed(bare, fast, cloak).state.behavior).toMatchObject({ anim: 'idle_b' });
+  });
+
   it('fast clicking: the pokes queued during the first come out, cooled down, as `worried` with sweat', () => {
     const first = onPoke(make(), NOW, CTX).state;
     const queued = onPoke(onPoke(first, NOW + 400, CTX).state, NOW + 800, CTX).state;
@@ -380,6 +464,22 @@ describe('poke: a click on the character', () => {
     expect(onPoke(twoIn, t0 + POKE.windowMs - 0.5, CTX).state.behavior).toMatchObject({ anim: 'worried' });
   });
 
+  it('the burst uses up its pokes: the next `worried` needs POKE.burst new ones', () => {
+    const resting = (s: CoreState): CoreState => ({ ...s, behavior: idle(), throttle: make().throttle });
+    let state = make();
+    const anims: unknown[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      state = onPoke(resting(state), NOW + i * 400, CTX).state;
+      anims.push(state.behavior.kind === 'react' ? state.behavior.anim : null);
+    }
+    expect(anims).toEqual(['happy', 'happy', 'worried', 'happy', 'happy', 'worried']);
+    expect(state.cursor.pokes).toEqual([]);
+  });
+
+  it('content: a poke holds at least its cooldown, so pokes queued during one come out cooled', () => {
+    expect(CURSOR_REACTIONS.poked.holdMs).toBeGreaterThanOrEqual(CURSOR_REACTIONS.poked.cooldownMs);
+  });
+
   it('keeps at most POKE.burst pokes and ignores pokes stamped in the future (clock stepped back)', () => {
     let state = make();
     for (let i = 0; i < POKE.burst + 3; i += 1) state = onPoke(state, NOW + i * 10, CTX).state;
@@ -389,10 +489,11 @@ describe('poke: a click on the character', () => {
     expect(onPoke(back, NOW, CTX).state.cursor.pokes).toEqual([NOW]);
   });
 
-  it('a poke while asleep does nothing here (click-to-wake is an M1-11 transition)', () => {
-    const sleep: Behavior = { kind: 'sleep', since: NOW - 1_000, until: null };
-    const { state, effects } = onPoke(make({ behavior: sleep }), NOW, CTX);
-    expect(state.behavior).toEqual(sleep);
+  it.each(['sleep', 'hidden'] as const)('a poke in `%s` does nothing here, not even count (wake is M1-11)', (kind) => {
+    const resting: Behavior = { kind, since: NOW - 1_000, until: null };
+    const before = make({ behavior: resting, cursor: { trail: [], pokes: [NOW - 500] } });
+    const { state, effects } = onPoke(before, NOW, CTX);
+    expect(state).toEqual(before);
     expect(effects).toEqual([]);
     expect(reactionOf(onPoke(make(), NOW, CTX).state)).toBe('poked');
   });

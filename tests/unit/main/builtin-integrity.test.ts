@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { PACKS } from '../../../assets-src/packs.ts';
 import { SHARED_ACTIVITIES } from '../../../src/content/activities.ts';
-import { DEFAULT_CURSOR_ANIMS } from '../../../src/content/cursor.ts';
+import { DEFAULT_CURSOR_ANIMS, type CursorAnims } from '../../../src/content/cursor.ts';
 import { CLICK_REACTIONS, DEFAULT_CHARACTER, DEV_ANIM_CYCLE, type CoreAnimation } from '../../../src/content/stage.ts';
 import { loadRegistry } from '../../../src/main/characters/registry.ts';
 import { builtinPackId, facingOf, resolveAnim, type Manifest } from '../../../src/shared/pack.ts';
@@ -31,6 +31,14 @@ const ACTIVITY_ANIMS = [
     'sit_edge',
   ]),
 ];
+
+/**
+ * Cursor-reaction anims per character. Today every character uses the defaults; M1-15 replaces this with the content
+ * table `CURSOR_ANIMS` (defaults + persona poke anim), and M1-32 adds the vampire's `startle: 'cloak_hide'`.
+ */
+const CURSOR_ANIMS: Readonly<Record<string, CursorAnims>> = Object.fromEntries(
+  ROSTER.map((id) => [id, DEFAULT_CURSOR_ANIMS]),
+);
 
 const registry = loadRegistry(writeBuiltinPacks());
 const manifestOf = (rosterId: string): Manifest => {
@@ -65,8 +73,10 @@ describe('built-in pack content integrity (MA-32)', () => {
       for (const name of ACTIVITY_ANIMS) expect(has(m, name), name).toBe(true);
     });
 
-    it('every default cursor-reaction anim exists (startle, petted, poke, poke burst)', () => {
-      const { startle, petted, poked, pokeBurst } = DEFAULT_CURSOR_ANIMS;
+    it("every anim of the character's cursor table exists (startle, petted, poke, poke burst)", () => {
+      const anims = CURSOR_ANIMS[id];
+      if (anims === undefined) throw new Error(`no cursor anims for ${id}`);
+      const { startle, petted, poked, pokeBurst } = anims;
       for (const name of [startle, petted, poked, pokeBurst]) expect(has(m, name), name).toBe(true);
     });
 

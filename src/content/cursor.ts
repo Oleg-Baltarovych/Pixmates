@@ -21,9 +21,11 @@ export const STARTLE = { speedDipS: 1_600, nearArt: 40, minSpanMs: 50, maxSpanMs
 /**
  * Petting: circling over the sprite. The signed angle around the body centre, summed over the unbroken run of recent
  * samples inside the sprite frame within `windowMs`, reaches `turns` full turns. Samples closer than `minRadiusArt`
- * to the centre are skipped (their angle is jitter).
+ * to the centre are skipped (their angle is jitter). A step of `throughCentreRad` or more between two samples is a
+ * pass through the centre, not a turn, and breaks the run: near a half turn the shorter way round has no reliable
+ * sign (0° ↔ 180° strokes would otherwise sum to circles). Geometry, not tuning: kept here so core stays literal-free.
  */
-export const PETTING = { turns: 1, windowMs: 2_000, minRadiusArt: 4 } as const;
+export const PETTING = { turns: 1, windowMs: 2_000, minRadiusArt: 4, throughCentreRad: 0.9 * Math.PI } as const;
 
 /** Poke burst: the `burst`-th click within `windowMs` (counting it) makes the poke reaction `worried`. */
 export const POKE = { burst: 3, windowMs: 3_000 } as const;

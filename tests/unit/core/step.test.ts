@@ -70,6 +70,7 @@ describe('step determinism', () => {
       anim: effect.anim,
       // The resting state to return to, without times: they are stamped when it resumes.
       resume: { kind: 'idle', anim: 'idle_a' },
+      restUntil: null,
       since: 50,
       until: 50 + CLICK_REACTION_MS,
     });

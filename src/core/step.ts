@@ -80,6 +80,7 @@ function onInput(state: CoreState, input: PointerInput, now: number): StepResult
             reaction: 'poked',
             anim,
             resume: { kind: 'idle', anim: idle },
+            restUntil: null,
             since: now,
             until: now + CLICK_REACTION_MS,
           },
