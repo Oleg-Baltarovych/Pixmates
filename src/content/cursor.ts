@@ -1,7 +1,45 @@
-// Cursor numbers (SPEC §4.3, plan M1 Content). M1-10 adds the startle speed, near radius and petting thresholds.
+// Cursor numbers (SPEC §4.3, plan M1 Content → `core/cursor.ts`, M1-10). Starting values: persona-designer and the
+// owner tune them by feel (M1-27/28 on the real stage). Distances around the sprite are in art px (× the sprite's DIP
+// per art px, so they scale with the size preset); pointer speed is in DIP/s (a property of the hand, not the sprite).
+import type { AnimName } from '../core/types.ts';
 
 /**
  * Pointer samples the core keeps (`CoreState.cursor.trail`, oldest dropped first): 2 s at the 30 Hz near-sampling
- * rate (rules/main.md), enough for one petting window (M1-10 checks it against `PET_WINDOW_MS`).
+ * rate (rules/main.md), enough for one petting window (`PETTING.windowMs`).
  */
 export const CURSOR_TRAIL = { samples: 60 } as const;
+
+/**
+ * Startle: a sharp pass near the character. Speed = straight-line distance from the newest earlier sample that is
+ * `minSpanMs`…`maxSpanMs` old to the new one; it must exceed `speedDipS` and the path between them must come within
+ * `nearArt` of the body centre. The span floor keeps bunched IPC samples (1 ms apart) from reading as a flick; the
+ * ceiling keeps a pointer that rested and then moved from counting a stale point. 1600 DIP/s ≈ a flick across a
+ * 1080p screen in ~1 s; ordinary pointing stays well under it.
+ */
+export const STARTLE = { speedDipS: 1_600, nearArt: 40, minSpanMs: 50, maxSpanMs: 250 } as const;
+
+/**
+ * Petting: circling over the sprite. The signed angle around the body centre, summed over the unbroken run of recent
+ * samples inside the sprite frame within `windowMs`, reaches `turns` full turns. Samples closer than `minRadiusArt`
+ * to the centre are skipped (their angle is jitter).
+ */
+export const PETTING = { turns: 1, windowMs: 2_000, minRadiusArt: 4 } as const;
+
+/** Poke burst: the `burst`-th click within `windowMs` (counting it) makes the poke reaction `worried`. */
+export const POKE = { burst: 3, windowMs: 3_000 } as const;
+
+/** Animations each cursor reaction plays; the persona picks `poked` (happy | wave, M1-15), the vampire overrides
+ * `startle` with `cloak_hide` (M1-32). A pack without the animation shows its base idle. */
+export interface CursorAnims {
+  readonly startle: AnimName;
+  readonly petted: AnimName;
+  readonly poked: AnimName;
+  readonly pokeBurst: AnimName;
+}
+
+export const DEFAULT_CURSOR_ANIMS: CursorAnims = {
+  startle: 'startle',
+  petted: 'petted',
+  poked: 'happy',
+  pokeBurst: 'worried',
+};

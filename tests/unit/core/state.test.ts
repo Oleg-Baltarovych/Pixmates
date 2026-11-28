@@ -28,7 +28,7 @@ describe('initialState', () => {
     const state = ready(makeInit());
     expect(state.throttle).toEqual({ firedAt: {}, lastLineAt: null, pending: {} });
     expect(state.recent).toEqual([]);
-    expect(state.cursor).toEqual({ last: null, trail: [] });
+    expect(state.cursor).toEqual({ trail: [], pokes: [] });
   });
 
   it('a character with no stored mood starts at the new-character mood, dated now', () => {

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { PACKS } from '../../../assets-src/packs.ts';
 import { SHARED_ACTIVITIES } from '../../../src/content/activities.ts';
+import { DEFAULT_CURSOR_ANIMS } from '../../../src/content/cursor.ts';
 import { CLICK_REACTIONS, DEFAULT_CHARACTER, DEV_ANIM_CYCLE, type CoreAnimation } from '../../../src/content/stage.ts';
 import { loadRegistry } from '../../../src/main/characters/registry.ts';
 import { builtinPackId, facingOf, resolveAnim, type Manifest } from '../../../src/shared/pack.ts';
@@ -62,6 +63,11 @@ describe('built-in pack content integrity (MA-32)', () => {
 
     it('every animation the shared activities use exists (play anims, plus walk/turn for a stroll, sit_edge)', () => {
       for (const name of ACTIVITY_ANIMS) expect(has(m, name), name).toBe(true);
+    });
+
+    it('every default cursor-reaction anim exists (startle, petted, poke, poke burst)', () => {
+      const { startle, petted, poked, pokeBurst } = DEFAULT_CURSOR_ANIMS;
+      for (const name of [startle, petted, poked, pokeBurst]) expect(has(m, name), name).toBe(true);
     });
 
     it('every fallback targets an animation of the pack', () => {

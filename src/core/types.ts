@@ -180,11 +180,15 @@ export interface CursorSample {
   readonly at: number;
 }
 
-/** Cursor memory for startle speed and petting circles (M1-10); the trail is bounded by `CURSOR_TRAIL.samples`. */
+/**
+ * Cursor memory for the gestures (`core/cursor.ts`): recent pointer samples for startle speed and petting circles
+ * (bounded by `CURSOR_TRAIL.samples`) and recent pokes for the burst (bounded by `POKE.burst`).
+ */
 export interface CursorMemory {
-  readonly last: CursorSample | null;
-  /** Oldest first. */
+  /** Oldest first; cleared when the pointer leaves and when a petting circle completes. */
   readonly trail: readonly CursorSample[];
+  /** Click times, oldest first. */
+  readonly pokes: readonly number[];
 }
 
 /** A state that ends on its own at `until`. */

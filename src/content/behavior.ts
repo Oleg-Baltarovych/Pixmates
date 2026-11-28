@@ -1,6 +1,6 @@
 // Behaviour numbers (SPEC §4, plan M1 Content). Data only; the core reads them, never hard-codes them.
 // M1-05…M1-13 add durations, the sleep threshold and the switch numbers here.
-import type { CursorReaction, Interrupt, MoodState, QuietHours, ReactionKey } from '../core/types.ts';
+import type { CursorReaction, FxMark, Interrupt, MoodState, QuietHours, ReactionKey } from '../core/types.ts';
 
 /**
  * SPEC §4.1 priority table, the rows M1 builds (plan M1 Design → Priorities). Higher interrupts lower; drag beats
@@ -25,13 +25,26 @@ export const PENDING_MAX_AGE_MS = 3_000;
 /**
  * Cursor reactions are user-initiated and silent (animation + FX, no line), so they cool down in seconds, not the
  * 30-min reaction default (SPEC §4.1, D-27 / plan F4). Counted from the last fire (`core/behavior/throttle.ts`).
- * M1-10 adds the gesture thresholds here. Startle is the longest: being made to jump reads as spam soonest.
+ * Startle is the longest: being made to jump reads as spam soonest. `holdMs` = how long the reaction shows
+ * (startle: its 5-frame anim + a held beat; petted: two loops; poked: two `happy` loops); `fx` = the mark above it.
+ * `poked.holdMs ≥ poked.cooldownMs` on purpose: a poke clicked during a poke waits in the queue and is cooled down by
+ * the time the first ends, so fast clicking reaches the burst (`POKE`, `POKE_BURST_SHOW`). Gesture thresholds live in
+ * `content/cursor.ts`. Starting numbers; persona-designer tunes them.
  */
 export const CURSOR_REACTIONS = {
-  startle: { cooldownMs: 10_000 },
-  petted: { cooldownMs: 6_000 },
-  poked: { cooldownMs: 1_500 },
-} as const satisfies Record<CursorReaction, { readonly cooldownMs: number }>;
+  startle: { cooldownMs: 10_000, holdMs: 1_000, fx: 'exclaim' },
+  petted: { cooldownMs: 6_000, holdMs: 2_000, fx: 'heart' },
+  poked: { cooldownMs: 1_500, holdMs: 1_500, fx: null },
+} as const satisfies Record<
+  CursorReaction,
+  { readonly cooldownMs: number; readonly holdMs: number; readonly fx: FxMark | null }
+>;
+
+/** A poke that completes a burst (`POKE` in `content/cursor.ts`) shows `pokeBurst` (worried) this long, sweating. */
+export const POKE_BURST_SHOW = { holdMs: 2_000, fx: 'sweat' } as const satisfies {
+  readonly holdMs: number;
+  readonly fx: FxMark | null;
+};
 
 /** Per-reaction cooldowns the throttle reads; M3/M4 reactions join with the 30-min default (SPEC §4.1). */
 export const REACTION_COOLDOWN_MS = {

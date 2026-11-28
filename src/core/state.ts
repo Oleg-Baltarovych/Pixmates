@@ -50,7 +50,7 @@ export function initialState({ seed, character, world, mood, now }: InitInput): 
       behavior: { kind: 'idle', anim: ref.idle, since: now, until: null },
       mood: mood ?? { ...NEW_CHARACTER_MOOD, updatedAt: now },
       throttle: { firedAt: {}, lastLineAt: null, pending: {} },
-      cursor: { last: null, trail: [] },
+      cursor: { trail: [], pokes: [] },
       recent: [],
       hitThrough: true,
       wakeAt: now,
