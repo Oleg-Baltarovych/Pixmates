@@ -137,3 +137,10 @@ export const ENGINE_RETRY_MS = 100;
  * the previous fire waits until the gap has passed; the engine catches up whatever came due meanwhile.
  */
 export const WAKE_MIN_GAP_MS = 100;
+
+/**
+ * How early main's wake timer may fire and still count as early (one Windows timer tick, 15.6 ms): the rest is
+ * waited out. A deadline still further off when the timer fires means the wall clock stepped back, and the core is
+ * stepped at once so it re-bases its deadlines (it would otherwise sleep through the whole step).
+ */
+export const WAKE_EARLY_FIRE_MS = 16;

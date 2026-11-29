@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { WAKE_MIN_GAP_MS } from '../../../src/content/behavior.ts';
+import { WAKE_EARLY_FIRE_MS, WAKE_MIN_GAP_MS } from '../../../src/content/behavior.ts';
 import { WakeScheduler } from '../../../src/main/scheduler/scheduler.ts';
 
 /** A scheduler on the fake clock; `fired` holds `Date.now()` at each `onDue`. */
@@ -87,6 +87,60 @@ describe('WakeScheduler (one timer to wakeAt, plan M1-22, F2)', () => {
     expect(fired).toEqual([]);
     vi.advanceTimersByTime(far - Date.now());
     expect(fired).toEqual([far]);
+  });
+
+  it('a wall clock stepped back while a timer is pending fires on time, so the core can re-base (no 1 h freeze)', () => {
+    const { scheduler, fired } = makeScheduler();
+    scheduler.schedule(Date.now() + 10 * 60_000);
+    vi.advanceTimersByTime(5 * 60_000);
+    vi.setSystemTime(Date.now() - 3_600_000); // the timer queue keeps its own time; only the wall clock moves
+    vi.advanceTimersByTime(5 * 60_000);
+    expect(fired).toHaveLength(1);
+  });
+
+  it('a clock stepped back after a fire does not stretch the 10 Hz gap over the step', () => {
+    const { scheduler, fired } = makeScheduler();
+    scheduler.schedule(1_000_100);
+    vi.advanceTimersByTime(100);
+    expect(fired).toHaveLength(1);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    scheduler.schedule(Date.now() + 1_000);
+    vi.advanceTimersByTime(1_000);
+    expect(fired).toHaveLength(2);
+  });
+
+  it(`a timer that fires up to WAKE_EARLY_FIRE_MS early re-arms for the rest instead of firing early`, () => {
+    let skew = 0;
+    const fired: number[] = [];
+    const scheduler = new WakeScheduler({
+      now: () => Date.now() - skew,
+      onDue: () => {
+        fired.push(Date.now() - skew);
+      },
+    });
+    const at = Date.now() + 1_000;
+    scheduler.schedule(at);
+    skew = WAKE_EARLY_FIRE_MS; // main's clock reads this much behind when the timer fires
+    vi.advanceTimersByTime(1_000);
+    expect(fired).toEqual([]);
+    vi.advanceTimersByTime(WAKE_EARLY_FIRE_MS);
+    expect(fired).toEqual([at]);
+  });
+
+  it('an unchanged deadline keeps the pending timer (no clear + re-arm per step)', () => {
+    const { scheduler, fired } = makeScheduler();
+    scheduler.schedule(1_000_500);
+    const set = vi.spyOn(globalThis, 'setTimeout');
+    const clear = vi.spyOn(globalThis, 'clearTimeout');
+    for (let i = 0; i < 10; i++) scheduler.schedule(1_000_500);
+    expect(set).not.toHaveBeenCalled();
+    expect(clear).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(500);
+    expect(fired).toEqual([1_000_500]);
+    // After it fired, the same value is a new deadline again (already passed → next turn).
+    scheduler.schedule(1_000_500);
+    vi.advanceTimersByTime(WAKE_MIN_GAP_MS);
+    expect(fired).toEqual([1_000_500, 1_000_600]);
   });
 
   it('dispose clears the timer and ignores later schedules', () => {
