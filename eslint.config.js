@@ -44,6 +44,11 @@ const NO_RENDERER = {
   regex: '^(\.\./)+(renderer|preload)(/|$)',
   message: 'boundary[no-renderer]: main must not import renderer or preload code.',
 };
+// ADR 008: `storage/db.ts` is the only SQLite importer (migrations, hardening, the `transaction` wrapper live there).
+const NO_SQLITE = {
+  regex: '^(node:sqlite|sqlite|better-sqlite3)$',
+  message: 'boundary[no-sqlite]: only src/main/storage/db.ts imports SQLite — use its Db interface.',
+};
 
 /** @type {import('eslint').Rule.RuleModule} */
 const requireDisableReason = {
@@ -147,6 +152,11 @@ export default defineConfig(
   },
   {
     files: ['src/main/**/*.{ts,tsx}'],
+    rules: { 'no-restricted-imports': ['error', { patterns: [NO_RENDERER, NO_SQLITE] }] },
+  },
+  {
+    // A later object replaces the rule's options, so the main patterns are repeated minus NO_SQLITE.
+    files: ['src/main/storage/db.ts'],
     rules: { 'no-restricted-imports': ['error', { patterns: [NO_RENDERER] }] },
   },
 );

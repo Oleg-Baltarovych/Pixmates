@@ -1,5 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,6 +11,19 @@ import type { MoodState } from '../../../src/core/types.ts';
 import { DB_BACKUP_FILE, DB_FILE, DB_VERSION, openDb } from '../../../src/main/storage/db.ts';
 import type { Db } from '../../../src/main/storage/db.ts';
 import { MIGRATIONS } from '../../../src/main/storage/migrations/index.ts';
+import type { Migration } from '../../../src/main/storage/migrations/index.ts';
+
+/** A migration list injected into `db.ts` for one test (`undefined` = the real list). */
+const injected = vi.hoisted(() => ({ migrations: undefined as readonly Migration[] | undefined }));
+vi.mock('../../../src/main/storage/migrations/index.ts', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../../src/main/storage/migrations/index.ts')>();
+  return {
+    ...real,
+    get MIGRATIONS() {
+      return injected.migrations ?? real.MIGRATIONS;
+    },
+  };
+});
 
 const FIXTURES = join(import.meta.dirname, '../../fixtures/db');
 /** Every committed fixture, oldest first; a new schema version adds one (/db-migration). */
@@ -20,6 +34,7 @@ let dir: string;
 const opened: Db[] = [];
 const file = (): string => join(dir, DB_FILE);
 const backup = (): string => join(dir, DB_BACKUP_FILE);
+const backupWal = (): string => `${backup()}-wal`;
 const newLog = () => vi.fn<(message: string) => void>();
 const open = () => {
   const log = newLog();
@@ -67,13 +82,45 @@ const schemaOf = (db: DatabaseSync): unknown =>
       };
     });
 const hash = (path: string): string => createHash('sha256').update(readFileSync(path)).digest('hex');
+/** Damages the second page of a rollback-journal file so `quick_check` fails while the header still reads. */
+const damagePages = (): Buffer => {
+  raw((db) => {
+    db.exec('CREATE TABLE filler (x TEXT); CREATE INDEX filler_x ON filler (x);');
+    const insert = db.prepare('INSERT INTO filler VALUES (?)');
+    for (let i = 0; i < 400; i += 1) insert.run(`${SECRET}-${String(i)}`);
+    db.exec('PRAGMA journal_mode = DELETE');
+  });
+  const bytes = readFileSync(file());
+  const page = bytes.readUInt16BE(16);
+  bytes.fill(0x41, page * 2, page * 2 + 3000);
+  writeFileSync(file(), bytes);
+  return bytes;
+};
+/**
+ * Leaves `pixmates.db` in WAL mode with its last commits only in `-wal`, as a crash does: a child process writes
+ * without checkpointing and kills itself before closing.
+ */
+const crashInWal = (sql: string): void => {
+  const script = [
+    "const { DatabaseSync } = require('node:sqlite');",
+    `const db = new DatabaseSync(${JSON.stringify(file())});`,
+    "db.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;');",
+    `db.exec(${JSON.stringify(sql)});`,
+    "process.kill(process.pid, 'SIGKILL');",
+  ].join('\n');
+  spawnSync(process.execPath, ['-e', script], { stdio: 'ignore' });
+  expect(existsSync(`${file()}-wal`)).toBe(true);
+};
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'pixmates-db-'));
 });
 afterEach(() => {
   for (const db of opened.splice(0)) db.close();
+  injected.migrations = undefined;
+  vi.restoreAllMocks();
   vi.useRealTimers();
+  if (existsSync(backup())) chmodSync(backup(), 0o666);
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -100,6 +147,33 @@ describe('first run', () => {
     });
     expect(log).not.toHaveBeenCalled();
     expect(existsSync(backup())).toBe(false);
+  });
+
+  it('no file but stale -wal/-shm → they are dropped: a fresh empty database, no resurrected rows', () => {
+    crashInWal("CREATE TABLE character_state (character_id TEXT); INSERT INTO character_state VALUES ('ghost');");
+    rmSync(file());
+    const { db, log } = open();
+    expect(db.persistence()).toBe('persistent');
+    expect(db.loadMood('pixmates.maid')).toBeUndefined();
+    db.close();
+    expect(raw((check) => check.prepare('SELECT count(*) AS n FROM character_state').get())).toEqual({ n: 0 });
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it('a journal mode other than WAL is logged once and the database still works', () => {
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- the original, called with .call(this) below
+    const prepare = DatabaseSync.prototype.prepare;
+    vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
+      // The pragma that switches the mode only reads it: the file stays in its rollback-journal mode.
+      return prepare.call(this, /journal_mode\s*=\s*WAL/iu.test(sql) ? 'PRAGMA journal_mode' : sql);
+    });
+    const { db, log } = open();
+    expect(db.persistence()).toBe('persistent');
+    db.saveMoods([['pixmates.maid', { mood: 51, affinity: 0, updatedAt: 1 }]]);
+    expect(db.loadMood('pixmates.maid')).toEqual({ mood: 51, affinity: 0, updatedAt: 1 });
+    expect(log).toHaveBeenCalledOnce();
+    expect(log.mock.calls[0]?.[0]).toContain('journal_mode');
+    expectClean(log);
   });
 });
 
@@ -154,6 +228,21 @@ describe('migrations from every fixture', () => {
     expect(raw((check) => ({ version: userVersion(check), schema: schemaOf(check) }))).toEqual({
       version: 0,
       schema: before,
+    });
+  });
+});
+
+describe('migration atomicity', () => {
+  it('statement 1 succeeds, statement 2 fails → the first table is absent and user_version unchanged', () => {
+    injected.migrations = [{ version: 1, sql: 'CREATE TABLE first (x TEXT); INSERT INTO missing VALUES (1);' }];
+    const { db, log } = open();
+    expect(db.persistence()).toBe('unavailable');
+    expect(log).toHaveBeenCalledOnce();
+    expectClean(log);
+    db.close();
+    expect(raw((check) => ({ version: userVersion(check), schema: schemaOf(check) }))).toEqual({
+      version: 0,
+      schema: [],
     });
   });
 });
@@ -268,13 +357,49 @@ describe('mood round-trip', () => {
     expectClean(log);
   });
 
-  it('close is idempotent; a write after close is a caller bug', () => {
+  it('a write whose ROLLBACK fails closes the connection: unavailable, the file not left locked', () => {
+    const { db, log } = open();
+    db.saveMoods([['pixmates.goth', maid]]);
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- the original, called with .call(this) below
+    const exec = DatabaseSync.prototype.exec;
+    vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, sql: string) {
+      if (sql === 'ROLLBACK') throw new Error('injected rollback failure');
+      exec.call(this, sql);
+    });
+    raw((other) => {
+      other.exec('DROP TABLE character_state');
+    });
+    expect(() => {
+      db.saveMoods([['pixmates.maid', maid]]);
+    }).not.toThrow();
+    expect(db.persistence()).toBe('unavailable');
+    expect(log).toHaveBeenCalledOnce();
+    expect(log.mock.calls[0]?.[0]).not.toContain('injected');
+    expectClean(log);
+    db.saveMoods([['pixmates.maid', maid]]);
+    expect(db.loadMood('pixmates.maid')).toBeUndefined();
+    expect(log).toHaveBeenCalledOnce();
+    vi.restoreAllMocks();
+    // Another writer gets the lock at once (no busy timeout here): nothing holds a transaction open.
+    raw((other) => {
+      other.exec('BEGIN IMMEDIATE; COMMIT;');
+    });
+  });
+
+  it('close is idempotent; a read or write after close is a caller bug', () => {
     const { db } = open();
     db.close();
     db.close();
     expect(() => {
       db.saveMoods([['pixmates.maid', maid]]);
     }).toThrow();
+    expect(() => db.loadMood('pixmates.maid')).toThrow();
+  });
+
+  it('loadMood rejects an id outside the pack-id schema (a caller bug) with a TypeError', () => {
+    const { db, log } = open();
+    expect(() => db.loadMood('Not A Pack Id')).toThrow(TypeError);
+    expect(log).not.toHaveBeenCalled();
   });
 
   it('the core default mood round-trips too', () => {
@@ -310,6 +435,40 @@ describe('a database from a newer version', () => {
     expectClean(log);
   });
 
+  it('in WAL mode with a live -wal (a crash) → never opened read-write: main and -wal byte-identical', () => {
+    crashInWal(
+      `${readFileSync(join(FIXTURES, 'v1.sql'), 'utf8')}
+       PRAGMA user_version = ${String(DB_VERSION + 1)}; CREATE TABLE future (x TEXT);`,
+    );
+    const before = { main: hash(file()), wal: hash(`${file()}-wal`) };
+    const { db, log } = open();
+    expect(db.persistence()).toBe('read-only');
+    expect(db.loadMood('pixmates.goth')).toEqual({ mood: 50, affinity: 0, updatedAt: 1764288000000 });
+    db.close();
+    // `-shm` is SQLite's rebuildable index of the WAL (a reader may rewrite it); the data is main + `-wal`.
+    expect({ main: hash(file()), wal: hash(`${file()}-wal`) }).toEqual(before);
+    expect(existsSync(`${file()}-shm`)).toBe(true);
+    expect(existsSync(backup())).toBe(false);
+    expect(log).toHaveBeenCalledOnce();
+    expectClean(log);
+  });
+
+  it('that this binary would call damaged (quick_check) → still never replaced, no backup', () => {
+    fromFixture(1);
+    raw((db) => {
+      db.exec(`PRAGMA user_version = ${String(DB_VERSION + 1)}`);
+    });
+    const bytes = damagePages();
+    const { db, log } = open();
+    expect(db.persistence()).toBe('read-only');
+    db.close();
+    expect(readFileSync(file())).toEqual(bytes);
+    expect(existsSync(backup())).toBe(false);
+    expect(log).toHaveBeenCalledOnce();
+    expect(log.mock.calls[0]?.[0]).toContain('newer version');
+    expectClean(log);
+  });
+
   it('whose table changed shape reads as no rows, still never written', () => {
     raw((db) => {
       db.exec(
@@ -329,13 +488,15 @@ describe('a database from a newer version', () => {
 describe('a corrupt database', () => {
   const garbage = `${SECRET} — not a database. `.repeat(400);
 
-  it('not a database → copied to the one backup slot (overwritten), then recreated at the current version', () => {
+  it('not a database → copied with its -wal to the one backup slot (overwritten), then recreated', () => {
     writeFileSync(file(), garbage);
     writeFileSync(`${file()}-wal`, 'stale wal');
     writeFileSync(backup(), 'an older backup');
+    writeFileSync(backupWal(), 'an older backup wal');
     const { db, log } = open();
     expect(db.persistence()).toBe('persistent');
     expect(readFileSync(backup(), 'utf8')).toBe(garbage);
+    expect(readFileSync(backupWal(), 'utf8')).toBe('stale wal');
     db.saveMoods([['pixmates.maid', { mood: 55.5, affinity: 1.25, updatedAt: 3 }]]);
     db.close();
     expect(raw(userVersion)).toBe(DB_VERSION);
@@ -344,31 +505,39 @@ describe('a corrupt database', () => {
     expectClean(log);
   });
 
-  it('damaged pages (quick_check fails) → backed up and recreated', () => {
+  it('damaged pages (quick_check fails) → backed up (a stale backup -wal dropped) and recreated', () => {
     fromFixture(1);
-    raw((db) => {
-      db.exec('CREATE TABLE filler (x TEXT); CREATE INDEX filler_x ON filler (x);');
-      const insert = db.prepare('INSERT INTO filler VALUES (?)');
-      for (let i = 0; i < 400; i += 1) insert.run(`${SECRET}-${String(i)}`);
-      db.exec('PRAGMA journal_mode = DELETE');
-    });
-    const bytes = readFileSync(file());
-    const page = bytes.readUInt16BE(16);
-    bytes.fill(0x41, page * 2, page * 2 + 3000);
-    writeFileSync(file(), bytes);
+    const bytes = damagePages();
+    writeFileSync(backupWal(), 'an older backup wal');
     const { db, log } = open();
     expect(db.persistence()).toBe('persistent');
     expect(readFileSync(backup())).toEqual(bytes);
+    expect(existsSync(backupWal())).toBe(false);
     expect(db.loadMood('pixmates.maid')).toBeUndefined();
     expect(log).toHaveBeenCalledOnce();
     expectClean(log);
   });
 
-  it('a backup that cannot be written is logged, and the database is still recreated', () => {
+  it('a backup slot that is not a regular file (an empty directory) is cleared and backed up into', () => {
     writeFileSync(file(), garbage);
     mkdirSync(backup());
     const { db, log } = open();
     expect(db.persistence()).toBe('persistent');
+    expect(readFileSync(backup(), 'utf8')).toBe(garbage);
+    expect(log).toHaveBeenCalledOnce();
+    expectClean(log);
+  });
+
+  it('a backup that cannot be written → unavailable, the corrupt file and its -wal left as they are', () => {
+    writeFileSync(file(), garbage);
+    writeFileSync(`${file()}-wal`, 'stale wal');
+    writeFileSync(backup(), 'an older backup');
+    chmodSync(backup(), 0o444);
+    const { db, log } = open();
+    expect(db.persistence()).toBe('unavailable');
+    expect(readFileSync(file(), 'utf8')).toBe(garbage);
+    expect(readFileSync(`${file()}-wal`, 'utf8')).toBe('stale wal');
+    expect(readFileSync(backup(), 'utf8')).toBe('an older backup');
     expect(log).toHaveBeenCalledTimes(2);
     expectClean(log);
   });
@@ -385,5 +554,25 @@ describe('an unopenable database (not corrupt)', () => {
     expect(existsSync(file())).toBe(true);
     expect(log).toHaveBeenCalledOnce();
     expectClean(log);
+  });
+
+  it('another connection holding an exclusive lock → unavailable, no backup, nothing removed or changed', () => {
+    fromFixture(1);
+    const before = hash(file());
+    const holder = new DatabaseSync(file());
+    try {
+      holder.exec("BEGIN EXCLUSIVE; DELETE FROM character_state WHERE character_id = 'pixmates.goth';");
+      const { db, log } = open();
+      expect(db.persistence()).toBe('unavailable');
+      expect(db.loadMood('pixmates.goth')).toBeUndefined();
+      expect(log).toHaveBeenCalledOnce();
+      expect(log.mock.calls[0]?.[0]).toContain('SQLITE_BUSY');
+      expectClean(log);
+    } finally {
+      holder.exec('ROLLBACK');
+      holder.close();
+    }
+    expect(hash(file())).toBe(before);
+    expect(existsSync(backup())).toBe(false);
   });
 });

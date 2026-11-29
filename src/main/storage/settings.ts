@@ -18,6 +18,7 @@ import {
 } from '../../content/stage.ts';
 import type { SizePreset } from '../../content/stage.ts';
 import { PACK_ID } from '../../shared/pack.ts';
+import type { StoragePersistence } from './persistence.ts';
 
 /** Bump with a migration from the previous version (none yet: v1 is the first, anything older is unusable). */
 export const SETTINGS_VERSION = 1;
@@ -45,13 +46,6 @@ export const DEFAULT_SETTINGS: Settings = settingsSchema.parse({});
 
 const versionSchema = z.object({ version: z.int().min(0) });
 
-/**
- * Whether a change reaches the disk, for the settings UI (M1-22): `persistent` — it does; `read-only` — the file is
- * from a newer version and stays as written; `unavailable` — the file could not be opened (one retry on the first
- * change); `write-failed` — the last write failed (the next change tries again).
- */
-export type SettingsPersistence = 'persistent' | 'read-only' | 'unavailable' | 'write-failed';
-
 export interface SettingsStore {
   get(): Settings;
   /**
@@ -59,7 +53,8 @@ export interface SettingsStore {
    * a disk error is logged and shows in `persistence()`.
    */
   set(change: Partial<Settings>): void;
-  persistence(): SettingsPersistence;
+  /** `unavailable`: the file could not be opened; the first change retries the open once. */
+  persistence(): StoragePersistence;
 }
 
 export interface SettingsOptions {
@@ -95,7 +90,7 @@ export function openSettings({ dir, log }: SettingsOptions): SettingsStore {
   const path = join(dir, SETTINGS_FILE);
   let writer: Store | undefined;
   let backupDue = false;
-  let state: SettingsPersistence = 'unavailable';
+  let state: StoragePersistence = 'unavailable';
   let current = DEFAULT_SETTINGS;
   let retryOpen = false;
 
