@@ -1,4 +1,5 @@
-// Desktop numbers (SPEC §4.2, plan M1 Content). Data only; M1-20 adds the sensor poll intervals here.
+// Desktop numbers (SPEC §4.2, plan M1 Content). Data only; `main/sensors/desktop.ts` reads the sensing cadence.
+import type { SensingRate } from '../core/types.ts';
 
 /**
  * Narrowest window top edge the character may use, in art px (× the sprite's DIP per art px, so it scales with the
@@ -24,3 +25,17 @@ export const SPRITE_FRAME_HEIGHT_ART = 56;
  * physical-px → DIP rounding of DWM bounds (1 px ≤ 1 DIP at ≥ 100 %); any larger shift is a real move → fall.
  */
 export const SURFACE_MOVED_TOLERANCE_DIP = 1;
+
+/**
+ * Desktop sensing cadence per `SetSensing.desktop` rate (SPEC §4.2, ADR 014 mode (a): WinEvent hook + a slow
+ * refresh). `fast` = standing on a window or in flight, `slow` = on the floor; `off` = no hook, no timer.
+ * - `coalesceMs`: the first relevant WinEvent schedules one re-list this long after it; later events in that window
+ *   ride along. 100 ms keeps a fall within the 250 ms budget while a window is dragged; on the floor 1000 ms keeps
+ *   re-lists ≤ 1 Hz (SPEC §4.2).
+ * - `refreshMs`: safety re-list after the last one, for changes no event reports (z-order without a foreground
+ *   change). 1 s while on a window (rules/main.md); 10 s on the floor, where the hook carries the changes.
+ */
+export const DESKTOP_SENSING = {
+  fast: { coalesceMs: 100, refreshMs: 1_000 },
+  slow: { coalesceMs: 1_000, refreshMs: 10_000 },
+} as const satisfies Record<Exclude<SensingRate, 'off'>, { readonly coalesceMs: number; readonly refreshMs: number }>;

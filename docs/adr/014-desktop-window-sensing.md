@@ -70,3 +70,23 @@ the window under the character.
 app.asar; `koffi.lib` is not loaded at runtime), loads `user32.dll` / `dwmapi.dll` by absolute System32 path, and
 keeps the WinEvent callback registered until exit. Authenticode signing of the release (exe + `koffi.node`) is
 planned for M6 packaging. Details: plan § M1-02 result, security carry-overs.
+
+## Implementation (M1-20, 2026-11-29)
+`sensors/desktop.ts` (`DesktopSensor` + the `DesktopBinding` interface, one Win32 call per probe; tested with a fake
+binding) and `sensors/desktop.win32.ts` (koffi). Decisions made here, within the ADR:
+- Hook ranges: foreground, move/size start–end, minimize start–end, object destroy/show/hide, location change, and
+  **cloaked/uncloaked** (virtual-desktop switches). Only `OBJID_WINDOW`/`CHILDID_SELF` events of a listed window or a
+  visible top-level window count. The first one schedules a single re-list `coalesceMs` later; the events that follow ride along.
+  While a window is dragged, it is re-listed every `coalesceMs` (a trailing debounce would wait for the drag to end).
+- Cadence (`content/desktop.ts` `DESKTOP_SENSING`): `fast` coalesce 100 ms + safety refresh 1 s; `slow` coalesce
+  1 s (≤ 1 Hz on the floor, SPEC §4.2) + refresh 10 s; `off` = unhooked, no timers. Off → on sends a snapshot in the
+  next timer turn, even unchanged (a waking core waits for it); otherwise only changes are sent.
+- px → DIP: `screen.screenToDipRect(null, rect)`, then overlay DIP, **edges rounded to whole DIP** at this boundary,
+  windows wholly outside the work area dropped, the rest clipped to the work area ± 1 DIP, ≤ 64 front-most. No titles.
+- Ids `w<n>`, per HWND for the session; a destroyed or vanished handle loses its id (HWND reuse gets a new id).
+- Packaging: `asar.smartUnpack: false` (it unpacked the whole platform package), `asarUnpack` = `koffi.node` only;
+  koffi's C sources, headers, docs, build script and `koffi.lib` are excluded from app.asar. A koffi load failure
+  degrades sensing to no windows (one warning), never a crash: koffi is required lazily.
+- Perf spot run (packaged, sensor `fast` through an uncommitted probe, idle desktop): CPU 0.47 / 0.24 % vs off
+  0.31 / 0.35 %, private avg +≈ 3.5 MB (inside the gpu-plateau noise), in budget. Cursor-motion events
+  (`OBJID_CURSOR`) are still unmeasured (no mouse moved during the runs); the per-pid hook stays an option for M1-22.
