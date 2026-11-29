@@ -697,6 +697,7 @@ export class StageController {
    */
   #pushFrame(): void {
     const visible = this.#core?.behavior.kind !== 'hidden';
+    // Nothing new: no pose change, and either nothing pushed yet (a visibility flip has no pose to carry) or same flag.
     if (!this.#frameDirty && (this.#frame === undefined || this.#frame.visible === visible)) return;
     this.#frameDirty = false;
     const pose = this.#shownPose;
@@ -746,10 +747,14 @@ export class StageController {
     this.#pushCharacters();
   }
 
-  /** `stage:loaded`: only the pending switch target counts (the contract only shapes the key, plan M1-30). */
+  /**
+   * `stage:loaded`: only the pending switch target counts (the contract only shapes the key, plan M1-30), and only its
+   * first report: once accepted (`#ready` is that target) repeats are ignored, so a renderer cannot step the core per
+   * message or undo an accepted `ok: true` with a later `ok: false` (M1-26 security review).
+   */
   #onLoaded(key: string, ok: boolean): void {
     const incoming = this.#incoming;
-    if (incoming?.key !== key) return;
+    if (incoming?.key !== key || this.#ready === incoming) return;
     if (!ok) {
       this.#incoming = undefined;
       this.#pushCharacters();

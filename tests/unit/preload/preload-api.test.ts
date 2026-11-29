@@ -2,17 +2,34 @@
 // `src/shared/ipc.ts` lists for its window role, one named function per channel, never `ipcRenderer`, a generic
 // send/invoke or the IpcRendererEvent; every `on*` hands the listener the payload only and returns an unsubscribe.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IPC, type ChannelName } from '../../../src/shared/ipc.ts';
+import { IPC } from '../../../src/shared/ipc.ts';
 import type { WindowRole } from '../../../src/shared/windows.ts';
 
 type Handler = (...args: unknown[]) => unknown;
 
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
+// Only shape is known at runtime: the preload's real signatures are checked by its own typecheck.
+const isHandler = (value: unknown): value is Handler => typeof value === 'function';
+
+/** Narrows an exposed value to an object, failing the test (with what it was) when it is not one. */
+function recordOf(value: unknown, what: string): Record<string, unknown> {
+  if (!isRecord(value)) throw new Error(`${what}: expected an object, got ${typeof value}`);
+  return value;
+}
+
+/** Narrows an exposed value to a function, failing the test (with what it was) when it is not one. */
+function handlerOf(value: unknown, what: string): Handler {
+  if (!isHandler(value)) throw new Error(`${what}: expected a function, got ${typeof value}`);
+  return value;
+}
+
 /** A stand-in for Electron's `contextBridge` + `ipcRenderer` that records which channel each call touches. */
 const bridge = vi.hoisted(() => {
+  const touched: { op: 'send' | 'invoke' | 'on' | 'off'; channel: string; payload?: unknown }[] = [];
   const state = {
     exposed: new Map<string, unknown>(),
     listeners: new Map<string, Set<(...args: unknown[]) => void>>(),
-    touched: [] as { op: 'send' | 'invoke' | 'on' | 'off'; channel: string; payload?: unknown }[],
+    touched,
   };
   const ipcRenderer = {
     send: (channel: string, payload: unknown) => state.touched.push({ op: 'send', channel, payload }),
@@ -58,7 +75,7 @@ const PRELOADS = {
 async function load(role: keyof typeof PRELOADS): Promise<Record<string, unknown>> {
   await PRELOADS[role]();
   expect([...bridge.state.exposed.keys()]).toEqual(['pixmates']);
-  return bridge.state.exposed.get('pixmates') as Record<string, unknown>;
+  return recordOf(bridge.state.exposed.get('pixmates'), 'window.pixmates');
 }
 
 /** A valid sample argument per API function (shape only; main validates the real payloads). */
@@ -70,24 +87,33 @@ const SAMPLE_ARGS: Record<string, unknown[]> = {
   act: [{ kind: 'close' }],
 };
 
+/** The arguments to call an exposed function with; a function without a `SAMPLE_ARGS` entry fails the test. */
+function argsFor(name: string): unknown[] {
+  if (name.startsWith('on')) return [() => undefined];
+  const args = Object.hasOwn(SAMPLE_ARGS, name) ? SAMPLE_ARGS[name] : undefined;
+  if (!args) throw new Error(`${name}: no SAMPLE_ARGS entry (add one for the new API function)`);
+  return args;
+}
+
 /** Calls every exposed function (subscribing with a no-op) and returns the channels the preload touched. */
 async function channelsOf(role: keyof typeof PRELOADS): Promise<Set<string>> {
   const api = await load(role);
   const call = (fn: unknown, name: string): void => {
-    expect(typeof fn, name).toBe('function');
-    const result: unknown = (fn as Handler)(...(name.startsWith('on') ? [() => undefined] : (SAMPLE_ARGS[name] ?? [])));
+    const result = handlerOf(fn, name)(...argsFor(name));
     if (name.startsWith('on')) expect(typeof result, `${name} returns an unsubscribe`).toBe('function');
   };
   for (const [key, value] of Object.entries(api)) {
-    if (typeof value === 'function') call(value, key);
-    else for (const [name, fn] of Object.entries(value as Record<string, unknown>)) call(fn, name);
+    if (isHandler(value)) call(value, key);
+    else for (const [name, fn] of Object.entries(recordOf(value, key))) call(fn, name);
   }
   return new Set(bridge.state.touched.map((t) => t.channel));
 }
 
 const channelsFor = (role: WindowRole): Set<string> =>
   new Set(
-    (Object.keys(IPC) as ChannelName[]).filter((name) => (IPC[name].windows as readonly string[]).includes(role)),
+    Object.entries(IPC)
+      .filter(([, contract]) => contract.windows.some((window: WindowRole) => window === role))
+      .map(([name]) => name),
   );
 
 /** Emits a main → renderer push the way Electron does: the IpcRendererEvent first, then the payload. */
@@ -107,7 +133,7 @@ describe('preload API shape [security]', () => {
   it('stage: ping + the stage slice, with one named function per stage channel', async () => {
     const api = await load('stage');
     expect(Object.keys(api).sort()).toEqual(['ping', 'stage']);
-    expect(Object.keys(api.stage as object).sort()).toEqual([
+    expect(Object.keys(recordOf(api.stage, 'stage')).sort()).toEqual([
       'onCharacters',
       'onFrameState',
       'reportHit',
@@ -119,7 +145,7 @@ describe('preload API shape [security]', () => {
   it('menu: only the menu slice (no ping: app:ping does not list the menu role)', async () => {
     const api = await load('menu');
     expect(Object.keys(api)).toEqual(['menu']);
-    expect(Object.keys(api.menu as object).sort()).toEqual(['act', 'onState']);
+    expect(Object.keys(recordOf(api.menu, 'menu')).sort()).toEqual(['act', 'onState']);
   });
 
   it.each(['chat', 'settings'] as const)('%s: ping only', async (role) => {
@@ -149,10 +175,10 @@ describe('preload API shape [security]', () => {
 
 describe('sends go to their own channel with the given payload', () => {
   it('stage: hit, input, loaded', async () => {
-    const api = (await load('stage')).stage as Record<string, Handler>;
-    api.reportHit?.(true);
-    api.sendInput?.({ kind: 'drag-start' });
-    api.reportLoaded?.('pixmates.goth', false);
+    const api = recordOf((await load('stage')).stage, 'stage');
+    handlerOf(api.reportHit, 'reportHit')(true);
+    handlerOf(api.sendInput, 'sendInput')({ kind: 'drag-start' });
+    handlerOf(api.reportLoaded, 'reportLoaded')('pixmates.goth', false);
     expect(bridge.state.touched).toEqual([
       { op: 'send', channel: 'stage:hit', payload: { overOpaque: true } },
       { op: 'send', channel: 'stage:input', payload: { kind: 'drag-start' } },
@@ -161,8 +187,8 @@ describe('sends go to their own channel with the given payload', () => {
   });
 
   it('menu: act sends menu:action', async () => {
-    const api = (await load('menu')).menu as Record<string, Handler>;
-    api.act?.({ kind: 'switch', key: 'pixmates.witch' });
+    const api = recordOf((await load('menu')).menu, 'menu');
+    handlerOf(api.act, 'act')({ kind: 'switch', key: 'pixmates.witch' });
     expect(bridge.state.touched).toEqual([
       { op: 'send', channel: 'menu:action', payload: { kind: 'switch', key: 'pixmates.witch' } },
     ]);
@@ -175,11 +201,13 @@ describe('subscriptions get the payload only and unsubscribe', () => {
     ['stage', 'stage', 'onFrameState', 'stage:frame-state'],
     ['menu', 'menu', 'onState', 'menu:state'],
   ] as const)('%s.%s.%s (%s)', async (role, slice, name, channel) => {
-    const api = (await load(role))[slice] as Record<string, (listener: Handler) => () => void>;
+    const api = recordOf((await load(role))[slice], slice);
     const seen: unknown[][] = [];
-    const subscribe = api[name];
-    if (!subscribe) throw new Error(`${name} missing`);
-    const off = subscribe((...args) => seen.push(args));
+    const off = handlerOf(
+      handlerOf(api[name], name)((...args: unknown[]) => seen.push(args)),
+      `${name} unsubscribe`,
+    );
+    expect(off).not.toBe(bridge.ipcRenderer.removeListener);
     const payload = { marker: channel };
     emit(channel, payload);
     expect(seen).toEqual([[payload]]);

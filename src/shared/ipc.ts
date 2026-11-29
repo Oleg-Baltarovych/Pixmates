@@ -435,12 +435,23 @@ export interface MenuApi {
   act(action: MenuAction): void;
 }
 
-/**
- * The API each preload exposes as `window.pixmates`: exactly the channels `IPC` lists for its window role
- * (tests/unit/preload/preload-api.test.ts). `ping` everywhere but the menu, `stage` / `menu` only in their window.
- */
-export interface PixmatesApi {
-  readonly ping?: (nonce: string) => Promise<IpcResult<ResponseOf<'app:ping'>>>;
-  readonly stage?: StageApi;
-  readonly menu?: MenuApi;
+/** `app:ping` (every role but the menu). */
+export interface PingApi {
+  readonly ping: (nonce: string) => Promise<IpcResult<ResponseOf<'app:ping'>>>;
 }
+
+/**
+ * The API each preload exposes as `window.pixmates`, per window role: exactly the channels `IPC` lists for that role
+ * (tests/unit/preload/preload-api.test.ts). The menu has no `ping` (`app:ping` does not list it).
+ */
+export interface WindowApis {
+  readonly stage: PingApi & { readonly stage: StageApi };
+  readonly menu: { readonly menu: MenuApi };
+  readonly chat: PingApi;
+  readonly settings: PingApi;
+}
+
+export type StageWindowApi = WindowApis['stage'];
+export type MenuWindowApi = WindowApis['menu'];
+export type ChatWindowApi = WindowApis['chat'];
+export type SettingsWindowApi = WindowApis['settings'];

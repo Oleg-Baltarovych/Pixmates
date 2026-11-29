@@ -2,7 +2,7 @@
 // ipcRenderer (rules/ipc.md; shape tested in tests/unit/preload/preload-api.test.ts). No `ping`: `app:ping` does not
 // list the menu role.
 import { contextBridge, ipcRenderer } from 'electron';
-import type { MenuApi, PixmatesApi } from '../shared/ipc.ts';
+import type { MenuApi, MenuWindowApi } from '../shared/ipc.ts';
 import { CHANNEL } from '../shared/ipc-channels.ts';
 import { subscribe } from './subscribe.ts';
 
@@ -13,6 +13,6 @@ const menu: MenuApi = {
   },
 };
 
-const api: Required<Pick<PixmatesApi, 'menu'>> = { menu };
+const api: MenuWindowApi = { menu };
 
 contextBridge.exposeInMainWorld('pixmates', api);

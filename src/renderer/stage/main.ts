@@ -18,6 +18,7 @@ import { CLICK_SLOP_DIP, DEV_ANIM_CYCLE, DRAG_FPS, STAGE_LAYOUT_DIP, type DevCyc
 import { resolveAnim } from '../../shared/anim.ts';
 import type { PayloadOf } from '../../shared/ipc.ts';
 import { pingMain } from '../shared/ping.ts';
+import { stageWindowApi } from '../shared/window-api.ts';
 import { mirrorShiftPx, needsMirror } from './facing.ts';
 import { isOpaqueInFrame, type AlphaMask, type FrameRect } from './hit-test.ts';
 import { labelGlyph } from './label.ts';
@@ -25,9 +26,8 @@ import { labelGlyph } from './label.ts';
 type Payload = PayloadOf<'stage:characters'>;
 type Entry = Payload['entries'][number];
 
-const stageApi = window.pixmates.stage;
-if (!stageApi) throw new Error('stage preload API missing');
-const api = stageApi;
+const bridge = stageWindowApi();
+const api = bridge.stage;
 
 // Subscribe before any await: main pushes on did-finish-load, which can fire while Pixi initialises.
 let latest: Payload = { entries: [], fx: null, animCycle: false };
@@ -429,7 +429,7 @@ async function start(): Promise<void> {
   window.addEventListener('pointercancel', endDrag);
 
   apply();
-  console.info(`[stage] main: ${await pingMain()}`);
+  console.info(`[stage] main: ${await pingMain(bridge)}`);
 }
 
 void start();
