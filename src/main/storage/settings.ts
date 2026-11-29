@@ -1,7 +1,12 @@
 // User settings (plan M1-18, SPEC §9, ADR 008: electron-store for settings, SQLite for everything else). The zod
-// schema is the one source of the shape and the defaults. The file is untrusted: an unreadable or invalid file gives
-// the defaults for the session and one log line (never its contents); the next change rewrites it whole. A file from
-// a newer app version is read for the fields this version knows and never overwritten. No secrets here (safeStorage).
+// schema is the one source of the shape and the defaults. The file is untrusted and read here, not by conf: a field
+// that fails its schema falls back to its default alone; a file with no usable structure (bad JSON, not an object,
+// oversized, no valid version, an older version without a migration) gives the defaults, and its bytes are copied to
+// the one backup slot before the first overwrite. Logs name the reason or the fields, never the file text. A file
+// from a newer app version is read for the fields this version knows and never overwritten. No secrets here.
+import { copyFileSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { ipcMain } from 'electron';
 import Store from 'electron-store';
 import { z } from 'zod';
 import {
@@ -14,10 +19,16 @@ import {
 import type { SizePreset } from '../../content/stage.ts';
 import { PACK_ID } from '../../shared/pack.ts';
 
-/** Bump with a migration from the previous version (none yet: v1 is the first, anything older is invalid). */
+/** Bump with a migration from the previous version (none yet: v1 is the first, anything older is unusable). */
 export const SETTINGS_VERSION = 1;
 const SETTINGS_NAME = 'settings';
 export const SETTINGS_FILE = `${SETTINGS_NAME}.json`;
+/** The one backup slot: the last unusable file, copied before it is first overwritten. */
+export const SETTINGS_BACKUP_FILE = `${SETTINGS_FILE}.bak`;
+/** A settings file is a few hundred bytes; anything past this is not one and is not read. */
+export const SETTINGS_MAX_BYTES = 64 * 1024;
+/** electron-store's sync channel (userData path + app version) for renderer-side stores; this app has none. */
+const ELECTRON_STORE_CHANNEL = 'electron-store-get-data';
 
 const sizePreset = z.custom<SizePreset>((v) => typeof v === 'string' && Object.hasOwn(SIZE_PRESETS_DIP, v));
 
@@ -34,10 +45,21 @@ export const DEFAULT_SETTINGS: Settings = settingsSchema.parse({});
 
 const versionSchema = z.object({ version: z.int().min(0) });
 
+/**
+ * Whether a change reaches the disk, for the settings UI (M1-22): `persistent` — it does; `read-only` — the file is
+ * from a newer version and stays as written; `unavailable` — the file could not be opened (one retry on the first
+ * change); `write-failed` — the last write failed (the next change tries again).
+ */
+export type SettingsPersistence = 'persistent' | 'read-only' | 'unavailable' | 'write-failed';
+
 export interface SettingsStore {
   get(): Settings;
-  /** Validates and saves the change. Throws on a value outside the schema (a caller bug); a disk error is logged. */
+  /**
+   * Validates and saves the change. Throws on a value outside the schema or a key holding `undefined` (a caller bug);
+   * a disk error is logged and shows in `persistence()`.
+   */
   set(change: Partial<Settings>): void;
+  persistence(): SettingsPersistence;
 }
 
 export interface SettingsOptions {
@@ -46,94 +68,179 @@ export interface SettingsOptions {
   readonly log: (message: string) => void;
 }
 
-interface Loaded {
-  readonly settings: Settings;
-  /** False for a file from a newer version: it stays as written. */
-  readonly writable: boolean;
+type Loaded =
+  | { readonly settings: Settings; readonly writable: true; readonly backup: boolean }
+  /** A file from a newer version: it stays as written. */
+  | { readonly settings: Settings; readonly writable: false };
+
+type FileRead =
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'unusable'; readonly why: string }
+  | {
+      readonly kind: 'parsed';
+      readonly value: unknown;
+    };
+
+interface Opened {
+  readonly store: Store;
+  readonly loaded: Loaded;
 }
 
+type Report = (why: string) => void;
+
 export function openSettings({ dir, log }: SettingsOptions): SettingsStore {
-  // conf throws on an unparseable file already in its constructor: the file is read tolerantly instead, and what was
-  // wrong with it is kept for the one log line.
-  let unreadable: string | undefined;
-  const deserialize = (text: string): Record<string, unknown> => {
-    let value: unknown;
-    try {
-      value = JSON.parse(text);
-    } catch {
-      // The parse error quotes the file: only the fact is kept.
-      unreadable = 'is not valid JSON';
-      return {};
-    }
-    if (isRecord(value)) return value;
-    unreadable = 'is not a JSON object';
-    return {};
-  };
-  const report = (why: string): void => {
+  const report: Report = (why) => {
     log(`[settings] ${SETTINGS_FILE} ${why}`);
   };
-  let store: Store | undefined;
-  let loaded: Loaded;
-  try {
-    store = new Store<Record<string, unknown>>({
-      cwd: dir,
-      name: SETTINGS_NAME,
-      deserialize,
-      clearInvalidConfig: false,
-    });
-    loaded = unreadable === undefined ? load(store.store, report) : fallback(unreadable, report);
-  } catch (error) {
-    // Unreadable for another reason (permissions, a file in place of the directory): defaults, kept in memory only.
-    report(`unreadable (${errorCode(error)}): using the defaults, changes not saved`);
-    loaded = { settings: DEFAULT_SETTINGS, writable: false };
+  const path = join(dir, SETTINGS_FILE);
+  let writer: Store | undefined;
+  let backupDue = false;
+  let state: SettingsPersistence = 'unavailable';
+  let current = DEFAULT_SETTINGS;
+  let retryOpen = false;
+
+  const adopt = ({ store, loaded }: Opened): void => {
+    current = loaded.settings;
+    if (loaded.writable) {
+      writer = store;
+      backupDue = loaded.backup;
+      state = 'persistent';
+    } else {
+      state = 'read-only';
+    }
+  };
+
+  const opened = tryOpen(dir, path, report);
+  if (opened instanceof Error) {
+    // Permissions, a file in place of the directory: defaults in memory, one retry on the first change.
+    report(`unreadable (${errorCode(opened)}): using the defaults, changes not saved`);
+    retryOpen = true;
+  } else {
+    adopt(opened);
   }
-  const writer = loaded.writable ? store : undefined;
-  let current = loaded.settings;
+
   return {
     get: () => current,
+    persistence: () => state,
     set(change) {
+      // Typed out by exactOptionalPropertyTypes; a JS caller or a spread of a wider type still gets here.
+      const values: readonly unknown[] = Object.values(change);
+      if (values.includes(undefined)) throw new TypeError('[settings] a change key holds undefined');
       current = settingsSchema.parse({ ...current, ...change });
+      if (retryOpen) {
+        retryOpen = false;
+        const reopened = tryOpen(dir, path, report);
+        if (!(reopened instanceof Error)) {
+          adopt(reopened);
+          current = settingsSchema.parse({ ...current, ...change });
+        }
+      }
       if (writer === undefined) return;
+      if (backupDue) {
+        backupDue = false;
+        try {
+          copyFileSync(path, join(dir, SETTINGS_BACKUP_FILE));
+        } catch (error) {
+          report(`not backed up (${errorCode(error)})`);
+        }
+      }
       try {
         writer.store = { version: SETTINGS_VERSION, ...current };
+        if (state === 'write-failed') report('saved again');
+        state = 'persistent';
       } catch (error) {
-        report(`not saved (${errorCode(error)})`);
+        if (state !== 'write-failed') report(`not saved (${errorCode(error)})`);
+        state = 'write-failed';
       }
     },
   };
 }
 
-function fallback(why: string, report: (why: string) => void): Loaded {
-  report(`${why}: using the defaults`);
-  return { settings: DEFAULT_SETTINGS, writable: true };
+/** The store as the writer plus what the file holds; the error when either cannot be opened. */
+function tryOpen(dir: string, path: string, report: Report): Opened | Error {
+  let store: Store;
+  try {
+    // conf's own read is not used: the file is read below, so conf never sees (or throws on) its text.
+    store = new Store<Record<string, unknown>>({
+      cwd: dir,
+      name: SETTINGS_NAME,
+      deserialize: () => ({}),
+      clearInvalidConfig: false,
+    });
+  } catch (error) {
+    return toError(error);
+  } finally {
+    // The constructor registers this channel once per process; no page uses it, and it is outside the zod contracts.
+    ipcMain.removeAllListeners(ELECTRON_STORE_CHANNEL);
+  }
+  try {
+    return { store, loaded: load(readSettingsFile(path), report) };
+  } catch (error) {
+    return toError(error);
+  }
 }
 
-function load(raw: Record<string, unknown>, report: (why: string) => void): Loaded {
-  // No file yet (or an empty object): first run.
-  if (Object.keys(raw).length === 0) return { settings: DEFAULT_SETTINGS, writable: true };
-  const version = versionSchema.safeParse(raw);
-  if (!version.success) return fallback('has no valid version', report);
-  const v = version.data.version;
-  if (v < SETTINGS_VERSION) return fallback(`version ${String(v)} has no migration`, report);
-  const parsed = settingsSchema.safeParse(raw);
-  if (v > SETTINGS_VERSION) {
-    const why = `is from a newer version (${String(v)} > ${String(SETTINGS_VERSION)}): kept unchanged`;
-    report(parsed.success ? `${why}, known fields read` : `${why}, using the defaults`);
-    return { settings: parsed.success ? parsed.data : DEFAULT_SETTINGS, writable: false };
+/** Throws for a file that is there but cannot be read (the caller's open failure). */
+function readSettingsFile(path: string): FileRead {
+  let size: number;
+  try {
+    size = statSync(path).size;
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return { kind: 'missing' };
+    throw error;
   }
-  if (!parsed.success) return fallback(`has invalid fields (${invalidFields(parsed.error)})`, report);
-  return { settings: parsed.data, writable: true };
+  if (size > SETTINGS_MAX_BYTES) return { kind: 'unusable', why: `is larger than ${String(SETTINGS_MAX_BYTES)} bytes` };
+  // An editor (Notepad) may save a byte order mark, which is not JSON.
+  const text = readFileSync(path, 'utf8').replace(/^﻿/u, '');
+  try {
+    return { kind: 'parsed', value: JSON.parse(text) };
+  } catch {
+    // The parse error quotes the file: only the fact is kept.
+    return { kind: 'unusable', why: 'is not valid JSON' };
+  }
+}
+
+function load(read: FileRead, report: Report): Loaded {
+  if (read.kind === 'missing') return { settings: DEFAULT_SETTINGS, writable: true, backup: false };
+  if (read.kind === 'unusable') return unusable(read.why, report);
+  const raw = read.value;
+  if (!isRecord(raw)) return unusable('is not a JSON object', report);
+  // An empty object: first run.
+  if (Object.keys(raw).length === 0) return { settings: DEFAULT_SETTINGS, writable: true, backup: false };
+  const version = versionSchema.safeParse(raw);
+  if (!version.success) return unusable('has no valid version', report);
+  const v = version.data.version;
+  if (v < SETTINGS_VERSION) return unusable(`version ${String(v)} has no migration`, report);
+  const { settings, invalid } = readFields(raw);
+  const defaulted = invalid.length > 0 ? `invalid fields (${invalid.join(', ')}) use the defaults` : undefined;
+  if (v > SETTINGS_VERSION) {
+    const why = `is from a newer version (${String(v)} > ${String(SETTINGS_VERSION)}): kept unchanged, known fields read`;
+    report(defaulted === undefined ? why : `${why}, ${defaulted}`);
+    return { settings, writable: false };
+  }
+  if (defaulted !== undefined) report(`has ${defaulted}`);
+  return { settings, writable: true, backup: false };
+}
+
+function unusable(why: string, report: Report): Loaded {
+  report(`${why}: using the defaults`);
+  return { settings: DEFAULT_SETTINGS, writable: true, backup: true };
+}
+
+/** Each field on its own: one that fails its schema gets its default. Only schema keys are named, never values. */
+function readFields(raw: Record<string, unknown>): { settings: Settings; invalid: string[] } {
+  const invalid = Object.entries(settingsSchema.shape)
+    .filter(([key, field]) => !field.safeParse(raw[key]).success)
+    .map(([key]) => key);
+  const valid = Object.fromEntries(Object.entries(raw).filter(([key]) => !invalid.includes(key)));
+  // Every field left passed its own schema, and the object adds no cross-field rule, so this cannot throw.
+  return { settings: settingsSchema.parse(valid), invalid };
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** Schema keys only (unknown keys are stripped, never reported), so no file text reaches the log. */
-function invalidFields(error: z.ZodError): string {
-  const keys = new Set(Object.keys(settingsSchema.shape));
-  const fields = error.issues.map((issue) => String(issue.path[0])).filter((key) => keys.has(key));
-  return [...new Set(fields)].join(', ');
-}
+const toError = (error: unknown): Error => (error instanceof Error ? error : new Error('unknown error'));
 
 function errorCode(error: unknown): string {
   if (!(error instanceof Error)) return 'unknown error';
