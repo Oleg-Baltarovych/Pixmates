@@ -14,9 +14,13 @@ import {
 /** A fake `powerMonitor`: idle seconds set by the test, listeners kept per event, `emit` delivers like Electron. */
 function fakeMonitor() {
   const state = {
-    idleSeconds: 0 as number,
+    /** What `getSystemIdleTime` answers; `unknown` so a test can hand back a non-number like a broken binding. */
+    idleSeconds: 0 as unknown,
     idleThrows: false,
+    /** `on` throws for this event (the listener is not added). */
+    onThrowsFor: undefined as PowerEventName | undefined,
     removeThrows: false,
+    removals: 0,
     polls: 0,
     listeners: new Map<PowerEventName, Set<() => void>>(),
   };
@@ -24,14 +28,17 @@ function fakeMonitor() {
     getSystemIdleTime: () => {
       state.polls++;
       if (state.idleThrows) throw new Error('GetLastInputInfo failed');
-      return state.idleSeconds;
+      // The binding's declared type; the sensor must still check it at run time.
+      return state.idleSeconds as number;
     },
     on: (event, listener) => {
+      if (state.onThrowsFor === event) throw new Error('on failed');
       const set = state.listeners.get(event) ?? new Set();
       set.add(listener);
       state.listeners.set(event, set);
     },
     removeListener: (event, listener) => {
+      state.removals++;
       if (state.removeThrows) throw new Error('removeListener failed');
       state.listeners.get(event)?.delete(listener);
     },
@@ -66,10 +73,15 @@ afterEach(() => {
 });
 
 describe('IDLE_POLL_MS', () => {
+  /** rules/main.md "system every 2–5 s": the upper end of "a few seconds". */
+  const FEW_SECONDS_MS = 5_000;
+  /** A stale slow report may delay sleep by under this share of `USER_IDLE_SLEEP_MS` (< 2 %). */
+  const MAX_SLEEP_DELAY_SHARE = 1 / 60;
+
   it('polls fast more often than slow, and slow within a few seconds (a stale report decides sleep)', () => {
     expect(IDLE_POLL_MS.fast).toBeLessThan(IDLE_POLL_MS.slow);
-    expect(IDLE_POLL_MS.slow).toBeLessThanOrEqual(5_000);
-    expect(IDLE_POLL_MS.slow).toBeLessThan(USER_IDLE_SLEEP_MS / 60);
+    expect(IDLE_POLL_MS.slow).toBeLessThanOrEqual(FEW_SECONDS_MS);
+    expect(IDLE_POLL_MS.slow).toBeLessThan(USER_IDLE_SLEEP_MS * MAX_SLEEP_DELAY_SHARE);
   });
 });
 
@@ -174,6 +186,47 @@ describe('IdleSensor cadence', () => {
   });
 });
 
+describe('IdleSensor re-entrancy (setRate / dispose from inside onIdle)', () => {
+  it('setRate(slow) during a fast poll leaves one timer, a slow period out', () => {
+    const idle: number[] = [];
+    // `made` is read only when a poll runs, after it is assigned.
+    const made = makeSensor({
+      onIdle: (ms) => {
+        idle.push(ms);
+        made.sensor.setRate('slow');
+      },
+    });
+    made.sensor.setRate('fast');
+    vi.advanceTimersByTime(0);
+    expect(idle).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(IDLE_POLL_MS.slow - 1);
+    expect(idle).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(idle).toHaveLength(2);
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it.each(['off', 'dispose'] as const)('%s during a poll leaves no timer and no listener', (how) => {
+    const idle: number[] = [];
+    // `made` is read only when a poll runs, after it is assigned.
+    const made = makeSensor({
+      onIdle: (ms) => {
+        idle.push(ms);
+        if (how === 'off') made.sensor.setRate('off');
+        else made.sensor.dispose();
+      },
+    });
+    made.sensor.setRate('fast');
+    vi.advanceTimersByTime(0);
+    expect(idle).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(made.fake.listenerCount()).toBe(0);
+    vi.advanceTimersByTime(60_000);
+    expect(idle).toHaveLength(1);
+  });
+});
+
 describe('IdleSensor power events', () => {
   it('reports lock, unlock, suspend and resume as the core PowerState', () => {
     const { sensor, fake, power } = makeSensor();
@@ -193,6 +246,50 @@ describe('IdleSensor power events', () => {
       ['lock-screen', 'resume', 'suspend', 'unlock-screen'].sort(),
     );
     for (const set of fake.state.listeners.values()) expect(set.size).toBe(1);
+  });
+
+  it.each([
+    ['resume', 'resume'],
+    ['unlock-screen', 'unlock'],
+  ] as const)('%s reports the event, then polls at once (a pre-suspend idle time must not linger)', (event, state) => {
+    const { sensor, fake, idle, power } = makeSensor();
+    fake.state.idleSeconds = 400;
+    sensor.setRate('fast');
+    vi.advanceTimersByTime(0);
+    vi.advanceTimersByTime(IDLE_POLL_MS.fast / 2);
+    fake.state.idleSeconds = 0;
+    fake.emit(event);
+    expect(power).toEqual([state]);
+    expect(idle).toEqual([400_000]);
+    vi.advanceTimersByTime(0);
+    expect(idle).toEqual([400_000, 0]);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(IDLE_POLL_MS.fast - 1);
+    expect(idle).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(idle).toHaveLength(3);
+  });
+
+  it.each(['lock-screen', 'suspend'] as const)('%s does not poll early', (event) => {
+    const { sensor, fake, idle } = makeSensor();
+    sensor.setRate('slow');
+    vi.advanceTimersByTime(0);
+    fake.emit(event);
+    vi.advanceTimersByTime(IDLE_POLL_MS.slow - 1);
+    expect(idle).toHaveLength(1);
+  });
+
+  it('a listener whose on() threw is warned once and never removed', () => {
+    const { sensor, fake, power, warn } = makeSensor();
+    fake.state.onThrowsFor = 'suspend';
+    sensor.setRate('slow');
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(fake.listenerCount()).toBe(POWER_EVENTS.length - 1);
+    fake.emit('lock-screen');
+    expect(power).toEqual(['lock']);
+    sensor.setRate('off');
+    expect(fake.state.removals).toBe(POWER_EVENTS.length - 1);
+    expect(fake.listenerCount()).toBe(0);
   });
 
   it('a throwing power consumer is warned once and never throws into the emitter', () => {
@@ -226,7 +323,16 @@ describe('IdleSensor failures', () => {
     expect(idle).toEqual([3_000]);
   });
 
-  it.each([Number.NaN, -1, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER])(
+  it('passes a fractional idle time through in ms (the core takes any finite ms ≥ 0)', () => {
+    const { sensor, fake, idle, warn } = makeSensor();
+    fake.state.idleSeconds = 0.0015;
+    sensor.setRate('fast');
+    vi.advanceTimersByTime(0);
+    expect(idle).toEqual([1.5]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each([Number.NaN, -1, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER, '5', null, true])(
     'drops an unusable idle time (%s s) with one warning',
     (seconds) => {
       const { sensor, fake, idle, warn } = makeSensor();
