@@ -5,7 +5,12 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { encodePng } from '../../../tools/lib/png.ts';
 import { loadRegistry, pngSize } from '../../../src/main/characters/registry.ts';
-import { parseArtLineup, selectCharacters } from '../../../src/main/characters/selection.ts';
+import {
+  nextCharacter,
+  parseArtLineup,
+  selectCharacters,
+  switchOrder,
+} from '../../../src/main/characters/selection.ts';
 import {
   APP_HOST,
   CHARACTERS_HOST,
@@ -502,5 +507,26 @@ describe('registry: built-ins only, dev and packaged (MA-21, MA-31)', () => {
     const result = loadRegistry(dir);
     expect([...result.packs.keys()]).toEqual(['pixmates.maid']);
     expect(result.errors.join(' | ')).toMatch(/pixmates\.x: manifest id/);
+  });
+});
+
+describe('switch order and "next" (M1-23)', () => {
+  it('orders built-ins by the roster, then any other pack by id', () => {
+    expect(
+      switchOrder(['com.b.cat', 'pixmates.vampire', 'pixmates.goth', 'com.a.dog', 'pixmates.maid', 'pixmates.kitsune']),
+    ).toEqual(['pixmates.maid', 'pixmates.kitsune', 'pixmates.goth', 'pixmates.vampire', 'com.a.dog', 'com.b.cat']);
+  });
+
+  it('"next" is the following character, wrapping after the last', () => {
+    const order = ['pixmates.maid', 'pixmates.kitsune', 'pixmates.goth'];
+    expect(nextCharacter(order, 'pixmates.maid')).toBe('pixmates.kitsune');
+    expect(nextCharacter(order, 'pixmates.goth')).toBe('pixmates.maid');
+  });
+
+  it('"next" from a character not in the list is the first; nothing to switch to with fewer than two', () => {
+    expect(nextCharacter(['pixmates.maid', 'pixmates.goth'], 'com.gone.cat')).toBe('pixmates.maid');
+    expect(nextCharacter(['pixmates.maid', 'pixmates.goth'], undefined)).toBe('pixmates.maid');
+    expect(nextCharacter(['pixmates.maid'], 'pixmates.maid')).toBeUndefined();
+    expect(nextCharacter([], undefined)).toBeUndefined();
   });
 });

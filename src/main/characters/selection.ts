@@ -1,6 +1,7 @@
 // Which packs go on stage (plan M-ART MA-11, MA-30). Product: one character (D-8), `--character=pixmates.<id>` or
 // the default; no valid pack → an error and an empty stage. Dev art lineup (MA-31): `--art-lineup=<ids>` puts up to 4
 // built-ins side by side, labelled A–D in the given order (unpackaged builds only).
+import { BUILTIN_CHARACTERS } from '../../content/characters/index.ts';
 import { DEFAULT_CHARACTER } from '../../content/stage.ts';
 import { toBuiltinId } from '../../shared/pack.ts';
 import type { CharacterPack } from './registry.ts';
@@ -107,4 +108,25 @@ export function parseArtLineup(
     ids.push(id);
   }
   return { kind: 'lineup', ids };
+}
+
+/** Rank of a built-in in the roster order (`BUILTIN_CHARACTERS`); anything else ranks after every built-in. */
+const rosterRank = (id: string): number => {
+  const rank = (BUILTIN_CHARACTERS as readonly string[]).indexOf(id);
+  return rank < 0 ? BUILTIN_CHARACTERS.length : rank;
+};
+
+/** The order of the tray list and of "next" (M1-23): built-ins in roster order, then any other pack by id. */
+export function switchOrder(ids: Iterable<string>): string[] {
+  return [...ids].sort((a, b) => rosterRank(a) - rosterRank(b) || (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/**
+ * The hotkey / tray "next" target: the character after `active` in `order`, wrapping; the first one when `active` is
+ * not in the list; undefined when there is nothing to switch to (fewer than two characters).
+ */
+export function nextCharacter(order: readonly string[], active: string | undefined): string | undefined {
+  if (order.length < 2) return undefined;
+  const at = active === undefined ? -1 : order.indexOf(active);
+  return order[(at + 1) % order.length];
 }

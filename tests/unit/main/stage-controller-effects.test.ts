@@ -479,6 +479,25 @@ describe('character switch (main side)', () => {
     ).toEqual(['active']);
     expect(warn).toHaveBeenCalledWith('[switch] pixmates.goth: timeout');
   });
+
+  it('tells main who is on stage: the committed pack after a switch, nothing on a timeout (tray icon, M1-23)', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const committed = vi.fn();
+    const { stage, window, send } = rig({ pack: (id) => packs.get(id), onCommit: committed });
+    stage.attach(window.win);
+    run(0);
+    expect(stage.active).toBe('pixmates.maid');
+    stage.requestSwitch('pixmates.goth');
+    run(SWITCH_LOAD_TIMEOUT_MS + 1_000, 100);
+    expect(committed).not.toHaveBeenCalled();
+    expect(stage.active).toBe('pixmates.maid');
+    stage.requestSwitch('pixmates.goth');
+    send('stage:loaded', { key: 'pixmates.goth', ok: true });
+    run(10_000, 100);
+    expect(committed).toHaveBeenCalledTimes(1);
+    expect(committed).toHaveBeenCalledWith(goth);
+    expect(stage.active).toBe('pixmates.goth');
+  });
 });
 
 describe('persistence', () => {

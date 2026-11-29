@@ -22,3 +22,6 @@ export function createTranslator(lng: Locale): (key: MessageKey, values?: Record
   const t: TFunction = instance.t;
   return (key, values) => t(key, values ?? {});
 }
+
+/** Whether `key` is a message key (both locales have the same keys: tests/unit/main/services.test.ts). */
+export const isMessageKey = (key: string): key is MessageKey => Object.hasOwn(uk, key);

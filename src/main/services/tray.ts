@@ -1,4 +1,5 @@
-// System tray (plan M0-07). Rebuilds its menu from TrayState whenever something it shows changes.
+// System tray (plan M0-07, M1-23). Rebuilds its menu from TrayState whenever something it shows changes; the icon
+// follows the character on stage.
 import { join } from 'node:path';
 import { Menu, nativeImage, Tray, type NativeImage } from 'electron';
 import { isBuiltinPackId } from '../../shared/pack.ts';
@@ -38,6 +39,9 @@ export class TrayService {
   readonly #tray: Tray;
   readonly #t: (key: MessageKey, values?: Record<string, string>) => string;
   readonly #actions: TrayActions;
+  readonly #charactersRoot: string;
+  /** The pack the icon shows; a re-commit of the same pack keeps the icon. */
+  #iconOf: string | undefined;
 
   constructor(
     t: (key: MessageKey, values?: Record<string, string>) => string,
@@ -47,11 +51,20 @@ export class TrayService {
   ) {
     this.#t = t;
     this.#actions = actions;
+    this.#charactersRoot = charactersRoot;
+    this.#iconOf = character?.id;
     this.#tray = new Tray(trayIcon(charactersRoot, character));
     this.#tray.setToolTip(t('tray.tooltip'));
     this.#tray.on('click', () => {
       actions.toggleStage();
     });
+  }
+
+  /** A switch committed (`StageController` `onCommit`): the icon becomes the new character's head. */
+  setCharacter(character: CharacterPack): void {
+    if (character.id === this.#iconOf) return;
+    this.#iconOf = character.id;
+    this.#tray.setImage(trayIcon(this.#charactersRoot, character));
   }
 
   update(state: TrayState): void {

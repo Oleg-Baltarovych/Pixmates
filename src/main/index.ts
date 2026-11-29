@@ -11,12 +11,13 @@ import { devSurfaces } from './app/dev-build.ts';
 import { isDebugLaunch } from './app/launch-guard.ts';
 import { registerLifecycle } from './app/lifecycle.ts';
 import { loadRegistry } from './characters/registry.ts';
-import { parseArtLineup, selectCharacters } from './characters/selection.ts';
+import { nextCharacter, parseArtLineup, selectCharacters, switchOrder } from './characters/selection.ts';
 import { createTranslator } from './i18n.ts';
 import { IpcRouter } from './ipc/handle.ts';
-import { HotkeyService } from './services/hotkeys.ts';
+import { HOTKEYS, HotkeyService } from './services/hotkeys.ts';
 import { createWin32Binding } from './sensors/desktop.win32.ts';
 import { TrayService } from './services/tray.ts';
+import { trayCharacter } from './services/tray-menu.ts';
 import { StageController, stageWindowOptions } from './stage/controller.ts';
 import { connectSensors, ownHandles } from './stage/sensing.ts';
 import { openDb } from './storage/db.ts';
@@ -27,9 +28,6 @@ import { APP_ORIGIN, APP_SCHEME_PRIVILEGES, handleAppProtocol } from './windows/
 import { WindowManager } from './windows/manager.ts';
 import { expectedPageUrl, rendererRoot, trustedDevServerUrl, type PathContext } from './windows/paths.ts';
 import { hardenSession, hardenWebContents } from './windows/secure.ts';
-
-/** Global toggle for the character (owner decision D-9). */
-const TOGGLE_ACCELERATOR = 'Control+Alt+P';
 
 /** `--name=value` switch of this process, or undefined. */
 const argValue = (name: string): string | undefined => argOf(process.argv, name);
@@ -66,7 +64,7 @@ function main(): void {
   const db = openDb({ dir: userData, log });
   const moods = new MoodBuffer({ db, log });
   const unsaved = unsavedStores({ settings, db });
-  // The value stays live in each store's `persistence()` for the tray / settings note (M1-23, M5).
+  // The value stays live in each store's `persistence()`: the tray reads it on every rebuild (M1-23), settings in M5.
   if (unsaved.length > 0) console.warn(`[storage] changes not saved: ${unsaved.join(', ')}`);
   const saveSetting = (change: Partial<Settings>): void => {
     try {
@@ -140,8 +138,13 @@ function main(): void {
     moods,
     persistActive: (id) => {
       saveSetting({ activeCharacter: id });
+      refreshTray(); // a failed write shows as "changes not saved"
     },
     characters: () => onStage,
+    onCommit: (pack) => {
+      tray?.setCharacter(pack);
+      refreshTray();
+    },
     animCycle: lineup !== undefined || (dev && process.argv.includes('--anim-cycle')),
   });
   const ipc = new IpcRouter(ipcMain, {
@@ -151,6 +154,20 @@ function main(): void {
   ipc.handle(CHANNEL.ping, ({ nonce }) => ({ nonce, version: app.getVersion() }));
   stage.register(ipc);
 
+  // Tray list and "next" (M1-23): every registered pack, built-ins in roster order. Not in the dev lineup (≤ 4 packs
+  // side by side): a switch there would replace the whole lineup.
+  const switchable = lineup === undefined ? switchOrder(registry.packs.keys()) : [];
+  const trayCharacters = switchable.flatMap((id) => {
+    const pack = registry.packs.get(id);
+    return pack ? [trayCharacter(pack)] : [];
+  });
+  const switchTo = (id: string): void => {
+    stage.requestSwitch(id);
+  };
+  const switchNext = (): void => {
+    const next = nextCharacter(switchable, stage.active);
+    if (next !== undefined) switchTo(next);
+  };
   const t = createTranslator('uk');
   const hotkeys = new HotkeyService(globalShortcut);
   let tray: TrayService | undefined;
@@ -159,7 +176,10 @@ function main(): void {
       stageVisible: windows.windowOf('stage')?.isVisible() ?? false,
       layer: stage.layer,
       preset: stage.preset,
-      hotkey: hotkeys.status,
+      hotkeys: hotkeys.statuses(),
+      characters: trayCharacters,
+      active: stage.active,
+      unsaved: unsavedStores({ settings, db }).length > 0,
     });
   };
   const toggleStage = (): void => {
@@ -209,6 +229,8 @@ function main(): void {
         t,
         {
           toggleStage,
+          switchTo,
+          nextCharacter: switchNext,
           showChat: () => {
             windows.showChat();
           },
@@ -235,7 +257,8 @@ function main(): void {
         onStage[0]?.pack,
         charactersRoot,
       );
-      hotkeys.bind(TOGGLE_ACCELERATOR, toggleStage);
+      hotkeys.bind('toggle', HOTKEYS.toggle, toggleStage);
+      hotkeys.bind('next', HOTKEYS.next, switchNext);
       refreshTray();
 
       // `import.meta.env.DEV` literally here (not only via `dev`): a production build drops this block and its chunks.

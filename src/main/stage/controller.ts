@@ -120,6 +120,8 @@ export interface StageControllerDeps {
    * M1-25) → the core is told the menu closed, so it never waits in `menu` for a window that does not exist.
    */
   readonly openMenu?: (x: number, y: number) => boolean;
+  /** After a `CommitSwitch`: the pack now on stage (tray icon and list follow it). */
+  readonly onCommit?: (pack: CharacterPack) => void;
 }
 
 type FrameState = PayloadOf<'stage:frame-state'>;
@@ -190,6 +192,11 @@ export class StageController {
         this.#dispatch({ type: 'tick' });
       },
     });
+  }
+
+  /** The pack id on stage: the committed one after a switch, else the first of `characters()`. */
+  get active(): CharacterId | undefined {
+    return this.#characters()[0]?.pack.id;
   }
 
   get preset(): SizePreset {
@@ -732,6 +739,7 @@ export class StageController {
       this.#queue.push({ type: 'world', world: this.#world() });
     }
     this.#pushCharacters();
+    this.#deps.onCommit?.(ready.pack);
   }
 }
 
