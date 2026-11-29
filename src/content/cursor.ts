@@ -11,6 +11,13 @@ import { CURSOR_OVERRIDES } from './characters/index.ts';
 export const CURSOR_TRAIL = { samples: 60 } as const;
 
 /**
+ * Main's gate on `stage:input` pointer samples (rules/main.md «cursor at 30 Hz», plan M1-22): on average at most `hz`
+ * per second per sender, with a burst of `burst` so IPC jitter around an exact 30 Hz sender drops nothing. Samples
+ * past the gate are dropped before the core.
+ */
+export const POINTER_SAMPLES = { hz: 30, burst: 2 } as const;
+
+/**
  * Startle: a sharp pass near the character. Speed = straight-line distance from the newest earlier sample that is
  * `minSpanMs`…`maxSpanMs` old to the new one; it must exceed `speedDipS` and the path between them must come within
  * `nearArt` of the body centre. The span floor keeps bunched IPC samples (1 ms apart) from reading as a flick; the

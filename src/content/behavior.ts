@@ -131,3 +131,9 @@ export const ENGINE_CHAIN_MAX = 16;
 
 /** The engine's retry delay when a due chain hit `ENGINE_CHAIN_MAX` (one 10 Hz tick): never a hot timer loop. */
 export const ENGINE_RETRY_MS = 100;
+
+/**
+ * Main's wake timer (SPEC §4.1, D-27 F2: «не частіше 10 Hz»): it fires at most once per this gap. A deadline closer to
+ * the previous fire waits until the gap has passed; the engine catches up whatever came due meanwhile.
+ */
+export const WAKE_MIN_GAP_MS = 100;

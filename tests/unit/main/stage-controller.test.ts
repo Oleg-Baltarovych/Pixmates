@@ -8,7 +8,12 @@ import type { Manifest } from '../../../src/shared/pack.ts';
 
 /** A built-in-shaped pack: 48 × 56 frame with headroom, sized by `scaleRef` 48 (ADR 012). */
 const chibi = (): CharacterPack => {
-  const manifest = { frameSize: { w: 48, h: 56 }, scaleRef: 48, animations: { idle_a: {} } } as unknown as Manifest; // test stub: the controller reads only the sizing fields and animation names
+  const manifest = {
+    frameSize: { w: 48, h: 56 },
+    scaleRef: 48,
+    animations: { idle_a: {} },
+    fallbacks: {},
+  } as unknown as Manifest; // test stub: the controller reads only the sizing fields, animation names and fallbacks
   return { id: 'pixmates.maid', dir: '', manifest, atlas: 'sprites/atlas.png', atlasSize: { width: 48, height: 56 } };
 };
 
@@ -96,6 +101,8 @@ interface Rig {
 function rig(packs: CharacterPack[] = [chibi()]): Rig {
   const display = { workArea: { x: 0, y: 0, width: 1920, height: 1032 }, scaleFactor: 1.25 };
   const stage = new StageController({
+    // The radial menu window opens (M1-25); without it the controller closes the menu at once.
+    openMenu: () => true,
     stage: () => undefined,
     display: () => display,
     cursor: () => cursor,
