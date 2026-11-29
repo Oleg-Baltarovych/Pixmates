@@ -122,6 +122,14 @@ export function switchOrder(ids: Iterable<string>): string[] {
 }
 
 /**
+ * Who the tray lists and "next" cycles through (M1-23): every registered pack in switch order, none in the dev art
+ * lineup (≤ 4 packs side by side; a switch there would replace the whole lineup).
+ */
+export function switchTargets(ids: Iterable<string>, inLineup: boolean): string[] {
+  return inLineup ? [] : switchOrder(ids);
+}
+
+/**
  * The hotkey / tray "next" target: the character after `active` in `order`, wrapping; the first one when `active` is
  * not in the list; undefined when there is nothing to switch to (fewer than two characters).
  */

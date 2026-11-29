@@ -73,7 +73,8 @@ export function trayTemplate(state: TrayState, t: Translate, actions: TrayAction
     },
   });
   const character = ({ id, name }: TrayCharacter): MenuItemConstructorOptions => ({
-    label: 'key' in name ? t(name.key) : name.text,
+    // A manifest name is plain text: a lone `&` would mark a mnemonic in a Windows menu label (security review).
+    label: 'key' in name ? t(name.key) : name.text.replaceAll('&', '&&'),
     type: 'radio',
     checked: state.active === id,
     click: () => {

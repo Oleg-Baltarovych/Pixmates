@@ -498,6 +498,19 @@ describe('character switch (main side)', () => {
     expect(committed).toHaveBeenCalledWith(goth);
     expect(stage.active).toBe('pixmates.goth');
   });
+
+  it('"next" counts from the pending target while it loads, from the one on stage once it is dropped (M1-23 review)', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { stage, window } = rig({ pack: (id) => packs.get(id) });
+    expect(stage.heading).toBe('pixmates.maid'); // before attach: no core yet
+    stage.attach(window.win);
+    run(0);
+    stage.requestSwitch('pixmates.goth');
+    expect(stage.active).toBe('pixmates.maid');
+    expect(stage.heading).toBe('pixmates.goth');
+    run(SWITCH_LOAD_TIMEOUT_MS + 1_000, 100);
+    expect(stage.heading).toBe('pixmates.maid');
+  });
 });
 
 describe('persistence', () => {

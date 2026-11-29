@@ -14,6 +14,7 @@ import {
   onCharacterLoaded,
   onSwitch,
   switchDueAt,
+  switchTarget,
   type LoadedEvent,
 } from '../../../src/core/switch.ts';
 import { advanceTravel, turnMs } from '../../../src/core/travel.ts';
@@ -537,6 +538,35 @@ describe('in-flight target: requests during switch_out', () => {
     expect(after.effects).toEqual([]);
     expect(after.state.switching).toBeNull();
     expect(after.state.behavior).toBe(self.behavior);
+  });
+});
+
+describe('switch target: where "next" counts from (SPEC §4.4 hotkey, M1-23 review)', () => {
+  it('is the active character while nothing is asked', () => {
+    expect(switchTarget(make())).toBe('pixmates.maid');
+  });
+
+  it('is the pending target while it loads or waits ready, so a second "next" moves past it', () => {
+    const loading = onSwitch(make(), GOTH_ID, GOTH_MOOD, NOW).state;
+    expect(switchTarget(loading)).toBe(GOTH_ID);
+    const ready = make({
+      behavior: { kind: 'drag', since: NOW, until: null },
+      switching: { kind: 'ready', character: GOTH, mood: GOTH_MOOD },
+    });
+    expect(switchTarget(ready)).toBe(GOTH_ID);
+  });
+
+  it('is the in-flight target during switch_out, and a request waiting behind it wins', () => {
+    const out = switched(make()).state;
+    expect(out.behavior).toMatchObject({ kind: 'switch_out' });
+    expect(switchTarget(out)).toBe(GOTH_ID);
+    expect(switchTarget(onSwitch(out, 'pixmates.witch', OLD_MOOD, NOW + 10).state)).toBe('pixmates.witch');
+  });
+
+  it('falls back to the one on stage once a load is dropped', () => {
+    const loading = onSwitch(make(), GOTH_ID, GOTH_MOOD, NOW).state;
+    const failed = onCharacterLoaded(loading, { type: 'character-loaded', id: GOTH_ID, ok: false }, NOW + 10).state;
+    expect(switchTarget(failed)).toBe('pixmates.maid');
   });
 });
 

@@ -16,6 +16,7 @@ import {
 import { maxScale, presetScales, stepScale, type ScaleInput } from '../../core/scale.ts';
 import { sensingOf, type Sensing } from '../../core/sensing.ts';
 import { initialState } from '../../core/state.ts';
+import { switchTarget } from '../../core/switch.ts';
 import { step, wakeAtOf } from '../../core/behavior/engine.ts';
 import type {
   CharacterId,
@@ -197,6 +198,11 @@ export class StageController {
   /** The pack id on stage: the committed one after a switch, else the first of `characters()`. */
   get active(): CharacterId | undefined {
     return this.#characters()[0]?.pack.id;
+  }
+
+  /** Where a switch is heading (`switchTarget`): the pending target while one loads or waits, else `active`. */
+  get heading(): CharacterId | undefined {
+    return this.#core ? switchTarget(this.#core) : this.active;
   }
 
   get preset(): SizePreset {

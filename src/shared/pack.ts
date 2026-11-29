@@ -47,6 +47,21 @@ export function toBuiltinId(value: string): string | undefined {
   return ROSTER_ID.test(value) ? `${BUILTIN_PREFIX}${value}` : undefined;
 }
 
+/**
+ * Unicode a display text may not contain (M1-23 security review): controls (Cc: NUL, TAB, CR/LF, DEL, C1), format
+ * characters (Cf: bidi embeddings/overrides U+202A–202E and isolates U+2066–2069, zero-width U+200B–200D, U+FEFF) and
+ * the line/paragraph separators (Zl, Zp). A name with them could reorder or hide text in the tray, logs or a prompt.
+ */
+const UNSAFE_TEXT = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+
+/** A manifest display text (`name`, `author`): NFC-normalised, then free of `UNSAFE_TEXT`, within `textMax`. */
+const displayText = () =>
+  z
+    .string()
+    .normalize('NFC')
+    .max(PACK_LIMITS.textMax)
+    .refine((text) => !UNSAFE_TEXT.test(text), 'control, format or separator character');
+
 export const unitPoint = z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) }).strict();
 
 const point = z.object({
@@ -130,9 +145,9 @@ export const facingOf = (a: { facing?: Facing | undefined }): Facing => a.facing
 export const manifestSchema = z
   .object({
     id: z.string().regex(PACK_ID),
-    name: z.string().min(1).max(PACK_LIMITS.textMax),
+    name: displayText().min(1),
     version: z.string().min(1).max(32),
-    author: z.string().max(PACK_LIMITS.textMax).optional(),
+    author: displayText().optional(),
     frameSize: z
       .object({
         w: z.int().min(PACK_LIMITS.frameMin).max(PACK_LIMITS.frameMax),

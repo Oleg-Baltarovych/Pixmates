@@ -24,6 +24,21 @@ export type HotkeyStatus =
       readonly accelerator: string;
     };
 
+/**
+ * `onPress` once per hold: Windows sends a held global shortcut again and again (autorepeat, `WM_HOTKEY` without
+ * `MOD_NOREPEAT`), so a press runs it only after `quietMs` without any press, and every press, dropped or not, starts
+ * the gap again. A clock that stepped back never locks it.
+ */
+export function onePerHold(now: () => number, quietMs: number, onPress: () => void): () => void {
+  let last = Number.NEGATIVE_INFINITY;
+  return () => {
+    const at = now();
+    const repeat = at >= last && at - last < quietMs;
+    last = at;
+    if (!repeat) onPress();
+  };
+}
+
 export type HotkeyStatuses = Readonly<Record<HotkeyName, HotkeyStatus>>;
 
 const IDLE: HotkeyStatus = { kind: 'idle' };

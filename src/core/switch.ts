@@ -70,6 +70,14 @@ const headingFor = ({ behavior, character }: CoreState): CharacterId =>
   behavior.kind === 'switch_out' ? behavior.to.character.id : character.id;
 
 /**
+ * The character the stage ends up with if nothing else is asked: a waiting request's target, else the one the stage
+ * is heading for. The tray / hotkey "next" counts from it (SPEC §4.4), so "next" pressed again while a switch loads
+ * moves past the pending target instead of asking for it twice.
+ */
+export const switchTarget = (state: CoreState): CharacterId =>
+  state.switching === null ? headingFor(state) : requestId(state.switching);
+
+/**
  * The user asked for `to`, which arrives with its stored `mood`. Main loads the pack (`LoadCharacter`) while the
  * current character carries on; the request is due at its load timeout (`switchDueAt`). Asking for the character the
  * stage is heading for (the active one, or the target of a `switch_out` on stage), or for the one already requested,

@@ -10,6 +10,7 @@ import {
   parseArtLineup,
   selectCharacters,
   switchOrder,
+  switchTargets,
 } from '../../../src/main/characters/selection.ts';
 import {
   APP_HOST,
@@ -58,6 +59,33 @@ describe('manifest schema (MA-09)', () => {
       expect(manifestSchema.safeParse(makeManifest({ id })).success, id).toBe(false);
     }
     for (const id of ['fx2', 'my.fx', 'fx-pack', 'renderers']) expect(PACK_ID.test(id), id).toBe(true);
+  });
+  it('NFC-normalises name and author and refuses control, format and separator characters (M1-23 security review)', () => {
+    const parsed = manifestSchema.parse(makeManifest({ name: 'Café & Co', author: 'Zoë' }));
+    expect(parsed.name).toBe('Café & Co');
+    expect(parsed.author).toBe('Zoë');
+    expect(manifestSchema.safeParse(makeManifest({ name: 'Відьма · 魔女 \u{1F408}' })).success).toBe(true);
+    const bad = [
+      '‮evil', // RLO
+      'a‪b', // bidi embedding
+      'a⁦b', // bidi isolate
+      'a⁩b', // pop isolate
+      'a​b', // zero-width space
+      'a‍b', // zero-width joiner (Cf)
+      'a﻿b', // BOM / ZWNBSP (Cf)
+      'a b', // line separator
+      'a b', // paragraph separator
+      'a\nb',
+      'a\rb',
+      'a\tb',
+      'a\u0000b',
+      'a\u007Fb',
+      'a\u0085b', // NEL (Cc)
+    ];
+    for (const text of bad) {
+      expect(manifestSchema.safeParse(makeManifest({ name: text })).success, JSON.stringify(text)).toBe(false);
+      expect(manifestSchema.safeParse(makeManifest({ author: text })).success, JSON.stringify(text)).toBe(false);
+    }
   });
   it('accepts a valid built-in manifest with origin strips', () => {
     expect(manifestSchema.safeParse(makeManifest()).success).toBe(true);
@@ -528,5 +556,11 @@ describe('switch order and "next" (M1-23)', () => {
     expect(nextCharacter(['pixmates.maid', 'pixmates.goth'], undefined)).toBe('pixmates.maid');
     expect(nextCharacter(['pixmates.maid'], 'pixmates.maid')).toBeUndefined();
     expect(nextCharacter([], undefined)).toBeUndefined();
+  });
+
+  it('switch targets are every pack in switch order, none in the dev lineup (a switch would replace it)', () => {
+    const ids = ['com.a.dog', 'pixmates.goth', 'pixmates.maid'];
+    expect(switchTargets(ids, false)).toEqual(['pixmates.maid', 'pixmates.goth', 'com.a.dog']);
+    expect(switchTargets(ids, true)).toEqual([]);
   });
 });

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { MenuItemConstructorOptions } from 'electron';
-import { HotkeyService, type ShortcutApi } from '../../../src/main/services/hotkeys.ts';
+import { HotkeyService, onePerHold, type ShortcutApi } from '../../../src/main/services/hotkeys.ts';
+import { HOTKEY_REPEAT_QUIET_MS } from '../../../src/content/behavior.ts';
 import { trayCharacter, trayTemplate, type TrayState } from '../../../src/main/services/tray-menu.ts';
 import type { CharacterPack } from '../../../src/main/characters/registry.ts';
 import { StageController } from '../../../src/main/stage/controller.ts';
@@ -81,6 +82,38 @@ describe('HotkeyService', () => {
     });
   });
 });
+describe('onePerHold (Windows autorepeats a held global shortcut, M1-23 security review)', () => {
+  it('a held key fires once: repeats inside the quiet gap are dropped, and each one extends it', () => {
+    let now = 1_000;
+    const press = vi.fn();
+    const pressed = onePerHold(() => now, HOTKEY_REPEAT_QUIET_MS, press);
+    pressed();
+    // Autorepeat: the first repeat after the keyboard delay, then a fast train, for longer than the gap itself.
+    for (let held = 0; held < 3 * HOTKEY_REPEAT_QUIET_MS; held += 33) {
+      now += 33;
+      pressed();
+    }
+    expect(press).toHaveBeenCalledTimes(1);
+    now += HOTKEY_REPEAT_QUIET_MS; // released, pressed again later
+    pressed();
+    expect(press).toHaveBeenCalledTimes(2);
+  });
+
+  it('the gap outlasts the longest Windows keyboard repeat delay (~1 s)', () => {
+    expect(HOTKEY_REPEAT_QUIET_MS).toBeGreaterThan(1_000);
+  });
+
+  it('a clock step back never locks the hotkey', () => {
+    let now = 10_000;
+    const press = vi.fn();
+    const pressed = onePerHold(() => now, HOTKEY_REPEAT_QUIET_MS, press);
+    pressed();
+    now = 0;
+    pressed();
+    expect(press).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('locales', () => {
   it('uk and en have the same keys', () => {
     expect(Object.keys(en).sort()).toEqual(Object.keys(uk).sort());
@@ -199,6 +232,13 @@ describe('trayTemplate', () => {
       actions(),
     );
     expect(find(imported, 'Cat')?.type).toBe('radio');
+    // A manifest name is plain text: `&` would mark a mnemonic in a Windows menu label (M1-23 security review).
+    const ampersand = trayTemplate(
+      { ...state, characters: [...state.characters, { id: 'com.someone.cat', name: { text: 'Cat & Dog' } }] },
+      t,
+      actions(),
+    );
+    expect(find(ampersand, 'Cat && Dog')?.type).toBe('radio');
     const solo = trayTemplate(
       {
         ...state,

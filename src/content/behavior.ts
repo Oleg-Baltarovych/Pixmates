@@ -76,6 +76,13 @@ export const SWITCH_WALK_MAX_MS = 3_000;
  */
 export const SWITCH_LOAD_TIMEOUT_MS = 3_000;
 
+/**
+ * "Next character" hotkey (M1-23 security review): Windows repeats a held global shortcut (Chromium registers it
+ * without `MOD_NOREPEAT`), so a press counts only after this long without one. Longer than the longest Windows
+ * keyboard repeat delay (~1 s), so holding the keys switches once; a switch takes seconds anyway (D-29).
+ */
+export const HOTKEY_REPEAT_QUIET_MS = 1_200;
+
 /** A poof: the smoke mark (4 frames at 10 fps) over the old character, then over the new one, each this long. */
 export const SWITCH_POOF = { outMs: 400, inMs: 400, fx: 'smoke' } as const satisfies {
   readonly outMs: number;

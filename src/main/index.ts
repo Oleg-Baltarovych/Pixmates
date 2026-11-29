@@ -3,6 +3,7 @@
 import { randomInt } from 'node:crypto';
 import { join } from 'node:path';
 import { app, globalShortcut, ipcMain, Menu, powerMonitor, protocol, screen, session } from 'electron';
+import { HOTKEY_REPEAT_QUIET_MS } from '../content/behavior.ts';
 import { APP_ID } from '../shared/app.ts';
 import { CHANNEL } from '../shared/ipc.ts';
 import { WINDOW_ROLES } from '../shared/windows.ts';
@@ -11,13 +12,13 @@ import { devSurfaces } from './app/dev-build.ts';
 import { isDebugLaunch } from './app/launch-guard.ts';
 import { registerLifecycle } from './app/lifecycle.ts';
 import { loadRegistry } from './characters/registry.ts';
-import { nextCharacter, parseArtLineup, selectCharacters, switchOrder } from './characters/selection.ts';
+import { nextCharacter, parseArtLineup, selectCharacters, switchTargets } from './characters/selection.ts';
 import { createTranslator } from './i18n.ts';
 import { IpcRouter } from './ipc/handle.ts';
-import { HOTKEYS, HotkeyService } from './services/hotkeys.ts';
+import { HOTKEYS, HotkeyService, onePerHold } from './services/hotkeys.ts';
 import { createWin32Binding } from './sensors/desktop.win32.ts';
 import { TrayService } from './services/tray.ts';
-import { trayCharacter } from './services/tray-menu.ts';
+import { trayCharacter, type TrayState } from './services/tray-menu.ts';
 import { StageController, stageWindowOptions } from './stage/controller.ts';
 import { connectSensors, ownHandles } from './stage/sensing.ts';
 import { openDb } from './storage/db.ts';
@@ -64,7 +65,7 @@ function main(): void {
   const db = openDb({ dir: userData, log });
   const moods = new MoodBuffer({ db, log });
   const unsaved = unsavedStores({ settings, db });
-  // The value stays live in each store's `persistence()`: the tray reads it on every rebuild (M1-23), settings in M5.
+  // The value stays live in each store's `persistence()`: the tray reads it each time its menu opens (M1-23), settings in M5.
   if (unsaved.length > 0) console.warn(`[storage] changes not saved: ${unsaved.join(', ')}`);
   const saveSetting = (change: Partial<Settings>): void => {
     try {
@@ -138,12 +139,10 @@ function main(): void {
     moods,
     persistActive: (id) => {
       saveSetting({ activeCharacter: id });
-      refreshTray(); // a failed write shows as "changes not saved"
     },
     characters: () => onStage,
     onCommit: (pack) => {
       tray?.setCharacter(pack);
-      refreshTray();
     },
     animCycle: lineup !== undefined || (dev && process.argv.includes('--anim-cycle')),
   });
@@ -154,9 +153,8 @@ function main(): void {
   ipc.handle(CHANNEL.ping, ({ nonce }) => ({ nonce, version: app.getVersion() }));
   stage.register(ipc);
 
-  // Tray list and "next" (M1-23): every registered pack, built-ins in roster order. Not in the dev lineup (≤ 4 packs
-  // side by side): a switch there would replace the whole lineup.
-  const switchable = lineup === undefined ? switchOrder(registry.packs.keys()) : [];
+  // Tray list and "next" (M1-23): every registered pack, built-ins in roster order; none in the dev lineup.
+  const switchable = switchTargets(registry.packs.keys(), lineup !== undefined);
   const trayCharacters = switchable.flatMap((id) => {
     const pack = registry.packs.get(id);
     return pack ? [trayCharacter(pack)] : [];
@@ -164,24 +162,24 @@ function main(): void {
   const switchTo = (id: string): void => {
     stage.requestSwitch(id);
   };
+  // From where the stage is heading (a pending target while it loads), so a second press moves past it (SPEC §4.4).
   const switchNext = (): void => {
-    const next = nextCharacter(switchable, stage.active);
+    const next = nextCharacter(switchable, stage.heading);
     if (next !== undefined) switchTo(next);
   };
   const t = createTranslator('uk');
   const hotkeys = new HotkeyService(globalShortcut);
   let tray: TrayService | undefined;
-  const refreshTray = (): void => {
-    tray?.update({
-      stageVisible: windows.windowOf('stage')?.isVisible() ?? false,
-      layer: stage.layer,
-      preset: stage.preset,
-      hotkeys: hotkeys.statuses(),
-      characters: trayCharacters,
-      active: stage.active,
-      unsaved: unsavedStores({ settings, db }).length > 0,
-    });
-  };
+  /** Read by the tray each time its menu opens (no snapshot to keep fresh). */
+  const trayState = (): TrayState => ({
+    stageVisible: windows.windowOf('stage')?.isVisible() ?? false,
+    layer: stage.layer,
+    preset: stage.preset,
+    hotkeys: hotkeys.statuses(),
+    characters: trayCharacters,
+    active: stage.active,
+    unsaved: unsavedStores({ settings, db }).length > 0,
+  });
   const toggleStage = (): void => {
     const win = windows.windowOf('stage');
     if (win?.isVisible()) {
@@ -191,7 +189,6 @@ function main(): void {
       (win ?? windows.createStage()).showInactive();
       stage.setShown(true);
     }
-    refreshTray();
   };
 
   void registerLifecycle(app, {
@@ -240,12 +237,10 @@ function main(): void {
           setLayer: (layer) => {
             stage.setLayer(layer);
             saveSetting({ layer });
-            refreshTray();
           },
           setPreset: (preset) => {
             stage.setPreset(preset);
             saveSetting({ sizePreset: preset });
-            refreshTray();
           },
           nudge: (delta) => {
             stage.nudge(delta);
@@ -254,12 +249,17 @@ function main(): void {
             app.quit();
           },
         },
+        trayState,
         onStage[0]?.pack,
         charactersRoot,
       );
       hotkeys.bind('toggle', HOTKEYS.toggle, toggleStage);
-      hotkeys.bind('next', HOTKEYS.next, switchNext);
-      refreshTray();
+      // Windows repeats a held global shortcut: one switch per hold (M1-23 security review).
+      hotkeys.bind(
+        'next',
+        HOTKEYS.next,
+        onePerHold(() => Date.now(), HOTKEY_REPEAT_QUIET_MS, switchNext),
+      );
 
       // `import.meta.env.DEV` literally here (not only via `dev`): a production build drops this block and its chunks.
       if (import.meta.env.DEV && dev) {
@@ -292,7 +292,6 @@ function main(): void {
     secondInstance: () => {
       windows.createStage().showInactive();
       stage.setShown(true);
-      refreshTray();
     },
     beforeQuit: () => {
       ipc.dispose();
