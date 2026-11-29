@@ -860,7 +860,9 @@ export function createRigPack(body: Body, anims: readonly RigAnim[], frameH: num
       frames: a.frames.length,
       fps: a.fps,
       loop: a.loop,
-      ...(seat ? { anchor: { x: round4(seat[0] / rigW), y: round4(seat[1] / frameH) } } : {}),
+      // The seat joint sits at a pixel centre (row k + ½); the anchor is the top edge of that row, an exact boundary,
+      // so the surface lands between the skirt (above) and the legs (below) without the stage's rounding guard.
+      ...(seat ? { anchor: { x: round4(seat[0] / rigW), y: round4(Math.floor(seat[1]) / frameH) } } : {}),
       // q34 is authored facing screen-right (ADR 010); the runtime mirrors it for walking left.
       ...(animFacing(a) === 'front' ? {} : { facing: animFacing(a) }),
     };

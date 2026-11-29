@@ -75,7 +75,7 @@ MA-69 polish opt-ins (unset = byte-identical, tests in `rig-optins.test.ts`):
 - **`scaleRef` 48** in every built-in manifest: sizing uses the standing figure, not the frame, so S/M/L stay
   ×3/×4/×5 at 1080p / 125 % (SPEC §5.1, ADR 009). The 25 % work-area clamp also measures `scaleRef` (headroom rows
   are transparent); with the full 56 the L preset would drop to ×4 on the owner's laptop.
-- Pivot at the feet `anchor (0.5, 1)`; `sit_edge` has a per-animation `anchor` on the seat joint (≈ 0.5, 0.866).
+- Pivot at the feet `anchor (0.5, 1)`; `sit_edge` and `sleep` have a per-animation `anchor` on the seat joint: the top edge of the seat row (0.5, 46/56).
 
 ## Coordinates and joints
 - 48-px figure units, origin top-left of the figure box; body axis x = 24 on a pixel boundary (left/right mirror).
@@ -223,9 +223,12 @@ Per frame: `root {dx, dy}`, `joints?` offsets, `parts {armL, armR, legs, hem?}`,
 −2…+2 (whole rows removed / duplicated at the waist row, no resampling), `breath` 0|1 (sub-pixel chest colour
 shift), `order?` (`arms_front`, `arm_l_back`, `arm_r_back`, `arms_back`), `impulse?` (chain kick), `hairLift?` 1 (back hair below the temples + side locks float 1 px: happy apex). `frame({...})` in
 `anims/kit.ts` fills defaults. The 15 animations and their budget (103 frames): idle_a 8@6, idle_b 12@6, walk 8@10,
-sit_edge 6@6, sleep 8@3, drag 4@8, fall 4@10, land 4@10, talk 6@8, think 8@6, happy 6@8, worried 8@6, wave 8@8,
+sit_edge 6@6, sleep 8@2, drag 4@8, fall 4@10, land 4@10, talk 6@8, think 8@6, happy 6@8, worried 8@6, wave 8@8,
 petted 8@8, startle 5@10. Drop order if art rounds overrun: idle_b → petted → startle. D-16 (MA-27c): `walk`
 becomes q34 and `turn` 2@10 joins → 16 animations, 105 frames.
+- Seated (`SEATED` in `anims/sit_edge.ts`, spread by `sit_edge` and `sleep`): root −2, `legs: 'sit'`, hem lift 2, so the
+  hem ends on the seat row and nothing hangs below the edge; sit → sleep keeps the hem still. Sleep: 8@2 (= the
+  stage's 2-fps sleep cap, no dropped frames), one in-phase breath per 4-s loop (chest shift + 1-px rise on frames 2–4).
 - Walk: 1-px bob (down on contact and recoil), sideways weight shift, contact foot planted, arms counter-swing, head
   and hem lag the body by exactly one frame. Happy: anticipation squash → stretch → apex −4 (head lags) → landing
   squash → settle.
