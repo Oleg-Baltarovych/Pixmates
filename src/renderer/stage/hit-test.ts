@@ -77,3 +77,21 @@ export function hitChange(
   const over = cursor !== undefined && topHit(targets, cursor.x, cursor.y) !== undefined;
   return over === previous ? null : over;
 }
+
+/**
+ * Is the point (DIP) within `marginArt` art px (× each target's DIP per art px) of a visible target's frame box,
+ * transparent pixels included? The stage sends near-cursor `pointer` samples only then (M1-28, `NEAR_SAMPLES`), so the
+ * core sees the approach to the character, not the whole desktop, and nothing while it is hidden.
+ */
+export function isNear(targets: readonly HitTarget[], pointX: number, pointY: number, marginArt: number): boolean {
+  return targets.some((t) => {
+    if (!t.visible) return false;
+    const margin = marginArt * t.pixelDip;
+    return (
+      pointX >= t.x - margin &&
+      pointX < t.x + t.rect.w * t.pixelDip + margin &&
+      pointY >= t.y - margin &&
+      pointY < t.y + t.rect.h * t.pixelDip + margin
+    );
+  });
+}

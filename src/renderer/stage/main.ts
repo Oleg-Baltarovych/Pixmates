@@ -7,22 +7,26 @@
 import 'pixi.js/unsafe-eval'; // first: strict CSP has no 'unsafe-eval'; swaps Pixi's generated shader code for static code
 // Named imports only; `skipExtensionImports` below stops Pixi from loading its browser bundle at init.
 import { Application } from 'pixi.js';
+import { NEAR_SAMPLES } from '../../content/cursor.ts';
 import {
   CLICK_SLOP_DIP,
   DEV_ANIM_CYCLE,
   DRAG_FPS,
+  DRAG_STALL_MS,
   STAGE_FPS,
   STAGE_LAYOUT_DIP,
   WALK_TRAVEL,
 } from '../../content/stage.ts';
 import { resolveAnim } from '../../shared/anim.ts';
 import type { PayloadOf } from '../../shared/ipc.ts';
+import { RateGate } from '../../shared/rate-gate.ts';
 import { pingMain } from '../shared/ping.ts';
 import { stageWindowApi } from '../shared/window-api.ts';
 import { createActor, destroyActor, type Actor, type Pose } from './actor.ts';
 import { snapDip, spriteTopLeft } from './anchor.ts';
+import { flingVelocity, trackPoint, type DragPoint } from './fling.ts';
 import { planFrame } from './frame-plan.ts';
-import { hitChange, topHit } from './hit-test.ts';
+import { hitChange, isNear, topHit } from './hit-test.ts';
 import { isNewer, toStageClock } from './motion.ts';
 import { devStepMs, playFps } from './timing.ts';
 
@@ -92,9 +96,21 @@ async function start(): Promise<void> {
   let dragging = false;
   /** Last click-through report: the cursor is over an opaque pixel of a shown actor. */
   let overOpaque = false;
-  // Drag 1:1 with the pointer (the pointer owns the foot pivot); a press without travel is a click.
+  // Drag 1:1 with the pointer (the pointer owns the foot pivot); a press without travel is a click. `track` = the
+  // recent moves the release fling is measured from; `stall` ends a drag no pointer event has touched for
+  // `DRAG_STALL_MS` (M1-28: a drag never lasts forever).
   let drag:
-    | { actor: Actor; pointerId: number; dx: number; dy: number; startX: number; startY: number; moved: boolean }
+    | {
+        actor: Actor;
+        pointerId: number;
+        dx: number;
+        dy: number;
+        startX: number;
+        startY: number;
+        moved: boolean;
+        track: readonly DragPoint[];
+        stall: ReturnType<typeof setTimeout> | undefined;
+      }
     | undefined;
   /** Renders once on demand; while the ticker runs it renders every tick itself. */
   const render = (): void => {
@@ -139,6 +155,27 @@ async function start(): Promise<void> {
     if (next === null) return;
     overOpaque = next;
     api.reportHit(next);
+  };
+
+  // Near-cursor samples (M1-28): `pointer` while the cursor is within `NEAR_SAMPLES.marginArt` of a shown character
+  // (none while hidden or dragged: the core ignores the hand then), throttled to what main accepts; one
+  // `pointer-leave` when it stops being near. Main stamps each sample at receipt (the core's clock, M1-10).
+  const nearGate = new RateGate(NEAR_SAMPLES.hz, NEAR_SAMPLES.burst);
+  /** A `pointer` sample went out since the last `pointer-leave`. */
+  let nearSent = false;
+  const leaveNear = (): void => {
+    if (!nearSent) return;
+    nearSent = false;
+    api.sendInput({ kind: 'pointer-leave' });
+  };
+  const sampleNear = (x: number, y: number, at: number): void => {
+    if (drag?.moved === true || !isNear(hitTargets(), x, y, NEAR_SAMPLES.marginArt)) {
+      leaveNear();
+      return;
+    }
+    if (!nearGate.pass(at)) return;
+    nearSent = true;
+    api.sendInput({ kind: 'pointer', x, y });
   };
 
   /** Puts the sprite (and the dev label) where the pivot and the shown animation's anchor say. */
@@ -217,6 +254,7 @@ async function start(): Promise<void> {
     actor.pose = { anim: state.anim, facing: state.facing, playback: state.playback, motion: state.motion, start };
     actor.held = actor.held && dragging; // a drop holds the pivot until main's answer to it
     showActor(actor, state.visible);
+    if (!state.visible) leaveNear(); // hidden: nothing is near, the trail no longer describes one motion
   };
   onFrame = applyFrame;
 
@@ -346,12 +384,78 @@ async function start(): Promise<void> {
   const onMouseMove = (event: MouseEvent): void => {
     cursor = { x: event.clientX, y: event.clientY };
     rehit();
+    sampleNear(event.clientX, event.clientY, event.timeStamp);
   };
   const onMouseLeave = (): void => {
     cursor = undefined;
     rehit();
+    leaveNear();
   };
+
+  /** Ends the current drag (or press): the release from `pointerup`, or a forced end with zero fling. */
+  const finishDrag = (release: { x: number; y: number; t: number } | undefined): void => {
+    if (!drag) return;
+    const { actor: released, pointerId, moved } = drag;
+    clearTimeout(drag.stall);
+    if (release && moved) moveDrag(release.x, release.y, release.t); // the release point counts in the fling
+    const track = drag.track;
+    drag = undefined;
+    dragging = false;
+    if (app.canvas.hasPointerCapture(pointerId)) app.canvas.releasePointerCapture(pointerId);
+    if (moved) {
+      syncTicker();
+      // Release point = the foot pivot where the sprite was dropped, fling from the last `FLING.windowMs` of the drag
+      // (a forced end: zero). The actor stays held there until main's next frame-state (the fall or landing from it).
+      const fling = release ? flingVelocity(track, release.t) : { vx: 0, vy: 0 };
+      api.sendInput({
+        kind: 'drag-end',
+        x: released.pivot.x,
+        y: released.pivot.y,
+        ...fling,
+      });
+      if (latest.animCycle && released.pose) {
+        // No core in the dev cycle: the actor stays where it was dropped.
+        released.pose = {
+          ...released.pose,
+          motion: { kind: 'still', ...released.pivot },
+        };
+        released.held = false;
+      }
+    } else if (release) {
+      api.sendInput({ kind: 'click' });
+    }
+    if (release) cursor = { x: release.x, y: release.y };
+    overOpaque = !overOpaque; // force a fresh report for where the cursor is now
+    rehit();
+  };
+  /** A drag no pointer event touched for `DRAG_STALL_MS` ends at its last point (M1-28). */
+  const armStall = (): void => {
+    if (!drag) return;
+    clearTimeout(drag.stall);
+    drag.stall = setTimeout(() => {
+      finishDrag(undefined);
+    }, DRAG_STALL_MS);
+  };
+  const moveDrag = (x: number, y: number, t: number): void => {
+    if (!drag) return;
+    if (!drag.moved && Math.hypot(x - drag.startX, y - drag.startY) >= CLICK_SLOP_DIP) {
+      drag.moved = true;
+      drag.actor.held = true;
+      dragging = true;
+      leaveNear(); // the hand, not a gesture: the trail before the pick-up is done
+      api.sendInput({ kind: 'drag-start' });
+      syncTicker();
+    }
+    if (drag.moved) {
+      const { actor } = drag;
+      drag.track = trackPoint(drag.track, { x, y, t });
+      actor.pivot = { x: x - drag.dx, y: y - drag.dy };
+      refresh(actor);
+    }
+  };
+
   const onPointerDown = (event: PointerEvent): void => {
+    if (drag) return; // one drag at a time (a second pointer or button)
     const actor = event.button === 0 ? actorAt(event.clientX, event.clientY) : undefined;
     if (!actor) return;
     app.canvas.setPointerCapture(event.pointerId);
@@ -363,67 +467,65 @@ async function start(): Promise<void> {
       startX: event.clientX,
       startY: event.clientY,
       moved: false,
+      track: [{ x: event.clientX, y: event.clientY, t: event.timeStamp }],
+      stall: undefined,
     };
+    armStall();
   };
   const onPointerMove = (event: PointerEvent): void => {
     if (drag?.pointerId !== event.pointerId) return;
-    if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) >= CLICK_SLOP_DIP) {
-      drag.moved = true;
-      drag.actor.held = true;
-      dragging = true;
-      api.sendInput({ kind: 'drag-start' });
-      syncTicker();
-    }
-    if (drag.moved) {
-      const { actor } = drag;
-      actor.pivot = { x: event.clientX - drag.dx, y: event.clientY - drag.dy };
-      refresh(actor);
-    }
+    armStall();
+    moveDrag(event.clientX, event.clientY, event.timeStamp);
   };
-  const endDrag = (event: PointerEvent): void => {
+  const onPointerUp = (event: PointerEvent): void => {
     if (drag?.pointerId !== event.pointerId) return;
-    const wasDrag = drag.moved;
-    const released = drag.actor;
-    drag = undefined;
-    dragging = false;
-    if (app.canvas.hasPointerCapture(event.pointerId)) app.canvas.releasePointerCapture(event.pointerId);
-    if (wasDrag) {
-      syncTicker();
-      // Release point = the foot pivot where the sprite was dropped; fling velocity arrives with M1-28. The actor
-      // stays held there until main's next frame-state (the fall or landing from this point).
-      api.sendInput({ kind: 'drag-end', x: released.pivot.x, y: released.pivot.y, vx: 0, vy: 0 });
-      if (latest.animCycle && released.pose) {
-        // No core in the dev cycle: the actor stays where it was dropped.
-        released.pose = { ...released.pose, motion: { kind: 'still', ...released.pivot } };
-        released.held = false;
-      }
-    } else {
-      api.sendInput({ kind: 'click' });
-    }
+    finishDrag({ x: event.clientX, y: event.clientY, t: event.timeStamp });
+  };
+  // A drag without a valid release (M1-28): cancelled by the system, capture lost, the window lost focus — drop it at
+  // the last point with zero fling, never leave the core in `drag`. A press that never moved just ends (no click).
+  const onPointerLost = (event: PointerEvent): void => {
+    if (drag?.pointerId !== event.pointerId) return;
+    finishDrag(undefined);
+  };
+  const onBlur = (): void => {
+    finishDrag(undefined);
+  };
+  // Right-click (M1-25/28): never the browser menu; over an opaque pixel of the character, the radial menu. The hit
+  // is re-checked at this point first, so main has `stage:hit {overOpaque: true}` before the `context-menu` (main
+  // also checks its own cursor against the character's shown frame).
+  const onContextMenu = (event: MouseEvent): void => {
+    event.preventDefault();
+    if (drag) return;
     cursor = { x: event.clientX, y: event.clientY };
-    overOpaque = !overOpaque; // force a fresh report for where the cursor is now
     rehit();
+    if (overOpaque) api.sendInput({ kind: 'context-menu' });
   };
   window.addEventListener('mousemove', onMouseMove);
   window.addEventListener('mouseleave', onMouseLeave);
   window.addEventListener('pointerdown', onPointerDown);
   window.addEventListener('pointermove', onPointerMove);
-  window.addEventListener('pointerup', endDrag);
-  window.addEventListener('pointercancel', endDrag);
+  window.addEventListener('pointerup', onPointerUp);
+  window.addEventListener('pointercancel', onPointerLost);
+  app.canvas.addEventListener('lostpointercapture', onPointerLost);
+  window.addEventListener('blur', onBlur);
+  window.addEventListener('contextmenu', onContextMenu);
 
   teardown.push(() => {
     window.removeEventListener('mousemove', onMouseMove);
     window.removeEventListener('mouseleave', onMouseLeave);
     window.removeEventListener('pointerdown', onPointerDown);
     window.removeEventListener('pointermove', onPointerMove);
-    window.removeEventListener('pointerup', endDrag);
-    window.removeEventListener('pointercancel', endDrag);
+    window.removeEventListener('pointerup', onPointerUp);
+    window.removeEventListener('pointercancel', onPointerLost);
+    app.canvas.removeEventListener('lostpointercapture', onPointerLost);
+    window.removeEventListener('blur', onBlur);
+    window.removeEventListener('contextmenu', onContextMenu);
+    clearTimeout(drag?.stall);
     observer.disconnect();
     app.ticker.remove(onTick);
     destroyActors();
     app.destroy();
   });
-
   apply();
   console.info(`[stage] main: ${await pingMain(bridge)}`);
 }

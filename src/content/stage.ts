@@ -23,6 +23,20 @@ export const MIN_SCALE = 2;
 /** Pointer travel (DIP) below which a press-release is a click, not a drag. */
 export const CLICK_SLOP_DIP = 4;
 
+/**
+ * Fling velocity at the release (M1-28, rules/render.md): the pointer's travel over the last `windowMs` of the drag
+ * (oldest to newest point inside it), zero when that span is under `minSpanMs` (two moves a few ms apart are a
+ * twitch, not a throw; 20 ms ≈ three 125 Hz mouse reports) or nothing moved in the window (held still, then let go).
+ */
+export const FLING = { windowMs: 100, minSpanMs: 20 } as const;
+
+/**
+ * A drag with no pointer event for this long ends by itself (M1-28): a `drag-end` at the last point with zero fling,
+ * so a lost `pointerup` (capture lost without `lostpointercapture`, the window losing input) never leaves the core in
+ * `drag`. 30 s of holding the button perfectly still is far past any real hold.
+ */
+export const DRAG_STALL_MS = 30_000;
+
 /** Stage ticker cap while dragging or flying; otherwise the ticker is stopped and frames render on demand. */
 export const DRAG_FPS = 60;
 

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { POINTER_SAMPLES, STAGE_HIT } from '../../../src/content/cursor.ts';
-import { LatestGate, RateGate } from '../../../src/main/stage/rate-gate.ts';
+import { LatestGate } from '../../../src/main/stage/rate-gate.ts';
+import { RateGate } from '../../../src/shared/rate-gate.ts';
 
 const gate = (): RateGate => new RateGate(POINTER_SAMPLES.hz, POINTER_SAMPLES.burst);
 const passed = (g: RateGate, times: readonly number[]): number => times.filter((t) => g.pass(t)).length;

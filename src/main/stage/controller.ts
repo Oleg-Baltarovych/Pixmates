@@ -38,7 +38,8 @@ import type { CharacterPack } from '../characters/registry.ts';
 import type { StageCharacter } from '../characters/selection.ts';
 import type { MenuSwitching } from '../menu/state.ts';
 import { WakeScheduler } from '../scheduler/scheduler.ts';
-import { LatestGate, RateGate } from './rate-gate.ts';
+import { RateGate } from '../../shared/rate-gate.ts';
+import { LatestGate } from './rate-gate.ts';
 
 /** One `stage:characters` animation entry from a validated manifest animation (pivot and facing pass through). */
 export function stageAnimation(a: Manifest['animations'][string]): StageAnimation {

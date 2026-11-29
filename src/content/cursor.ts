@@ -18,6 +18,18 @@ export const CURSOR_TRAIL = { samples: 60 } as const;
 export const POINTER_SAMPLES = { hz: 30, burst: 2 } as const;
 
 /**
+ * The stage's own throttle on near-cursor `pointer` samples (M1-28), so it sends what main's gate accepts and no
+ * sample is wasted: the same rate as `POINTER_SAMPLES` with half a gap of tolerance (`burst` 1.5), so a 40–240 Hz
+ * mouse still yields ≈ 30 Hz (a strict 33 ms filter gives 20 Hz from 40 Hz) and IPC delays varying by up to half a gap
+ * stays inside main's one-gap tolerance. Samples go out only while the cursor is within `marginArt` art px of a shown
+ * character's frame (× DIP per art px, so the zone scales with the size): 48 = one frame width, so from the body
+ * centre the zone reaches ≥ 72 art px sideways (≥ `STARTLE.nearArt`), and at S / 100 % (2 DIP per art px) a flick
+ * through the centre at the startle speed stays inside 288 DIP = 180 ms, ≥ 5 samples (the core needs two
+ * `STARTLE.minSpanMs` apart). Leaving the zone sends one `pointer-leave`.
+ */
+export const NEAR_SAMPLES = { hz: POINTER_SAMPLES.hz, burst: 1.5, marginArt: 48 } as const;
+
+/**
  * Main's gate on `stage:hit` (security review M1-22): the same rate as pointer samples, per sender. A hit past the
  * gate is not lost: the latest one is delivered when the gate opens again, so a dropped "not over the character"
  * never leaves the stage capturing the mouse.

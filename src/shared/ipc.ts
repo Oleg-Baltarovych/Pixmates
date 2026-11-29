@@ -136,7 +136,7 @@ const fxAtlas = z
  */
 const stageInput = z
   .discriminatedUnion('kind', [
-    /** Cursor near the character (≤ 30 Hz, only within `NEAR_DIP`, M1-28); main stamps it with its receipt time. */
+    /** Cursor near the character (≤ 30 Hz, `NEAR_SAMPLES` zone, M1-28); main stamps it at receipt. */
     z.object({ kind: z.literal('pointer'), x: coord, y: coord }).strict(),
     z.object({ kind: z.literal('pointer-leave') }).strict(),
     z.object({ kind: z.literal('click') }).strict(),

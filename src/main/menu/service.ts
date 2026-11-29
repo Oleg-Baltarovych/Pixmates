@@ -7,7 +7,7 @@ import type { CharacterId, CoreState } from '../../core/types.ts';
 import { CHANNEL } from '../../shared/ipc.ts';
 import type { CharacterPack } from '../characters/registry.ts';
 import { sendEvent, type IpcRouter, type RendererTarget } from '../ipc/handle.ts';
-import { RateGate } from '../stage/rate-gate.ts';
+import { RateGate } from '../../shared/rate-gate.ts';
 import type { MenuBounds, MenuHooks } from '../windows/manager.ts';
 import { menuPlacement, type MenuPlacement, type Rect } from './placement.ts';
 import { menuState, type MenuSwitching } from './state.ts';
