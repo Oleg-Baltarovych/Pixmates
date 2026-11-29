@@ -33,3 +33,10 @@ export const MOOD_BANDS = { lowBelow: 35, highFrom: 65 } as const;
 export const MOOD_GAIN = {
   petted: { mood: 5, affinity: 1 },
 } as const satisfies Record<string, { readonly mood: number; readonly affinity: number }>;
+
+/**
+ * `PersistMood` writes are coalesced (SPEC §4.5 «запис із debounce»): the first change arms one write this long
+ * after it, which saves the last value of every character changed meanwhile; a switch and the quit write at once. A
+ * crash loses at most this much mood gain.
+ */
+export const MOOD_FLUSH_MS = 10_000;

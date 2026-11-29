@@ -1,7 +1,7 @@
 // Main process entry (plan M0-02…07): single instance, app-wide hardening, the three windows, typed IPC,
 // the stage overlay with its core, tray and the global toggle hotkey.
 import { randomInt } from 'node:crypto';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { app, globalShortcut, ipcMain, Menu, powerMonitor, protocol, screen, session } from 'electron';
 import { APP_ID } from '../shared/app.ts';
 import { CHANNEL } from '../shared/ipc.ts';
@@ -18,6 +18,10 @@ import { createWin32Binding } from './sensors/desktop.win32.ts';
 import { TrayService } from './services/tray.ts';
 import { StageController, stageWindowOptions } from './stage/controller.ts';
 import { connectSensors, ownHandles } from './stage/sensing.ts';
+import { openDb } from './storage/db.ts';
+import { MoodBuffer } from './storage/moods.ts';
+import { unsavedStores } from './storage/persistence.ts';
+import { openSettings, type Settings } from './storage/settings.ts';
 import { APP_ORIGIN, APP_SCHEME_PRIVILEGES, handleAppProtocol } from './windows/app-protocol.ts';
 import { WindowManager } from './windows/manager.ts';
 import { expectedPageUrl, rendererRoot, trustedDevServerUrl, type PathContext } from './windows/paths.ts';
@@ -41,12 +45,38 @@ function main(): void {
     app.exit(1);
     return;
   }
+  // `--user-data-dir` (perf, tests, a second dev instance) moves Chromium's profile, but not `app.getPath('userData')`,
+  // where the lock, settings and the DB live: align it first, so a temp profile never touches the real user data.
+  // Read from argv: after `pnpm dev --` Chromium does not parse it as a switch at all.
+  const userDataDir = argValue('user-data-dir');
+  if (userDataDir !== undefined && isAbsolute(userDataDir)) app.setPath('userData', userDataDir);
   if (!app.requestSingleInstanceLock()) {
     // exit, not quit: nothing is set up yet, and a graceful quit lets Chromium go on to open the disk / GPU caches
     // the first instance holds ("Unable to move the cache: Access is denied" on stderr, M1-01 follow-up).
     app.exit(0);
     return;
   }
+  // Storage only now (plan M1-19/22): a second instance must never inspect or replace the files the first one holds.
+  // A DB that is `unavailable` stays so for the session (no retry could reconcile a mood already on stage).
+  const userData = app.getPath('userData');
+  const log = (message: string): void => {
+    console.warn(message);
+  };
+  const settings = openSettings({ dir: userData, log });
+  const db = openDb({ dir: userData, log });
+  const moods = new MoodBuffer({ db, log });
+  const unsaved = unsavedStores({ settings, db });
+  // The value stays live in each store's `persistence()` for the tray / settings note (M1-23, M5).
+  if (unsaved.length > 0) console.warn(`[storage] changes not saved: ${unsaved.join(', ')}`);
+  const saveSetting = (change: Partial<Settings>): void => {
+    try {
+      settings.set(change);
+    } catch (error: unknown) {
+      // Only a value outside the schema throws (a caller bug); disk errors show in persistence().
+      console.error(`[settings] change refused: ${error instanceof Error ? error.name : 'unknown'}`);
+    }
+  };
+  const stored = settings.get();
   // Compat mode (S3, ADR 007): software compositing for GPUs that show black instead of transparency. Before ready.
   if (process.argv.includes('--compat-mode')) app.disableHardwareAcceleration();
   app.setAppUserModelId(APP_ID);
@@ -87,7 +117,12 @@ function main(): void {
   const artLineup = parseArtLineup(process.argv, registry.packs, !dev);
   if (artLineup.kind === 'error') console.error(`[characters] ${artLineup.error}`);
   const lineup = artLineup.kind === 'lineup' ? artLineup.ids : undefined;
-  const selection = selectCharacters({ packs: registry.packs, requested: argValue('character'), lineup });
+  const selection = selectCharacters({
+    packs: registry.packs,
+    // `--character` (dev / perf) wins over the stored active character.
+    requested: argValue('character') ?? stored.activeCharacter,
+    lineup,
+  });
   if (selection.warning !== undefined) console.warn(`[characters] ${selection.warning}`);
   if (selection.error !== undefined) console.error(`[characters] ${selection.error}`);
   const onStage = selection.characters;
@@ -101,6 +136,12 @@ function main(): void {
     now: () => Date.now(),
     tzOffsetMin: () => -new Date().getTimezoneOffset(),
     seed,
+    initial: { preset: stored.sizePreset, layer: stored.layer },
+    pack: (id) => registry.packs.get(id),
+    moods,
+    persistActive: (id) => {
+      saveSetting({ activeCharacter: id });
+    },
     characters: () => onStage,
     animCycle: lineup !== undefined || (dev && process.argv.includes('--anim-cycle')),
   });
@@ -177,10 +218,12 @@ function main(): void {
           },
           setLayer: (layer) => {
             stage.setLayer(layer);
+            saveSetting({ layer });
             refreshTray();
           },
           setPreset: (preset) => {
             stage.setPreset(preset);
+            saveSetting({ sizePreset: preset });
             refreshTray();
           },
           nudge: (delta) => {
@@ -231,6 +274,9 @@ function main(): void {
     },
     beforeQuit: () => {
       ipc.dispose();
+      // After the ready teardown stopped the core: the last moods reach the disk, then the DB closes (WAL checkpoint).
+      moods.dispose();
+      db.close();
       windows.destroyAll();
     },
     willQuit: () => {
