@@ -13,13 +13,10 @@ export const MAIN_BUNDLE_FILES: readonly string[] = ['index.js'];
 /** Text that only dev-only code puts into a main bundle. */
 export const DEV_MARKERS = [
   '// src/main/dev/',
-  'desktop-spike',
   'capture-stage',
   'dev-windows',
-  // Exported names of src/main/dev/capture.ts and desktop-spike.ts.
+  // Exported names of src/main/dev/capture.ts.
   'captureStageForDev',
-  'startDesktopSpike',
-  'SPIKE_MODES',
 ] as const;
 
 /**

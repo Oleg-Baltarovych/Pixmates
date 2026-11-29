@@ -31,15 +31,14 @@ describe('findDevLeaks', () => {
     const leaks = findDevLeaks(
       outDir({
         'index.js': 'const dir = argValue("capture-stage");\n',
-        'chunks/desktop-spike-abc.js': '// src/main/dev/desktop-spike.ts\n',
+        'chunks/capture-abc.js': '// src/main/dev/capture.ts\n',
       }),
     );
     expect(leaks).toEqual(
       expect.arrayContaining([
         'index.js: capture-stage',
-        'chunks/desktop-spike-abc.js: not in the main bundle',
-        'chunks/desktop-spike-abc.js: // src/main/dev/',
-        'chunks/desktop-spike-abc.js: desktop-spike',
+        'chunks/capture-abc.js: not in the main bundle',
+        'chunks/capture-abc.js: // src/main/dev/',
       ]),
     );
   });
@@ -60,16 +59,12 @@ describe('findDevLeaks', () => {
   it('matches the dev block in src/main/index.ts', () => {
     const index = readFileSync(join(root, 'src', 'main', 'index.ts'), 'utf8');
     const bundle = outDir({ 'index.js': index });
-    expect(findDevLeaks(bundle)).toEqual(
-      expect.arrayContaining(['index.js: desktop-spike', 'index.js: capture-stage', 'index.js: dev-windows']),
-    );
+    expect(findDevLeaks(bundle)).toEqual(expect.arrayContaining(['index.js: capture-stage', 'index.js: dev-windows']));
   });
 
   // Exported dev identifiers survive minification in a chunk's export list; each must exist in src/main/dev.
   it('matches the exports of src/main/dev', () => {
-    const dev = ['capture.ts', 'desktop-spike.ts']
-      .map((name) => readFileSync(join(root, 'src', 'main', 'dev', name), 'utf8'))
-      .join('\n');
+    const dev = ['capture.ts'].map((name) => readFileSync(join(root, 'src', 'main', 'dev', name), 'utf8')).join('\n');
     const exported = [...dev.matchAll(/^export (?:function|const) (\w+)/gm)].flatMap((m) =>
       m[1] === undefined ? [] : [m[1]],
     );
