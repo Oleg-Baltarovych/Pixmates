@@ -23,8 +23,18 @@ export const MIN_SCALE = 2;
 /** Pointer travel (DIP) below which a press-release is a click, not a drag. */
 export const CLICK_SLOP_DIP = 4;
 
-/** Stage ticker cap while dragging; otherwise the ticker is stopped and frames render on demand. */
+/** Stage ticker cap while dragging or flying; otherwise the ticker is stopped and frames render on demand. */
 export const DRAG_FPS = 60;
+
+/**
+ * Frame-rate budget of the stage's frame timer (SPEC §3.3, plan M1 acceptance 6): an animation plays at its authored
+ * fps but never above `max`; `byAnim` caps single animations lower (sleep ≤ 2 fps). Never below `WALK_TRAVEL.fps` for
+ * `walk`: strides are locked to its frames (ADR 010).
+ */
+export const STAGE_FPS: { readonly max: number; readonly byAnim: Readonly<Record<string, number>> } = {
+  max: 12,
+  byAnim: { sleep: 2 },
+};
 
 /** Stage placement in DIP: first spot from the overlay's right edge, gap between lineup actors, label above the head. */
 export const STAGE_LAYOUT_DIP = { rightMargin: 64, lineupGap: 40, labelGap: 8 } as const;

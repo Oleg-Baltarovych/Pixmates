@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { WALK_TRAVEL } from '../../../src/content/stage.ts';
 import {
   dirSign,
+  framesAt,
   pathDurationMs,
   samplePath,
   walkStepsAt,
@@ -72,6 +73,20 @@ describe('walk sampler at frame boundaries (FP drift)', () => {
 
   it('just before a frame boundary is still the previous stride', () => {
     expect(walkStepsAt(30, (3 * 1000) / 15 - 0.01, 15)).toBe(2);
+  });
+});
+
+describe('framesAt (whole frames from elapsed time, shared by walk strides and the stage frame clock)', () => {
+  it('counts finished frames, robust to a boundary a few ulps short, never negative', () => {
+    expect(framesAt(0, 10)).toBe(0);
+    expect(framesAt(99.9, 10)).toBe(0);
+    expect(framesAt(100, 10)).toBe(1);
+    expect(framesAt(1_800_000_000_000.37 + 700 - 1_800_000_000_000.37, 10)).toBe(7);
+    expect(framesAt(-50, 10)).toBe(0);
+  });
+
+  it('agrees with walkStepsAt below the step count', () => {
+    for (let ms = 0; ms < 2_000; ms += 7.3) expect(walkStepsAt(1_000, ms, 12)).toBe(framesAt(ms, 12));
   });
 });
 

@@ -312,7 +312,10 @@ function main(): void {
         if (captureDir !== undefined) {
           // Loaded on demand: a dev-build-only chunk.
           void import('./dev/capture.ts').then(({ captureStageForDev }) => {
-            captureStageForDev(() => windows.windowOf('stage'), captureDir);
+            const poses = process.argv.includes('--capture-poses')
+              ? { character: () => stage.active, scale: () => stage.scale }
+              : undefined;
+            captureStageForDev(() => windows.windowOf('stage'), captureDir, poses);
           });
         }
       }

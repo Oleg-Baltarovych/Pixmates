@@ -44,16 +44,22 @@ export const dirSign = (dir: Direction): 1 | -1 => (dir === 'right' ? 1 : -1);
 const FRAME_EPSILON = 1e-4;
 
 /**
+ * Frames finished `elapsedMs` into an animation at `fps` (≥ 0; a boundary a few ulps short counts). The one frame
+ * clock of walk strides and of the stage's frame index (M1-27), so a walk frame and its stride change together.
+ */
+export function framesAt(elapsedMs: number, fps: number): number {
+  const frames = (elapsedMs * fps) / MS_PER_S;
+  const nearest = Math.round(frames);
+  return Math.max(0, Math.abs(frames - nearest) < FRAME_EPSILON ? nearest : Math.floor(frames));
+}
+
+/**
  * Whole strides taken `elapsedMs` after a walk started at `fps` walk frames per second: one per finished frame,
  * clamped to `[0, steps]`. The sprite moves only on these steps, never by interpolation, so the planted foot of the
  * q34 walk stays put on screen (ADR 010).
  */
-export function walkStepsAt(steps: number, elapsedMs: number, fps: number): number {
-  const frames = (elapsedMs * fps) / MS_PER_S;
-  const nearest = Math.round(frames);
-  const whole = Math.abs(frames - nearest) < FRAME_EPSILON ? nearest : Math.floor(frames);
-  return Math.min(steps, Math.max(0, whole));
-}
+export const walkStepsAt = (steps: number, elapsedMs: number, fps: number): number =>
+  Math.min(steps, framesAt(elapsedMs, fps));
 
 /** Foot pivot x of `motion` after `elapsedMs` (overlay DIP). */
 export const walkX = (motion: WalkMotion, elapsedMs: number, fps: number): number =>

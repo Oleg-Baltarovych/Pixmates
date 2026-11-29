@@ -1,0 +1,32 @@
+// Where the frame goes for a foot point (M1-27, ADR 009/012): the frame-state gives the pivot in overlay DIP; the
+// animation's anchor (else the pack's) sits on it, a mirrored frame flips about the pivot column (ADR 010), and the
+// top-left lands on a whole device pixel so nearest filtering stays crisp at 125 % / 150 % (rules/render.md). Pure.
+
+/** A DIP coordinate rounded to a whole device pixel. */
+export const snapDip = (dip: number, dpr: number): number => Math.round(dip * dpr) / dpr;
+
+export interface Placement {
+  /** Foot pivot, overlay DIP. */
+  readonly pivotX: number;
+  readonly pivotY: number;
+  /** Anchor inside the frame, 0…1 of its size, in the authored facing. */
+  readonly anchorX: number;
+  readonly anchorY: number;
+  /** Frame size, art px. */
+  readonly frameW: number;
+  readonly frameH: number;
+  /** DIP per art px (integer scale / device pixel ratio). */
+  readonly pixelDip: number;
+  /** Drawn flipped inside its frame (`groupD8.MIRROR_HORIZONTAL`): the pivot column is then (1 − anchorX)·w. */
+  readonly mirrored: boolean;
+  readonly dpr: number;
+}
+
+/** Top-left (overlay DIP, device-pixel snapped) of the frame whose anchor sits on the pivot. */
+export function spriteTopLeft(p: Placement): { readonly x: number; readonly y: number } {
+  const ax = p.mirrored ? 1 - p.anchorX : p.anchorX;
+  return {
+    x: snapDip(p.pivotX - ax * p.frameW * p.pixelDip, p.dpr),
+    y: snapDip(p.pivotY - p.anchorY * p.frameH * p.pixelDip, p.dpr),
+  };
+}

@@ -15,6 +15,7 @@ export const DEV_MARKERS = [
   '// src/main/dev/',
   'capture-stage',
   'dev-windows',
+  'capture-poses',
   // Exported names of src/main/dev/capture.ts.
   'captureStageForDev',
 ] as const;

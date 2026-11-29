@@ -1,89 +1,65 @@
-// Stage renderer (plan M0-06 variant A, M-ART MA-11): a transparent overlay on the work area. Main pushes the
-// character(s) to draw (`stage:characters`); the stage fetches each atlas from app://characters, cuts frame textures
-// (nearest filtering), plays animations on a frame timer and renders only when a frame or position changes — the
-// Pixi ticker runs only while dragging (rules/render.md, SPEC §3.3). Empty entries (no valid pack) → nothing drawn.
+// Stage renderer (plan M0-06 variant A, M-ART MA-11, M1-27): a transparent overlay on the work area. Main pushes the
+// character(s) to draw (`stage:characters`) and what the active one shows (`stage:frame-state`: anim, facing,
+// playback, motion from `sinceMs`); the stage draws it and decides nothing (rules/render.md). Frames come from elapsed
+// time on a frame timer that sleeps until the next frame or stride; the Pixi ticker runs only during a flight or a
+// drag; a still single-frame pose, a held one-shot or `visible: false` keeps nothing running (ADR 007, SPEC §3.3).
+// Dev (`--art-lineup` / `--anim-cycle`): every actor plays `DEV_ANIM_CYCLE` in place and frame-states are ignored.
 import 'pixi.js/unsafe-eval'; // first: strict CSP has no 'unsafe-eval'; swaps Pixi's generated shader code for static code
 // Named imports only; `skipExtensionImports` below stops Pixi from loading its browser bundle at init.
+import { Application } from 'pixi.js';
 import {
-  Application,
-  BufferImageSource,
-  groupD8,
-  ImageSource,
-  Rectangle,
-  Sprite,
-  Texture,
-  type TextureSource,
-} from 'pixi.js';
-import { CLICK_SLOP_DIP, DEV_ANIM_CYCLE, DRAG_FPS, STAGE_LAYOUT_DIP, type DevCycleStep } from '../../content/stage.ts';
+  CLICK_SLOP_DIP,
+  DEV_ANIM_CYCLE,
+  DRAG_FPS,
+  STAGE_FPS,
+  STAGE_LAYOUT_DIP,
+  WALK_TRAVEL,
+} from '../../content/stage.ts';
 import { resolveAnim } from '../../shared/anim.ts';
 import type { PayloadOf } from '../../shared/ipc.ts';
 import { pingMain } from '../shared/ping.ts';
 import { stageWindowApi } from '../shared/window-api.ts';
-import { mirrorShiftPx, needsMirror } from './facing.ts';
-import { isOpaqueInFrame, type AlphaMask, type FrameRect } from './hit-test.ts';
-import { labelGlyph } from './label.ts';
+import { createActor, destroyActor, type Actor, type Pose } from './actor.ts';
+import { snapDip, spriteTopLeft } from './anchor.ts';
+import { needsMirror } from './facing.ts';
+import { isOpaqueInFrame } from './hit-test.ts';
+import { framePosition, isNewer, motionNext, toStageClock } from './motion.ts';
+import { devStepMs, frameAt, nextFrameInMs, playFps } from './timing.ts';
 
 type Payload = PayloadOf<'stage:characters'>;
-type Entry = Payload['entries'][number];
+type FrameState = PayloadOf<'stage:frame-state'>;
 
 const bridge = stageWindowApi();
 const api = bridge.stage;
+/** The stage clock: monotonic, so a wall-clock change never moves an animation (`motion.ts`). */
+const clock = (): number => performance.now();
 
 // Subscribe before any await: main pushes on did-finish-load, which can fire while Pixi initialises.
 let latest: Payload = { entries: [], fx: null, animCycle: false };
 let onPayload = (): void => undefined;
-api.onCharacters((payload) => {
-  latest = payload;
-  onPayload();
-});
-
-/** Snap a DIP coordinate to a whole device pixel so nearest filtering stays crisp at 125 % / 150 %. */
-const snap = (dip: number): number => Math.round(dip * window.devicePixelRatio) / window.devicePixelRatio;
+/** The newest frame-state with its start converted once, at receipt, to the stage clock. */
+let frame: { readonly state: FrameState; readonly start: number } | undefined;
+let onFrame = (): void => undefined;
+const teardown: (() => void)[] = [
+  api.onCharacters((payload) => {
+    latest = payload;
+    onPayload();
+  }),
+  api.onFrameState((state) => {
+    if (!isNewer(state.seq, frame?.state.seq)) return; // late or out of order
+    frame = { state, start: toStageClock(state.sinceMs, Date.now(), clock()) };
+    onFrame();
+  }),
+];
 
 if (import.meta.env.DEV) {
-  document.addEventListener('securitypolicyviolation', (event) => {
+  const onViolation = (event: SecurityPolicyViolationEvent): void => {
     console.warn(`[csp] ${event.violatedDirective} blocked ${event.blockedURI || '(inline)'}`);
+  };
+  document.addEventListener('securitypolicyviolation', onViolation);
+  teardown.push(() => {
+    document.removeEventListener('securitypolicyviolation', onViolation);
   });
-}
-
-interface Actor {
-  readonly id: string;
-  readonly entry: Entry;
-  readonly sprite: Sprite;
-  readonly label: Sprite | undefined;
-  readonly mask: AlphaMask;
-  readonly textures: ReadonlyMap<string, readonly Texture[]>;
-  /** Mirrored frames of the sided (`facing` right/left) animations, for travel the other way (ADR 010). */
-  readonly mirroredTextures: ReadonlyMap<string, readonly Texture[]>;
-  readonly sources: readonly TextureSource[];
-  scale: number;
-  anim: string;
-  mirrored: boolean;
-  frame: number;
-  loops: number;
-  cycleStep: number;
-  timer: ReturnType<typeof setTimeout> | undefined;
-  rect: FrameRect;
-}
-
-async function loadAtlas(url: string): Promise<{ bitmap: ImageBitmap; mask: AlphaMask }> {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`atlas ${url}: HTTP ${String(response.status)}`);
-  const bitmap = await createImageBitmap(await response.blob(), { premultiplyAlpha: 'none' });
-  try {
-    // The alpha hit-test reads the atlas once (rules/render.md: hit-test against the current frame).
-    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('2d context unavailable');
-    context.drawImage(bitmap, 0, 0);
-    const rgba = context.getImageData(0, 0, bitmap.width, bitmap.height).data;
-    const alpha = new Uint8Array(bitmap.width * bitmap.height);
-    for (let i = 0; i < alpha.length; i++) alpha[i] = rgba[i * 4 + 3] ?? 0;
-    return { bitmap, mask: { width: bitmap.width, height: bitmap.height, alpha } };
-  } catch (error) {
-    bitmap.close();
-    throw error;
-  }
 }
 
 async function start(): Promise<void> {
@@ -105,6 +81,10 @@ async function start(): Promise<void> {
   let actors: Actor[] = [];
   let builtFor = '';
   let renderQueued = false;
+  let dragging = false;
+  /** Last click-through report: the cursor is over an opaque pixel of a shown actor. */
+  let overOpaque = false;
+  /** Renders once on demand; while the ticker runs it renders every tick itself. */
   const render = (): void => {
     if (app.ticker.started || renderQueued) return;
     renderQueued = true;
@@ -115,181 +95,155 @@ async function start(): Promise<void> {
   };
   const pixelDip = (actor: Actor): number => actor.scale / window.devicePixelRatio;
 
-  const showFrame = (actor: Actor): void => {
-    const list = (actor.mirrored ? actor.mirroredTextures : actor.textures).get(actor.anim);
-    const texture = list?.[actor.frame % list.length];
-    if (!texture) return;
-    actor.sprite.texture = texture;
-    const origin = actor.entry.animations[actor.anim]?.origin ?? { x: 0, y: 0 };
-    const { w, h } = actor.entry.frameSize;
-    actor.rect = { x: origin.x + (actor.frame % list.length) * w, y: origin.y, w, h, mirrored: actor.mirrored };
-  };
-
-  /** Play `wanted` facing `face` (a sided animation authored the other way is mirrored around its foot pivot). */
-  const play = (actor: Actor, wanted: string, face?: DevCycleStep['face']): void => {
-    actor.anim = resolveAnim(wanted, actor.entry) ?? actor.anim;
-    const anim = actor.entry.animations[actor.anim];
-    const mirrored = needsMirror(anim?.facing, face);
-    if (mirrored !== actor.mirrored) {
-      const shift = mirrorShiftPx(anim?.anchor?.x ?? actor.entry.anchor.x, actor.entry.frameSize.w) * pixelDip(actor);
-      actor.sprite.x = snap(actor.sprite.x + (mirrored ? shift : -shift));
-      actor.mirrored = mirrored;
+  /** The ticker runs only while a flight or a drag moves a visible actor. */
+  const syncTicker = (): void => {
+    const wanted = dragging || actors.some((a) => a.continuous && a.sprite.visible);
+    if (wanted && !app.ticker.started) app.ticker.start();
+    if (!wanted && app.ticker.started) {
+      app.ticker.stop();
+      render(); // the last position
     }
-    actor.frame = 0;
-    actor.loops = 0;
-    showFrame(actor);
   };
 
-  const tick = (actor: Actor): void => {
-    const anim = actor.entry.animations[actor.anim];
-    if (!anim) return;
-    actor.timer = setTimeout(() => {
-      actor.frame++;
-      if (actor.frame >= anim.frames) {
-        actor.frame = anim.loop ? 0 : anim.frames - 1;
-        actor.loops++;
-        const step = DEV_ANIM_CYCLE[actor.cycleStep];
-        if (latest.animCycle && step && actor.loops >= step.loops) {
-          actor.cycleStep = (actor.cycleStep + 1) % DEV_ANIM_CYCLE.length;
-          const next = DEV_ANIM_CYCLE[actor.cycleStep];
-          play(actor, next?.anim ?? 'idle_a', next?.face);
-        }
-      }
-      showFrame(actor);
-      render();
-      tick(actor);
-    }, 1000 / anim.fps);
+  /** Puts the sprite (and the dev label) where the pivot and the shown animation's anchor say. */
+  const place = (actor: Actor, anim: string): void => {
+    const anchor = actor.entry.animations[anim]?.anchor ?? actor.entry.anchor;
+    const { w, h } = actor.entry.frameSize;
+    const dip = pixelDip(actor);
+    actor.sprite.scale.set(dip);
+    const at = spriteTopLeft({
+      pivotX: actor.pivot.x,
+      pivotY: actor.pivot.y,
+      anchorX: anchor.x,
+      anchorY: anchor.y,
+      frameW: w,
+      frameH: h,
+      pixelDip: dip,
+      mirrored: actor.mirrored,
+      dpr: window.devicePixelRatio,
+    });
+    actor.sprite.position.set(at.x, at.y);
+    const label = actor.label;
+    if (label) {
+      const dpr = window.devicePixelRatio;
+      label.scale.set(Math.max(1, Math.round(actor.scale / 2)) / dpr);
+      label.position.set(
+        snapDip(at.x + (w * dip - label.width) / 2, dpr),
+        snapDip(Math.max(0, at.y - label.height - STAGE_LAYOUT_DIP.labelGap), dpr),
+      );
+    }
   };
 
-  const destroyGpu = (
-    textures: readonly ReadonlyMap<string, readonly Texture[]>[],
-    sources: readonly TextureSource[],
-  ): void => {
-    for (const map of textures) for (const list of map.values()) for (const t of list) t.destroy();
-    for (const source of sources) source.destroy();
+  /** Shows `actor.pose` at `now` (frame, mirror, pivot) and sleeps until the next frame or stride. */
+  const refresh = (actor: Actor, now = clock()): void => {
+    clearTimeout(actor.frameTimer);
+    actor.frameTimer = undefined;
+    const pose = actor.pose;
+    if (!pose || !actor.sprite.visible) {
+      actor.continuous = false;
+      syncTicker();
+      return;
+    }
+    // Main resolves fallbacks already; resolving again never crashes on a name this pack lacks (rules/render.md).
+    const name = resolveAnim(pose.anim, actor.entry);
+    const anim = name === undefined ? undefined : actor.entry.animations[name];
+    if (name === undefined || !anim) return;
+    const fps = playFps(name, anim.fps, STAGE_FPS);
+    const elapsed = now - pose.start;
+    const index = frameAt(anim, fps, elapsed, pose.playback);
+    actor.mirrored = needsMirror(anim.facing, pose.facing);
+    const texture = (actor.mirrored ? actor.mirroredTextures : actor.textures).get(name)?.[index];
+    if (texture) actor.sprite.texture = texture;
+    const { w, h } = actor.entry.frameSize;
+    actor.rect = { x: anim.origin.x + index * w, y: anim.origin.y, w, h, mirrored: actor.mirrored };
+    if (!actor.held) actor.pivot = framePosition({ motion: pose.motion, sinceMs: pose.start }, WALK_TRAVEL.fps, now);
+    place(actor, name);
+    render();
+
+    const moves = motionNext(pose.motion, WALK_TRAVEL.fps, elapsed);
+    actor.continuous = moves.kind === 'continuous';
+    syncTicker();
+    const nextFrame = nextFrameInMs(anim, fps, elapsed);
+    const nextStep = moves.kind === 'step' ? moves.inMs : null;
+    const delays = [nextFrame, nextStep].filter((ms): ms is number => ms !== null);
+    // A flight is drawn by the ticker; a held still pose wakes nothing (idle CPU, ADR 007).
+    if (actor.continuous || delays.length === 0) return;
+    actor.frameTimer = setTimeout(
+      () => {
+        refresh(actor);
+      },
+      Math.max(1, Math.ceil(Math.min(...delays))),
+    );
+  };
+
+  const showActor = (actor: Actor, shown: boolean): void => {
+    actor.sprite.visible = shown;
+    if (actor.label) actor.label.visible = shown;
+    if (!shown) render();
+    refresh(actor);
+  };
+
+  /** The frame-state for the active actor (product mode); entries it does not name keep their pose. */
+  const applyFrame = (): void => {
+    if (!frame || latest.animCycle) return;
+    const { state, start } = frame;
+    const actor = actors.find((a) => a.id === state.key);
+    if (!actor) return; // not built yet (applied after the build) or a switch target (M1-30)
+    actor.pose = { anim: state.anim, facing: state.facing, playback: state.playback, motion: state.motion, start };
+    actor.held = actor.held && dragging; // a drop holds the pivot until main's answer to it
+    if (!state.visible && overOpaque) {
+      overOpaque = false;
+      api.reportHit(false);
+    }
+    showActor(actor, state.visible);
+  };
+  onFrame = applyFrame;
+
+  /** Dev cycle (MA-33 travel preview) in place: one `DEV_ANIM_CYCLE` step, then the next after its loops. */
+  const cycle = (actor: Actor, stepIndex: number): void => {
+    const step = DEV_ANIM_CYCLE[stepIndex % DEV_ANIM_CYCLE.length];
+    if (!step) return;
+    actor.cycleStep = stepIndex % DEV_ANIM_CYCLE.length;
+    const pose: Pose = {
+      anim: step.anim,
+      facing: step.face ?? 'front',
+      playback: 'fwd',
+      motion: { kind: 'still', x: actor.pivot.x, y: actor.pivot.y },
+      start: clock(),
+    };
+    actor.pose = pose;
+    refresh(actor);
+    const name = resolveAnim(step.anim, actor.entry);
+    const anim = name === undefined ? undefined : actor.entry.animations[name];
+    if (name === undefined || !anim) return;
+    actor.cycleTimer = setTimeout(
+      () => {
+        cycle(actor, stepIndex + 1);
+      },
+      devStepMs(anim, playFps(name, anim.fps, STAGE_FPS), step.loops),
+    );
+  };
+
+  /** Dev lineup, once per build: standing on the overlay's bottom edge, right-aligned, A…D left to right. */
+  const lineUp = (): void => {
+    let right = app.screen.width - STAGE_LAYOUT_DIP.rightMargin;
+    for (const actor of [...actors].reverse()) {
+      const width = actor.entry.frameSize.w * pixelDip(actor);
+      const left = Math.max(0, right - width);
+      actor.pivot = { x: left + actor.entry.anchor.x * width, y: app.screen.height };
+      right = left - STAGE_LAYOUT_DIP.lineupGap;
+    }
+  };
+
+  const layout = (): void => {
+    for (const actor of actors) refresh(actor);
+    render();
   };
 
   const destroyActors = (): void => {
-    for (const actor of actors) {
-      clearTimeout(actor.timer);
-      actor.sprite.destroy();
-      actor.label?.destroy();
-      destroyGpu([actor.textures, actor.mirroredTextures], actor.sources);
-    }
+    for (const actor of actors) destroyActor(actor);
     actors = [];
-  };
-
-  const entryActor = async (entry: Entry): Promise<Actor> => {
-    const { bitmap, mask } = await loadAtlas(entry.atlasUrl);
-    const textures = new Map<string, Texture[]>();
-    const mirroredTextures = new Map<string, Texture[]>();
-    const sources: TextureSource[] = [];
-    try {
-      return buildActor(entry, bitmap, mask, textures, mirroredTextures, sources);
-    } catch (error) {
-      // Partial build: free whatever was created before the throw, and the atlas bitmap.
-      destroyGpu([textures, mirroredTextures], sources);
-      bitmap.close();
-      throw error;
-    }
-  };
-
-  const buildActor = (
-    entry: Entry,
-    bitmap: ImageBitmap,
-    mask: AlphaMask,
-    textures: Map<string, Texture[]>,
-    mirroredTextures: Map<string, Texture[]>,
-    sources: TextureSource[],
-  ): Actor => {
-    const source = new ImageSource({ resource: bitmap, scaleMode: 'nearest', autoGenerateMipmaps: false });
-    sources.push(source);
-    for (const [name, anim] of Object.entries(entry.animations)) {
-      const sided = anim.facing !== undefined && anim.facing !== 'front';
-      const list: Texture[] = [];
-      const mirroredList: Texture[] = [];
-      for (let f = 0; f < anim.frames; f++) {
-        const frame = new Rectangle(
-          anim.origin.x + f * entry.frameSize.w,
-          anim.origin.y,
-          entry.frameSize.w,
-          entry.frameSize.h,
-        );
-        list.push(new Texture({ source, frame }));
-        // Mirrored about the frame centre; `play` shifts the sprite so the flip is around the foot pivot.
-        if (sided) mirroredList.push(new Texture({ source, frame, rotate: groupD8.MIRROR_HORIZONTAL }));
-      }
-      textures.set(name, list);
-      if (sided) mirroredTextures.set(name, mirroredList);
-    }
-    let label: Sprite | undefined;
-    if (entry.label !== undefined) {
-      const glyph = labelGlyph(entry.label);
-      const labelSource = new BufferImageSource({
-        resource: glyph.rgba,
-        width: glyph.width,
-        height: glyph.height,
-        format: 'rgba8unorm',
-        scaleMode: 'nearest',
-        autoGenerateMipmaps: false,
-      });
-      sources.push(labelSource);
-      label = new Sprite(new Texture({ source: labelSource }));
-    }
-    const actor: Actor = {
-      id: entry.key,
-      entry,
-      sprite: new Sprite(Texture.EMPTY),
-      label,
-      mask,
-      textures,
-      mirroredTextures,
-      sources,
-      scale: entry.scale,
-      anim: 'idle_a',
-      mirrored: false,
-      frame: 0,
-      loops: 0,
-      cycleStep: 0,
-      timer: undefined,
-      rect: { x: 0, y: 0, w: entry.frameSize.w, h: entry.frameSize.h },
-    };
-    const first = latest.animCycle ? DEV_ANIM_CYCLE[0] : undefined;
-    play(actor, first?.anim ?? 'idle_a', first?.face);
-    return actor;
-  };
-
-  let placed = false;
-  const layout = (): void => {
-    if (!placed) {
-      // First placement: standing on the taskbar edge, right-aligned, A…D left to right.
-      let x = app.screen.width - STAGE_LAYOUT_DIP.rightMargin;
-      for (const actor of [...actors].reverse()) {
-        actor.sprite.scale.set(pixelDip(actor));
-        x -= actor.sprite.width;
-        actor.sprite.position.set(snap(x), snap(app.screen.height - actor.sprite.height));
-        x -= STAGE_LAYOUT_DIP.lineupGap;
-      }
-      placed = actors.length > 0;
-    }
-    for (const actor of actors) {
-      actor.sprite.scale.set(pixelDip(actor));
-      // Pinned inside the overlay (never a negative position).
-      const maxX = Math.max(0, app.screen.width - actor.sprite.width);
-      const maxY = Math.max(0, app.screen.height - actor.sprite.height);
-      actor.sprite.position.set(
-        snap(Math.min(Math.max(actor.sprite.x, 0), maxX)),
-        snap(Math.min(Math.max(actor.sprite.y, 0), maxY)),
-      );
-      if (actor.label) {
-        actor.label.scale.set(Math.max(1, Math.round(actor.scale / 2)) / window.devicePixelRatio);
-        actor.label.position.set(
-          snap(actor.sprite.x + (actor.sprite.width - actor.label.width) / 2),
-          snap(Math.max(0, actor.sprite.y - actor.label.height - STAGE_LAYOUT_DIP.labelGap)),
-        );
-      }
-    }
-    render();
+    syncTicker();
   };
 
   let building = Promise.resolve();
@@ -297,29 +251,39 @@ async function start(): Promise<void> {
     building = building.then(async () => {
       app.renderer.resolution = window.devicePixelRatio;
       const payload = latest;
-      const signature = payload.entries.map((e) => `${e.key}|${e.atlasUrl}`).join(';');
+      // Only the characters on stage now; a switch target (`incoming`) is built by M1-30.
+      const entries = payload.entries.filter((e) => e.slot === 'active');
+      const signature = entries.map((e) => `${e.key}|${e.atlasUrl}`).join(';');
       // Rebuild only when the set of packs changes: a failed atlas is not retried on every nudge or display event.
       // No fallback art: a failed entry is just not drawn (logged), the others still are.
       if (signature !== builtFor) {
         destroyActors();
-        const settled = await Promise.allSettled(payload.entries.map(entryActor));
+        const settled = await Promise.allSettled(entries.map(createActor));
         actors = settled.flatMap((result, i) => {
           if (result.status === 'fulfilled') return [result.value];
           const reason: unknown = result.reason;
-          const name = payload.entries[i]?.key ?? '?';
+          const name = entries[i]?.key ?? '?';
           console.error(`[stage] ${name}: ${reason instanceof Error ? reason.message : String(reason)}`);
           return [];
         });
         builtFor = signature;
-        placed = false;
         for (const actor of actors) {
           app.stage.addChild(actor.sprite);
           if (actor.label) app.stage.addChild(actor.label);
-          tick(actor);
+        }
+        if (payload.animCycle) {
+          lineUp();
+          for (const actor of actors) {
+            actor.sprite.visible = true;
+            if (actor.label) actor.label.visible = true;
+            cycle(actor, 0);
+          }
+        } else {
+          applyFrame();
         }
       } else {
         for (const actor of actors) {
-          actor.scale = payload.entries.find((e) => e.key === actor.id)?.scale ?? actor.scale;
+          actor.scale = entries.find((e) => e.key === actor.id)?.scale ?? actor.scale;
         }
       }
       layout();
@@ -346,10 +310,18 @@ async function start(): Promise<void> {
   });
   observer.observe(document.body, { box: 'device-pixel-content-box' });
 
+  // A flight is sampled on every tick (the drag moves the sprite from pointer events; the ticker renders it).
+  const onTick = (): void => {
+    const now = clock();
+    for (const actor of actors) if (actor.continuous) refresh(actor, now);
+  };
+  app.ticker.add(onTick);
+
   // Click-through: report only changes of "over an opaque pixel of any character" (main toggles ignore).
   const actorAt = (x: number, y: number): Actor | undefined =>
-    [...actors].reverse().find((a) => isOpaqueInFrame(a.mask, a.rect, a.sprite.x, a.sprite.y, pixelDip(a), x, y));
-  let overOpaque = false;
+    [...actors]
+      .reverse()
+      .find((a) => a.sprite.visible && isOpaqueInFrame(a.mask, a.rect, a.sprite.x, a.sprite.y, pixelDip(a), x, y));
   const hitAt = (x: number, y: number): void => {
     const now = actorAt(x, y) !== undefined;
     if (now === overOpaque) return;
@@ -357,79 +329,100 @@ async function start(): Promise<void> {
     api.reportHit(now);
   };
 
-  // Drag 1:1 with the pointer; a press without travel is a click.
+  // Drag 1:1 with the pointer (the pointer owns the foot pivot); a press without travel is a click.
   let drag:
     | { actor: Actor; pointerId: number; dx: number; dy: number; startX: number; startY: number; moved: boolean }
     | undefined;
-  window.addEventListener('mousemove', (event) => {
+  const onMouseMove = (event: MouseEvent): void => {
     if (!drag) hitAt(event.clientX, event.clientY);
-  });
-  window.addEventListener('mouseleave', () => {
+  };
+  const onMouseLeave = (): void => {
     if (!drag && overOpaque) {
       overOpaque = false;
       api.reportHit(false);
     }
-  });
-  window.addEventListener('pointerdown', (event) => {
+  };
+  const onPointerDown = (event: PointerEvent): void => {
     const actor = event.button === 0 ? actorAt(event.clientX, event.clientY) : undefined;
     if (!actor) return;
     app.canvas.setPointerCapture(event.pointerId);
     drag = {
       actor,
       pointerId: event.pointerId,
-      dx: event.clientX - actor.sprite.x,
-      dy: event.clientY - actor.sprite.y,
+      dx: event.clientX - actor.pivot.x,
+      dy: event.clientY - actor.pivot.y,
       startX: event.clientX,
       startY: event.clientY,
       moved: false,
     };
-  });
-  window.addEventListener('pointermove', (event) => {
+  };
+  const onPointerMove = (event: PointerEvent): void => {
     if (drag?.pointerId !== event.pointerId) return;
     if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) >= CLICK_SLOP_DIP) {
       drag.moved = true;
+      drag.actor.held = true;
+      dragging = true;
       api.sendInput({ kind: 'drag-start' });
-      app.ticker.start();
+      syncTicker();
     }
     if (drag.moved) {
-      drag.actor.sprite.position.set(snap(event.clientX - drag.dx), snap(event.clientY - drag.dy));
-      const label = drag.actor.label;
-      if (label)
-        label.position.set(
-          snap(drag.actor.sprite.x + (drag.actor.sprite.width - label.width) / 2),
-          snap(Math.max(0, drag.actor.sprite.y - label.height - STAGE_LAYOUT_DIP.labelGap)),
-        );
+      const { actor } = drag;
+      actor.pivot = { x: event.clientX - drag.dx, y: event.clientY - drag.dy };
+      refresh(actor);
     }
-  });
+  };
   const endDrag = (event: PointerEvent): void => {
     if (drag?.pointerId !== event.pointerId) return;
     const wasDrag = drag.moved;
     const released = drag.actor;
     drag = undefined;
+    dragging = false;
     if (app.canvas.hasPointerCapture(event.pointerId)) app.canvas.releasePointerCapture(event.pointerId);
     if (wasDrag) {
-      app.ticker.stop();
-      // Release point = the foot pivot where the sprite was dropped; fling velocity arrives with M1-28.
-      const { sprite, entry } = released;
-      api.sendInput({
-        kind: 'drag-end',
-        x: sprite.x + entry.anchor.x * sprite.width,
-        y: sprite.y + entry.anchor.y * sprite.height,
-        vx: 0,
-        vy: 0,
-      });
-      layout();
+      syncTicker();
+      // Release point = the foot pivot where the sprite was dropped; fling velocity arrives with M1-28. The actor
+      // stays held there until main's next frame-state (the fall or landing from this point).
+      api.sendInput({ kind: 'drag-end', x: released.pivot.x, y: released.pivot.y, vx: 0, vy: 0 });
+      if (latest.animCycle && released.pose) {
+        // No core in the dev cycle: the actor stays where it was dropped.
+        released.pose = { ...released.pose, motion: { kind: 'still', ...released.pivot } };
+        released.held = false;
+      }
     } else {
       api.sendInput({ kind: 'click' });
     }
     overOpaque = !overOpaque; // force a fresh report for where the cursor is now
     hitAt(event.clientX, event.clientY);
   };
+  window.addEventListener('mousemove', onMouseMove);
+  window.addEventListener('mouseleave', onMouseLeave);
+  window.addEventListener('pointerdown', onPointerDown);
+  window.addEventListener('pointermove', onPointerMove);
   window.addEventListener('pointerup', endDrag);
   window.addEventListener('pointercancel', endDrag);
+
+  teardown.push(() => {
+    window.removeEventListener('mousemove', onMouseMove);
+    window.removeEventListener('mouseleave', onMouseLeave);
+    window.removeEventListener('pointerdown', onPointerDown);
+    window.removeEventListener('pointermove', onPointerMove);
+    window.removeEventListener('pointerup', endDrag);
+    window.removeEventListener('pointercancel', endDrag);
+    observer.disconnect();
+    app.ticker.remove(onTick);
+    destroyActors();
+    app.destroy();
+  });
 
   apply();
   console.info(`[stage] main: ${await pingMain(bridge)}`);
 }
+
+// Every subscription and listener above is undone when the page module is replaced (HMR) or unloaded.
+const dispose = (): void => {
+  for (const undo of teardown.splice(0)) undo();
+};
+import.meta.hot?.dispose(dispose);
+window.addEventListener('pagehide', dispose, { once: true });
 
 void start();
