@@ -10,6 +10,8 @@ interface FakeWindow {
   role: WindowRole;
   options: Record<string, unknown>;
   destroyed: boolean;
+  /** What `isFocused()` answers (the foreground lock may refuse `focus()`). */
+  focused: boolean;
   calls: string[];
   emit(event: string, ...args: unknown[]): void;
   emitContents(event: string, ...args: unknown[]): void;
@@ -28,6 +30,7 @@ function fake(role: WindowRole, options: Record<string, unknown>) {
     role,
     options,
     destroyed: false,
+    focused: true,
     calls: [],
     emit: (event, ...args) => {
       for (const l of on.get(event) ?? []) l(...args);
@@ -62,6 +65,9 @@ function fake(role: WindowRole, options: Record<string, unknown>) {
     show: () => record.calls.push('show'),
     showInactive: () => record.calls.push('showInactive'),
     focus: () => record.calls.push('focus'),
+    isFocused: () => record.focused,
+    setBounds: (b: { x: number; y: number; width: number; height: number }) =>
+      record.calls.push(`bounds:${String(b.x)},${String(b.y)},${String(b.width)},${String(b.height)}`),
     moveTop: () => record.calls.push('moveTop'),
     setAlwaysOnTop: (flag: boolean, level?: string) => record.calls.push(`top:${String(flag)}:${level ?? ''}`),
     hide: () => record.calls.push('hide'),
@@ -121,7 +127,7 @@ describe('WindowManager menu window (M1-25)', () => {
     const menu = menuWindow();
     expect(menu?.calls).toEqual([]);
     menu?.emit('ready-to-show');
-    expect(menu?.calls).toEqual(['top:true:screen-saver', 'show', 'moveTop', 'focus']);
+    expect(menu?.calls).toEqual(['bounds:100,200,490,490', 'top:true:screen-saver', 'show', 'moveTop', 'focus']);
     expect(h.onReady).toHaveBeenCalledTimes(1);
     menu?.emitContents('did-finish-load');
     expect(h.onLoad).toHaveBeenCalledTimes(1);
@@ -160,6 +166,52 @@ describe('WindowManager menu window (M1-25)', () => {
     windows.closeMenu();
     expect(h.onClosed).toHaveBeenCalledTimes(1);
     expect(windows.openMenu(bounds, hooks())).toBe(true);
+  });
+
+  it('a menu that shows without gaining focus is destroyed one tick later (blur / Esc could never close it)', () => {
+    vi.useFakeTimers();
+    try {
+      const windows = new WindowManager(paths, () => ({}));
+      const h = hooks();
+      windows.openMenu(bounds, h);
+      const menu = menuWindow();
+      if (!menu) throw new Error('no menu');
+      menu.focused = false; // foreground lock, or the user clicked elsewhere before ready-to-show
+      menu.emit('ready-to-show');
+      expect(menu.destroyed).toBe(false);
+      vi.advanceTimersByTime(0);
+      expect(menu.destroyed).toBe(true);
+      expect(h.onClosed).toHaveBeenCalledTimes(1);
+      expect(windows.windowOf('menu')).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a focused menu stays open after the tick; one closed before the tick is left alone', () => {
+    vi.useFakeTimers();
+    try {
+      const windows = new WindowManager(paths, () => ({}));
+      windows.openMenu(bounds, hooks());
+      const kept = menuWindow();
+      kept?.emit('ready-to-show');
+      vi.advanceTimersByTime(0);
+      expect(kept?.destroyed).toBe(false);
+      windows.closeMenu();
+      const h = hooks();
+      windows.openMenu(bounds, h);
+      const closed = menuWindow();
+      if (!closed) throw new Error('no menu');
+      closed.focused = false;
+      closed.emit('ready-to-show');
+      windows.closeMenu();
+      windows.openMenu(bounds, hooks()); // a newer menu owns the slot
+      vi.advanceTimersByTime(0);
+      expect(h.onClosed).toHaveBeenCalledTimes(1);
+      expect(menuWindow()?.destroyed).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('Esc is taken from the page; other keys and key-ups pass', () => {

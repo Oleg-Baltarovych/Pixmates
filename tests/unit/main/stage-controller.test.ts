@@ -1,5 +1,6 @@
 import type { BrowserWindow } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
+import { shownAt } from '../../../src/core/behavior/engine.ts';
 import type { CharacterPack } from '../../../src/main/characters/registry.ts';
 import { StageController } from '../../../src/main/stage/controller.ts';
 import { PHYSICS } from '../../../src/content/physics.ts';
@@ -10,10 +11,11 @@ import type { Manifest } from '../../../src/shared/pack.ts';
 const chibi = (): CharacterPack => {
   const manifest = {
     frameSize: { w: 48, h: 56 },
+    anchor: { x: 0.5, y: 1 },
     scaleRef: 48,
     animations: { idle_a: {} },
     fallbacks: {},
-  } as unknown as Manifest; // test stub: the controller reads only the sizing fields, animation names and fallbacks
+  } as unknown as Manifest; // test stub: the controller reads only the sizing fields, pivot, animation names and fallbacks
   return { id: 'pixmates.maid', dir: '', manifest, atlas: 'sprites/atlas.png', atlasSize: { width: 48, height: 56 } };
 };
 
@@ -243,14 +245,18 @@ describe('StageController stage:input (M1-17 contract)', () => {
 
   it('opens the menu for a context-menu at the cursor main reads, in overlay DIP', () => {
     const { stage, display } = rig();
-    // A screen point past the core's coordinate bound that lands inside it once the work-area origin is taken off:
-    // the core opens the menu only for the overlay-DIP point (the raw screen point would be refused as out of range).
-    display.workArea = { x: 3000, y: 48, width: 1920, height: 1032 };
-    cursor = { x: 3000 + 16_000, y: 1000 };
+    // A screen point past the core's coordinate bound that lands on the character once the work-area origin is
+    // taken off: the core opens the menu only for the overlay-DIP point (the raw screen point would be refused as out
+    // of range), and main's cursor-on-character check uses the same overlay point.
+    display.workArea = { x: 16_000, y: 48, width: 1920, height: 1032 };
     stage.attach(fakeWindow());
+    const core = stage.core;
+    if (!core) throw new Error('no core');
+    const at = shownAt(core, 0);
+    cursor = { x: 16_000 + at.x, y: 48 + at.y - 10 };
     const handlers = registered(stage);
     handlers.get('stage:hit')?.({ overOpaque: true }, 'stage'); // the cursor is over the character
     handlers.get('stage:input')?.({ kind: 'context-menu' }, 'stage');
-    expect(stage.core?.behavior.kind).toBe('menu');
+    expect(stage.core).toMatchObject({ behavior: { kind: 'menu' } });
   });
 });

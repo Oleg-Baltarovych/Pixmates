@@ -207,7 +207,7 @@ function startDrag(state: CoreState, now: number): StepResult {
  * Where the stage shows the character at `now` (x kept inside the work area): a flight's sampled point (while falling
  * `pos` is the planned landing), a walk's last whole stride, a switch walk-off / walk-in's sampled stride; else `pos`.
  */
-function shownAt(state: CoreState, now: number): { readonly x: number; readonly y: number } {
+export function shownAt(state: CoreState, now: number): { readonly x: number; readonly y: number } {
   const { behavior, pos, world } = state;
   const at = (x: number, y: number): { readonly x: number; readonly y: number } => ({ x: clampX(world, x), y });
   const stride = (x0: number, walk: SwitchWalk): number =>

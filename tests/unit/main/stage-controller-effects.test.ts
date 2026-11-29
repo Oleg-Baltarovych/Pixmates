@@ -3,8 +3,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { POINTER_SAMPLES, POKE, STAGE_ACTIONS, STAGE_HIT } from '../../../src/content/cursor.ts';
 import { SWITCH_LOAD_TIMEOUT_MS, USER_IDLE_SLEEP_MS } from '../../../src/content/behavior.ts';
+import { shownAt } from '../../../src/core/behavior/engine.ts';
 import { IPC } from '../../../src/shared/ipc.ts';
-import { memoryMoods, rig, run, stubPack } from '../../fixtures/stage-controller.ts';
+import { CURSOR_ON_BODY_DIP, memoryMoods, rig, run, stubPack } from '../../fixtures/stage-controller.ts';
 
 beforeEach(() => {
   vi.useFakeTimers({ now: 1_750_000_000_000 });
@@ -325,15 +326,48 @@ describe('menu', () => {
     expect(stage.core?.behavior.kind).not.toBe('menu');
   });
 
-  it('with a menu window it opens at the core point and the character attends', () => {
+  it('with a menu window it opens at the cursor (overlay DIP) and the character attends', () => {
     const openMenu = vi.fn(() => true);
-    const { stage, window, send } = rig({ openMenu, cursor: () => ({ x: 400, y: 300 }) });
+    const { stage, window, send } = rig({ openMenu });
     stage.attach(window.win);
     run(0);
+    const core = stage.core;
+    if (!core) throw new Error('no core');
+    const pos = shownAt(core, Date.now());
     send('stage:hit', { overOpaque: true });
     send('stage:input', { kind: 'context-menu' });
-    expect(stage.core?.behavior.kind).toBe('menu');
-    expect(openMenu).toHaveBeenCalledWith(400, 300);
+    expect(stage.core).toMatchObject({ behavior: { kind: 'menu' } });
+    expect(openMenu).toHaveBeenCalledWith(pos.x, pos.y - CURSOR_ON_BODY_DIP);
+  });
+
+  it("a forged opaque stage:hit + context-menu with main's cursor away from the character opens nothing", () => {
+    const openMenu = vi.fn(() => true);
+    let away = { dx: 0, dy: -200 };
+    const r = rig({
+      openMenu,
+      cursor: () => {
+        const core = r.stage.core;
+        const pos = core ? shownAt(core, Date.now()) : { x: 0, y: 0 };
+        return { x: pos.x + away.dx, y: pos.y + away.dy };
+      },
+    });
+    r.stage.attach(r.window.win);
+    run(0);
+    for (const offset of [
+      { dx: 0, dy: -200 }, // above the head
+      { dx: -200, dy: -10 }, // beside it
+      { dx: 0, dy: 5 }, // under the feet
+    ]) {
+      away = offset;
+      r.send('stage:hit', { overOpaque: true });
+      r.send('stage:input', { kind: 'context-menu' });
+      run(1_000);
+    }
+    expect(openMenu).not.toHaveBeenCalled();
+    expect(r.stage.core?.behavior.kind).not.toBe('menu');
+    away = { dx: 0, dy: -10 };
+    r.send('stage:input', { kind: 'context-menu' });
+    expect(openMenu).toHaveBeenCalledTimes(1);
   });
 
   it('a context-menu while the cursor is not over the character (no opaque stage:hit) opens nothing', () => {

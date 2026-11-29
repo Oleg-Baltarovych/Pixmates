@@ -137,17 +137,28 @@ export class WindowManager {
 
   /**
    * Opens the radial menu window at `bounds` (screen DIP); false while one is still open. It is raised above the stage
-   * (`screen-saver` + `moveTop`) and focused once ready, and destroyed on focus loss or Esc (ADR 015); Esc is taken in
-   * main before the page sees it, so a page that never loads still closes.
+   * (`screen-saver` + `moveTop`) and focused once ready, and destroyed on focus loss, on Esc, or when it never got focus
+   * (ADR 015); Esc is taken in main before the page sees it, so a page that never loads still closes.
    */
   openMenu(bounds: MenuBounds, hooks: MenuHooks): boolean {
     if (this.windowOf('menu')) return false;
     const win = createSecureWindow({ role: 'menu', paths: this.#paths, window: { ...MENU_WINDOW, ...bounds } });
+    let focusCheck: ReturnType<typeof setTimeout> | undefined;
     win.once('ready-to-show', () => {
+      // Bounds again, as the stage does: at 125 % the constructor rounds the DIP size to whole physical px (490 → 492)
+      // and this pins the window to the placement the anchor was computed for.
+      win.setBounds(bounds);
       win.setAlwaysOnTop(true, 'screen-saver');
       win.show();
       win.moveTop();
       win.focus();
+      // Blur and Esc both need focus: a menu that shows without it (foreground lock, a click elsewhere before
+      // ready-to-show) would never close. Checked one tick later, not at once: activation messages from `focus()` are
+      // then handled, so a slow activation is not mistaken for a refusal; a focus lost after that is a `blur`.
+      focusCheck = setTimeout(() => {
+        focusCheck = undefined;
+        if (!win.isDestroyed() && !win.isFocused()) win.destroy();
+      }, 0);
       hooks.onReady();
     });
     win.on('blur', () => {
@@ -162,6 +173,7 @@ export class WindowManager {
       hooks.onLoad();
     });
     win.on('closed', () => {
+      if (focusCheck !== undefined) clearTimeout(focusCheck);
       if (this.#menu === win) this.#menu = undefined;
       hooks.onClosed();
     });

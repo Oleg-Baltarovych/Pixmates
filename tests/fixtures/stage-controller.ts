@@ -2,6 +2,7 @@
 // controller wired to them with the IPC handlers it registers (payloads parsed by the real contracts first).
 import type { BrowserWindow } from 'electron';
 import { vi } from 'vitest';
+import { shownAt } from '../../src/core/behavior/engine.ts';
 import type { CharacterPack } from '../../src/main/characters/registry.ts';
 import { StageController, type MoodPort, type StageControllerDeps } from '../../src/main/stage/controller.ts';
 import type { MoodState } from '../../src/core/types.ts';
@@ -86,6 +87,9 @@ export function fakeWindow() {
   };
 }
 
+/** How far above the foot pivot the default cursor sits: inside the frame at any scale (48 × 56 art px, scale ≥ 1). */
+export const CURSOR_ON_BODY_DIP = 10;
+
 type Handler = (request: unknown, role: 'stage') => void;
 
 export function rig(
@@ -94,15 +98,24 @@ export function rig(
 ) {
   const display = { workArea: { x: 0, y: 0, width: 1920, height: 1032 }, scaleFactor: 1.25 };
   const window = fakeWindow();
+  const late: { stage?: StageController } = {};
   const stage = new StageController({
     stage: () => window.win,
     display: () => display,
-    cursor: () => ({ x: 0, y: 0 }),
+    // By default the cursor is on the character (screen DIP), as for a real right-click on it: `CURSOR_ON_BODY_DIP`
+    // above the foot pivot where the stage shows it now.
+    cursor: () => {
+      const core = late.stage?.core;
+      if (!core) return { x: 0, y: 0 };
+      const at = shownAt(core, Date.now());
+      return { x: display.workArea.x + at.x, y: display.workArea.y + at.y - CURSOR_ON_BODY_DIP };
+    },
     now: () => Date.now(),
     seed: 7,
     characters: () => packs.map((pack) => ({ key: pack.id, pack })),
     ...overrides,
   });
+  late.stage = stage;
   const handlers = new Map<string, Handler>();
   // test stub: register only calls `on(channel, handler)` on the router
   stage.register({ on: (channel: string, handler: Handler) => handlers.set(channel, handler) } as unknown as Parameters<

@@ -39,19 +39,32 @@ export interface MenuServiceDeps {
   readonly showSettings: () => void;
   /** Open latency, ms from `OpenMenu` to `ready-to-show` (dev log). */
   readonly onLatency?: (ms: number) => void;
+  /** Failure log (default `console.warn`): error names only. */
+  readonly warn?: (message: string) => void;
+}
+
+/** What `menu:state` is built from; the state is rebuilt only when one of these changes. */
+interface MenuInputs {
+  readonly current: CharacterId;
+  readonly switching: MenuSwitching;
+  readonly switchable: readonly CharacterId[];
+  readonly gallery: readonly CharacterPack[];
 }
 
 interface OpenMenu {
   readonly placement: MenuPlacement;
   readonly since: number;
+  /** `menu:action` budget of this window (a new window starts with a full burst). */
+  readonly actions: RateGate;
   loaded: boolean;
+  /** The inputs of the last state built for this page; undefined = build (and push) on the next sync. */
+  built: MenuInputs | undefined;
   /** The last `menu:state` pushed, serialised (pushed again only when it changes). */
   pushed: string | undefined;
 }
 
 export class MenuService {
   readonly #deps: MenuServiceDeps;
-  readonly #actions = new RateGate(MENU_ACTIONS.hz, MENU_ACTIONS.burst);
   #open: OpenMenu | undefined;
   /** Last open or close (wall clock): the re-open flood guard. */
   #lastChange = Number.NEGATIVE_INFINITY;
@@ -69,24 +82,41 @@ export class MenuService {
     if (now >= this.#lastChange && now - this.#lastChange < MENU_REOPEN_GAP_MS) return false;
     const placement = menuPlacement({ x, y }, this.#deps.workArea());
     const since = this.#deps.clock();
-    const state: OpenMenu = { placement, since, loaded: false, pushed: undefined };
-    const opened = this.#deps.windows.openMenu(placement.bounds, {
-      onReady: () => {
-        this.#deps.onLatency?.(this.#deps.clock() - since);
-      },
-      onLoad: () => {
-        if (this.#open !== state) return;
-        state.loaded = true;
-        state.pushed = undefined; // a (re)loaded page knows nothing
-        this.#push();
-      },
-      onClosed: () => {
-        if (this.#open !== state) return;
-        this.#open = undefined;
-        this.#lastChange = this.#deps.now();
-        this.#deps.stage.menuClosed();
-      },
-    });
+    const state: OpenMenu = {
+      placement,
+      since,
+      actions: new RateGate(MENU_ACTIONS.hz, MENU_ACTIONS.burst),
+      loaded: false,
+      built: undefined,
+      pushed: undefined,
+    };
+    let opened: boolean;
+    try {
+      opened = this.#deps.windows.openMenu(placement.bounds, {
+        onReady: () => {
+          this.#deps.onLatency?.(this.#deps.clock() - since);
+        },
+        onLoad: () => {
+          if (this.#open !== state) return;
+          state.loaded = true;
+          state.built = undefined; // a (re)loaded page knows nothing
+          state.pushed = undefined;
+          this.#push();
+        },
+        onClosed: () => {
+          if (this.#open !== state) return;
+          this.#open = undefined;
+          this.#lastChange = this.#deps.now();
+          this.#deps.stage.menuClosed();
+        },
+      });
+    } catch (error) {
+      // Window construction failed: nothing opened, so the controller tells the core `menu-closed` (never stuck in
+      // `menu`). The error name only: a message may carry paths.
+      const name = error instanceof Error ? error.name : typeof error;
+      (this.#deps.warn ?? console.warn)(`[menu] window failed to open: ${name}`);
+      return false;
+    }
     if (!opened) return false;
     this.#open = state;
     this.#lastChange = now;
@@ -105,7 +135,7 @@ export class MenuService {
 
   register(ipc: IpcRouter): void {
     ipc.on(CHANNEL.menuAction, (action) => {
-      if (this.#disposed || !this.#open || !this.#actions.pass(this.#deps.now())) return;
+      if (this.#disposed || !this.#open?.actions.pass(this.#deps.now())) return;
       switch (action.kind) {
         case 'switch':
           // The contract only shapes the key; it must be a registered switch target. The menu stays open: it shows
@@ -136,16 +166,40 @@ export class MenuService {
     const open = this.#open;
     const current = this.#deps.stage.active;
     if (!open?.loaded || current === undefined) return;
-    const state = menuState({
-      characters: this.#deps.gallery(),
+    // Runs after every stage dispatch (pointer samples at 30 Hz): rebuild only when an input changed.
+    const inputs: MenuInputs = {
       current,
       switching: this.#deps.stage.menuSwitch,
-      canSwitch: this.#deps.switchable().length > 0,
+      switchable: this.#deps.switchable(),
+      gallery: this.#deps.gallery(),
+    };
+    if (open.built && sameInputs(open.built, inputs)) return;
+    const state = menuState({
+      characters: inputs.gallery,
+      current,
+      switching: inputs.switching,
+      canSwitch: inputs.switchable.length > 0,
       anchor: open.placement.anchor,
     });
     if (!state) return;
     const serialised = JSON.stringify(state);
-    if (serialised === open.pushed) return;
-    if (sendEvent(() => this.#deps.windows.menuContents(), 'menu', CHANNEL.menuState, state)) open.pushed = serialised;
+    if (serialised !== open.pushed) {
+      if (!sendEvent(() => this.#deps.windows.menuContents(), 'menu', CHANNEL.menuState, state)) return;
+      open.pushed = serialised;
+    }
+    open.built = inputs;
   }
 }
+
+const sameSwitching = (a: MenuSwitching, b: MenuSwitching): boolean =>
+  a.kind === 'none' || b.kind === 'none' ? a.kind === b.kind : a.kind === b.kind && a.key === b.key;
+
+const sameItems = <T>(a: readonly T[], b: readonly T[]): boolean =>
+  a === b || (a.length === b.length && a.every((item, i) => item === b[i]));
+
+/** Same character, switch phase, targets and gallery packs (by identity: the registry keeps its pack objects). */
+const sameInputs = (a: MenuInputs, b: MenuInputs): boolean =>
+  a.current === b.current &&
+  sameSwitching(a.switching, b.switching) &&
+  sameItems(a.switchable, b.switchable) &&
+  sameItems(a.gallery, b.gallery);

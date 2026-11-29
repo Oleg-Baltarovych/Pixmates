@@ -20,5 +20,8 @@ export const MENU_WINDOW_SIDE_DIP = 2 * (MENU_WINDOW.radiusDip + MENU_WINDOW.ite
  */
 export const MENU_REOPEN_GAP_MS = 250;
 
-/** `menu:action` per menu window, like the stage's discrete input (`STAGE_ACTIONS`): a few choices per second. */
+/**
+ * `menu:action` per menu window (a fresh budget for each window opened), like the stage's discrete input
+ * (`STAGE_ACTIONS`): a few choices per second.
+ */
 export const MENU_ACTIONS = { hz: 5, burst: 5 } as const;

@@ -17,7 +17,7 @@ import { maxScale, presetScales, stepScale, type ScaleInput } from '../../core/s
 import { sensingOf, type Sensing } from '../../core/sensing.ts';
 import { initialState } from '../../core/state.ts';
 import { switchTarget } from '../../core/switch.ts';
-import { step, wakeAtOf } from '../../core/behavior/engine.ts';
+import { shownAt, step, wakeAtOf } from '../../core/behavior/engine.ts';
 import type {
   CharacterId,
   CoreEvent,
@@ -27,7 +27,6 @@ import type {
   FxMark,
   Layer,
   MoodState,
-  PointerInput,
   PowerState,
   World,
 } from '../../core/types.ts';
@@ -239,12 +238,22 @@ export class StageController {
       this.#hitGateOf(role).offer(overOpaque);
     });
     ipc.on(CHANNEL.stageInput, (input, role) => {
-      // A menu opens only over the character: the core's hover state (last `stage:hit` opaque = click-through off).
-      // A forged right-click elsewhere opens nothing (plan M1-25).
-      if (input.kind === 'context-menu' && (this.#core?.hitThrough ?? true)) return;
+      if (input.kind === 'context-menu') {
+        // A menu opens only over the character: the core's hover state (last `stage:hit` opaque = click-through off,
+        // plan M1-25) and, since the stage reports that hit itself, main's own cursor inside the character's frame
+        // as the stage shows it now (M1-25 security review). A forged right-click elsewhere opens nothing.
+        const core = this.#core;
+        if (!core || core.hitThrough) return;
+        const cursor = this.#overlayCursor();
+        if (!this.#onCharacter(core, cursor)) return;
+        if (!this.#passes(input, role)) return;
+        this.#lastInput.set(role, input);
+        this.#dispatch({ type: 'input', input: { kind: 'context-menu', ...cursor } });
+        return;
+      }
       if (!this.#passes(input, role)) return;
       this.#lastInput.set(role, input);
-      this.#dispatch({ type: 'input', input: this.#pointerInput(input) });
+      this.#dispatch({ type: 'input', input });
     });
     ipc.on(CHANNEL.stageLoaded, ({ key, ok }) => {
       this.#onLoaded(key, ok);
@@ -287,18 +296,31 @@ export class StageController {
     return gate;
   }
 
-  /** Stage input as the core takes it; a right-click opens the menu at the cursor main reads, in overlay DIP. */
-  #pointerInput(input: StageInput): PointerInput {
-    if (input.kind !== 'context-menu') return input;
+  /** Main's cursor in overlay DIP: where a right-click opens the menu. */
+  #overlayCursor(): { readonly x: number; readonly y: number } {
     // The stage covers one display's work area (`display()`); if multi-monitor arrives, `display()` must return the
     // display the stage is on, or this point lands on the wrong screen.
     const cursor = this.#deps.cursor();
     const { workArea } = this.#deps.display();
-    return {
-      kind: 'context-menu',
-      x: cursor.x - workArea.x,
-      y: cursor.y - workArea.y,
-    };
+    return { x: cursor.x - workArea.x, y: cursor.y - workArea.y };
+  }
+
+  /**
+   * Whether `p` (overlay DIP) is inside the character's frame where the stage shows it now: the core's shown foot
+   * pivot (`shownAt`), the pack's frame at the stage scale, placed by the shown anim's pivot (else the pack's).
+   */
+  #onCharacter(core: CoreState, p: { readonly x: number; readonly y: number }): boolean {
+    const manifest = this.#characters()[0]?.pack.manifest;
+    if (!manifest) return false;
+    const pivot = shownAt(core, this.#deps.now());
+    const dipPerPx = this.#scale / this.#deps.display().scaleFactor;
+    const width = manifest.frameSize.w * dipPerPx;
+    const height = manifest.frameSize.h * dipPerPx;
+    const shown = this.#shownPose ? manifest.animations[this.#shownPose.anim] : undefined;
+    const anchor = shown?.anchor ?? manifest.anchor;
+    const left = pivot.x - anchor.x * width;
+    const top = pivot.y - anchor.y * height;
+    return p.x >= left && p.x < left + width && p.y >= top && p.y < top + height;
   }
 
   /** Called once the stage window exists: click-through on, layer, scale. */

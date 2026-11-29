@@ -2,6 +2,7 @@
 // whenever the behaviour leaves `menu` (hidden, a fall), pushes `menu:state`, and acts on `menu:action` — with the
 // re-open and action floods cut in main.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as menuStateModule from '../../../src/main/menu/state.ts';
 import { MENU_ACTIONS, MENU_REOPEN_GAP_MS, MENU_WINDOW_SIDE_DIP } from '../../../src/content/menu.ts';
 import type { CoreState } from '../../../src/core/types.ts';
 import { MenuService, type MenuServiceDeps } from '../../../src/main/menu/service.ts';
@@ -10,6 +11,13 @@ import type { MenuBounds, MenuHooks } from '../../../src/main/windows/manager.ts
 import { IPC } from '../../../src/shared/ipc.ts';
 import { rig, run, stubPack } from '../../fixtures/stage-controller.ts';
 
+// Counts the state builds (a rebuild = gallery cells + serialisation), passing every call through.
+vi.mock('../../../src/main/menu/state.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../src/main/menu/state.ts')>();
+  return { ...actual, menuState: vi.fn(actual.menuState) };
+});
+const menuStateBuilds = vi.mocked(menuStateModule.menuState);
+
 const packs = new Map(['pixmates.maid', 'pixmates.witch', 'pixmates.goth'].map((id) => [id, stubPack(id)]));
 
 function harness(overrides: Partial<MenuServiceDeps> = {}) {
@@ -17,7 +25,7 @@ function harness(overrides: Partial<MenuServiceDeps> = {}) {
   let open = false;
   const opened: MenuBounds[] = [];
   const sent: [string, unknown][] = [];
-  let kind = 'idle';
+  let kind: CoreState['behavior']['kind'] = 'idle';
   let switching: MenuSwitching = { kind: 'none' };
   const stage = {
     get core() {
@@ -89,7 +97,7 @@ function harness(overrides: Partial<MenuServiceDeps> = {}) {
     openAt,
     isOpen: () => open,
     hooks: () => hooks,
-    setKind: (k: string) => {
+    setKind: (k: CoreState['behavior']['kind']) => {
       kind = k;
     },
     setSwitching: (s: MenuSwitching) => {
@@ -145,6 +153,26 @@ describe('opening', () => {
   });
 });
 
+describe('a window that cannot be built', () => {
+  it('opens nothing and logs the error name only (the controller then sends menu-closed)', () => {
+    const warn = vi.fn();
+    const h = harness({
+      warn,
+      windows: {
+        openMenu: () => {
+          throw new TypeError('C:\Users\someone\secret path');
+        },
+        closeMenu: () => undefined,
+        menuContents: () => undefined,
+      },
+    });
+    expect(h.openAt(900, 500)).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toContain('TypeError');
+    expect(String(warn.mock.calls[0]?.[0])).not.toContain('secret');
+  });
+});
+
 describe('closing', () => {
   it('the window closing tells the core (menu-closed)', () => {
     const h = harness();
@@ -153,7 +181,7 @@ describe('closing', () => {
     expect(h.stage.menuClosed).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['hidden', 'fall', 'drag', 'switch_out'])('closes the window once the behaviour is %s', (kind) => {
+  it.each(['hidden', 'fall', 'drag', 'switch_out'] as const)('closes the window once the behaviour is %s', (kind) => {
     const h = harness();
     h.openAt(900, 500);
     h.setKind(kind);
@@ -190,6 +218,33 @@ describe('menu:state', () => {
     h.menu.sync();
     expect(h.sent).toHaveLength(2);
     expect(h.sent[1]?.[1]).toMatchObject({ switching: { kind: 'loading', key: 'pixmates.witch' } });
+  });
+
+  it('an unchanged input (character, switch phase, targets, gallery) is not rebuilt or pushed again', () => {
+    const h = harness();
+    h.openAt(900, 500);
+    h.hooks()?.onLoad();
+    const builds = menuStateBuilds.mock.calls.length;
+    for (let i = 0; i < 30; i++) h.menu.sync(); // one second of pointer dispatches
+    expect(menuStateBuilds.mock.calls.length).toBe(builds);
+    expect(h.sent).toHaveLength(1);
+    h.setSwitching({ kind: 'loading', key: 'pixmates.witch' });
+    h.menu.sync();
+    expect(menuStateBuilds.mock.calls.length).toBe(builds + 1);
+    h.menu.sync();
+    expect(menuStateBuilds.mock.calls.length).toBe(builds + 1);
+    h.setSwitching({ kind: 'loading', key: 'pixmates.witch' }); // a new object, the same phase
+    h.menu.sync();
+    expect(menuStateBuilds.mock.calls.length).toBe(builds + 1);
+    expect(h.sent).toHaveLength(2);
+  });
+
+  it('a reloaded page gets the state again even when nothing changed', () => {
+    const h = harness();
+    h.openAt(900, 500);
+    h.hooks()?.onLoad();
+    h.hooks()?.onLoad();
+    expect(h.sent).toHaveLength(2);
   });
 
   it('nothing is pushed before the page loads', () => {
@@ -244,6 +299,19 @@ describe('menu:action', () => {
     expect(h.stage.requestSwitch).toHaveBeenCalledTimes(MENU_ACTIONS.burst);
   });
 
+  it('each opened window gets its own action budget', () => {
+    const h = harness();
+    h.openAt(900, 500);
+    for (let i = 0; i < MENU_ACTIONS.burst; i++) h.act({ kind: 'switch', key: 'pixmates.witch' });
+    h.act({ kind: 'close' }); // past the burst: dropped
+    expect(h.isOpen()).toBe(true);
+    h.deps.windows.closeMenu();
+    vi.advanceTimersByTime(MENU_REOPEN_GAP_MS);
+    h.openAt(900, 500);
+    for (let i = 0; i < MENU_ACTIONS.burst; i++) h.act({ kind: 'switch', key: 'pixmates.goth' });
+    expect(h.stage.requestSwitch).toHaveBeenCalledTimes(2 * MENU_ACTIONS.burst);
+  });
+
   it('after dispose nothing opens and actions do nothing', () => {
     const h = harness();
     h.menu.dispose();
@@ -254,13 +322,12 @@ describe('menu:action', () => {
 });
 
 describe('with the real stage controller and core', () => {
-  function wired() {
+  function wired(build: () => void = () => undefined) {
     let open = false;
     let hooks: MenuHooks | undefined;
     const late: { menu?: MenuService } = {};
     const r = rig(
       {
-        cursor: () => ({ x: 900, y: 900 }),
         openMenu: (x, y) => late.menu?.open(x, y) ?? false,
         syncMenu: () => {
           late.menu?.sync();
@@ -271,6 +338,7 @@ describe('with the real stage controller and core', () => {
     const menu = new MenuService({
       windows: {
         openMenu: (_bounds, h) => {
+          build();
           if (open) return false;
           open = true;
           hooks = h;
@@ -291,6 +359,7 @@ describe('with the real stage controller and core', () => {
       clock: () => 0,
       hideStage: () => undefined,
       showSettings: () => undefined,
+      warn: () => undefined,
     });
     late.menu = menu;
     r.stage.attach(r.window.win);
@@ -335,6 +404,29 @@ describe('with the real stage controller and core', () => {
     w.send('stage:input', { kind: 'context-menu' });
     expect(w.isOpen()).toBe(true);
     w.closeByUser();
+    expect(w.stage.core?.behavior.kind).not.toBe('menu');
+  });
+
+  it('a window that throws while being built leaves the core out of menu (the step goes on)', () => {
+    const w = wired(() => {
+      throw new Error('window construction failed');
+    });
+    w.send('stage:hit', { overOpaque: true });
+    w.send('stage:input', { kind: 'context-menu' });
+    expect(w.isOpen()).toBe(false);
+    expect(w.stage.core?.behavior.kind).not.toBe('menu');
+    run(1_000);
+    expect(w.stage.core?.behavior.kind).not.toBe('menu');
+  });
+
+  it('a refused open (the re-open gap) queues menu-closed: the core does not stay in menu', () => {
+    const w = wired();
+    w.send('stage:hit', { overOpaque: true });
+    w.send('stage:input', { kind: 'context-menu' });
+    expect(w.isOpen()).toBe(true);
+    w.closeByUser();
+    w.send('stage:input', { kind: 'context-menu' }); // < MENU_REOPEN_GAP_MS after the close
+    expect(w.isOpen()).toBe(false);
     expect(w.stage.core?.behavior.kind).not.toBe('menu');
   });
 });
