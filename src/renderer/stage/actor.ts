@@ -77,8 +77,11 @@ function destroyGpu(
 export function destroyActor(actor: Actor): void {
   clearTimeout(actor.frameTimer);
   clearTimeout(actor.cycleTimer);
+  // The body shows a frame texture (freed below) or `Texture.EMPTY` (shared, never destroyed); the label owns its own.
   actor.sprite.destroy();
+  const labelTexture = actor.label?.texture;
   actor.label?.destroy();
+  labelTexture?.destroy();
   destroyGpu([actor.textures, actor.mirroredTextures], actor.sources);
 }
 

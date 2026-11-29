@@ -21,8 +21,31 @@ describe('spriteTopLeft', () => {
 
   it('honours a per-animation anchor (sit_edge pivot on the seat: the legs hang below the edge)', () => {
     const at = spriteTopLeft({ ...base, pivotX: 400, pivotY: 800, anchorX: 0.5, anchorY: 0.8304, mirrored: false });
-    expect(at.y).toBe(snapDip(800 - 0.8304 * 56 * 3.2, 1.25));
     expect(at.y + 56 * 3.2).toBeGreaterThan(800); // the frame reaches below the surface
+  });
+
+  it('puts the surface on a whole art row: a pixel-centre seat (row 46, y 46.5/56 → 0.8304) sits on row 46 top', () => {
+    // M1-27 review (art): the edge must not split an art row. The rig writes joints at pixel centres (k + ½) and
+    // the manifest rounds them to 4 decimals (0.8304·56 = 46.5024; 40.5/56 → 0.7232·56 = 40.4992): both land on the
+    // top of their row, so the skirt stays above the edge and the legs start fully below it.
+    const dpr = 1;
+    const args = { ...base, dpr, pixelDip: 4, pivotX: 400, pivotY: 800, anchorX: 0.5, mirrored: false };
+    expect(spriteTopLeft({ ...args, anchorY: 0.8304 }).y).toBe(800 - 46 * 4);
+    expect(spriteTopLeft({ ...args, anchorY: 0.7232 }).y).toBe(800 - 40 * 4);
+    // A boundary anchor stays where it is, even one rounded a hair short (46/56 → 0.8214·56 = 45.9984).
+    expect(spriteTopLeft({ ...args, anchorY: 1 }).y).toBe(800 - 56 * 4);
+    expect(spriteTopLeft({ ...args, anchorY: 0.8214 }).y).toBe(800 - 46 * 4);
+    // At 125 % (3 device px per art px) the rows above the edge are whole art rows too, up to the device-px snap.
+    const at = spriteTopLeft({
+      ...base,
+      pixelDip: 2.4,
+      pivotX: 400,
+      pivotY: 571,
+      anchorX: 0.5,
+      anchorY: 0.8304,
+      mirrored: false,
+    });
+    expect(Math.abs((571 - at.y) * 1.25 - 46 * 3)).toBeLessThanOrEqual(0.5);
   });
 
   it('a mirrored frame flips about the pivot column, so the feet do not jump when travel turns left', () => {

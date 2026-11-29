@@ -28,8 +28,9 @@ export const DRAG_FPS = 60;
 
 /**
  * Frame-rate budget of the stage's frame timer (SPEC §3.3, plan M1 acceptance 6): an animation plays at its authored
- * fps but never above `max`; `byAnim` caps single animations lower (sleep ≤ 2 fps). Never below `WALK_TRAVEL.fps` for
- * `walk`: strides are locked to its frames (ADR 010).
+ * fps but never above `max`; `byAnim` caps single animations lower (sleep ≤ 2 fps). `byAnim` is keyed on the exact
+ * resolved animation name: the cap covers `sleep` only, not a variant such as `sleep_b` (add its own key if one is
+ * authored). `max` is never below `WALK_TRAVEL.fps` and `walk` has no cap: strides are locked to its frames (ADR 010).
  */
 export const STAGE_FPS: { readonly max: number; readonly byAnim: Readonly<Record<string, number>> } = {
   max: 12,

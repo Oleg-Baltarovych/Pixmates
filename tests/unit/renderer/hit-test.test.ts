@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { isOpaqueInFrame, OPAQUE_ALPHA, type AlphaMask } from '../../../src/renderer/stage/hit-test.ts';
+import {
+  hitChange,
+  isOpaqueInFrame,
+  OPAQUE_ALPHA,
+  topHit,
+  type AlphaMask,
+} from '../../../src/renderer/stage/hit-test.ts';
 import { manifestSchema } from '../../../src/shared/pack.ts';
 import { decodePng } from '../../../tools/lib/png.ts';
 import { buildOutput } from '../../../tools/lib/sprite-outputs.ts';
@@ -44,6 +50,33 @@ describe('isOpaqueInFrame', () => {
     // The faint (3,0) shows at screen column 0 and still does not count; outside the frame stays transparent.
     expect(isOpaqueInFrame(mask, mirrored, 0, 0, 1, 0.5, 0.5)).toBe(false);
     expect(isOpaqueInFrame(mask, mirrored, 0, 0, 1, 4.5, 0.5)).toBe(false);
+  });
+});
+
+describe('hitChange (M1-27 review: click-through follows the pose, not only the mouse)', () => {
+  // One actor showing `whole` at (0, 0), 1 DIP per art px: (1.5, 0.5) is opaque, (0.5, 0.5) is not.
+  const at = (x: number, visible = true) => ({ mask, rect: whole, x, y: 0, pixelDip: 1, visible });
+  const cursor = { x: 1.5, y: 0.5 };
+
+  it('reports a change when the pose moves under a still cursor, nothing when it stays the same', () => {
+    expect(hitChange(false, cursor, [at(0)])).toBe(true); // the sprite moved under the cursor
+    expect(hitChange(true, cursor, [at(0)])).toBeNull(); // still over it: no report (no flood)
+    expect(hitChange(true, cursor, [at(1)])).toBe(false); // it moved away: transparent column under the cursor
+    expect(hitChange(false, cursor, [at(1)])).toBeNull();
+  });
+
+  it('a hidden actor or no known cursor is never opaque', () => {
+    expect(hitChange(true, cursor, [at(0, false)])).toBe(false);
+    expect(hitChange(true, undefined, [at(0)])).toBe(false);
+    expect(hitChange(false, undefined, [at(0)])).toBeNull();
+  });
+
+  it('topHit picks the topmost (last drawn) actor under the point', () => {
+    const a = { ...at(0), id: 'a' };
+    const b = { ...at(0), id: 'b' };
+    expect(topHit([a, b], 1.5, 0.5)?.id).toBe('b');
+    expect(topHit([a, { ...b, visible: false }], 1.5, 0.5)?.id).toBe('a');
+    expect(topHit([a, b], 0.5, 0.5)).toBeUndefined();
   });
 });
 

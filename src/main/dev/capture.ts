@@ -1,8 +1,10 @@
 // Dev-only (unpackaged + `--capture-stage=<dir>`): captures the stage page, crops to the sprite and composites it
 // over a light and a dark backdrop, so agents can check the render without screenshotting the user's desktop.
 // `--capture-poses` (M1-27) instead pushes a fixed series of `stage:frame-state` snapshots (idle, walk right at two
-// moments, walk left, reversed turn, sit, hidden) with a seq above main's, so the core's own pushes are dropped as
-// stale, and captures each one: the stage renderer is checked on exactly the poses an art review needs.
+// moments, walk left, reversed turn, standing and sitting on a raised edge, sleep at three moments, hidden) with a seq
+// above main's, so the core's own pushes are dropped as stale, and captures each one: the stage renderer is checked on
+// exactly the poses an art review needs. A shot on a raised edge records where the edge falls (device px) next to the
+// sprite's rows; `marker` draws it as a 1-device-px line in the composites.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { nativeImage, screen, type BrowserWindow, type NativeImage } from 'electron';
@@ -14,12 +16,22 @@ import { sendEvent } from '../ipc/handle.ts';
 const DELAY_MS = 4000;
 const PAD = 24;
 const BACKDROPS = { light: [236, 240, 244], dark: [27, 31, 42] } as const;
+/** The edge marker colour (`Shot.marker`): magenta, on neither backdrop nor any built-in palette. */
+const MARKER = [255, 0, 255] as const;
 
 type FrameState = PayloadOf<'stage:frame-state'>;
 
+/** The surface the sprite stands or sits on (overlay DIP), and whether to draw it. */
+interface Edge {
+  readonly y: number;
+  /** The display's scale factor: the captured bitmap is in device px whatever the image reports. */
+  readonly scaleFactor: number;
+  readonly marker: boolean;
+}
+
 /** Writes `<name>-light.png` / `<name>-dark.png` (the sprite crop over each backdrop) and `<name>-capture.json` (geometry,
- * device px). */
-function compose(image: NativeImage, dir: string, name: string): void {
+ * device px; with `edge`: its device row and the sprite's opaque rows above and below it). */
+function compose(image: NativeImage, dir: string, name: string, edge?: Edge): void {
   const page = image.getSize();
   // The bitmap is in device px (125 % → 1.25× the DIP size): crop and scan in device px, never resample.
   const scaleFactor = image.getScaleFactors()[0] ?? 1;
@@ -40,7 +52,22 @@ function compose(image: NativeImage, dir: string, name: string): void {
     }
   }
   mkdirSync(dir, { recursive: true });
-  const info = { pageDip: page, scaleFactor, bitmap: { width: w, height }, sprite: { minX, minY, maxX, maxY } };
+  // The edge lies between device rows `edgeRow − 1` (last row above it) and `edgeRow` (first row of the surface).
+  const edgeDevice = edge === undefined ? undefined : edge.y * edge.scaleFactor;
+  const edgeRow = edgeDevice === undefined ? undefined : Math.round(edgeDevice);
+  const info = {
+    pageDip: page,
+    scaleFactor,
+    bitmap: { width: w, height },
+    sprite: { minX, minY, maxX, maxY },
+    ...(edge === undefined || edgeRow === undefined
+      ? {}
+      : {
+          edge: { dip: edge.y, device: edgeDevice, row: edgeRow },
+          rowsAbove: Math.max(0, Math.min(maxY + 1, edgeRow) - minY),
+          rowsBelow: Math.max(0, maxY + 1 - Math.max(minY, edgeRow)),
+        }),
+  };
   writeFileSync(join(dir, `${name}-capture.json`), JSON.stringify(info, null, 2));
   if (maxX < 0) return;
   const x0 = Math.max(0, minX - PAD);
@@ -59,6 +86,9 @@ function compose(image: NativeImage, dir: string, name: string): void {
         out[d + 1] = Math.round((bgra[s + 1] ?? 0) + g * (1 - a));
         out[d + 2] = Math.round((bgra[s + 2] ?? 0) + r * (1 - a));
         out[d + 3] = 255;
+        if (edge?.marker === true && y + y0 === edgeRow) {
+          [out[d + 2], out[d + 1], out[d]] = MARKER;
+        }
       }
     }
     const png = nativeImage.createFromBitmap(out, { width: cw, height: ch }).toPNG();
@@ -82,6 +112,8 @@ interface Shot {
   readonly atMs: number;
   /** `y` = the overlay bottom (the floor) unless `raised` (a window top 30 % up: room for legs below the edge). */
   readonly raised?: boolean;
+  /** Draw the raised edge as a 1-device-px line (dev review of the seat row). */
+  readonly marker?: boolean;
   readonly pose: (x: number, y: number, stepDip: number) => Pose;
 }
 
@@ -114,11 +146,21 @@ const SHOTS: readonly Shot[] = [
   { name: 'walk-left', atMs: 2.5 * FRAME_MS, pose: (x, y, step) => walk('left', x, y, step) },
   // Reversed one-shot after a left walk: ends on frame 0, front-ish, no mirror jump.
   { name: 'turn-rev', atMs: 600, pose: (x, y) => still('turn', x, y, { facing: 'left', playback: 'rev' }) },
-  { name: 'sit', atMs: 500, raised: true, pose: (x, y) => still('sit_edge', x, y) },
+  // Standing on a raised edge: the lowest opaque row must be the last one above it (nothing cut, nothing floating).
+  { name: 'idle-raised', atMs: 500, raised: true, pose: (x, y) => still('idle_a', x, y) },
+  { name: 'sit', atMs: 500, raised: true, marker: true, pose: (x, y) => still('sit_edge', x, y) },
+  // Sleep plays at the 2 fps cap (`STAGE_FPS`): one shot inside each of its first three frames.
+  { name: 'sleep-a', atMs: 250, raised: true, pose: (x, y) => still('sleep', x, y) },
+  { name: 'sleep-b', atMs: 750, raised: true, pose: (x, y) => still('sleep', x, y) },
+  { name: 'sleep-c', atMs: 1250, raised: true, pose: (x, y) => still('sleep', x, y) },
   { name: 'hidden', atMs: 300, pose: (x, y) => still('idle_a', x, y, { visible: false }) },
 ];
 
 function capturePoses(stage: () => BrowserWindow | undefined, dir: string, source: PoseSource): void {
+  const push = (win: BrowserWindow, character: string, seq: number, pose: Pose): void => {
+    const frame: FrameState = { seq, key: character, sinceMs: Date.now(), fx: [], ...pose };
+    sendEvent((role) => (role === 'stage' ? win.webContents : undefined), 'stage', CHANNEL.stageFrameState, frame);
+  };
   const run = async (): Promise<void> => {
     for (const [index, shot] of SHOTS.entries()) {
       const win = stage();
@@ -128,18 +170,20 @@ function capturePoses(stage: () => BrowserWindow | undefined, dir: string, sourc
       const scaleFactor = screen.getDisplayMatching(bounds).scaleFactor;
       const stepDip = (WALK_TRAVEL.pxPerFrame * source.scale()) / scaleFactor;
       const y = shot.raised === true ? Math.round(bounds.height * (1 - RAISE)) : bounds.height;
-      const frame: FrameState = {
-        seq: SEQ_BASE + index,
-        key: character,
-        sinceMs: Date.now(),
-        fx: [],
-        ...shot.pose(Math.round(bounds.width / 2), y, stepDip),
-      };
-      sendEvent((role) => (role === 'stage' ? win.webContents : undefined), 'stage', CHANNEL.stageFrameState, frame);
+      push(win, character, SEQ_BASE + index, shot.pose(Math.round(bounds.width / 2), y, stepDip));
       await new Promise((resolve) => setTimeout(resolve, shot.atMs));
-      compose(await win.webContents.capturePage(), dir, `stage-${shot.name}`);
+      const edge = shot.raised === true ? { y, scaleFactor, marker: shot.marker === true } : undefined;
+      compose(await win.webContents.capturePage(), dir, `stage-${shot.name}`, edge);
     }
-    console.log(`[dev] stage poses captured to ${dir}`);
+    // The stage now drops the core's own snapshots (their seq is lower) until a restart: leave it showing a standing
+    // idle on the floor rather than the last (hidden) shot.
+    const win = stage();
+    const character = source.character();
+    if (win && character !== undefined) {
+      const bounds = win.getContentBounds();
+      push(win, character, SEQ_BASE + SHOTS.length, still('idle_a', Math.round(bounds.width / 2), bounds.height));
+    }
+    console.log(`[dev] stage poses captured to ${dir}; restart the app to hand the stage back to the core`);
   };
   setTimeout(() => {
     void run();

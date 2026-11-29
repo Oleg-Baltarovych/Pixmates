@@ -21,10 +21,10 @@ import { pingMain } from '../shared/ping.ts';
 import { stageWindowApi } from '../shared/window-api.ts';
 import { createActor, destroyActor, type Actor, type Pose } from './actor.ts';
 import { snapDip, spriteTopLeft } from './anchor.ts';
-import { needsMirror } from './facing.ts';
-import { isOpaqueInFrame } from './hit-test.ts';
-import { framePosition, isNewer, motionNext, toStageClock } from './motion.ts';
-import { devStepMs, frameAt, nextFrameInMs, playFps } from './timing.ts';
+import { planFrame } from './frame-plan.ts';
+import { hitChange, topHit } from './hit-test.ts';
+import { isNewer, toStageClock } from './motion.ts';
+import { devStepMs, playFps } from './timing.ts';
 
 type Payload = PayloadOf<'stage:characters'>;
 type FrameState = PayloadOf<'stage:frame-state'>;
@@ -33,6 +33,10 @@ const bridge = stageWindowApi();
 const api = bridge.stage;
 /** The stage clock: monotonic, so a wall-clock change never moves an animation (`motion.ts`). */
 const clock = (): number => performance.now();
+/** Set once the page is replaced (HMR) or unloaded: every step of `start()` that resumes after an await stops. */
+let disposed = false;
+/** Read through a call: TypeScript would otherwise keep a narrowing of `disposed` across an await. */
+const isDisposed = (): boolean => disposed;
 
 // Subscribe before any await: main pushes on did-finish-load, which can fire while Pixi initialises.
 let latest: Payload = { entries: [], fx: null, animCycle: false };
@@ -75,6 +79,10 @@ async function start(): Promise<void> {
     preference: 'webgl',
     skipExtensionImports: true,
   });
+  if (isDisposed()) {
+    app.destroy(); // unloaded while Pixi initialised: nothing below was set up, nothing else to undo
+    return;
+  }
   document.body.appendChild(app.canvas);
   app.ticker.maxFPS = DRAG_FPS;
 
@@ -84,13 +92,17 @@ async function start(): Promise<void> {
   let dragging = false;
   /** Last click-through report: the cursor is over an opaque pixel of a shown actor. */
   let overOpaque = false;
+  // Drag 1:1 with the pointer (the pointer owns the foot pivot); a press without travel is a click.
+  let drag:
+    | { actor: Actor; pointerId: number; dx: number; dy: number; startX: number; startY: number; moved: boolean }
+    | undefined;
   /** Renders once on demand; while the ticker runs it renders every tick itself. */
   const render = (): void => {
     if (app.ticker.started || renderQueued) return;
     renderQueued = true;
     queueMicrotask(() => {
       renderQueued = false;
-      app.render();
+      if (!isDisposed()) app.render();
     });
   };
   const pixelDip = (actor: Actor): number => actor.scale / window.devicePixelRatio;
@@ -103,6 +115,30 @@ async function start(): Promise<void> {
       app.ticker.stop();
       render(); // the last position
     }
+  };
+
+  // Click-through: report only changes of "over an opaque pixel of any character" (main toggles ignore, ≤ 30 Hz).
+  // Re-checked on every mouse move and after every pose or pivot change, at the last known cursor point.
+  /** Last cursor point on the stage (DIP); undefined once it left the window. */
+  let cursor: { x: number; y: number } | undefined;
+  const hitTargets = () =>
+    actors.map((actor) => ({
+      actor,
+      mask: actor.mask,
+      rect: actor.rect,
+      x: actor.sprite.x,
+      y: actor.sprite.y,
+      pixelDip: pixelDip(actor),
+      visible: actor.sprite.visible,
+    }));
+  const actorAt = (x: number, y: number): Actor | undefined => topHit(hitTargets(), x, y)?.actor;
+  /** Reports a click-through change at the cursor; the pointer owns the window while dragging. */
+  const rehit = (): void => {
+    if (drag) return;
+    const next = hitChange(overOpaque, cursor, hitTargets());
+    if (next === null) return;
+    overOpaque = next;
+    api.reportHit(next);
   };
 
   /** Puts the sprite (and the dev label) where the pivot and the shown animation's anchor say. */
@@ -134,46 +170,35 @@ async function start(): Promise<void> {
     }
   };
 
-  /** Shows `actor.pose` at `now` (frame, mirror, pivot) and sleeps until the next frame or stride. */
+  /** Shows `actor.pose` at `now` (frame, mirror, pivot) and sleeps until the next frame or stride (`planFrame`). */
   const refresh = (actor: Actor, now = clock()): void => {
     clearTimeout(actor.frameTimer);
     actor.frameTimer = undefined;
-    const pose = actor.pose;
-    if (!pose || !actor.sprite.visible) {
-      actor.continuous = false;
-      syncTicker();
-      return;
-    }
-    // Main resolves fallbacks already; resolving again never crashes on a name this pack lacks (rules/render.md).
-    const name = resolveAnim(pose.anim, actor.entry);
-    const anim = name === undefined ? undefined : actor.entry.animations[name];
-    if (name === undefined || !anim) return;
-    const fps = playFps(name, anim.fps, STAGE_FPS);
-    const elapsed = now - pose.start;
-    const index = frameAt(anim, fps, elapsed, pose.playback);
-    actor.mirrored = needsMirror(anim.facing, pose.facing);
-    const texture = (actor.mirrored ? actor.mirroredTextures : actor.textures).get(name)?.[index];
-    if (texture) actor.sprite.texture = texture;
-    const { w, h } = actor.entry.frameSize;
-    actor.rect = { x: anim.origin.x + index * w, y: anim.origin.y, w, h, mirrored: actor.mirrored };
-    if (!actor.held) actor.pivot = framePosition({ motion: pose.motion, sinceMs: pose.start }, WALK_TRAVEL.fps, now);
-    place(actor, name);
-    render();
-
-    const moves = motionNext(pose.motion, WALK_TRAVEL.fps, elapsed);
-    actor.continuous = moves.kind === 'continuous';
+    const plan = planFrame({
+      pose: actor.pose,
+      visible: actor.sprite.visible,
+      held: actor.held,
+      entry: actor.entry,
+      now,
+      caps: STAGE_FPS,
+      walkFps: WALK_TRAVEL.fps,
+    });
+    actor.continuous = plan.kind === 'show' && plan.continuous;
     syncTicker();
-    const nextFrame = nextFrameInMs(anim, fps, elapsed);
-    const nextStep = moves.kind === 'step' ? moves.inMs : null;
-    const delays = [nextFrame, nextStep].filter((ms): ms is number => ms !== null);
-    // A flight is drawn by the ticker; a held still pose wakes nothing (idle CPU, ADR 007).
-    if (actor.continuous || delays.length === 0) return;
-    actor.frameTimer = setTimeout(
-      () => {
-        refresh(actor);
-      },
-      Math.max(1, Math.ceil(Math.min(...delays))),
-    );
+    if (plan.kind === 'show') {
+      actor.mirrored = plan.mirrored;
+      const texture = (plan.mirrored ? actor.mirroredTextures : actor.textures).get(plan.name)?.[plan.index];
+      if (texture) actor.sprite.texture = texture;
+      actor.rect = plan.rect;
+      if (plan.pivot) actor.pivot = plan.pivot;
+      place(actor, plan.name);
+      render();
+    }
+    rehit();
+    if (plan.kind === 'none' || plan.wakeInMs === null) return;
+    actor.frameTimer = setTimeout(() => {
+      refresh(actor);
+    }, plan.wakeInMs);
   };
 
   const showActor = (actor: Actor, shown: boolean): void => {
@@ -191,10 +216,6 @@ async function start(): Promise<void> {
     if (!actor) return; // not built yet (applied after the build) or a switch target (M1-30)
     actor.pose = { anim: state.anim, facing: state.facing, playback: state.playback, motion: state.motion, start };
     actor.held = actor.held && dragging; // a drop holds the pivot until main's answer to it
-    if (!state.visible && overOpaque) {
-      overOpaque = false;
-      api.reportHit(false);
-    }
     showActor(actor, state.visible);
   };
   onFrame = applyFrame;
@@ -249,6 +270,7 @@ async function start(): Promise<void> {
   let building = Promise.resolve();
   const apply = (): void => {
     building = building.then(async () => {
+      if (isDisposed()) return; // queued before the teardown destroyed the app
       app.renderer.resolution = window.devicePixelRatio;
       const payload = latest;
       // Only the characters on stage now; a switch target (`incoming`) is built by M1-30.
@@ -259,6 +281,10 @@ async function start(): Promise<void> {
       if (signature !== builtFor) {
         destroyActors();
         const settled = await Promise.allSettled(entries.map(createActor));
+        if (isDisposed()) {
+          for (const result of settled) if (result.status === 'fulfilled') destroyActor(result.value);
+          return;
+        }
         actors = settled.flatMap((result, i) => {
           if (result.status === 'fulfilled') return [result.value];
           const reason: unknown = result.reason;
@@ -317,30 +343,13 @@ async function start(): Promise<void> {
   };
   app.ticker.add(onTick);
 
-  // Click-through: report only changes of "over an opaque pixel of any character" (main toggles ignore).
-  const actorAt = (x: number, y: number): Actor | undefined =>
-    [...actors]
-      .reverse()
-      .find((a) => a.sprite.visible && isOpaqueInFrame(a.mask, a.rect, a.sprite.x, a.sprite.y, pixelDip(a), x, y));
-  const hitAt = (x: number, y: number): void => {
-    const now = actorAt(x, y) !== undefined;
-    if (now === overOpaque) return;
-    overOpaque = now;
-    api.reportHit(now);
-  };
-
-  // Drag 1:1 with the pointer (the pointer owns the foot pivot); a press without travel is a click.
-  let drag:
-    | { actor: Actor; pointerId: number; dx: number; dy: number; startX: number; startY: number; moved: boolean }
-    | undefined;
   const onMouseMove = (event: MouseEvent): void => {
-    if (!drag) hitAt(event.clientX, event.clientY);
+    cursor = { x: event.clientX, y: event.clientY };
+    rehit();
   };
   const onMouseLeave = (): void => {
-    if (!drag && overOpaque) {
-      overOpaque = false;
-      api.reportHit(false);
-    }
+    cursor = undefined;
+    rehit();
   };
   const onPointerDown = (event: PointerEvent): void => {
     const actor = event.button === 0 ? actorAt(event.clientX, event.clientY) : undefined;
@@ -391,8 +400,9 @@ async function start(): Promise<void> {
     } else {
       api.sendInput({ kind: 'click' });
     }
+    cursor = { x: event.clientX, y: event.clientY };
     overOpaque = !overOpaque; // force a fresh report for where the cursor is now
-    hitAt(event.clientX, event.clientY);
+    rehit();
   };
   window.addEventListener('mousemove', onMouseMove);
   window.addEventListener('mouseleave', onMouseLeave);
@@ -420,6 +430,7 @@ async function start(): Promise<void> {
 
 // Every subscription and listener above is undone when the page module is replaced (HMR) or unloaded.
 const dispose = (): void => {
+  disposed = true;
   for (const undo of teardown.splice(0)) undo();
 };
 import.meta.hot?.dispose(dispose);

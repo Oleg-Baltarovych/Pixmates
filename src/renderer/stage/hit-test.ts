@@ -43,3 +43,37 @@ export function isOpaqueInFrame(
   if (ax < 0 || ay < 0 || ax >= mask.width || ay >= mask.height) return false;
   return (mask.alpha[ay * mask.width + ax] ?? 0) >= OPAQUE_ALPHA;
 }
+
+/** One drawn sprite for the hit-test: its atlas mask, the frame it shows and where (DIP). */
+export interface HitTarget {
+  readonly mask: AlphaMask;
+  readonly rect: FrameRect;
+  readonly x: number;
+  readonly y: number;
+  readonly pixelDip: number;
+  readonly visible: boolean;
+}
+
+/** The topmost (last drawn) visible target with an opaque pixel at the point, if any. */
+export function topHit<T extends HitTarget>(targets: readonly T[], pointX: number, pointY: number): T | undefined {
+  for (let i = targets.length - 1; i >= 0; i--) {
+    const t = targets[i];
+    if (t?.visible === true && isOpaqueInFrame(t.mask, t.rect, t.x, t.y, t.pixelDip, pointX, pointY)) return t;
+  }
+  return undefined;
+}
+
+/**
+ * The click-through report due for the last known cursor (undefined = outside the stage) over the targets as drawn
+ * now: the new "over an opaque pixel" value when it differs from `previous`, else null (report only changes). Run on
+ * every mouse move and after every pose or pivot change, so a sprite that moves under a still cursor (or away from
+ * it) toggles click-through without waiting for the mouse.
+ */
+export function hitChange(
+  previous: boolean,
+  cursor: { readonly x: number; readonly y: number } | undefined,
+  targets: readonly HitTarget[],
+): boolean | null {
+  const over = cursor !== undefined && topHit(targets, cursor.x, cursor.y) !== undefined;
+  return over === previous ? null : over;
+}

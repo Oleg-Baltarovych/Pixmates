@@ -22,11 +22,19 @@ export interface Placement {
   readonly dpr: number;
 }
 
+/**
+ * Art rows of the frame above the surface for an anchor `y` (0…1 of `frameH`): always a whole row, so the edge never
+ * splits an art row (M1-27 review). The rig writes joints at pixel centres (k + ½, e.g. the sit_edge seat) and the
+ * manifest rounds anchors to 4 decimals, so the value is first taken to the nearest half row; a centre then puts the
+ * surface on the top of its row k (the skirt above, the legs fully below), a boundary (feet, y = 1) stays put.
+ */
+export const rowsAbove = (anchorY: number, frameH: number): number => Math.floor(Math.round(anchorY * frameH * 2) / 2);
+
 /** Top-left (overlay DIP, device-pixel snapped) of the frame whose anchor sits on the pivot. */
 export function spriteTopLeft(p: Placement): { readonly x: number; readonly y: number } {
   const ax = p.mirrored ? 1 - p.anchorX : p.anchorX;
   return {
     x: snapDip(p.pivotX - ax * p.frameW * p.pixelDip, p.dpr),
-    y: snapDip(p.pivotY - p.anchorY * p.frameH * p.pixelDip, p.dpr),
+    y: snapDip(p.pivotY - rowsAbove(p.anchorY, p.frameH) * p.pixelDip, p.dpr),
   };
 }

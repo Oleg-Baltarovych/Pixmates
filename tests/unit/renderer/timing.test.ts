@@ -1,7 +1,7 @@
 // M1-27: the stage's frame clock. A frame-state names an animation and its start; the stage shows the frame for the
 // elapsed time (never by counting timer ticks), so a late timer, a reload or a hidden stretch lands on the right frame.
 import { describe, expect, it } from 'vitest';
-import { STAGE_FPS } from '../../../src/content/stage.ts';
+import { STAGE_FPS, WALK_TRAVEL } from '../../../src/content/stage.ts';
 import { devStepMs, frameAt, nextFrameInMs, playFps } from '../../../src/renderer/stage/timing.ts';
 
 const LOOP = { frames: 8, loop: true } as const;
@@ -21,7 +21,9 @@ describe('playFps (fps policy, SPEC §3.3)', () => {
   });
 
   it('never caps a walk below the stride rate: the foot would skate', () => {
-    expect(playFps('walk', 10, STAGE_FPS)).toBe(10);
+    expect(STAGE_FPS.max).toBeGreaterThanOrEqual(WALK_TRAVEL.fps);
+    expect(Object.hasOwn(STAGE_FPS.byAnim, 'walk')).toBe(false);
+    expect(playFps('walk', WALK_TRAVEL.fps, STAGE_FPS)).toBe(WALK_TRAVEL.fps);
   });
 });
 
