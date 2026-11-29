@@ -1,100 +1,10 @@
 // StageController effect interpretation (plan M1-22): the wake timer, `stage:frame-state` snapshots, click-through,
 // the switch's main side, persistence and sensing — on a fake stage window, the real core, fake timers.
-import type { BrowserWindow } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { POINTER_SAMPLES } from '../../../src/content/cursor.ts';
+import { POINTER_SAMPLES, POKE, STAGE_ACTIONS, STAGE_HIT } from '../../../src/content/cursor.ts';
 import { SWITCH_LOAD_TIMEOUT_MS, USER_IDLE_SLEEP_MS } from '../../../src/content/behavior.ts';
-import type { CharacterPack } from '../../../src/main/characters/registry.ts';
-import { StageController, type MoodPort, type StageControllerDeps } from '../../../src/main/stage/controller.ts';
-import type { MoodState } from '../../../src/core/types.ts';
-import { IPC, type PayloadOf } from '../../../src/shared/ipc.ts';
-import type { Manifest } from '../../../src/shared/pack.ts';
-
-type FrameState = PayloadOf<'stage:frame-state'>;
-type Characters = PayloadOf<'stage:characters'>;
-
-const ALL_ANIMS = ['idle_a', 'idle_b', 'walk', 'turn', 'happy', 'wave', 'think', 'talk', 'sit_edge', 'drag', 'fall'];
-
-/** A manifest the `stage:characters` contract accepts: one 48 × 56 frame per animation. */
-function stubPack(id: string, anims: readonly string[] = ALL_ANIMS, fallbacks: Record<string, string> = {}) {
-  const animations = Object.fromEntries(
-    anims.map((name, i) => [
-      name,
-      { file: 'sprites/atlas.png', frames: 1, fps: 6, loop: true, origin: { x: i * 48, y: 0 } },
-    ]),
-  );
-  const manifest = {
-    id,
-    frameSize: { w: 48, h: 56 },
-    anchor: { x: 0.5, y: 1 },
-    scaleRef: 48,
-    animations,
-    fallbacks,
-  } as unknown as Manifest; // test stub: the controller reads sizing, animations, fallbacks and anchor only
-  return { id, dir: '', manifest, atlas: 'sprites/atlas.png', atlasSize: { width: 48, height: 56 } } as CharacterPack;
-}
-
-/** A stage window that records what main sends and the click-through it sets. */
-function fakeWindow() {
-  const loadHandlers: (() => void)[] = [];
-  const send = vi.fn<(channel: string, payload: unknown) => void>();
-  const setIgnoreMouseEvents = vi.fn<(ignore: boolean) => void>();
-  const win = {
-    setIgnoreMouseEvents,
-    setAlwaysOnTop: vi.fn(),
-    setBounds: vi.fn(),
-    webContents: {
-      on: (event: string, handler: () => void) => {
-        if (event === 'did-finish-load') loadHandlers.push(handler);
-      },
-      send,
-      isDestroyed: () => false,
-    },
-  } as unknown as BrowserWindow; // test stub: the controller touches only these members
-  const sent = (channel: string): unknown[] => send.mock.calls.filter(([c]) => c === channel).map(([, p]) => p);
-  return {
-    win,
-    frames: () => sent('stage:frame-state') as FrameState[],
-    characters: () => sent('stage:characters') as Characters[],
-    lastFrame: () => (sent('stage:frame-state') as FrameState[]).at(-1),
-    ignore: () => setIgnoreMouseEvents.mock.calls.at(-1)?.[0],
-    reload: () => {
-      for (const handler of loadHandlers) handler();
-    },
-  };
-}
-
-type Handler = (request: unknown, role: 'stage') => void;
-
-function rig(overrides: Partial<StageControllerDeps> = {}, packs: CharacterPack[] = [stubPack('pixmates.maid')]) {
-  const display = { workArea: { x: 0, y: 0, width: 1920, height: 1032 }, scaleFactor: 1.25 };
-  const window = fakeWindow();
-  const stage = new StageController({
-    stage: () => window.win,
-    display: () => display,
-    cursor: () => ({ x: 0, y: 0 }),
-    now: () => Date.now(),
-    seed: 7,
-    characters: () => packs.map((pack) => ({ key: pack.id, pack })),
-    ...overrides,
-  });
-  const handlers = new Map<string, Handler>();
-  // test stub: register only calls `on(channel, handler)` on the router
-  stage.register({ on: (channel: string, handler: Handler) => handlers.set(channel, handler) } as unknown as Parameters<
-    StageController['register']
-  >[0]);
-  // The router parses with the contract before a handler runs; so does this stand-in.
-  const send = (channel: 'stage:input' | 'stage:hit' | 'stage:loaded', payload: unknown): void => {
-    handlers.get(channel)?.(IPC[channel].request.parse(payload), 'stage');
-  };
-  return { stage, display, window, send };
-}
-
-/** Advances the fake clock in `step` ms slices (timers fire on the way). */
-const run = (ms: number, step = 1_000): void => {
-  vi.advanceTimersByTime(0);
-  for (let t = 0; t < ms; t += step) vi.advanceTimersByTime(Math.min(step, ms - t));
-};
+import { IPC } from '../../../src/shared/ipc.ts';
+import { memoryMoods, rig, run, stubPack } from '../../fixtures/stage-controller.ts';
 
 beforeEach(() => {
   vi.useFakeTimers({ now: 1_750_000_000_000 });
@@ -191,6 +101,42 @@ describe('Fx marks', () => {
   });
 });
 
+describe('Fx marks: ends', () => {
+  it('hiding a sleeper pushes a snapshot without its Zzz (no Show while hidden)', () => {
+    const { stage, window } = rig();
+    stage.attach(window.win);
+    run(0);
+    stage.onUserIdle(USER_IDLE_SLEEP_MS);
+    run(20_000);
+    expect(window.lastFrame()?.fx).toEqual([{ mark: 'zzz', untilMs: null }]);
+    stage.setShown(false);
+    expect(stage.core?.behavior.kind).toBe('hidden');
+    expect(window.lastFrame()?.fx).toEqual([]);
+  });
+
+  it('a timed mark is pruned from the first snapshot after its end', () => {
+    const { stage, window, send } = rig();
+    stage.attach(window.win);
+    run(0);
+    send('stage:hit', { overOpaque: true });
+    for (let i = 0; i < POKE.burst; i++) {
+      send('stage:input', { kind: 'click' });
+      run(100, 100);
+    }
+    let sweat: { untilMs: number | null } | undefined;
+    for (let t = 0; t < 100 && !sweat; t++) {
+      run(100, 100);
+      sweat = window.lastFrame()?.fx.find((f) => f.mark === 'sweat');
+    }
+    expect(sweat?.untilMs).toBeGreaterThan(Date.now());
+    const until = sweat?.untilMs ?? 0;
+    run(until - Date.now() + 60_000, 100);
+    const after = window.frames().filter((f) => f.sinceMs >= until);
+    expect(after.length).toBeGreaterThan(0);
+    for (const frame of after) expect(frame.fx.map((f) => f.mark)).not.toContain('sweat');
+  });
+});
+
 describe('hidden stage', () => {
   it('lets every click through while hidden, whatever the hover said, and shows again on unhide', () => {
     const { stage, window, send } = rig();
@@ -217,6 +163,127 @@ describe('stage:input pointer samples', () => {
     run(0);
     for (let i = 0; i < 50; i++) send('stage:input', { kind: 'pointer', x: 100 + i, y: 500 });
     expect(stage.core?.cursor.trail.length).toBe(POINTER_SAMPLES.burst);
+  });
+});
+
+describe('stage:hit and the discrete stage:input kinds are rate-limited (security review M1-22)', () => {
+  it(`stage:hit floods are cut to ${String(STAGE_HIT.hz)} Hz, and the latest hit always lands`, () => {
+    const { stage, window, send } = rig();
+    stage.attach(window.win);
+    run(0);
+    const before = window.ignoreCount();
+    // 200 alternating hits in one instant, ending on "over the character".
+    for (let i = 0; i < 200; i++) send('stage:hit', { overOpaque: i % 2 === 1 });
+    expect(window.ignoreCount() - before).toBeLessThanOrEqual(STAGE_HIT.burst);
+    run(1_000, 10);
+    expect(window.ignore()).toBe(false);
+    // A dropped "not over it" is delivered once the gate opens: the stage stops capturing the mouse.
+    for (let i = 0; i < STAGE_HIT.burst; i++) send('stage:hit', { overOpaque: true });
+    send('stage:hit', { overOpaque: false });
+    expect(window.ignore()).toBe(false);
+    run((2 * 1_000) / STAGE_HIT.hz + 1, 1); // ≤ two gate periods
+    expect(window.ignore()).toBe(true);
+  });
+
+  it(`clicks / context-menus / drag-starts past ${String(STAGE_ACTIONS.burst)} back to back are dropped`, () => {
+    const openMenu = vi.fn(() => false);
+    const { stage, window, send } = rig({ openMenu });
+    stage.attach(window.win);
+    run(0);
+    for (let i = 0; i < 50; i++) send('stage:input', { kind: 'context-menu' });
+    expect(openMenu).toHaveBeenCalledTimes(STAGE_ACTIONS.burst);
+    run(1_000);
+    send('stage:input', { kind: 'context-menu' });
+    expect(openMenu).toHaveBeenCalledTimes(STAGE_ACTIONS.burst + 1);
+  });
+
+  it('fast clicking still reaches the poke burst', () => {
+    const { stage, window, send } = rig();
+    stage.attach(window.win);
+    run(0);
+    send('stage:hit', { overOpaque: true });
+    for (let i = 0; i < POKE.burst; i++) {
+      send('stage:input', { kind: 'click' });
+      run(100, 100);
+    }
+    run(5_000, 100); // the queued pokes play after the first one
+    expect(window.frames().some((f) => f.fx.some((m) => m.mark === 'sweat'))).toBe(true);
+  });
+
+  it('a drag-end or pointer-leave after a flood of clicks still lands (no stuck drag / hover)', () => {
+    const { stage, window, send } = rig();
+    stage.attach(window.win);
+    run(0);
+    send('stage:input', { kind: 'drag-start' });
+    expect(stage.core?.behavior.kind).toBe('drag');
+    for (let i = 0; i < 50; i++) send('stage:input', { kind: 'click' });
+    send('stage:input', { kind: 'drag-end', x: 500, y: 600, vx: 0, vy: 0 });
+    expect(stage.core?.behavior.kind).not.toBe('drag');
+    run(5_000);
+    send('stage:input', { kind: 'pointer', x: 500, y: 600 });
+    expect(stage.core?.cursor.trail.length).toBe(1);
+    for (let i = 0; i < 50; i++) send('stage:input', { kind: 'click' });
+    send('stage:input', { kind: 'pointer-leave' });
+    expect(stage.core?.cursor.trail.length).toBe(0);
+  });
+});
+
+describe('faults and quit', () => {
+  it('an effect sink that throws on a timer tick is logged without its message and the wake timer lives on', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const goth = stubPack('pixmates.goth');
+    const persistActive = vi.fn(() => {
+      throw new Error('C:\\Users\\someone\\secret');
+    });
+    const { stage, window, send } = rig({ pack: (id) => (id === goth.id ? goth : undefined), persistActive });
+    stage.attach(window.win);
+    run(0);
+    stage.requestSwitch(goth.id);
+    send('stage:loaded', { key: goth.id, ok: true });
+    run(10_000, 100);
+    expect(persistActive).toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith('[core] step failed: Error');
+    expect(JSON.stringify(error.mock.calls)).not.toContain('secret');
+    expect(vi.getTimerCount()).toBe(1);
+    const frames = window.frames().length;
+    run(10 * 60_000);
+    expect(window.frames().length).toBeGreaterThan(frames);
+  });
+
+  it('a Windows session end flushes the moods (no before-quit is guaranteed then)', () => {
+    const { moods, calls } = memoryMoods();
+    const { stage, window } = rig({ moods });
+    stage.attach(window.win);
+    window.emit('session-end');
+    expect(calls).toEqual(['flush']);
+  });
+
+  it('after dispose, late tray / menu / sensor calls are no-ops and never throw', () => {
+    const { moods } = memoryMoods();
+    const load = vi.spyOn(moods, 'load');
+    const { stage, window, send } = rig({ moods, pack: () => stubPack('pixmates.goth') });
+    stage.attach(window.win);
+    run(0);
+    const core = stage.core;
+    const pushed = window.log().length;
+    load.mockClear();
+    stage.dispose();
+    stage.requestSwitch('pixmates.goth');
+    stage.onUserIdle(USER_IDLE_SLEEP_MS);
+    stage.setShown(false);
+    send('stage:input', { kind: 'click' });
+    send('stage:hit', { overOpaque: true });
+    run(60_000);
+    expect(load).not.toHaveBeenCalled();
+    expect(stage.core).toBe(core);
+    expect(
+      window
+        .log()
+        .slice(pushed)
+        .filter(([channel]) => channel === 'stage:frame-state'),
+    ).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
@@ -298,20 +365,6 @@ describe('sensing', () => {
   });
 });
 
-/** An in-memory `MoodPort` that records the calls in order. */
-function memoryMoods(stored: Record<string, MoodState> = {}) {
-  const calls: string[] = [];
-  const moods: MoodPort = {
-    load: (id) => stored[id],
-    persist: (id, mood) => {
-      calls.push(`persist ${id}`);
-      stored[id] = mood;
-    },
-    flush: () => calls.push('flush'),
-  };
-  return { moods, calls, stored };
-}
-
 describe('character switch (main side)', () => {
   const goth = stubPack('pixmates.goth');
   const packs = new Map([['pixmates.goth', goth]]);
@@ -343,6 +396,39 @@ describe('character switch (main side)', () => {
     ).toEqual([['pixmates.goth', 'active']]);
     expect(calls).toEqual(['persist pixmates.maid', 'flush', 'active pixmates.goth']);
     expect(window.lastFrame()?.key).toBe('pixmates.goth');
+  });
+
+  it('stage:characters with the new pack active goes out before any frame of it, and its frames resolve through its own manifest', () => {
+    // Goth has no walk / turn / happy: what the core names for the arrival must resolve through goth's fallbacks.
+    const gothAnims = ['idle_a', 'idle_b', 'wave', 'drag', 'fall'];
+    const lean = stubPack('pixmates.goth', gothAnims, { walk: 'idle_b', turn: 'idle_b', happy: 'wave' });
+    const { stage, window, send } = rig({ pack: (id) => (id === lean.id ? lean : undefined) });
+    stage.attach(window.win);
+    run(0);
+    stage.requestSwitch(lean.id);
+    send('stage:loaded', { key: lean.id, ok: true });
+    run(10_000, 100);
+    expect(stage.core?.character.id).toBe(lean.id);
+    const log = window.log();
+    const committed = log.findIndex(
+      ([channel, payload]) =>
+        channel === 'stage:characters' &&
+        (payload as { entries: { key: string; slot: string }[] }).entries.every(
+          (e) => e.key === lean.id && e.slot === 'active',
+        ),
+    );
+    const firstGothFrame = log.findIndex(
+      ([channel, payload]) => channel === 'stage:frame-state' && (payload as { key: string }).key === lean.id,
+    );
+    expect(committed).toBeGreaterThan(-1);
+    expect(firstGothFrame).toBeGreaterThan(committed);
+    const before = log.slice(0, committed).filter(([channel]) => channel === 'stage:frame-state');
+    for (const [, frame] of before) expect((frame as { key: string }).key).toBe('pixmates.maid');
+    const after = window.frames().filter((f) => f.key === lean.id);
+    expect(after.length).toBeGreaterThan(0);
+    for (const frame of after) expect(gothAnims).toContain(frame.anim);
+    // The arrival names an anim goth lacks (walk-in → walk, poof → its smoke pose); it is drawn as goth's fallback.
+    expect(after.some((f) => f.anim === 'idle_b' || f.anim === 'wave')).toBe(true);
   });
 
   it('the target arrives with its stored mood', () => {

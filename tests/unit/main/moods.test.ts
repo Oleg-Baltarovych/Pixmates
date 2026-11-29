@@ -96,6 +96,15 @@ describe('MoodBuffer (PersistMood writes, SPEC §4.5, plan M1-22)', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('after dispose a late load (tray / menu during quit) reads nothing, so it never touches the closed DB', () => {
+    const { db } = memoryDb({ 'pixmates.maid': mood(70) });
+    const loadMood = vi.spyOn(db, 'loadMood');
+    const buffer = new MoodBuffer({ db, log: vi.fn() });
+    buffer.dispose();
+    expect(buffer.load('pixmates.maid')).toBeUndefined();
+    expect(loadMood).not.toHaveBeenCalled();
+  });
+
   it('a write that throws is logged and dropped, never thrown into the caller', () => {
     const { db, fail } = memoryDb();
     const log = vi.fn();

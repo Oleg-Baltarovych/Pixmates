@@ -18,6 +18,21 @@ export const CURSOR_TRAIL = { samples: 60 } as const;
 export const POINTER_SAMPLES = { hz: 30, burst: 2 } as const;
 
 /**
+ * Main's gate on `stage:hit` (security review M1-22): the same rate as pointer samples, per sender. A hit past the
+ * gate is not lost: the latest one is delivered when the gate opens again, so a dropped "not over the character"
+ * never leaves the stage capturing the mouse.
+ */
+export const STAGE_HIT = { hz: 30, burst: 2 } as const;
+
+/**
+ * Main's gate on the discrete `stage:input` kinds a hand makes on purpose (`click`, `context-menu`, `drag-start`),
+ * per sender: 5 per second on average, 10 back to back (fast clicking reaches the `POKE` burst well inside it).
+ * `drag-end` and `pointer-leave` are never rate-limited (dropping one could leave a drag or a hover stuck); only an
+ * exact repeat of the last input main delivered is dropped, which changes nothing in the core.
+ */
+export const STAGE_ACTIONS = { hz: 5, burst: 10 } as const;
+
+/**
  * Startle: a sharp pass near the character. Speed = straight-line distance from the newest earlier sample that is
  * `minSpanMs`…`maxSpanMs` old to the new one; it must exceed `speedDipS` and the path between them must come within
  * `nearArt` of the body centre. The span floor keeps bunched IPC samples (1 ms apart) from reading as a flick; the

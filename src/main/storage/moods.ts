@@ -1,6 +1,7 @@
 // Per-character mood writes (SPEC §4.5, plan M1-22): the core's `PersistMood` values are buffered per character id
 // (last value wins) and written in one `saveMoods` transaction `MOOD_FLUSH_MS` after the first change, at once on a
-// switch commit (`flush`) and on quit (`dispose`). Values go to the DB exactly as the core emitted them (unrounded,
+// switch commit (`flush`), on a Windows session end and on quit (`dispose`). A throttle, not a debounce: later
+// changes never push the write back. Values go to the DB exactly as the core emitted them (unrounded,
 // the core's `updatedAt`; D-28). Writes stay off the hot path: one timer, no write per petting.
 import { MOOD_FLUSH_MS } from '../../content/mood.ts';
 import type { CharacterId, MoodState } from '../../core/types.ts';
@@ -23,8 +24,12 @@ export class MoodBuffer implements MoodPort {
     this.#deps = deps;
   }
 
-  /** The buffered value if a write is pending, else the stored one; undefined = never stored. */
+  /**
+   * The buffered value if a write is pending, else the stored one; undefined = never stored, or after quit (the DB
+   * closes right after `dispose`; a late tray / menu call during quit must not reach it).
+   */
   load(id: CharacterId): MoodState | undefined {
+    if (this.#disposed) return undefined;
     return this.#pending.get(id) ?? this.#deps.db.loadMood(id);
   }
 

@@ -86,6 +86,7 @@ const fakeWindow = (): BrowserWindow =>
   ({
     setIgnoreMouseEvents: vi.fn(),
     setAlwaysOnTop: vi.fn(),
+    on: vi.fn(),
     webContents: { on: vi.fn(), send: vi.fn(), isDestroyed: () => false },
   }) as unknown as BrowserWindow; // test stub: the controller touches only these members
 

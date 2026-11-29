@@ -89,6 +89,7 @@ const fakeWindow = (): BrowserWindow =>
   ({
     setIgnoreMouseEvents: vi.fn(),
     setAlwaysOnTop: vi.fn(),
+    on: vi.fn(),
     webContents: { on: vi.fn() },
   }) as unknown as BrowserWindow; // test stub: attach touches only these members
 

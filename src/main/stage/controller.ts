@@ -3,7 +3,7 @@
 // loading, persistence and sensor cadence. Owns the overlay geometry, the integer sprite scale (D-10) and the layer
 // mode (D-9). It decides no behaviour: the core does.
 import type { BrowserWindow, BrowserWindowConstructorOptions, Display } from 'electron';
-import { POINTER_SAMPLES } from '../../content/cursor.ts';
+import { POINTER_SAMPLES, STAGE_ACTIONS, STAGE_HIT } from '../../content/cursor.ts';
 import { NEW_CHARACTER_MOOD } from '../../content/mood.ts';
 import {
   DEFAULT_LAYER,
@@ -37,7 +37,7 @@ import { sendEvent, type EventTargets, type IpcRouter } from '../ipc/handle.ts';
 import type { CharacterPack } from '../characters/registry.ts';
 import type { StageCharacter } from '../characters/selection.ts';
 import { WakeScheduler } from '../scheduler/scheduler.ts';
-import { RateGate } from './rate-gate.ts';
+import { LatestGate, RateGate } from './rate-gate.ts';
 
 /** One `stage:characters` animation entry from a validated manifest animation (pivot and facing pass through). */
 export function stageAnimation(a: Manifest['animations'][string]): StageAnimation {
@@ -88,7 +88,7 @@ export function stageWindowOptions(
 export interface MoodPort {
   /** The stored (or still buffered) mood; undefined = a character never seen before. */
   load(id: CharacterId): MoodState | undefined;
-  /** `PersistMood`: buffered, written debounced (`MOOD_FLUSH_MS`). */
+  /** `PersistMood`: buffered; one write `MOOD_FLUSH_MS` after the first change (a throttle, not a debounce). */
   persist(id: CharacterId, mood: MoodState): void;
   /** Writes what is buffered now (a switch commits, the app quits). */
   flush(): void;
@@ -145,6 +145,12 @@ export class StageController {
   readonly #scheduler: WakeScheduler;
   /** `stage:input` pointer samples per sender role, ≤ `POINTER_SAMPLES.hz`. */
   readonly #pointerGates = new Map<WindowRole, RateGate>();
+  /** `click` / `context-menu` / `drag-start` per sender role, ≤ `STAGE_ACTIONS.hz`. */
+  readonly #actionGates = new Map<WindowRole, RateGate>();
+  /** The last `stage:input` delivered per sender: an exact repeat of `drag-end` / `pointer-leave` is dropped. */
+  readonly #lastInput = new Map<WindowRole, StageInput>();
+  /** `stage:hit` per sender role, ≤ `STAGE_HIT.hz`, the latest always delivered. */
+  readonly #hitGates = new Map<WindowRole, LatestGate<boolean>>();
   /** Events raised while effects are interpreted (a refused load, a menu that cannot open) run after them, in order. */
   readonly #queue: CoreEvent[] = [];
   #draining = false;
@@ -157,6 +163,11 @@ export class StageController {
   #committed: StageCharacter | undefined;
   /** The switch target whose atlas the stage is building (`stage:characters` slot `incoming`). */
   #incoming: StageCharacter | undefined;
+  /**
+   * The character main told the core is loaded (`character-loaded{ok: true}`): the only one a `CommitSwitch` may name.
+   * Main never reports a load without the pack in hand, so a commit of anything else is a core bug (→ reset).
+   */
+  #ready: StageCharacter | undefined;
   #shownPose: Shown | undefined;
   /** Live marks: absolute end (main's clock) or null = until the next `Show` or hide (core `Fx` contract). */
   readonly #fx = new Map<FxMark, number | null>();
@@ -164,6 +175,10 @@ export class StageController {
   #seq = 0;
   /** The last snapshot pushed; re-pushed as is on `did-finish-load` (a reloaded stage resumes where it was). */
   #frame: FrameState | undefined;
+  /** Step failures per error name, logged like rejections (once, then at powers of ten). */
+  readonly #failures = new Map<string, number>();
+  /** After quit: every call is a no-op (late tray / menu / sensor calls must not step or throw). */
+  #disposed = false;
 
   constructor(deps: StageControllerDeps) {
     this.#deps = deps;
@@ -192,12 +207,12 @@ export class StageController {
   }
 
   register(ipc: IpcRouter): void {
-    ipc.on(CHANNEL.stageHit, ({ overOpaque }) => {
-      // A hidden stage draws nothing, so nothing on it is opaque (a late or forged hit must not capture the mouse).
-      this.#dispatch({ type: 'input', input: { kind: 'hover', overOpaque: overOpaque && this.#shown } });
+    ipc.on(CHANNEL.stageHit, ({ overOpaque }, role) => {
+      this.#hitGateOf(role).offer(overOpaque);
     });
     ipc.on(CHANNEL.stageInput, (input, role) => {
-      if (input.kind === 'pointer' && !this.#gateOf(role).pass(this.#deps.now())) return;
+      if (!this.#passes(input, role)) return;
+      this.#lastInput.set(role, input);
       this.#dispatch({ type: 'input', input: this.#pointerInput(input) });
     });
     ipc.on(CHANNEL.stageLoaded, ({ key, ok }) => {
@@ -205,11 +220,38 @@ export class StageController {
     });
   }
 
-  #gateOf(role: WindowRole): RateGate {
-    let gate = this.#pointerGates.get(role);
+  /**
+   * The `stage:input` rate limits (plan M1-22 + security review): pointer samples ≤ 30 Hz; the discrete kinds a hand
+   * makes on purpose a few per second; `drag-end` / `pointer-leave` never rate-limited — they end a drag or a hover,
+   * and dropping one could leave either stuck — only an exact repeat of the last delivered input is dropped (with
+   * nothing delivered in between it finds the core where the first one left it, so it changes nothing).
+   */
+  #passes(input: StageInput, role: WindowRole): boolean {
+    switch (input.kind) {
+      case 'pointer':
+        return gateOf(this.#pointerGates, role, POINTER_SAMPLES).pass(this.#deps.now());
+      case 'click':
+      case 'context-menu':
+      case 'drag-start':
+        return gateOf(this.#actionGates, role, STAGE_ACTIONS).pass(this.#deps.now());
+      case 'drag-end':
+      case 'pointer-leave':
+        return !sameInput(input, this.#lastInput.get(role));
+    }
+  }
+
+  #hitGateOf(role: WindowRole): LatestGate<boolean> {
+    let gate = this.#hitGates.get(role);
     if (!gate) {
-      gate = new RateGate(POINTER_SAMPLES.hz, POINTER_SAMPLES.burst);
-      this.#pointerGates.set(role, gate);
+      gate = new LatestGate({
+        ...STAGE_HIT,
+        now: this.#deps.now,
+        deliver: (overOpaque) => {
+          // A hidden stage draws nothing, so nothing on it is opaque (a late or forged hit must not capture the mouse).
+          this.#dispatch({ type: 'input', input: { kind: 'hover', overOpaque: overOpaque && this.#shown } });
+        },
+      });
+      this.#hitGates.set(role, gate);
     }
     return gate;
   }
@@ -236,6 +278,12 @@ export class StageController {
     this.#ensureCore();
     this.#applyHitThrough(win);
     this.#applyLayer(win);
+    // Windows ends the session (shutdown, restart, log-off): no `before-quit` is guaranteed after it, so the buffered
+    // moods are written now. Electron 45 delivers this on a window (`BaseWindow` `session-end`, win32 only);
+    // `powerMonitor` `shutdown` is Linux / macOS only.
+    win.on('session-end', () => {
+      this.#deps.moods?.flush();
+    });
     win.webContents.on('did-finish-load', () => {
       // A (re)loaded page knows nothing: what to draw, then where it is now (same snapshot, same `sinceMs`).
       this.#pushCharacters();
@@ -285,6 +333,7 @@ export class StageController {
 
   /** Switch to `id` (tray, menu, hotkey): it arrives with its stored mood; the core runs the transition. */
   requestSwitch(id: CharacterId): void {
+    if (this.#disposed) return;
     const mood = this.#deps.moods?.load(id) ?? {
       ...NEW_CHARACTER_MOOD,
       updatedAt: this.#deps.now(),
@@ -324,9 +373,11 @@ export class StageController {
     this.#pushWorld();
   }
 
-  /** Quit: no timer left, no sensor sink. The core is not stepped again. */
+  /** Quit: no timer left, no sensor sink, no held hit. The core is not stepped again; later calls are no-ops. */
   dispose(): void {
+    this.#disposed = true;
     this.#scheduler.dispose();
+    for (const gate of this.#hitGates.values()) gate.dispose();
     this.#sensing = undefined;
   }
 
@@ -455,11 +506,21 @@ export class StageController {
 
   /** Steps the core with `event` and every event its effects raise, then pushes the stage snapshot once. */
   #dispatch(event: CoreEvent): void {
+    if (this.#disposed) return;
     this.#queue.push(event);
     if (this.#draining) return;
     this.#draining = true;
     try {
       for (let next = this.#queue.shift(); next; next = this.#queue.shift()) this.#step(next);
+    } catch (error: unknown) {
+      // A core or effect-sink bug must not take the IPC handler or the wake timer down with it; the events still
+      // queued in this dispatch are dropped. The name only: a message can carry paths or user data.
+      this.#logCounted(
+        this.#failures,
+        '[core] step failed',
+        error instanceof Error ? error.name : 'unknown',
+        console.error,
+      );
     } finally {
       this.#draining = false;
       this.#queue.length = 0;
@@ -471,12 +532,37 @@ export class StageController {
     const core = this.#ensureCore();
     if (!core) return;
     const now = this.#deps.now();
-    const result = step(core, event, now);
-    this.#core = result.state;
-    for (const effect of result.effects) this.#interpret(effect, now);
-    // A hidden character shows nothing: its marks end with it (`Fx{untilMs: null}` lasts until hidden).
-    if (result.state.behavior.kind === 'hidden') this.#fx.clear();
-    this.#scheduler.schedule(result.wakeAt);
+    let wakeAt: number | null | undefined;
+    try {
+      const result = step(core, event, now);
+      this.#core = result.state;
+      for (const effect of result.effects) {
+        // An effect reset the core (`#commit`): the rest of this step belongs to the core that was dropped.
+        if (this.#core !== result.state) break;
+        this.#interpret(effect, now);
+      }
+      if (this.#core === result.state) {
+        // A hidden character shows nothing: its marks end with it (`Fx{untilMs: null}` lasts until hidden).
+        if (result.state.behavior.kind === 'hidden' && this.#fx.size > 0) {
+          this.#fx.clear();
+          this.#frameDirty = true;
+        }
+        wakeAt = result.wakeAt;
+      }
+    } finally {
+      // Whatever threw, the next wake is armed from the core main holds now (the timer that ran this step is spent).
+      const current = this.#core;
+      this.#scheduler.schedule(wakeAt !== undefined ? wakeAt : current ? wakeAtOf(current, now) : null);
+    }
+  }
+
+  /** Logs `prefix: key` once, then at ×10, ×100… (a broken sensor or a repeating fault does not flood the log). */
+  #logCounted(counts: Map<string, number>, prefix: string, key: string, log: (line: string) => void): void {
+    const id = `${prefix}: ${key}`;
+    const count = (counts.get(id) ?? 0) + 1;
+    counts.set(id, count);
+    if (count === 1) log(id);
+    else if (Number.isInteger(Math.log10(count))) log(`${id} (×${String(count)})`);
   }
 
   #interpret(effect: Effect, now: number): void {
@@ -506,6 +592,7 @@ export class StageController {
         return;
       case 'AbortSwitch':
         console.warn(`[switch] ${effect.id}: ${effect.reason}`);
+        if (this.#ready?.pack.id === effect.id) this.#ready = undefined;
         if (this.#incoming?.key === effect.id) {
           this.#incoming = undefined;
           this.#pushCharacters();
@@ -520,14 +607,9 @@ export class StageController {
       case 'SetSensing':
         this.#sensing?.({ desktop: effect.desktop, idle: effect.idle });
         return;
-      case 'Rejected': {
-        const key = `${effect.event}: ${effect.reason}`;
-        const count = (this.#rejected.get(key) ?? 0) + 1;
-        this.#rejected.set(key, count);
-        if (count === 1) console.warn(`[core] rejected ${key}`);
-        else if (Number.isInteger(Math.log10(count))) console.warn(`[core] rejected ${key} (×${String(count)})`);
+      case 'Rejected':
+        this.#logCounted(this.#rejected, `[core] rejected ${effect.event}`, effect.reason, console.warn);
         return;
-      }
     }
   }
 
@@ -574,14 +656,17 @@ export class StageController {
 
   /** `LoadCharacter`: the stage builds the target's atlas (`incoming`) and reports `stage:loaded`. */
   #load(id: CharacterId): void {
-    const primary = this.#characters()[0]?.pack;
-    if (primary?.id === id) {
+    // The core's pending target is `id` from now on: an earlier one can no longer commit.
+    this.#ready = undefined;
+    const primary = this.#characters()[0];
+    if (primary?.pack.id === id) {
       // A request back to the one on stage: its atlas is already there.
+      this.#ready = primary;
       this.#queue.push({
         type: 'character-loaded',
         id,
         ok: true,
-        anims: Object.keys(primary.manifest.animations),
+        anims: Object.keys(primary.pack.manifest.animations),
       });
       return;
     }
@@ -610,6 +695,7 @@ export class StageController {
       return;
     }
     const anims = Object.keys(incoming.pack.manifest.animations);
+    this.#ready = incoming;
     this.#dispatch({
       type: 'character-loaded',
       id: incoming.pack.id,
@@ -621,16 +707,24 @@ export class StageController {
   /**
    * `CommitSwitch`: the old character's `PersistMood` (emitted just before) is written now, the target becomes the one
    * on stage. The scale is kept unless the new pack sizes differently (then its preset scale, and a new world).
+   * The core commits only what main reported loaded (`#ready`); anything else is a core bug, and main and core would
+   * disagree on who is on stage: the core is rebuilt for the character on stage (with its stored mood) and the rest
+   * of the step is dropped (`#step`), so nothing of the phantom switch is persisted.
    */
   #commit(id: CharacterId): void {
     this.#deps.moods?.flush();
-    const pack = this.#incoming?.key === id ? this.#incoming.pack : this.#deps.pack?.(id);
-    if (!pack) {
-      console.error(`[switch] ${id}: committed without a pack`);
+    const ready = this.#ready;
+    this.#ready = undefined;
+    if (ready?.pack.id !== id) {
+      console.error(`[switch] ${id}: committed but never loaded; core reset`);
+      this.#core = undefined;
+      this.#incoming = undefined;
+      this.#ensureCore();
+      this.#pushCharacters();
       return;
     }
     const before = this.#sizing();
-    this.#committed = { key: pack.id, pack };
+    this.#committed = ready;
     this.#incoming = undefined;
     const after = this.#sizing();
     if (before?.frameH !== after?.frameH || before?.refH !== after?.refH) {
@@ -639,4 +733,25 @@ export class StageController {
     }
     this.#pushCharacters();
   }
+}
+
+/** The rate gate of `role` in `gates`, created on first use. */
+function gateOf(
+  gates: Map<WindowRole, RateGate>,
+  role: WindowRole,
+  rate: { readonly hz: number; readonly burst: number },
+): RateGate {
+  let gate = gates.get(role);
+  if (!gate) {
+    gate = new RateGate(rate.hz, rate.burst);
+    gates.set(role, gate);
+  }
+  return gate;
+}
+
+/** Whether `a` repeats `b` exactly (`drag-end` / `pointer-leave` only; every other kind counts as new). */
+function sameInput(a: StageInput, b: StageInput | undefined): boolean {
+  if (b?.kind !== a.kind) return false;
+  if (a.kind === 'pointer-leave') return true;
+  return a.kind === 'drag-end' && b.kind === 'drag-end' && a.x === b.x && a.y === b.y && a.vx === b.vx && a.vy === b.vy;
 }
