@@ -335,6 +335,12 @@ export const IPC = {
           .array(frameFx)
           .max(LIMITS.frameFxMax)
           .refine((marks) => unique(marks.map((fx) => fx.mark)), 'repeated mark'),
+        /**
+         * false while the core is `hidden` (M1-26: main sets it from `behavior.kind !== 'hidden'`, one snapshot on each
+         * change, whatever hid it): the stage hides the actor and stops its ticker (M1-27) and shows the next pose once
+         * it is true again. The pose fields keep the last `Show` (the core emits none while hidden).
+         */
+        visible: z.boolean(),
       })
       .strict(),
     windows: ['stage'],
@@ -407,13 +413,34 @@ export function isChannelName(name: string): name is ChannelName {
   return Object.hasOwn(IPC, name);
 }
 
-/** The API each preload exposes as `window.pixmates`. `stage` exists only in the stage window. */
+export type MenuAction = z.infer<typeof menuAction>;
+
+/** The stage window's slice: one named function per `stage` channel (M1-26). */
+export interface StageApi {
+  reportHit(overOpaque: boolean): void;
+  sendInput(input: StageInput): void;
+  /** The stage built (`ok`) or failed to build the atlas of `key` (the switch target, M1-30). */
+  reportLoaded(key: string, ok: boolean): void;
+  /** Subscribes to the characters to draw; returns an unsubscribe function. */
+  onCharacters(listener: (payload: PayloadOf<'stage:characters'>) => void): () => void;
+  /** Subscribes to what the character shows now; returns an unsubscribe function. */
+  onFrameState(listener: (payload: PayloadOf<'stage:frame-state'>) => void): () => void;
+}
+
+/** The radial menu window's slice (ADR 015, M1-26). */
+export interface MenuApi {
+  /** Subscribes to the menu contents (pushed on open and on change); returns an unsubscribe function. */
+  onState(listener: (payload: PayloadOf<'menu:state'>) => void): () => void;
+  /** The user's choice. */
+  act(action: MenuAction): void;
+}
+
+/**
+ * The API each preload exposes as `window.pixmates`: exactly the channels `IPC` lists for its window role
+ * (tests/unit/preload/preload-api.test.ts). `ping` everywhere but the menu, `stage` / `menu` only in their window.
+ */
 export interface PixmatesApi {
-  ping(nonce: string): Promise<IpcResult<ResponseOf<'app:ping'>>>;
-  readonly stage?: {
-    reportHit(overOpaque: boolean): void;
-    sendInput(input: StageInput): void;
-    /** Subscribes to the characters to draw; returns an unsubscribe function. */
-    onCharacters(listener: (payload: PayloadOf<'stage:characters'>) => void): () => void;
-  };
+  readonly ping?: (nonce: string) => Promise<IpcResult<ResponseOf<'app:ping'>>>;
+  readonly stage?: StageApi;
+  readonly menu?: MenuApi;
 }

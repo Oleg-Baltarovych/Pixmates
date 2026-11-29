@@ -139,6 +139,7 @@ describe('stage:frame-state (main → stage snapshot)', () => {
     motion: { kind: 'still', x: 640, y: 1032 },
     sinceMs: 1_764_000_000_000,
     fx: [],
+    visible: true,
   };
 
   it('accepts still, walk and path motion with fx marks', () => {
@@ -153,6 +154,14 @@ describe('stage:frame-state (main → stage snapshot)', () => {
       { mark: 'sweat', untilMs: 1_764_000_000_000 },
     ];
     expect(accepts(schema, { ...base, fx })).toBe(true);
+  });
+
+  it('carries whether the character is visible (M1-26): a boolean, required', () => {
+    expectTypeOf<FrameState['visible']>().toEqualTypeOf<boolean>();
+    expect(accepts(schema, { ...base, visible: false })).toBe(true);
+    expect(accepts(schema, { ...base, visible: undefined })).toBe(false);
+    for (const bad of [0, 1, 'false', null])
+      expect(accepts(schema, { ...base, visible: bad }), String(bad)).toBe(false);
   });
 
   it('admits exactly the core FX marks, each once', () => {

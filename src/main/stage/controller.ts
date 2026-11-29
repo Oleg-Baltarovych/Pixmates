@@ -691,9 +691,13 @@ export class StageController {
     this.#frameDirty = true;
   }
 
-  /** Pushes the snapshot when this dispatch changed it (expired marks pruned); nothing before the first `Show`. */
+  /**
+   * Pushes the snapshot when this dispatch changed it (expired marks pruned); nothing before the first `Show`.
+   * `visible` is the core's `hidden` only (M1-26, whatever hid it): a change of it alone is a change of the snapshot.
+   */
   #pushFrame(): void {
-    if (!this.#frameDirty) return;
+    const visible = this.#core?.behavior.kind !== 'hidden';
+    if (!this.#frameDirty && (this.#frame === undefined || this.#frame.visible === visible)) return;
     this.#frameDirty = false;
     const pose = this.#shownPose;
     const key = this.#characters()[0]?.key;
@@ -709,6 +713,7 @@ export class StageController {
       // The contract's arrays are mutable; the core's are readonly (same data, copied once per snapshot).
       motion: motion.kind === 'path' ? { ...motion, segments: [...motion.segments] } : motion,
       fx: [...this.#fx].map(([mark, untilMs]) => ({ mark, untilMs })),
+      visible,
     };
     this.#frame = frame;
     sendEvent(this.#targets, 'stage', CHANNEL.stageFrameState, frame);

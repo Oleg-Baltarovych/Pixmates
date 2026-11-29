@@ -157,6 +157,58 @@ describe('hidden stage', () => {
   });
 });
 
+describe('frame-state visible = the core is not hidden (M1-26)', () => {
+  const visibility = (frames: readonly { visible: boolean }[]) => frames.map((f) => f.visible);
+
+  it('a core hidden pushes one visible:false snapshot, nothing while it lasts, and visible:true on showing again', () => {
+    const { stage, window } = rig();
+    stage.attach(window.win);
+    run(0);
+    expect(window.lastFrame()?.visible).toBe(true);
+    const before = window.frames().length;
+    stage.setShown(false);
+    expect(stage.core?.behavior.kind).toBe('hidden');
+    expect(window.frames().length).toBe(before + 1);
+    expect(window.lastFrame()?.visible).toBe(false);
+    run(10 * 60_000);
+    stage.onUserIdle(1_000);
+    expect(window.frames().length).toBe(before + 1);
+    window.reload(); // a reloaded stage resumes hidden
+    expect(window.lastFrame()?.visible).toBe(false);
+    stage.setShown(true);
+    expect(stage.core?.behavior.kind).not.toBe('hidden');
+    expect(window.lastFrame()?.visible).toBe(true);
+    const all = window.frames();
+    for (const frame of all) expect(IPC['stage:frame-state'].payload.safeParse(frame).success).toBe(true);
+    expect(visibility(all.slice(before))).toEqual([false, false, true]);
+  });
+
+  it('follows the core, not the window: a hide during a drag turns visible:false only when the core enters hidden', () => {
+    const { stage, window, send } = rig();
+    stage.attach(window.win);
+    run(0);
+    send('stage:input', { kind: 'drag-start' });
+    stage.setShown(false);
+    expect(stage.core?.behavior.kind).toBe('drag'); // hidden (95) waits for the drag row to end
+    expect(window.lastFrame()?.visible).toBe(true);
+    send('stage:input', { kind: 'drag-end', x: 500, y: 600, vx: 0, vy: 0 });
+    run(5_000, 100);
+    expect(stage.core?.behavior.kind).toBe('hidden');
+    expect(window.lastFrame()?.visible).toBe(false);
+    expect(visibility(window.frames()).filter((v) => !v)).toHaveLength(1);
+  });
+
+  it('away (lock) is sleep, not hidden (SPEC §4.1): the sleeper stays visible', () => {
+    const { stage, window } = rig();
+    stage.attach(window.win);
+    run(0);
+    stage.onPower('lock');
+    run(20_000);
+    expect(stage.core?.behavior.kind).toBe('sleep');
+    expect(visibility(window.frames()).every(Boolean)).toBe(true);
+  });
+});
+
 describe('stage:input pointer samples', () => {
   it('samples faster than 30 Hz are dropped in main before the core', () => {
     const { stage, window, send } = rig();

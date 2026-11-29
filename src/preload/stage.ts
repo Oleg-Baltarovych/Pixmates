@@ -1,28 +1,27 @@
-// Stage preload (sandboxed, CommonJS bundle): one named function per channel, never ipcRenderer (rules/ipc.md).
+// Stage preload (sandboxed, CommonJS bundle): one named function per `stage` channel in `IPC`, never ipcRenderer
+// (rules/ipc.md; shape tested in tests/unit/preload/preload-api.test.ts).
 import { contextBridge, ipcRenderer } from 'electron';
-import type { PixmatesApi } from '../shared/ipc.ts';
+import type { PixmatesApi, StageApi } from '../shared/ipc.ts';
 import { CHANNEL } from '../shared/ipc-channels.ts';
+import { subscribe } from './subscribe.ts';
 
-const api: PixmatesApi = {
-  ping: (nonce) => ipcRenderer.invoke(CHANNEL.ping, { nonce }),
-  stage: {
-    reportHit: (overOpaque) => {
-      ipcRenderer.send(CHANNEL.stageHit, { overOpaque });
-    },
-    sendInput: (input) => {
-      ipcRenderer.send(CHANNEL.stageInput, input);
-    },
-    onCharacters: (listener) => {
-      // Only the payload reaches the page, never the IpcRendererEvent (it carries the sender object).
-      const handler = (_event: unknown, payload: Parameters<typeof listener>[0]): void => {
-        listener(payload);
-      };
-      ipcRenderer.on(CHANNEL.stageCharacters, handler);
-      return () => {
-        ipcRenderer.removeListener(CHANNEL.stageCharacters, handler);
-      };
-    },
+const stage: StageApi = {
+  reportHit: (overOpaque) => {
+    ipcRenderer.send(CHANNEL.stageHit, { overOpaque });
   },
+  sendInput: (input) => {
+    ipcRenderer.send(CHANNEL.stageInput, input);
+  },
+  reportLoaded: (key, ok) => {
+    ipcRenderer.send(CHANNEL.stageLoaded, { key, ok });
+  },
+  onCharacters: (listener) => subscribe(CHANNEL.stageCharacters, listener),
+  onFrameState: (listener) => subscribe(CHANNEL.stageFrameState, listener),
+};
+
+const api: Required<Pick<PixmatesApi, 'ping' | 'stage'>> = {
+  ping: (nonce) => ipcRenderer.invoke(CHANNEL.ping, { nonce }),
+  stage,
 };
 
 contextBridge.exposeInMainWorld('pixmates', api);
