@@ -2,9 +2,8 @@
 // the discrete kinds a few per second per sender, `stage:hit` ≤ 30 Hz with the latest always delivered, dropped in
 // main before the core. `RateGate` (`shared/rate-gate.ts`) is the cell rate; `LatestGate` holds the newest state
 // report past it.
+import { MS_PER_S } from '../../shared/motion.ts';
 import { RateGate } from '../../shared/rate-gate.ts';
-
-const MS_PER_S = 1_000;
 
 export interface LatestGateOptions<T> {
   readonly hz: number;
@@ -44,6 +43,20 @@ export class LatestGate<T> {
     this.#timer ??= setTimeout(() => {
       this.#release();
     }, this.#gapMs);
+  }
+
+  /**
+   * Delivers a held value now, past the gate (M1-28 review): an action that reads the state (`context-menu`) must see
+   * the sender's newest report, not one the gate still holds. Bounded by the caller's own rate (main flushes only for
+   * an action that passed `STAGE_ACTIONS`), so a flood of hits cannot use it to skip the gate.
+   */
+  flush(): void {
+    const held = this.#held;
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
+    if (!held) return;
+    this.#held = undefined;
+    this.#options.deliver(held.value);
   }
 
   /** Quit: a held value is dropped, no timer is left. */

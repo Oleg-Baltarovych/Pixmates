@@ -95,3 +95,16 @@ export function isNear(targets: readonly HitTarget[], pointX: number, pointY: nu
     );
   });
 }
+
+/**
+ * Whether the near zone was left without the mouse moving (M1-28 review): a `pointer` sample went out since the last
+ * `pointer-leave` (`sent`) and the last known cursor (undefined = outside the stage) is no longer near a target as
+ * drawn now (the character walked, flew or hid away). The stage then sends one `pointer-leave`, never a sample: a
+ * sample stands for a mouse move.
+ */
+export const leftNear = (
+  sent: boolean,
+  cursor: { readonly x: number; readonly y: number } | undefined,
+  targets: readonly HitTarget[],
+  marginArt: number,
+): boolean => sent && (cursor === undefined || !isNear(targets, cursor.x, cursor.y, marginArt));

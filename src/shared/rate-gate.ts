@@ -1,7 +1,7 @@
 // Cell-rate gate (plan M1-22, M1-28), dependency-free so main and the stage renderer share one rule: main drops
 // renderer input past it (`stage:input` pointer ≤ 30 Hz, the discrete kinds a few per second), and the stage throttles
 // its own near-cursor samples with it so it never sends what main would drop.
-const MS_PER_S = 1_000;
+import { MS_PER_S } from './motion.ts';
 
 /**
  * Generic cell rate: on average `hz` per second, up to `burst` back to back (a tolerance of `burst − 1` gaps; a

@@ -44,6 +44,17 @@ describe('fling velocity (M1-28, rules/render.md: the last ~100 ms of the drag)'
     expect(flingVelocity(track(points), lastMove + FLING.windowMs + 50)).toEqual({ vx: 0, vy: 0 });
   });
 
+  it('a short hold inside the window before the release dilutes the fling (slower, not zero)', () => {
+    // 1 250 DIP/s (10 DIP per 8 ms move) until t = 1 080, then held still for 50 ms and released there: the window
+    // [1 030, 1 130] holds the moves from t = 1 032 (x 140) and the release point (x 200, added by the stage).
+    const release = { x: 200, y: 200, t: 1_130 };
+    const v = flingVelocity(track([...line(11, 1_000, 8, 10, 0), release]), release.t);
+    expect(v.vx).toBeCloseTo(((200 - 140) * 1_000) / (1_130 - 1_032), 6); // ≈ 612 DIP/s
+    expect(v.vx).toBeGreaterThan(0);
+    expect(v.vx).toBeLessThan(1_250);
+    expect(v.vy).toBe(0);
+  });
+
   it('one point, no points or a span under minSpanMs give zero, never Infinity or NaN', () => {
     expect(flingVelocity([], 100)).toEqual({ vx: 0, vy: 0 });
     expect(flingVelocity(track([{ x: 1, y: 1, t: 100 }]), 100)).toEqual({ vx: 0, vy: 0 });

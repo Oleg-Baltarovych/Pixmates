@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { NEAR_SAMPLES, POINTER_SAMPLES, STARTLE } from '../../../src/content/cursor.ts';
-import { isNear, type AlphaMask, type HitTarget } from '../../../src/renderer/stage/hit-test.ts';
+import { isNear, leftNear, type AlphaMask, type HitTarget } from '../../../src/renderer/stage/hit-test.ts';
 import { RateGate } from '../../../src/shared/rate-gate.ts';
 
 /** The stage's own gate (M1-28): what it sends must all pass main's (M1-22). */
@@ -38,6 +38,25 @@ describe('near-sample throttle (M1-28: the stage sends at most what main accepts
     const jittered = out.map((t, i) => t + (i % 2 === 0 ? quarter : 0));
     expect(jittered.every((t) => main.pass(t))).toBe(true);
   });
+
+  // The bound the stage's half-gap tolerance leaves inside main's one gap: two stage samples can be as close as half a
+  // gap; IPC that delays the earlier one by another half gap still passes, a hair more is dropped.
+  const half = 1_000 / POINTER_SAMPLES.hz / 2;
+  const delayed = (extra: number): boolean[] => {
+    // A burst the stage lets through back to back (half a gap apart), then steady 30 Hz; the first two arrive late.
+    const out = sent([1_000, 1_000 + half, 1_000 + 3 * half, 1_000 + 5 * half, 1_000 + 7 * half]);
+    expect(out).toHaveLength(5);
+    const main = mainGate();
+    return out.map((t, i) => main.pass(i < 2 ? t + extra : t));
+  };
+
+  it('IPC delays varying by exactly half a gap: main drops nothing', () => {
+    expect(delayed(half).every(Boolean)).toBe(true);
+  });
+
+  it('IPC delays varying by just past half a gap: main drops a sample (the bound is tight)', () => {
+    expect(delayed(half + 0.5).every(Boolean)).toBe(false);
+  });
 });
 
 // A 48 × 56 frame drawn at 2 DIP per art px, top-left at (1000, 500): box 1000…1096 × 500…612.
@@ -70,10 +89,30 @@ describe('isNear (M1-28: pointer samples only near a shown character)', () => {
     expect(isNear([], 1_048, 556, NEAR_SAMPLES.marginArt)).toBe(false);
   });
 
-  it('the zone covers every point a startle pass can be measured from', () => {
-    // The core measures a startle on a path that comes within `STARTLE.nearArt` of the body centre; the zone reaches
-    // at least that far from the centre in every direction, so both ends of such a pass near the centre are sent.
-    const halfW = 48 / 2;
-    expect(halfW + NEAR_SAMPLES.marginArt).toBeGreaterThanOrEqual(STARTLE.nearArt);
+  it('the zone covers every point within STARTLE.nearArt of the body centre (where the core measures a startle)', () => {
+    // Body centre of the frame box (core `bodyAt`: mid x, half the height above the feet) = (1048, 556).
+    const near = STARTLE.nearArt * 2; // DIP at 2 DIP per art px
+    for (let i = 0; i < 32; i++) {
+      const a = (i / 32) * 2 * Math.PI;
+      expect(isNear([target()], 1_048 + Math.cos(a) * near, 556 + Math.sin(a) * near, NEAR_SAMPLES.marginArt)).toBe(
+        true,
+      );
+    }
+  });
+});
+
+describe('leftNear (M1-28 review: the character moves away from a still cursor)', () => {
+  const m = NEAR_SAMPLES.marginArt;
+
+  it('a sample went out and the cursor is no longer near → leave', () => {
+    expect(leftNear(true, { x: 1_048, y: 556 }, [{ ...target(), x: 3_000 }], m)).toBe(true);
+    expect(leftNear(true, undefined, [target()], m)).toBe(true);
+    expect(leftNear(true, { x: 1_048, y: 556 }, [target(false)], m)).toBe(true);
+  });
+
+  it('still near, or nothing sent since the last leave → no leave (and never a sample without motion)', () => {
+    expect(leftNear(true, { x: 1_048, y: 556 }, [target()], m)).toBe(false);
+    expect(leftNear(false, { x: 1_048, y: 556 }, [{ ...target(), x: 3_000 }], m)).toBe(false);
+    expect(leftNear(false, undefined, [], m)).toBe(false);
   });
 });

@@ -242,12 +242,15 @@ export class StageController {
       if (input.kind === 'context-menu') {
         // A menu opens only over the character: the core's hover state (last `stage:hit` opaque = click-through off,
         // plan M1-25) and, since the stage reports that hit itself, main's own cursor inside the character's frame
-        // as the stage shows it now (M1-25 security review). A forged right-click elsewhere opens nothing.
+        // as the stage shows it now (M1-25 security review). A forged right-click elsewhere opens nothing. The stage
+        // re-checks its hit right before the right-click, so a `stage:hit` the gate still holds from this sender is
+        // applied first (M1-28 review); only for a right-click within `STAGE_ACTIONS`, so it never bypasses the gate.
+        if (!this.#passes(input, role)) return;
+        this.#hitGates.get(role)?.flush();
         const core = this.#core;
         if (!core || core.hitThrough) return;
         const cursor = this.#overlayCursor();
         if (!this.#onCharacter(core, cursor)) return;
-        if (!this.#passes(input, role)) return;
         this.#lastInput.set(role, input);
         this.#dispatch({ type: 'input', input: { kind: 'context-menu', ...cursor } });
         return;

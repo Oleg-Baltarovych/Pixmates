@@ -422,6 +422,36 @@ describe('menu', () => {
     expect(openMenu).toHaveBeenCalledTimes(1);
   });
 
+  it('a stage:hit held by the hit gate is applied before a context-menu from the same sender (M1-28 review)', () => {
+    // The stage re-checks the hit right before a right-click; if the gate holds that report, the menu must still see
+    // it rather than the stale "not over the character".
+    const openMenu = vi.fn(() => true);
+    const { stage, window, send } = rig({ openMenu });
+    stage.attach(window.win);
+    run(0);
+    for (let i = 0; i < STAGE_HIT.burst - 1; i++) send('stage:hit', { overOpaque: true });
+    send('stage:hit', { overOpaque: false }); // the burst is used up on a stale "not over it"
+    send('stage:hit', { overOpaque: true }); // held by the gate
+    expect(stage.core?.hitThrough).toBe(true);
+    send('stage:input', { kind: 'context-menu' });
+    expect(openMenu).toHaveBeenCalledTimes(1);
+    expect(stage.core?.behavior.kind).toBe('menu');
+    run(1_000);
+    expect(window.ignore()).toBe(false); // the held hit is not delivered again later
+  });
+
+  it('a context-menu flushes a held "not over it" too, and then opens nothing', () => {
+    const openMenu = vi.fn(() => true);
+    const { stage, window, send } = rig({ openMenu });
+    stage.attach(window.win);
+    run(0);
+    for (let i = 0; i < STAGE_HIT.burst; i++) send('stage:hit', { overOpaque: true });
+    send('stage:hit', { overOpaque: false }); // held
+    send('stage:input', { kind: 'context-menu' });
+    expect(openMenu).not.toHaveBeenCalled();
+    expect(stage.core?.hitThrough).toBe(true);
+  });
+
   it('a context-menu while the cursor is not over the character (no opaque stage:hit) opens nothing', () => {
     const openMenu = vi.fn(() => true);
     const { stage, window, send } = rig({ openMenu });
