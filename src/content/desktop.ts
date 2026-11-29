@@ -22,3 +22,10 @@ export const DESKTOP_SENSING = {
  * coordinate inside `INPUT_LIMITS.coordDip`, which the core checks.
  */
 export const CLIP_MARGIN_DIP = 1;
+
+/**
+ * Largest |coordinate| a physical-px window bound may have and still be converted, px. Real virtual screens are far
+ * inside it (16 K displays side by side are ≈ 2^16); anything beyond is a corrupt answer from the binding and is
+ * dropped before `screenToDipRect` sees it.
+ */
+export const PX_COORD_MAX = 2 ** 20;
