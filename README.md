@@ -1,4 +1,6 @@
-# Pixmates
+# Pixmates (in development)
+
+> 🚧 **In development.** Pixmates is a work in progress: the behaviour core (M1) is being built now. Expect breaking changes until v1.
 
 Original pixel-art desktop companions for Windows. A character lives on top of your windows, walks the taskbar and window edges, and talks in character through an LLM.
 
@@ -18,13 +20,13 @@ A Windows 11 app that puts one pixel-art character (switchable) on a transparent
 - answers in character through an LLM (local Ollama, Claude, or any OpenAI-compatible model) with read-only system tools;
 - reacts to Claude Code sessions through local hooks and an MCP server.
 
-**Status: M0 and M-ART are done; M1 is next.** Today the app runs the hardened overlay and shows the chosen character in idle. It does not walk or talk yet.
+**Status: M0 and M-ART are done; M1 is in development.** Today the app runs the hardened overlay and shows the chosen character in idle. It does not walk or talk yet.
 
 | Milestone | Scope | |
 |---|---|---|
 | M0 | Scaffold, typed IPC, hardening, CI, perf harness, spikes (overlay, RAM/CPU, SQLite, GPU transparency) | done |
 | M-ART | Palette, rig, 16 animations, all 8 characters, FX atlas, stage loads packs | done |
-| M1 | Behaviour core: state machine, physics, window surfaces, cursor, drag/fling, sleep, tray, character switch | next |
+| M1 | Behaviour core: state machine, physics, window surfaces, cursor, drag/fling, sleep, tray, character switch | in progress |
 | M2 | AI: 3 providers, `{say, emotion, action}` replies, tools, memory, token budget, evals | |
 | M3 | Sensors, quiet mode, throttled reactions, Pomodoro, reminders | |
 | M4 | Dev companion: Claude Code hooks, MCP server, git/CI | |
