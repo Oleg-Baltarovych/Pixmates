@@ -260,6 +260,7 @@ describe('sendEvent (main → renderer, M1-17 security review)', () => {
       ],
       current: 'pixmates.maid',
       switching: { kind: 'none' },
+      anchor: { x: 0, y: 0 },
     };
     expect(sendEvent(resolve, 'menu', CHANNEL.menuState, state)).toBe(true);
     expect(sendEvent(resolve, 'stage', CHANNEL.menuState, state)).toBe(false);

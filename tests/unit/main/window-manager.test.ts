@@ -1,54 +1,196 @@
-// M1-17: `menu` is a window role (contracts, hardening) with no window behind it until M1-25 builds the radial menu.
-// This pins the placeholder, so M1-25 replaces it on purpose (destroyAll then includes menu; roleOf resolves menu).
-import { describe, expect, it, vi } from 'vitest';
+// WindowManager (SPEC §3.1, rules/main.md): the stage always alive, chat kept, settings per use, and the radial menu
+// window (plan M1-25, ADR 015) created on open, raised above the stage, destroyed on blur / Esc / close.
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WindowRole } from '../../../src/shared/windows.ts';
 import { WINDOW_ROLES } from '../../../src/shared/windows.ts';
 
-const created: { role: WindowRole; destroyed: boolean }[] = [];
-vi.mock('../../../src/main/windows/secure.ts', () => ({
-  createSecureWindow: ({ role }: { role: WindowRole }) => {
-    const record = { role, destroyed: false };
-    created.push(record);
-    return {
-      webContents: { id: created.length },
-      once: () => undefined,
-      on: () => undefined,
-      isDestroyed: () => record.destroyed,
-      destroy: () => {
-        record.destroyed = true;
+type Listener = (...args: unknown[]) => void;
+
+interface FakeWindow {
+  role: WindowRole;
+  options: Record<string, unknown>;
+  destroyed: boolean;
+  calls: string[];
+  emit(event: string, ...args: unknown[]): void;
+  emitContents(event: string, ...args: unknown[]): void;
+}
+
+const created: FakeWindow[] = [];
+let nextId = 1;
+
+function fake(role: WindowRole, options: Record<string, unknown>) {
+  const on = new Map<string, Listener[]>();
+  const onContents = new Map<string, Listener[]>();
+  const add = (map: Map<string, Listener[]>, event: string, listener: Listener) => {
+    map.set(event, [...(map.get(event) ?? []), listener]);
+  };
+  const record: FakeWindow = {
+    role,
+    options,
+    destroyed: false,
+    calls: [],
+    emit: (event, ...args) => {
+      for (const l of on.get(event) ?? []) l(...args);
+    },
+    emitContents: (event, ...args) => {
+      for (const l of onContents.get(event) ?? []) l(...args);
+    },
+  };
+  const win = {
+    webContents: {
+      id: nextId++,
+      on: (event: string, l: Listener) => {
+        add(onContents, event, l);
       },
-    };
-  },
+      once: (event: string, l: Listener) => {
+        add(onContents, event, l);
+      },
+    },
+    on: (event: string, l: Listener) => {
+      add(on, event, l);
+    },
+    once: (event: string, l: Listener) => {
+      add(on, event, l);
+    },
+    isDestroyed: () => record.destroyed,
+    destroy: () => {
+      if (record.destroyed) return;
+      record.destroyed = true;
+      record.calls.push('destroy');
+      record.emit('closed');
+    },
+    show: () => record.calls.push('show'),
+    showInactive: () => record.calls.push('showInactive'),
+    focus: () => record.calls.push('focus'),
+    moveTop: () => record.calls.push('moveTop'),
+    setAlwaysOnTop: (flag: boolean, level?: string) => record.calls.push(`top:${String(flag)}:${level ?? ''}`),
+    hide: () => record.calls.push('hide'),
+  };
+  created.push(record);
+  return win;
+}
+
+vi.mock('../../../src/main/windows/secure.ts', () => ({
+  createSecureWindow: ({ role, window }: { role: WindowRole; window: Record<string, unknown> }) => fake(role, window),
 }));
 const { WindowManager } = await import('../../../src/main/windows/manager.ts');
 
 const paths = { mainDir: '', dev: false, devServerUrl: undefined };
+const bounds = { x: 100, y: 200, width: 490, height: 490 };
+const hooks = () => ({ onReady: vi.fn(), onLoad: vi.fn(), onClosed: vi.fn() });
+const menuWindow = () => created.find((w) => w.role === 'menu' && !w.destroyed);
 
-describe('WindowManager menu placeholder (until M1-25)', () => {
-  it('has no menu window, while every other role resolves once created', () => {
+beforeEach(() => {
+  created.length = 0;
+});
+
+describe('WindowManager menu window (M1-25)', () => {
+  it('creates the menu on open with the menu shape at the given bounds; windowOf / roleOf resolve it', () => {
     const windows = new WindowManager(paths, () => ({}));
-    windows.createStage();
-    windows.showChat();
-    windows.showSettings();
     expect(windows.windowOf('menu')).toBeUndefined();
-    const live = WINDOW_ROLES.filter((role) => windows.windowOf(role) !== undefined);
-    expect(live).toEqual(['stage', 'chat', 'settings']);
-    // roleOf in main (index.ts) resolves through windowOf, so no web contents can claim the menu role yet.
+    expect(windows.openMenu(bounds, hooks())).toBe(true);
+    const menu = menuWindow();
+    expect(menu?.options).toMatchObject({
+      ...bounds,
+      transparent: true,
+      frame: false,
+      skipTaskbar: true,
+      focusable: true,
+      resizable: false,
+      movable: false,
+      alwaysOnTop: true,
+    });
+    // roleOf in main (index.ts) resolves through windowOf.
+    const win = windows.windowOf('menu');
+    expect(win).toBeDefined();
     const ids = WINDOW_ROLES.map((role) => windows.windowOf(role)?.webContents.id);
-    expect(ids[WINDOW_ROLES.indexOf('menu')]).toBeUndefined();
+    expect(ids[WINDOW_ROLES.indexOf('menu')]).toBe(win?.webContents.id);
   });
 
-  it('destroyAll destroys every window it created', () => {
-    created.length = 0;
+  it('refuses a second menu while one is open', () => {
+    const windows = new WindowManager(paths, () => ({}));
+    expect(windows.openMenu(bounds, hooks())).toBe(true);
+    expect(windows.openMenu(bounds, hooks())).toBe(false);
+    expect(created.filter((w) => w.role === 'menu')).toHaveLength(1);
+  });
+
+  it('shows, raises above the stage and focuses at ready-to-show, then reports ready', () => {
+    const windows = new WindowManager(paths, () => ({}));
+    const h = hooks();
+    windows.openMenu(bounds, h);
+    const menu = menuWindow();
+    expect(menu?.calls).toEqual([]);
+    menu?.emit('ready-to-show');
+    expect(menu?.calls).toEqual(['top:true:screen-saver', 'show', 'moveTop', 'focus']);
+    expect(h.onReady).toHaveBeenCalledTimes(1);
+    menu?.emitContents('did-finish-load');
+    expect(h.onLoad).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [
+      'blur',
+      (w: FakeWindow) => {
+        w.emit('blur');
+      },
+    ],
+    [
+      'Esc',
+      (w: FakeWindow) => {
+        w.emitContents('before-input-event', { preventDefault: vi.fn() }, { type: 'keyDown', key: 'Escape' });
+      },
+    ],
+    [
+      'closeMenu',
+      (_w: FakeWindow, windows: InstanceType<typeof WindowManager>) => {
+        windows.closeMenu();
+      },
+    ],
+  ])('is destroyed on %s; the slot frees and onClosed runs once', (_name, close) => {
+    const windows = new WindowManager(paths, () => ({}));
+    const h = hooks();
+    windows.openMenu(bounds, h);
+    const menu = menuWindow();
+    if (!menu) throw new Error('no menu');
+    menu.emit('ready-to-show');
+    close(menu, windows);
+    expect(menu.destroyed).toBe(true);
+    expect(windows.windowOf('menu')).toBeUndefined();
+    expect(h.onClosed).toHaveBeenCalledTimes(1);
+    windows.closeMenu();
+    expect(h.onClosed).toHaveBeenCalledTimes(1);
+    expect(windows.openMenu(bounds, hooks())).toBe(true);
+  });
+
+  it('Esc is taken from the page; other keys and key-ups pass', () => {
+    const windows = new WindowManager(paths, () => ({}));
+    windows.openMenu(bounds, hooks());
+    const menu = menuWindow();
+    const other = { preventDefault: vi.fn() };
+    menu?.emitContents('before-input-event', other, { type: 'keyDown', key: 'Enter' });
+    menu?.emitContents('before-input-event', other, { type: 'keyUp', key: 'Escape' });
+    expect(other.preventDefault).not.toHaveBeenCalled();
+    expect(menu?.destroyed).toBe(false);
+    const esc = { preventDefault: vi.fn() };
+    menu?.emitContents('before-input-event', esc, { type: 'keyDown', key: 'Escape' });
+    expect(esc.preventDefault).toHaveBeenCalled();
+    expect(menu?.destroyed).toBe(true);
+  });
+
+  it('destroyAll destroys every window it created, the menu included', () => {
     const windows = new WindowManager(paths, () => ({}));
     windows.createStage();
     windows.showChat();
     windows.showSettings();
+    const h = hooks();
+    windows.openMenu(bounds, h);
     windows.destroyAll();
     expect(created.map((c) => [c.role, c.destroyed])).toEqual([
       ['stage', true],
       ['chat', true],
       ['settings', true],
+      ['menu', true],
     ]);
+    expect(h.onClosed).toHaveBeenCalledTimes(1);
   });
 });

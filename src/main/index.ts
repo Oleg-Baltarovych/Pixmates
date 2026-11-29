@@ -15,6 +15,7 @@ import { registerLifecycle } from './app/lifecycle.ts';
 import { loadRegistry } from './characters/registry.ts';
 import { nextCharacter, parseArtLineup, selectCharacters, switchTargets } from './characters/selection.ts';
 import { createTranslator } from './i18n.ts';
+import { MenuService } from './menu/service.ts';
 import { IpcRouter } from './ipc/handle.ts';
 import { HOTKEYS, HotkeyService, onePerHold } from './services/hotkeys.ts';
 import { createWin32Binding } from './sensors/desktop.win32.ts';
@@ -129,7 +130,7 @@ function main(): void {
 
   const displayForStage = () => screen.getPrimaryDisplay();
   const windows = new WindowManager(paths, () => stageWindowOptions(displayForStage()));
-  const stage = new StageController({
+  const stage: StageController = new StageController({
     stage: () => windows.windowOf('stage'),
     display: displayForStage,
     cursor: () => screen.getCursorScreenPoint(),
@@ -146,6 +147,11 @@ function main(): void {
     onCommit: (pack) => {
       tray?.setCharacter(pack);
     },
+    // The menu service is built below; the stage first dispatches after `ready` (attach), when it exists.
+    openMenu: (x, y) => menu.open(x, y),
+    syncMenu: () => {
+      menu.sync();
+    },
     animCycle: lineup !== undefined || (dev && process.argv.includes('--anim-cycle')),
   });
   const ipc = new IpcRouter(ipcMain, {
@@ -157,6 +163,34 @@ function main(): void {
 
   // Tray list and "next" (M1-23): every registered pack, built-ins in roster order; none in the dev lineup.
   const switchable = switchTargets(registry.packs.keys(), lineup !== undefined);
+  // Radial menu (M1-25, ADR 015): its gallery = the switch targets, or just the one on stage when there are none.
+  const menu: MenuService = new MenuService({
+    windows,
+    stage,
+    workArea: () => displayForStage().workArea,
+    gallery: () => {
+      const ids = switchable.length > 0 ? switchable : [stage.active].filter((id) => id !== undefined);
+      return ids.flatMap((id) => registry.packs.get(id) ?? []);
+    },
+    switchable: () => switchable,
+    now: () => Date.now(),
+    clock: () => performance.now(),
+    hideStage: () => {
+      if (windows.windowOf('stage')?.isVisible()) toggleStage();
+    },
+    showSettings: () => {
+      windows.showSettings();
+    },
+    // Dev only: how long a right-click takes to show the window (ADR 015 budget: pre-warm if > 400 ms).
+    ...(dev
+      ? {
+          onLatency: (ms: number) => {
+            console.log(`[menu] open → ready-to-show ${ms.toFixed(0)} ms`);
+          },
+        }
+      : {}),
+  });
+  menu.register(ipc);
   const trayCharacters = switchable.flatMap((id) => {
     const pack = registry.packs.get(id);
     return pack ? [trayCharacter(pack)] : [];
@@ -289,6 +323,7 @@ function main(): void {
         screen.removeListener('display-removed', onDisplayChanged);
         // No sensor timer, hook or power listener and no wake timer outlive the quit (plan M1-22).
         sensors.dispose();
+        menu.dispose();
         stage.dispose();
         tray?.dispose();
         tray = undefined;

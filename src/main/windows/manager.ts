@@ -1,5 +1,5 @@
-// Window lifecycle (SPEC §3.1, rules/main.md): stage always alive, chat lazy and hidden on close, settings
-// created and destroyed each time. All windows come from the hardened factory in secure.ts.
+// Window lifecycle (SPEC §3.1, rules/main.md): stage always alive, chat lazy and hidden on close, settings and the
+// radial menu (ADR 015) created and destroyed each time. All windows come from the hardened factory in secure.ts.
 import type { BrowserWindow, BrowserWindowConstructorOptions } from 'electron';
 import type { WindowRole } from '../../shared/windows.ts';
 import type { PathContext } from './paths.ts';
@@ -7,6 +7,42 @@ import { createSecureWindow } from './secure.ts';
 
 const CHAT_WINDOW = { width: 360, height: 480, title: 'Pixmates', autoHideMenuBar: true } as const;
 const SETTINGS_WINDOW = { width: 640, height: 520, title: 'Pixmates', autoHideMenuBar: true } as const;
+/**
+ * The radial menu (ADR 015): transparent, frameless, out of the taskbar, fixed in place, always on top; focusable
+ * (unlike the stage) so Esc and focus loss reach it.
+ */
+const MENU_WINDOW = {
+  transparent: true,
+  backgroundColor: '#00000000',
+  frame: false,
+  resizable: false,
+  movable: false,
+  minimizable: false,
+  maximizable: false,
+  fullscreenable: false,
+  skipTaskbar: true,
+  hasShadow: false,
+  alwaysOnTop: true,
+  focusable: true,
+  title: 'Pixmates',
+} as const satisfies BrowserWindowConstructorOptions;
+
+export interface MenuBounds {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** What the menu window's owner (`main/menu/service.ts`) hears about it. */
+export interface MenuHooks {
+  /** Shown, raised and focused (`ready-to-show`): the open latency ends here. */
+  readonly onReady: () => void;
+  /** The page loaded (`did-finish-load`): time to push `menu:state`. */
+  readonly onLoad: () => void;
+  /** Destroyed, for whatever reason (blur, Esc, `closeMenu`, quit); once per window. */
+  readonly onClosed: () => void;
+}
 
 export class WindowManager {
   readonly #paths: PathContext;
@@ -14,6 +50,7 @@ export class WindowManager {
   #stage: BrowserWindow | undefined;
   #chat: BrowserWindow | undefined;
   #settings: BrowserWindow | undefined;
+  #menu: BrowserWindow | undefined;
   #quitting = false;
 
   constructor(
@@ -39,8 +76,7 @@ export class WindowManager {
       case 'settings':
         return this.#settings;
       case 'menu':
-        // The radial menu window is created on open and destroyed on close from M1-25 (ADR 015).
-        return undefined;
+        return this.#menu;
     }
   }
 
@@ -99,9 +135,53 @@ export class WindowManager {
     this.#settings = win;
   }
 
+  /**
+   * Opens the radial menu window at `bounds` (screen DIP); false while one is still open. It is raised above the stage
+   * (`screen-saver` + `moveTop`) and focused once ready, and destroyed on focus loss or Esc (ADR 015); Esc is taken in
+   * main before the page sees it, so a page that never loads still closes.
+   */
+  openMenu(bounds: MenuBounds, hooks: MenuHooks): boolean {
+    if (this.windowOf('menu')) return false;
+    const win = createSecureWindow({ role: 'menu', paths: this.#paths, window: { ...MENU_WINDOW, ...bounds } });
+    win.once('ready-to-show', () => {
+      win.setAlwaysOnTop(true, 'screen-saver');
+      win.show();
+      win.moveTop();
+      win.focus();
+      hooks.onReady();
+    });
+    win.on('blur', () => {
+      win.destroy();
+    });
+    win.webContents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown' || input.key !== 'Escape') return;
+      event.preventDefault();
+      win.destroy();
+    });
+    win.webContents.on('did-finish-load', () => {
+      hooks.onLoad();
+    });
+    win.on('closed', () => {
+      if (this.#menu === win) this.#menu = undefined;
+      hooks.onClosed();
+    });
+    this.#menu = win;
+    return true;
+  }
+
+  /** The menu window's web contents, for `menu:state` pushes. */
+  menuContents(): BrowserWindow['webContents'] | undefined {
+    return this.windowOf('menu')?.webContents;
+  }
+
+  /** Destroys the menu window, if one is open (its `onClosed` runs). */
+  closeMenu(): void {
+    this.windowOf('menu')?.destroy();
+  }
+
   /** Called on `before-quit`: lets the chat window close for real, then destroys everything. */
   destroyAll(): void {
     this.#quitting = true;
-    for (const role of ['settings', 'chat', 'stage'] as const) this.windowOf(role)?.destroy();
+    for (const role of ['menu', 'settings', 'chat', 'stage'] as const) this.windowOf(role)?.destroy();
   }
 }

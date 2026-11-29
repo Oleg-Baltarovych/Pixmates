@@ -1,0 +1,10 @@
+/* The radial menu window is transparent around its items (ADR 015); M1-31 adds tokens.css and the menu styles. */
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+}

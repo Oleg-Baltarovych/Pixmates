@@ -45,6 +45,7 @@ describe('events raised while effects are interpreted', () => {
     late.stage = r.stage;
     r.stage.attach(r.window.win);
     run(0);
+    r.send('stage:hit', { overOpaque: true });
     step.mockClear();
     r.send('stage:input', { kind: 'context-menu' });
     expect(delivered()).toEqual(['input:context-menu', 'switch', 'menu-closed', 'character-loaded']);

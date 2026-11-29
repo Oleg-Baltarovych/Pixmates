@@ -37,6 +37,7 @@ import type { WindowRole } from '../../shared/windows.ts';
 import { sendEvent, type EventTargets, type IpcRouter } from '../ipc/handle.ts';
 import type { CharacterPack } from '../characters/registry.ts';
 import type { StageCharacter } from '../characters/selection.ts';
+import type { MenuSwitching } from '../menu/state.ts';
 import { WakeScheduler } from '../scheduler/scheduler.ts';
 import { LatestGate, RateGate } from './rate-gate.ts';
 
@@ -117,10 +118,15 @@ export interface StageControllerDeps {
   /** `PersistActive`: the character on stage after a switch (settings). */
   readonly persistActive?: (id: CharacterId) => void;
   /**
-   * `OpenMenu` at (x, y) overlay DIP: true when the radial menu window opened. False / absent (no menu window until
-   * M1-25) → the core is told the menu closed, so it never waits in `menu` for a window that does not exist.
+   * `OpenMenu` at (x, y) overlay DIP: true when the radial menu window opened (`main/menu/service.ts`). False / absent
+   * → the core is told the menu closed, so it never waits in `menu` for a window that does not exist.
    */
   readonly openMenu?: (x: number, y: number) => boolean;
+  /**
+   * After every dispatch: the menu side compares the window with the core (closes it once the behaviour left `menu`,
+   * e.g. hidden or a fall; pushes a changed `menu:state`).
+   */
+  readonly syncMenu?: () => void;
   /** After a `CommitSwitch`: the pack now on stage (tray icon and list follow it). */
   readonly onCommit?: (pack: CharacterPack) => void;
 }
@@ -182,6 +188,8 @@ export class StageController {
   readonly #failures = new Map<string, number>();
   /** After quit: every call is a no-op (late tray / menu / sensor calls must not step or throw). */
   #disposed = false;
+  /** The last switch target that timed out or was refused, until the next request (menu gallery ✗). */
+  #switchFailed: CharacterId | undefined;
 
   constructor(deps: StageControllerDeps) {
     this.#deps = deps;
@@ -214,6 +222,13 @@ export class StageController {
   get layer(): LayerMode {
     return this.#layer;
   }
+  /** The switch phase as the menu shows it: the core's pending request, else the last failed target. */
+  get menuSwitch(): MenuSwitching {
+    const pending = this.#core?.switching;
+    if (pending) return { kind: 'loading', key: pending.kind === 'loading' ? pending.id : pending.character.id };
+    return this.#switchFailed === undefined ? { kind: 'none' } : { kind: 'failed', key: this.#switchFailed };
+  }
+
   /** Read-only view of the core state (diagnostics, tests); main never edits it. */
   get core(): CoreState | undefined {
     return this.#core;
@@ -224,6 +239,9 @@ export class StageController {
       this.#hitGateOf(role).offer(overOpaque);
     });
     ipc.on(CHANNEL.stageInput, (input, role) => {
+      // A menu opens only over the character: the core's hover state (last `stage:hit` opaque = click-through off).
+      // A forged right-click elsewhere opens nothing (plan M1-25).
+      if (input.kind === 'context-menu' && (this.#core?.hitThrough ?? true)) return;
       if (!this.#passes(input, role)) return;
       this.#lastInput.set(role, input);
       this.#dispatch({ type: 'input', input: this.#pointerInput(input) });
@@ -342,6 +360,11 @@ export class StageController {
       });
     const win = this.#deps.stage();
     if (win) this.#applyHitThrough(win);
+  }
+
+  /** The menu window closed (Esc, blur, a choice, quit): the core leaves `menu`; outside it a no-op (plan M1-25). */
+  menuClosed(): void {
+    this.#dispatch({ type: 'menu-closed' });
   }
 
   /** Switch to `id` (tray, menu, hotkey): it arrives with its stored mood; the core runs the transition. */
@@ -539,6 +562,7 @@ export class StageController {
       this.#queue.length = 0;
     }
     this.#pushFrame();
+    this.#deps.syncMenu?.();
   }
 
   #step(event: CoreEvent): void {
@@ -605,6 +629,7 @@ export class StageController {
         return;
       case 'AbortSwitch':
         console.warn(`[switch] ${effect.id}: ${effect.reason}`);
+        if (effect.reason !== 'superseded') this.#switchFailed = effect.id;
         if (this.#ready?.pack.id === effect.id) this.#ready = undefined;
         if (this.#incoming?.key === effect.id) {
           this.#incoming = undefined;
@@ -669,6 +694,7 @@ export class StageController {
 
   /** `LoadCharacter`: the stage builds the target's atlas (`incoming`) and reports `stage:loaded`. */
   #load(id: CharacterId): void {
+    this.#switchFailed = undefined;
     // The core's pending target is `id` from now on: an earlier one can no longer commit.
     this.#ready = undefined;
     const primary = this.#characters()[0];

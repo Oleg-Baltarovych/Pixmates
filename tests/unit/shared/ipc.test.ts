@@ -393,6 +393,7 @@ describe('menu:state (main → menu)', () => {
     characters: [character('maid'), character('witch')],
     current: 'pixmates.maid',
     switching: { kind: 'none' },
+    anchor: { x: 245, y: 300 },
   };
 
   it('accepts items with enabled/reason, the gallery, the current character and the switch phase', () => {
@@ -455,6 +456,20 @@ describe('menu:state (main → menu)', () => {
     ).toBe(false);
     expect(accepts(schema, cell({ path: 'C:\\x' }))).toBe(false);
     expect(accepts(schema, { ...state, extra: 1 })).toBe(false);
+  });
+
+  it('carries the character point inside the menu window (M1-25 placement) as whole DIP, never negative', () => {
+    for (const anchor of [
+      { x: -1, y: 0 },
+      { x: 0.5, y: 0 },
+      { x: 0, y: LIMITS.coordMax + 1 },
+      { x: Number.NaN, y: 0 },
+      { x: 0 },
+      { x: 0, y: 0, z: 0 },
+    ]) {
+      expect(accepts(schema, { ...state, anchor }), JSON.stringify(anchor)).toBe(false);
+    }
+    expect(accepts(schema, { ...state, anchor: undefined })).toBe(false);
   });
 });
 

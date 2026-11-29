@@ -248,7 +248,9 @@ describe('StageController stage:input (M1-17 contract)', () => {
     display.workArea = { x: 3000, y: 48, width: 1920, height: 1032 };
     cursor = { x: 3000 + 16_000, y: 1000 };
     stage.attach(fakeWindow());
-    registered(stage).get('stage:input')?.({ kind: 'context-menu' }, 'stage');
+    const handlers = registered(stage);
+    handlers.get('stage:hit')?.({ overOpaque: true }, 'stage'); // the cursor is over the character
+    handlers.get('stage:input')?.({ kind: 'context-menu' }, 'stage');
     expect(stage.core?.behavior.kind).toBe('menu');
   });
 });

@@ -190,6 +190,7 @@ describe('stage:hit and the discrete stage:input kinds are rate-limited (securit
     const { stage, window, send } = rig({ openMenu });
     stage.attach(window.win);
     run(0);
+    send('stage:hit', { overOpaque: true });
     for (let i = 0; i < 50; i++) send('stage:input', { kind: 'context-menu' });
     expect(openMenu).toHaveBeenCalledTimes(STAGE_ACTIONS.burst);
     run(1_000);
@@ -319,6 +320,7 @@ describe('menu', () => {
     const { stage, window, send } = rig();
     stage.attach(window.win);
     run(0);
+    send('stage:hit', { overOpaque: true });
     send('stage:input', { kind: 'context-menu' });
     expect(stage.core?.behavior.kind).not.toBe('menu');
   });
@@ -328,9 +330,67 @@ describe('menu', () => {
     const { stage, window, send } = rig({ openMenu, cursor: () => ({ x: 400, y: 300 }) });
     stage.attach(window.win);
     run(0);
+    send('stage:hit', { overOpaque: true });
     send('stage:input', { kind: 'context-menu' });
     expect(stage.core?.behavior.kind).toBe('menu');
     expect(openMenu).toHaveBeenCalledWith(400, 300);
+  });
+
+  it('a context-menu while the cursor is not over the character (no opaque stage:hit) opens nothing', () => {
+    const openMenu = vi.fn(() => true);
+    const { stage, window, send } = rig({ openMenu });
+    stage.attach(window.win);
+    run(0);
+    send('stage:input', { kind: 'context-menu' });
+    send('stage:hit', { overOpaque: true });
+    run(1_000);
+    send('stage:hit', { overOpaque: false });
+    run(1_000);
+    send('stage:input', { kind: 'context-menu' });
+    expect(openMenu).not.toHaveBeenCalled();
+    expect(stage.core?.behavior.kind).not.toBe('menu');
+  });
+
+  it('menuClosed returns the character from menu; outside menu it changes nothing', () => {
+    const { stage, window, send } = rig({ openMenu: () => true });
+    stage.attach(window.win);
+    run(0);
+    const before = stage.core;
+    stage.menuClosed();
+    expect(stage.core).toBe(before);
+    send('stage:hit', { overOpaque: true });
+    send('stage:input', { kind: 'context-menu' });
+    expect(stage.core?.behavior.kind).toBe('menu');
+    stage.menuClosed();
+    expect(stage.core?.behavior.kind).not.toBe('menu');
+  });
+
+  it('syncMenu runs after every dispatch, so the menu side sees the behaviour leave menu (hide, fall)', () => {
+    const seen: (string | undefined)[] = [];
+    const late: { stage?: ReturnType<typeof rig>['stage'] } = {};
+    const r = rig({ openMenu: () => true, syncMenu: () => seen.push(late.stage?.core?.behavior.kind) });
+    late.stage = r.stage;
+    r.stage.attach(r.window.win);
+    run(0);
+    r.send('stage:hit', { overOpaque: true });
+    r.send('stage:input', { kind: 'context-menu' });
+    expect(seen.at(-1)).toBe('menu');
+    r.stage.setShown(false);
+    expect(seen.at(-1)).toBe('hidden');
+  });
+
+  it('menuSwitch follows the core request and remembers a failed target until the next request', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { stage, window } = rig({ pack: (id) => stubPack(id) });
+    stage.attach(window.win);
+    run(0);
+    expect(stage.menuSwitch).toEqual({ kind: 'none' });
+    stage.requestSwitch('pixmates.witch');
+    expect(stage.menuSwitch).toEqual({ kind: 'loading', key: 'pixmates.witch' });
+    run(SWITCH_LOAD_TIMEOUT_MS + 1_000);
+    expect(stage.menuSwitch).toEqual({ kind: 'failed', key: 'pixmates.witch' });
+    stage.requestSwitch('pixmates.goth');
+    expect(stage.menuSwitch).toEqual({ kind: 'loading', key: 'pixmates.goth' });
   });
 });
 

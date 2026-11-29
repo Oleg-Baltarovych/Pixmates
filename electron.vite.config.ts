@@ -4,7 +4,7 @@ import { defineConfig } from 'electron-vite';
 import { cspPlugin, inlineAsset } from './tools/lib/csp.ts';
 
 const root = import.meta.dirname;
-const WINDOWS = ['stage', 'chat', 'settings'] as const;
+const WINDOWS = ['stage', 'chat', 'settings', 'menu'] as const;
 
 export default defineConfig({
   // Main: ESM (package.json `type: module`), runtime dependencies externalized and shipped in app.asar.

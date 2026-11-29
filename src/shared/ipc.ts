@@ -243,6 +243,11 @@ const menuState = z
       .refine((cells) => unique(cells.map((cell) => cell.key)), 'repeated character'),
     current: packKey,
     switching: menuSwitching,
+    /**
+     * The right-click point (on the character) inside the menu window, whole DIP from its top-left (M1-25 placement):
+     * the window is centred on it unless the work area clamps it, so the menu lays its arc out around this point.
+     */
+    anchor: z.object({ x: z.int().min(0).max(LIMITS.coordMax), y: z.int().min(0).max(LIMITS.coordMax) }).strict(),
   })
   .strict()
   .superRefine((m, ctx) => {
