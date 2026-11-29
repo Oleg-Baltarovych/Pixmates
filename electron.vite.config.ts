@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'electron-vite';
-import { cspPlugin } from './tools/lib/csp.ts';
+import { cspPlugin, inlineAsset } from './tools/lib/csp.ts';
 
 const root = import.meta.dirname;
 const WINDOWS = ['stage', 'chat', 'settings'] as const;
@@ -30,6 +30,8 @@ export default defineConfig({
     // Pre-bundled up front: a first-run dependency discovery would full-reload the dev windows.
     optimizeDeps: { include: ['pixi.js', 'pixi.js/unsafe-eval', 'react', 'react-dom/client'] },
     build: {
+      // Fonts stay files: CSP `font-src 'self'` has no `data:` (D-26, plan M1-24).
+      assetsInlineLimit: inlineAsset,
       rolldownOptions: {
         input: Object.fromEntries(WINDOWS.map((name) => [name, resolve(root, `src/renderer/${name}/index.html`)])),
       },

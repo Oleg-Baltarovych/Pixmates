@@ -106,9 +106,10 @@ function main(): void {
   // Keyed on `app.isPackaged`, not `dev`, on purpose: this is a file layout, not a dev surface. A production build run
   // unpackaged (`electron .` on out/, Playwright `_electron` in M6) has no resources/characters under
   // process.resourcesPath (that is Electron's own dist), so `dev` would leave it with no characters.
-  const charactersRoot = app.isPackaged
-    ? join(process.resourcesPath, 'characters')
-    : join(import.meta.dirname, '..', '..', 'resources', 'characters');
+  const resourcesRoot = app.isPackaged ? process.resourcesPath : join(import.meta.dirname, '..', '..', 'resources');
+  const charactersRoot = join(resourcesRoot, 'characters');
+  // FX marks atlas (plan M1-16/24): resources/fx beside characters/, served by the app://fx host only.
+  const fxRoot = join(resourcesRoot, 'fx');
   const registry = loadRegistry(charactersRoot);
   for (const error of registry.errors) console.warn(`[characters] ${error}`);
   // Dev-only art lineup (MA-31): `--art-lineup=<ids>`, up to 4 built-ins side by side; rejected when packaged.
@@ -195,10 +196,14 @@ function main(): void {
     ready: () => {
       hardenSession(session.defaultSession);
       const devOrigin = trustedDevServerUrl(paths);
+      const allowedOrigins = devOrigin === undefined ? [APP_ORIGIN] : [APP_ORIGIN, devOrigin];
       handleAppProtocol(protocol, rendererRoot(paths), {
-        root: charactersRoot,
-        known: (id, file) => registry.packs.get(id)?.atlas === `sprites/${file}`,
-        allowedOrigins: devOrigin === undefined ? [APP_ORIGIN] : [APP_ORIGIN, devOrigin],
+        characters: {
+          root: charactersRoot,
+          known: (id, file) => registry.packs.get(id)?.atlas === `sprites/${file}`,
+          allowedOrigins,
+        },
+        fx: { root: fxRoot, allowedOrigins },
       });
       Menu.setApplicationMenu(null); // before any window: no default menu (and its devtools/reload accelerators)
       stage.attach(windows.createStage());

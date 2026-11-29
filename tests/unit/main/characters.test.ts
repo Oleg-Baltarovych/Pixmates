@@ -277,9 +277,7 @@ describe('app://characters host (MA-10)', () => {
     packDir(dir, 'maid', makeManifest({ id: 'maid' }));
     let handler: ((r: Request) => Promise<Response>) | undefined;
     handleAppProtocol({ handle: (_s, h) => (handler = h) }, join(dir, 'renderer'), {
-      root: dir,
-      known,
-      allowedOrigins: ['app://renderer'],
+      characters: { root: dir, known, allowedOrigins: ['app://renderer'] },
     });
     const get = (origin: string, method = 'GET') =>
       (handler as (r: Request) => Promise<Response>)(
