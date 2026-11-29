@@ -2,7 +2,7 @@
 // the stage overlay with its core, tray and the global toggle hotkey.
 import { randomInt } from 'node:crypto';
 import { join } from 'node:path';
-import { app, globalShortcut, ipcMain, Menu, protocol, screen, session } from 'electron';
+import { app, globalShortcut, ipcMain, Menu, powerMonitor, protocol, screen, session } from 'electron';
 import { APP_ID } from '../shared/app.ts';
 import { CHANNEL } from '../shared/ipc.ts';
 import { WINDOW_ROLES } from '../shared/windows.ts';
@@ -14,8 +14,10 @@ import { parseArtLineup, selectCharacters } from './characters/selection.ts';
 import { createTranslator } from './i18n.ts';
 import { IpcRouter } from './ipc/handle.ts';
 import { HotkeyService } from './services/hotkeys.ts';
+import { createWin32Binding } from './sensors/desktop.win32.ts';
 import { TrayService } from './services/tray.ts';
 import { StageController, stageWindowOptions } from './stage/controller.ts';
+import { connectSensors, ownHandles } from './stage/sensing.ts';
 import { APP_ORIGIN, APP_SCHEME_PRIVILEGES, handleAppProtocol } from './windows/app-protocol.ts';
 import { WindowManager } from './windows/manager.ts';
 import { expectedPageUrl, rendererRoot, trustedDevServerUrl, type PathContext } from './windows/paths.ts';
@@ -97,6 +99,7 @@ function main(): void {
     display: displayForStage,
     cursor: () => screen.getCursorScreenPoint(),
     now: () => Date.now(),
+    tzOffsetMin: () => -new Date().getTimezoneOffset(),
     seed,
     characters: () => onStage,
     animCycle: lineup !== undefined || (dev && process.argv.includes('--anim-cycle')),
@@ -121,8 +124,13 @@ function main(): void {
   };
   const toggleStage = (): void => {
     const win = windows.windowOf('stage');
-    if (win?.isVisible()) win.hide();
-    else (win ?? windows.createStage()).showInactive();
+    if (win?.isVisible()) {
+      win.hide();
+      stage.setShown(false);
+    } else {
+      (win ?? windows.createStage()).showInactive();
+      stage.setShown(true);
+    }
     refreshTray();
   };
 
@@ -137,9 +145,21 @@ function main(): void {
       });
       Menu.setApplicationMenu(null); // before any window: no default menu (and its devtools/reload accelerators)
       stage.attach(windows.createStage());
+      // Same tick as ready and attach: the idle sensor listens before any lock could slip by (plan M1-21/22).
+      const sensors = connectSensors(stage, {
+        desktop: {
+          binding: createWin32Binding,
+          toDip: (rect) => screen.screenToDipRect(null, rect),
+          workArea: () => displayForStage().workArea,
+          ownHandles: () => ownHandles(WINDOW_ROLES.map((role) => windows.windowOf(role)?.getNativeWindowHandle())),
+        },
+        monitor: powerMonitor,
+      });
 
       const onDisplayChanged = (): void => {
         stage.onDisplayChanged();
+        // Work area or scale changed (the stage display may be another one now): the window rects need a re-list.
+        sensors.refresh();
       };
       screen.on('display-metrics-changed', onDisplayChanged);
       screen.on('display-added', onDisplayChanged);
@@ -196,6 +216,9 @@ function main(): void {
         screen.removeListener('display-metrics-changed', onDisplayChanged);
         screen.removeListener('display-added', onDisplayChanged);
         screen.removeListener('display-removed', onDisplayChanged);
+        // No sensor timer, hook or power listener and no wake timer outlive the quit (plan M1-22).
+        sensors.dispose();
+        stage.dispose();
         tray?.dispose();
         tray = undefined;
       };
@@ -203,6 +226,7 @@ function main(): void {
     // A second launch only brings the companion back.
     secondInstance: () => {
       windows.createStage().showInactive();
+      stage.setShown(true);
       refreshTray();
     },
     beforeQuit: () => {
