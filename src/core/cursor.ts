@@ -8,7 +8,7 @@
 import { CURSOR_REACTIONS, POKE_BURST_SHOW, REACTION_COOLDOWN_MS } from '../content/behavior.ts';
 import { CURSOR_TRAIL, DEFAULT_CURSOR_ANIMS, PETTING, POKE, STARTLE, type CursorAnims } from '../content/cursor.ts';
 import { MOOD_GAIN } from '../content/mood.ts';
-import { SPRITE_FRAME_HEIGHT_ART, SPRITE_FRAME_WIDTH_ART } from '../content/desktop.ts';
+import { SPRITE_FRAME_HEIGHT_ART, SPRITE_FRAME_WIDTH_ART } from '../content/stage.ts';
 import { arbitrate, rowOf } from './behavior/priorities.ts';
 import { enqueue, fire, reactionVerdict } from './behavior/throttle.ts';
 import { runsAt } from './clock.ts';

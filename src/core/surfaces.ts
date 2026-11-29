@@ -1,6 +1,7 @@
 // Surfaces the character can stand on (SPEC §4.2, plan M1-06). M1 = the floor + visible window top edges; M1b adds
 // side edges and screen edges. Pure: the world snapshot and the sprite size come in as numbers.
-import { SPRITE_FRAME_HEIGHT_ART, SURFACE_MIN_WIDTH_ART, SURFACE_MOVED_TOLERANCE_DIP } from '../content/desktop.ts';
+import { SPRITE_FRAME_HEIGHT_ART } from '../content/stage.ts';
+import { SURFACE_MIN_WIDTH_ART, SURFACE_MOVED_TOLERANCE_DIP } from '../content/surfaces.ts';
 import type { DesktopWindow, Placement, Size, Surface, World } from './types.ts';
 
 export type WindowTop = Extract<Surface, { readonly kind: 'window_top' }>;

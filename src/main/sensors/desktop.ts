@@ -2,7 +2,7 @@
 // to back, in overlay DIP, with opaque ids. The native calls sit behind `DesktopBinding` (`desktop.win32.ts` over
 // koffi; a fake in tests); this module owns the filtering, the px → DIP conversion and the cadence `SetSensing` asks
 // for. No titles and no process access: the binding offers neither. HWNDs never leave this module.
-import { DESKTOP_SENSING } from '../../content/desktop.ts';
+import { CLIP_MARGIN_DIP, DESKTOP_SENSING } from '../../content/desktop.ts';
 import { INPUT_LIMITS } from '../../content/behavior.ts';
 import type { DesktopWindow, Rect, SensingRate, WindowId } from '../../core/types.ts';
 
@@ -111,14 +111,6 @@ export interface DesktopSensorDeps {
   /** One line per failure kind, no window data. Default `console.warn`. */
   readonly warn?: (message: string) => void;
 }
-
-/**
- * How far past the work area a clipped rect may reach, DIP. A window extending beyond the overlay is cut to the work
- * area plus this margin: a top cut to −1 is above the overlay, so it is never a surface (`visibleTops` keeps edges
- * inside the work area only), while the part over the overlay still hides what it covers. Keeps every coordinate
- * inside `INPUT_LIMITS.coordDip`, which the core checks.
- */
-const CLIP_MARGIN_DIP = 1;
 
 type OnRate = Exclude<SensingRate, 'off'>;
 

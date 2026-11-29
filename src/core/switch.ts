@@ -9,8 +9,7 @@
 // request that has to wait (drag, fall, land, another transition) stays in `CoreState.switching`, and `settle`
 // (`core/sleep.ts`) starts it when the current timed state ends.
 import { SWITCH_LOAD_TIMEOUT_MS, SWITCH_POOF, SWITCH_WALK_MAX_MS } from '../content/behavior.ts';
-import { SPRITE_FRAME_WIDTH_ART } from '../content/desktop.ts';
-import { WALK_TRAVEL } from '../content/stage.ts';
+import { SPRITE_FRAME_WIDTH_ART, WALK_TRAVEL } from '../content/stage.ts';
 import { dirSign, MS_PER_S } from '../shared/motion.ts';
 import { arbitrate } from './behavior/priorities.ts';
 import { runsAt } from './clock.ts';

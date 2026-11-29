@@ -5,8 +5,7 @@ import {
   SWITCH_WALK_MAX_MS,
   USER_IDLE_SLEEP_MS,
 } from '../../../src/content/behavior.ts';
-import { SPRITE_FRAME_WIDTH_ART } from '../../../src/content/desktop.ts';
-import { WALK_TRAVEL } from '../../../src/content/stage.ts';
+import { SPRITE_FRAME_WIDTH_ART, WALK_TRAVEL } from '../../../src/content/stage.ts';
 import { walkX } from '../../../src/shared/motion.ts';
 import { onUserIdle, onVisibility, settle } from '../../../src/core/sleep.ts';
 import {

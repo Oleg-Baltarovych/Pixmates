@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import {
-  SPRITE_FRAME_HEIGHT_ART,
-  SURFACE_MIN_WIDTH_ART,
-  SURFACE_MOVED_TOLERANCE_DIP,
-} from '../../../src/content/desktop.ts';
+import { SPRITE_FRAME_HEIGHT_ART } from '../../../src/content/stage.ts';
+import { SURFACE_MIN_WIDTH_ART, SURFACE_MOVED_TOLERANCE_DIP } from '../../../src/content/surfaces.ts';
 import { surfaceUnder, visibleTops, type WindowTop } from '../../../src/core/surfaces.ts';
 import type { Placement } from '../../../src/core/types.ts';
 import { makeWindow } from '../../fixtures/core-state.ts';

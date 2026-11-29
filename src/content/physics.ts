@@ -1,6 +1,6 @@
 // Flight numbers (SPEC §4.2, plan M1 Design → Physics). Data only; `core/physics.ts` reads them. All in art px (× the
 // sprite's DIP per art px at use), so a fling feels the same at every size preset. Tuned by the owner by eye.
-import { SPRITE_FRAME_HEIGHT_ART, SPRITE_FRAME_WIDTH_ART } from './desktop.ts';
+import { SPRITE_FRAME_HEIGHT_ART, SPRITE_FRAME_WIDTH_ART } from './stage.ts';
 
 export const PHYSICS = {
   /** Art px/s². A drop from the top of a 1080p work area (≈ 320 art px at ×4 / 125 %) takes ≈ 0.5 s. */

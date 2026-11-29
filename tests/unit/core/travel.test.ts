@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SPRITE_FRAME_WIDTH_ART } from '../../../src/content/desktop.ts';
-import { TURN_PLAY, WALK_EDGE_INSET_ART, WALK_TRAVEL } from '../../../src/content/stage.ts';
+import { SPRITE_FRAME_WIDTH_ART, TURN_PLAY, WALK_EDGE_INSET_ART, WALK_TRAVEL } from '../../../src/content/stage.ts';
 import {
   advanceTravel,
   planStride,

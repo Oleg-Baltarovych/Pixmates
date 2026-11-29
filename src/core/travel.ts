@@ -2,8 +2,7 @@
 // strides so the planted foot never skates; `turn` forward → `walk` → `turn` reversed → front idle. Facing comes from
 // the travel direction; left is the stage's runtime mirror of the right-facing q34 art. Pure: the caller (engine,
 // M1-14) picks the target and runs `advanceTravel` at each `wakeAt`.
-import { SPRITE_FRAME_WIDTH_ART } from '../content/desktop.ts';
-import { TURN_PLAY, WALK_EDGE_INSET_ART, WALK_TRAVEL } from '../content/stage.ts';
+import { SPRITE_FRAME_WIDTH_ART, TURN_PLAY, WALK_EDGE_INSET_ART, WALK_TRAVEL } from '../content/stage.ts';
 import { dirSign, MS_PER_S, walkX } from '../shared/motion.ts';
 import { artPxDipOf, type Span } from './surfaces.ts';
 import type { CoreState, Direction, Effect, StepResult, Surface, World } from './types.ts';

@@ -5,7 +5,7 @@
 // stepping back) never break the engine's invariants after any step, nor those of its effect stream.
 import { describe, expect, it } from 'vitest';
 import { USER_IDLE_SLEEP_MS } from '../../../src/content/behavior.ts';
-import { SPRITE_FRAME_HEIGHT_ART } from '../../../src/content/desktop.ts';
+import { SPRITE_FRAME_HEIGHT_ART } from '../../../src/content/stage.ts';
 import { nextFloat } from '../../../src/core/rng.ts';
 import { sensingOf, type Sensing } from '../../../src/core/sensing.ts';
 import type {
