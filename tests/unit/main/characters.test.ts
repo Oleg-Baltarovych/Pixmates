@@ -12,13 +12,8 @@ import {
   switchOrder,
   switchTargets,
 } from '../../../src/main/characters/selection.ts';
-import {
-  APP_HOST,
-  CHARACTERS_HOST,
-  handleAppProtocol,
-  readContainedFile,
-  resolveCharacterFile,
-} from '../../../src/main/windows/app-protocol.ts';
+import { handleAppProtocol, readContainedFile, resolveCharacterFile } from '../../../src/main/windows/app-protocol.ts';
+import { APP_HOST, CHARACTERS_HOST, FX_HOST } from '../../../src/shared/app-scheme.ts';
 import { stageAnimation } from '../../../src/main/stage/controller.ts';
 import { IPC } from '../../../src/shared/ipc.ts';
 import {
@@ -53,7 +48,7 @@ const makeManifest = (over: Record<string, unknown> = {}) => ({
 
 describe('manifest schema (MA-09)', () => {
   it('reserves the app:// host names as pack ids (M1-16 security review)', () => {
-    expect(RESERVED_PACK_IDS).toEqual(expect.arrayContaining([APP_HOST, CHARACTERS_HOST, 'fx']));
+    expect(RESERVED_PACK_IDS).toEqual(expect.arrayContaining([APP_HOST, CHARACTERS_HOST, FX_HOST]));
     for (const id of RESERVED_PACK_IDS) {
       expect(PACK_ID.test(id), id).toBe(false);
       expect(manifestSchema.safeParse(makeManifest({ id })).success, id).toBe(false);

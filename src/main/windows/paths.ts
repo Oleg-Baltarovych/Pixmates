@@ -1,7 +1,7 @@
 // Where each window's page and preload live, and the page URL main expects IPC senders to come from.
 import { join } from 'node:path';
+import { APP_ORIGIN } from '../../shared/app-scheme.ts';
 import type { WindowRole } from '../../shared/windows.ts';
-import { APP_ORIGIN } from './app-protocol.ts';
 
 /** Where a window's page comes from: always a URL (dev server in dev, the `app://` scheme otherwise). */
 export interface PageSource {

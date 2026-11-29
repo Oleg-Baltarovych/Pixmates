@@ -1,16 +1,15 @@
 import { mkdirSync, mkdtempSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, type TestContext } from 'vitest';
 import {
   FX_FILE_MAX_BYTES,
-  FX_HOST,
   handleAppProtocol,
   resolveAppFile,
   resolveFxFile,
 } from '../../../src/main/windows/app-protocol.ts';
+import { FONT_MIME, FX_ATLAS_URL, FX_HOST } from '../../../src/shared/app-scheme.ts';
 import { APP_CSP_HEADER, PROD_CSP } from '../../../src/shared/csp.ts';
-import { FX_ATLAS_URL } from '../../../src/shared/ipc.ts';
 import { RESERVED_PACK_IDS } from '../../../src/shared/pack.ts';
 
 const root = join('C:', 'app', 'out', 'renderer');
@@ -75,18 +74,25 @@ describe('resolveAppFile', () => {
     expect(resolveAppFile(url, root)).toBeUndefined();
   });
 });
-it('serves fonts with their MIME types (M1-24, D-26)', () => {
-  expect(resolveAppFile('app://renderer/assets/rubik-abc.woff2', root)?.mime).toBe('font/woff2');
-  expect(resolveAppFile('app://renderer/assets/tiny5-abc.ttf', root)?.mime).toBe('font/ttf');
+it('serves exactly the shared font list with its MIME types (M1-24, D-26)', () => {
+  expect(FONT_MIME).toEqual({ '.woff2': 'font/woff2', '.ttf': 'font/ttf' });
+  for (const [ext, mime] of Object.entries(FONT_MIME)) {
+    expect(resolveAppFile(`app://renderer/assets/rubik-abc${ext}`, root)?.mime, ext).toBe(mime);
+  }
+  expect(resolveAppFile('app://renderer/assets/rubik-abc.woff', root)).toBeUndefined();
+  expect(resolveAppFile('app://renderer/assets/rubik-abc.otf', root)).toBeUndefined();
 });
 
-/** Junctions need no admin rights on Windows (symlinks may); returns false where links cannot be made at all. */
-function tryLink(target: string, path: string): boolean {
+/**
+ * A directory junction (no admin rights needed on Windows). Failing to make one on Windows fails the test; elsewhere
+ * (no junctions) the test is skipped, so a containment test never passes without having run.
+ */
+function link(ctx: TestContext, target: string, path: string): void {
   try {
     symlinkSync(target, path, 'junction');
-    return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if (process.platform === 'win32') throw error;
+    ctx.skip();
   }
 }
 
@@ -138,7 +144,6 @@ function layout() {
 describe('resolveFxFile (M1-24 security)', () => {
   const fxRoot = join('C:', 'app', 'resources', 'fx');
   it('maps exactly app://fx/sprites/fx.png to the FX root', () => {
-    expect(FX_HOST).toBe('fx');
     expect(RESERVED_PACK_IDS).toContain(FX_HOST);
     expect(resolveFxFile(FX_ATLAS_URL, fxRoot)).toEqual({
       path: join(fxRoot, 'sprites', 'fx.png'),
@@ -220,19 +225,24 @@ describe('app:// handler (M1-24)', () => {
     expect(res.status).toBe(404);
     expect(await res.text()).toBe('');
   });
-  it('does not read the FX atlas through a junction out of the FX root', async () => {
+  it('does not read the FX atlas through a junction out of the FX root', async (ctx) => {
     const { dirs, request } = layout();
     const sprites = join(dirs.fx, 'sprites');
+    // The junction is made first, beside the real folder, so a failed link leaves the layout whole.
+    link(ctx, join(dirs.outside, 'sprites'), join(dirs.fx, 'sprites-link'));
     renameSync(sprites, join(dirs.fx, 'sprites-real'));
-    if (!tryLink(join(dirs.outside, 'sprites'), sprites)) return;
+    renameSync(join(dirs.fx, 'sprites-link'), sprites);
     expect((await request(FX_ATLAS_URL)).status).toBe(404);
   });
   it('caps the FX atlas size', async () => {
     const { dirs, request } = layout();
-    writeFileSync(join(dirs.fx, 'sprites', 'fx.png'), Buffer.alloc(FX_FILE_MAX_BYTES + 1));
+    const atlas = join(dirs.fx, 'sprites', 'fx.png');
+    writeFileSync(atlas, Buffer.alloc(FX_FILE_MAX_BYTES));
+    expect((await request(FX_ATLAS_URL)).status).toBe(200);
+    writeFileSync(atlas, Buffer.alloc(FX_FILE_MAX_BYTES + 1));
     expect((await request(FX_ATLAS_URL)).status).toBe(404);
   });
-  it('sends the CSP as a response header for app://renderer HTML and SVG (security review L2)', async () => {
+  it('sends the CSP as a response header on every app://renderer response (security review L2)', async () => {
     const { request } = layout();
     expect(APP_CSP_HEADER.startsWith(PROD_CSP)).toBe(true);
     expect(APP_CSP_HEADER).toContain("frame-ancestors 'none'");
@@ -242,11 +252,22 @@ describe('app:// handler (M1-24)', () => {
     const svg = await request('app://renderer/stage/icon.svg');
     expect(svg.headers.get('content-type')).toBe('image/svg+xml');
     expect(svg.headers.get('content-security-policy')).toBe(APP_CSP_HEADER);
-    expect((await request('app://renderer/stage/main.js')).status).toBe(200);
+    // Dedicated workers take their CSP from the script response, so scripts carry it too.
+    const js = await request('app://renderer/stage/main.js');
+    expect(js.status).toBe(200);
+    expect(js.headers.get('content-security-policy')).toBe(APP_CSP_HEADER);
   });
-  it('does not read app://renderer through a junction out of the renderer root (security review L3)', async () => {
+  it('answers GET only on app://renderer', async () => {
+    const { request } = layout();
+    for (const method of ['POST', 'PUT', 'DELETE']) {
+      const res = await request('app://renderer/stage/index.html', { method });
+      expect(res.status, method).toBe(405);
+      expect(await res.text(), method).toBe('');
+    }
+  });
+  it('does not read app://renderer through a junction out of the renderer root (security review L3)', async (ctx) => {
     const { dirs, request } = layout();
-    if (!tryLink(dirs.outside, join(dirs.renderer, 'linked'))) return;
+    link(ctx, dirs.outside, join(dirs.renderer, 'linked'));
     expect((await request('app://renderer/linked/index.html')).status).toBe(404);
     expect((await request('app://renderer/stage/index.html')).status).toBe(200);
   });

@@ -4,6 +4,7 @@
 // no frames anyway (navigation and webviews are denied in main).
 import { extname } from 'node:path';
 import type { Plugin } from 'vite';
+import { FONT_MIME } from '../../src/shared/app-scheme.ts';
 import { DEV_CSP, PROD_CSP } from '../../src/shared/csp.ts';
 
 export function cspPlugin(): Plugin[] {
@@ -20,12 +21,10 @@ export function cspPlugin(): Plugin[] {
   ];
 }
 
-const FONT_EXTENSIONS = new Set(['.woff2', '.woff', '.ttf', '.otf']);
-
 /**
- * `build.assetsInlineLimit` (plan M1-24): fonts are never inlined as `data:` URIs, which `font-src 'self'` blocks;
- * every other asset keeps Vite's default size rule (undefined).
+ * `build.assetsInlineLimit` (plan M1-24): the fonts app:// serves (`FONT_MIME`, D-26) are never inlined as `data:`
+ * URIs, which `font-src 'self'` blocks; every other asset keeps Vite's default size rule (undefined).
  */
 export function inlineAsset(filePath: string): false | undefined {
-  return FONT_EXTENSIONS.has(extname(filePath).toLowerCase()) ? false : undefined;
+  return Object.hasOwn(FONT_MIME, extname(filePath).toLowerCase()) ? false : undefined;
 }

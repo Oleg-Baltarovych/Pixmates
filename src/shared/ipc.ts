@@ -4,6 +4,7 @@
 // IPC is keyed by them, so every name has exactly one contract.
 import { z } from 'zod';
 import type { FxMark } from '../core/types.ts';
+import { APP_SCHEME, CHARACTERS_HOST, FX_ATLAS_URL } from './app-scheme.ts';
 import { CHANNEL } from './ipc-channels.ts';
 import { COORD_MAX_DIP, MOTION_LIMITS, SCALE_MAX, capFling } from './limits.ts';
 import type { Motion, PathSegment } from './motion.ts';
@@ -46,10 +47,11 @@ export const LIMITS = {
 } as const;
 
 /** Built-in atlases only come from the `app://characters` host under a real pack id (plan M-ART MA-10). */
-export const ATLAS_URL = new RegExp(`^app://characters/${PACK_ID_PATTERN}/sprites/[a-z0-9_-]{1,64}\\.(?:png|webp)$`);
-
-/** The FX marks atlas has its own host (M1-16 security review; served from M1-24), never under `app://characters`. */
-export const FX_ATLAS_URL = 'app://fx/sprites/fx.png';
+export const ATLAS_URL = new RegExp(
+  `^${APP_SCHEME}://${CHARACTERS_HOST}/${PACK_ID_PATTERN}/sprites/[a-z0-9_-]{1,64}\\.(?:png|webp)$`,
+);
+// The FX marks atlas has its own host, `FX_ATLAS_URL` (shared/app-scheme.ts, M1-16 security review), never under
+// `app://characters`.
 
 /** A character on stage (main → stage only): its pack id, or a dev lineup label (`A`–`D`). */
 const characterKey = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);

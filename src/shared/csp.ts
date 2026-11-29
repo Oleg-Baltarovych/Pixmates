@@ -4,8 +4,10 @@
 // <meta> on the dev server (Vite's client needs an inline React-refresh preamble, inline <style> and a HMR WebSocket).
 // Fonts are bundled files only: `font-src 'self'`, no `data:` and no CDN (D-26; the build never inlines fonts).
 
-/** Atlas hosts the stage reads (Pixi fetches the bytes, then decodes them as an image). */
-const ATLAS_HOSTS = 'app://characters app://fx';
+import { ATLAS_ORIGINS } from './app-scheme.ts';
+
+/** Atlas hosts the stage reads, from the same names main routes by. */
+const ATLAS_HOSTS = ATLAS_ORIGINS.join(' ');
 
 export const PROD_CSP = [
   "default-src 'none'",

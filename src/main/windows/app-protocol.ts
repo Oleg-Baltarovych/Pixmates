@@ -3,16 +3,9 @@
 // a page can only ever read files inside out/renderer.
 import { lstat, open, realpath } from 'node:fs/promises';
 import { extname, isAbsolute, join, normalize, relative } from 'node:path';
+import { APP_HOST, APP_SCHEME, CHARACTERS_HOST, FONT_MIME, FX_HOST, FX_PATH } from '../../shared/app-scheme.ts';
 import { APP_CSP_HEADER } from '../../shared/csp.ts';
 import { PACK_ID } from '../../shared/pack.ts';
-
-export const APP_SCHEME = 'app';
-export const APP_HOST = 'renderer';
-export const APP_ORIGIN = `${APP_SCHEME}://${APP_HOST}`;
-/** Read-only host for character atlases (plan M-ART MA-10): `app://characters/<id>/sprites/<file>.png`. */
-export const CHARACTERS_HOST = 'characters';
-/** Read-only host for the FX marks atlas (plan M1-24): exactly `app://fx/sprites/fx.png`, never `app://characters/fx`. */
-export const FX_HOST = 'fx';
 
 /** Registered before ready: standard (origin, relative URLs, CSP 'self'), secure context, fetch for module scripts. */
 export const APP_SCHEME_PRIVILEGES = {
@@ -32,8 +25,7 @@ const MIME: Readonly<Record<string, string>> = {
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
   '.webp': 'image/webp',
-  '.woff2': 'font/woff2',
-  '.ttf': 'font/ttf',
+  ...FONT_MIME,
   '.wasm': 'application/wasm',
 };
 
@@ -110,18 +102,15 @@ export function resolveCharacterFile(
   return mime === undefined ? undefined : { path, mime };
 }
 
-/** The only file the FX host serves (exact allow-list, path relative to the FX root) and its fixed type. */
-const FX_FILES: ReadonlyMap<string, string> = new Map([['sprites/fx.png', 'image/png']]);
-/** The built FX atlas is ~1 KB (a strip of small marks); anything larger is not served. */
-export const FX_FILE_MAX_BYTES = 1024 * 1024;
+/** The built FX atlas is under 1 KB (a strip of small marks); 64 KiB leaves room to grow, anything larger is refused. */
+export const FX_FILE_MAX_BYTES = 64 * 1024;
 
 /** Maps exactly `app://fx/sprites/fx.png` (no query/hash) to the file inside the FX `root`, or undefined. */
 export function resolveFxFile(rawUrl: string, root: string): ResolvedFile | undefined {
   const segments = pathSegments(rawUrl, FX_HOST, true);
-  const mime = segments && FX_FILES.get(segments.join('/'));
-  if (segments === undefined || mime === undefined) return undefined;
-  const path = normalize(join(root, ...segments));
-  return inside(root, path) ? { path, mime } : undefined;
+  // The one allowed path is a constant, so no containment check is needed here (readContainedFile still does one).
+  if (segments?.join('/') !== FX_PATH) return undefined;
+  return { path: join(root, ...segments), mime: 'image/png' };
 }
 
 export interface CharacterHost {
@@ -203,9 +192,6 @@ export interface AppHosts {
   readonly fx?: FxHost;
 }
 
-/** Responses that are documents (script, policy) also carry the CSP as a header (M0 security review L2). */
-const POLICY_EXTENSIONS: ReadonlySet<string> = new Set(['.html', '.svg']);
-
 /** `root` = out/renderer (`app://renderer`); each image host answers only when given. */
 export function handleAppProtocol(protocol: ProtocolLike, root: string, hosts: AppHosts = {}): void {
   const { characters, fx } = hosts;
@@ -218,12 +204,19 @@ export function handleAppProtocol(protocol: ProtocolLike, root: string, hosts: A
     if (fx && url.startsWith(`${APP_SCHEME}://${FX_HOST}/`)) {
       return serveImage(request, fx, (u) => resolveFxFile(u, fx.root), FX_FILE_MAX_BYTES);
     }
+    if (request.method !== 'GET') return new Response(null, { status: 405 });
     const file = resolveAppFile(url, root);
     if (!file) return new Response(null, { status: 404 });
     const bytes = await readContainedFile(root, file.path, RENDERER_FILE_MAX_BYTES);
     if (bytes === undefined) return new Response(null, { status: 404 });
-    const headers: Record<string, string> = { 'content-type': file.mime, 'x-content-type-options': 'nosniff' };
-    if (POLICY_EXTENSIONS.has(extname(file.path).toLowerCase())) headers['content-security-policy'] = APP_CSP_HEADER;
-    return new Response(bytes, { headers });
+    // Every response carries the CSP header (M0 security review L2): pages and SVGs are documents, and a dedicated
+    // worker takes its policy from its own script response.
+    return new Response(bytes, {
+      headers: {
+        'content-type': file.mime,
+        'x-content-type-options': 'nosniff',
+        'content-security-policy': APP_CSP_HEADER,
+      },
+    });
   });
 }

@@ -4,11 +4,11 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import { INPUT_LIMITS } from '../../../src/content/behavior.ts';
 import { PHYSICS } from '../../../src/content/physics.ts';
 import type { AnimName, Effect, FxMark, PointerInput } from '../../../src/core/types.ts';
+import { FX_ATLAS_URL } from '../../../src/shared/app-scheme.ts';
 import {
   ATLAS_URL,
   CHANNEL,
   FRAME_FX_MARKS,
-  FX_ATLAS_URL,
   IPC,
   LIMITS,
   MENU_ITEMS,
