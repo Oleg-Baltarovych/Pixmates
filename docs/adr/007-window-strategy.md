@@ -25,7 +25,7 @@ Measured on the owner's laptop (Ryzen 7730U iGPU, 125 %, 1536×816 DIP work area
 - **Value (approved): ≤ 280 MB private-bytes sum** at idle with one character. That is measured A 250 MB plus about 30 MB headroom for the M1 rig atlas. SPEC §1 currently says ≤ 200 MB, which A cannot meet.
 - Rejected alternative budget: keeping ≤ 200 MB would have forced B (185 MB, 15 MB headroom).
 - Compat mode with A must not walk at full-overlay redraw cost (15.9 % CPU). Before M1 walking ships, limit the redraw region or cap the FPS in compat mode, or document the cost.
-- Pixi `maxFPS = 60` skips vsyncs on 60 Hz panels (33 ms gaps). M1 uses an uncapped ticker with its own throttle.
+- Pixi `maxFPS = 60` skips vsyncs on 60 Hz panels (33 ms gaps). M1 result: the ticker runs only during flight and drag with `maxFPS = 60` (idle, walk and sleep use frame timers); an own throttle was not built — follow-up if 33 ms gaps show during drag on a 60 Hz panel.
 
 ## Alternatives considered
 - **B, per-character window:** less RAM, cheap in compat mode, smoothness equal to A when driven by rAF. Costs:
