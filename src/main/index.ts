@@ -316,10 +316,11 @@ function main(): void {
         const captureDir = argValue('capture-stage');
         if (captureDir !== undefined) {
           // Loaded on demand: a dev-build-only chunk.
-          // `--dev-switches=<1..16>` (M1-30): that many «next character» switches, captured, instead of one shot.
-          const switches = Number(argValue('dev-switches'));
-          void import('./dev/capture.ts').then(({ captureStageForDev, captureSwitchesForDev }) => {
-            if (Number.isInteger(switches) && switches >= 1 && switches <= 16) {
+          // `--dev-switches=<n>` (M1-30, `DEV_SWITCHES` bounds): that many «next character» switches, captured, instead
+          // of one shot.
+          void import('./dev/capture.ts').then(({ captureStageForDev, captureSwitchesForDev, devSwitchCount }) => {
+            const switches = devSwitchCount(argValue('dev-switches'));
+            if (switches !== undefined) {
               captureSwitchesForDev(() => windows.windowOf('stage'), captureDir, switchNext, switches);
               return;
             }
@@ -328,6 +329,8 @@ function main(): void {
               : undefined;
             captureStageForDev(() => windows.windowOf('stage'), captureDir, poses);
           });
+        } else if (argValue('dev-switches') !== undefined) {
+          console.warn('[dev] --dev-switches does nothing without --capture-stage=<dir>');
         }
       }
 

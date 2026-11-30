@@ -238,6 +238,20 @@ export function captureStageForDev(stage: () => BrowserWindow | undefined, dir: 
   }, DELAY_MS);
 }
 
+/** `--dev-switches=<n>` bounds: at least one switch, at most two rounds of the eight built-ins. */
+export const DEV_SWITCHES = { min: 1, max: 16 } as const;
+
+/** The `--dev-switches` count, or undefined when absent or outside `DEV_SWITCHES` (warned). */
+export function devSwitchCount(raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined;
+  const count = Number(raw);
+  if (Number.isInteger(count) && count >= DEV_SWITCHES.min && count <= DEV_SWITCHES.max) return count;
+  console.warn(
+    `[dev] --dev-switches wants a whole number ${String(DEV_SWITCHES.min)}..${String(DEV_SWITCHES.max)}: one shot instead`,
+  );
+  return undefined;
+}
+
 /** After each switch request (ms): the load, the leave (poof smoke or walk-off), the commit and the arrival. */
 const SWITCH_SHOTS_MS = [150, 450, 1_200, 2_400, 4_000] as const;
 /** Between requests: a whole switch (≤ 3 s per half, D-29) plus the load and some idle. */
@@ -270,6 +284,8 @@ export function captureSwitchesForDev(
     console.log(`[dev] ${String(count)} switches captured to ${dir}`);
   };
   setTimeout(() => {
-    void run();
+    run().catch((error: unknown) => {
+      console.error(`[dev] switch capture failed: ${error instanceof Error ? error.name : 'unknown error'}`);
+    });
   }, DELAY_MS);
 }

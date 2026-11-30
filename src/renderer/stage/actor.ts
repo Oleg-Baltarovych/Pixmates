@@ -75,19 +75,22 @@ export interface LoadedAtlas {
 /** Fetches and decodes an atlas; a rejection has freed whatever it made. */
 export type AtlasLoader = (url: string) => Promise<LoadedAtlas>;
 
-/** Character atlas bitmaps decoded by `loadAtlas` and not yet closed (dev leak log, M1-30). */
+/** Character atlas bitmaps decoded by `loadAtlas` and not yet closed (dev leak log, M1-30; counted in dev only). */
 let openAtlases = 0;
 export const openAtlasCount = (): number => openAtlases;
+const countAtlas = (delta: 1 | -1): void => {
+  if (import.meta.env.DEV) openAtlases += delta;
+};
 
 /** The stage's loader: `app://` fetch, decoded once to an `ImageBitmap` plus its alpha mask. */
 export async function loadAtlas(url: string): Promise<LoadedAtlas> {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`atlas ${url}: HTTP ${String(response.status)}`);
   const bitmap = await createImageBitmap(await response.blob(), { premultiplyAlpha: 'none' });
-  openAtlases += 1;
+  countAtlas(1);
   const close = (): void => {
     bitmap.close();
-    openAtlases -= 1;
+    countAtlas(-1);
   };
   try {
     // The alpha hit-test reads the atlas once (rules/render.md: hit-test against the current frame).
@@ -147,8 +150,11 @@ export async function createActor(entry: Entry, load: AtlasLoader = loadAtlas): 
   try {
     for (const [name, anim] of Object.entries(entry.animations)) {
       const sided = anim.facing !== undefined && anim.facing !== 'front';
+      // Registered before they fill: a throw half way frees every texture already made (the catch reads the maps).
       const list: Texture[] = [];
       const mirroredList: Texture[] = [];
+      textures.set(name, list);
+      if (sided) mirroredTextures.set(name, mirroredList);
       for (let f = 0; f < anim.frames; f++) {
         const frame = new Rectangle(
           anim.origin.x + f * entry.frameSize.w,
@@ -160,8 +166,6 @@ export async function createActor(entry: Entry, load: AtlasLoader = loadAtlas): 
         // Mirrored inside the frame; `spriteTopLeft` places it so the flip is about the foot pivot.
         if (sided) mirroredList.push(new Texture({ source, frame, rotate: groupD8.MIRROR_HORIZONTAL }));
       }
-      textures.set(name, list);
-      if (sided) mirroredTextures.set(name, mirroredList);
       // Once per frame, from the mask the hit-test already keeps (only packs without `fx` scan it).
       anchors.set(name, frameAnchors(anim, entry.frameSize, mask));
     }

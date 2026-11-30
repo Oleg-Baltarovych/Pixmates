@@ -20,6 +20,8 @@ export const DEV_MARKERS = [
   // Exported names of src/main/dev/capture.ts.
   'captureStageForDev',
   'captureSwitchesForDev',
+  'DEV_SWITCHES',
+  'devSwitchCount',
 ] as const;
 
 /**

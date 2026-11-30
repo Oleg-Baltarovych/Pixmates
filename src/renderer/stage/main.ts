@@ -23,7 +23,7 @@ import type { PayloadOf } from '../../shared/ipc.ts';
 import { RateGate } from '../../shared/rate-gate.ts';
 import { pingMain } from '../shared/ping.ts';
 import { stageWindowApi } from '../shared/window-api.ts';
-import { createActor, destroyActor, openAtlasCount, type Actor, type Pose } from './actor.ts';
+import { createActor, destroyActor, openAtlasCount, type Actor, type Entry, type Pose } from './actor.ts';
 import { snapDip, spriteTopLeft } from './anchor.ts';
 import { stepDrag, type DragEffect, type DragEvent, type DragState } from './drag.ts';
 import { planFrame, type FramePlan } from './frame-plan.ts';
@@ -31,15 +31,12 @@ import { markOffsetOf, markTopLeft, planMarks, receiveMarks, shownAnchor } from 
 import { createFxAtlas, destroyFxAtlas, type FxAtlas } from './fx-atlas.ts';
 import { hitChange, isNear, leftNear, topHit } from './hit-test.ts';
 import { isNewer, toStageClock } from './motion.ts';
-import { SwitchSlot, type SlotTarget } from './switch-slot.ts';
+import { handOver } from './hand-over.ts';
+import { buildSignature, SwitchSlot, type SlotTarget } from './switch-slot.ts';
 import { devStepMs, playFps } from './timing.ts';
 
 type Payload = PayloadOf<'stage:characters'>;
 type FrameState = PayloadOf<'stage:frame-state'>;
-type Entry = Payload['entries'][number];
-
-/** What an actor is built from: a key moved to another atlas is a different build. */
-const buildSignature = (entry: Entry): string => `${entry.key}|${entry.atlasUrl}`;
 
 const bridge = stageWindowApi();
 const api = bridge.stage;
@@ -306,20 +303,26 @@ async function start(): Promise<void> {
     refresh(actor);
   };
 
-  /** The frame-state for the active actor (product mode); entries it does not name keep their pose. */
-  const applyFrame = (): void => {
-    if (!frame || latest.animCycle) return;
+  /**
+   * The frame-state for the active actor (product mode); entries it does not name keep their pose. Returns false when
+   * no actor on stage is the one it names (none yet, or the frame-state still names the character just replaced).
+   */
+  const applyFrame = (): boolean => {
+    if (!frame || latest.animCycle) return false;
     const { state, start } = frame;
     const actor = actors.find((a) => a.id === state.key);
-    if (!actor) return; // not built yet (applied after the build or the switch adopt)
+    if (!actor) return false; // not built yet (applied after the build or the switch adopt)
     actor.pose = { anim: state.anim, facing: state.facing, playback: state.playback, motion: state.motion, start };
     // Listed again unchanged = keeps its clock; not listed = gone (a null-`untilMs` Zzz ends at the next Show / hide).
     actor.marks = receiveMarks(actor.marks, state.fx, frame.wallMs, frame.monoMs);
     actor.held = actor.held && dragging; // a drop holds the pivot until main's answer to it
     showActor(actor, state.visible);
     if (!state.visible) leaveNear(); // hidden: nothing is near, the trail no longer describes one motion
+    return true;
   };
-  onFrame = applyFrame;
+  onFrame = (): void => {
+    applyFrame();
+  };
 
   /** Dev cycle (MA-33 travel preview) in place: one `DEV_ANIM_CYCLE` step, then the next after its loops. */
   const cycle = (actor: Actor, stepIndex: number): void => {
@@ -409,25 +412,29 @@ async function start(): Promise<void> {
       console.error(`[stage] ${key}: ${error instanceof Error ? error.message : String(error)}`);
     },
   });
-  /** Main committed the switch: the target replaces the actor(s) on stage, which are freed (the FX atlas stays). */
+  /**
+   * Main committed the switch: the target replaces the actor(s) on stage, which are freed (the FX atlas stays). A drag
+   * in progress moves to the newcomer (SPEC §4.4: a drag commits at once), which is drawn at once at the held pivot
+   * with the held pose until main's frame-state for it arrives (`hand-over.ts`).
+   */
   const adopt = (actor: Actor, entries: readonly Entry[]): void => {
-    const held = drag?.actor;
-    const replaced = held !== undefined && held !== actor ? held : undefined;
-    if (replaced) {
-      // A drag during the transition commits it at once (SPEC §4.4): the newcomer is the one in the hand now.
-      actor.pivot = replaced.pivot;
-      actor.held = replaced.held;
-      if (drag) drag = { ...drag, actor };
-    }
-    destroyActors();
-    if (import.meta.env.DEV) logOpenAtlases(actor.id);
+    const swap = handOver(actors, actor, drag);
+    drag = swap.drag;
+    for (const old of swap.replaced) destroyActor(old);
     actors = [actor];
+    syncTicker();
+    if (import.meta.env.DEV) logOpenAtlases(actor.id);
     builtFor = buildSignature(actor.entry);
     actor.scale = entries.find((e) => e.key === actor.id)?.scale ?? actor.scale;
+    if (swap.carry) {
+      actor.pivot = swap.carry.pivot;
+      actor.held = swap.carry.held;
+      actor.pose = swap.carry.pose;
+    }
     app.stage.addChild(actor.sprite);
     if (actor.label) app.stage.addChild(actor.label);
     app.stage.addChild(actor.fxLayer);
-    applyFrame();
+    if (!applyFrame() && swap.carry) showActor(actor, true);
   };
   /** Dev leak check (M1-30): decoded character atlases still open right after a swap (on stage: 1). */
   const logOpenAtlases = (to: string): void => {

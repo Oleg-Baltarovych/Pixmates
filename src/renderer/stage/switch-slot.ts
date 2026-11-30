@@ -1,20 +1,31 @@
 // The stage's switch slot (plan M1-30, SPEC §4.4): main names the switch target as the `incoming` entry of
-// `stage:characters`; the stage builds that pack (atlas, textures, alpha mask, FX anchors) without drawing it, reports
-// `stage:loaded` once per target, frees a target main superseded or dropped, and hands the built actor over when main
-// commits (the target comes back as an `active` entry). Every transition follows a payload from main or the end of a
+// `stage:characters`; the stage builds that pack (atlas, textures, alpha mask, FX anchors) once without drawing it,
+// reports its result (`stage:loaded`) on every push of that target — main de-duplicates, and an abort + re-request of
+// the same pack coalesced into one payload looks unchanged here, so main must get a fresh report (M1-30 review) — frees
+// a target main superseded or dropped, and hands the built actor over when main commits (the target comes back as an
+// `active` entry). A failed target is remembered and re-reported, not rebuilt, until `incoming` changes or goes away.
+// Every transition follows a payload from main or the end of a
 // build: the stage decides nothing. `stepSlot` is pure; `SwitchSlot` runs its effects.
 
-/** One switch target: its pack key and what its actor is built from (key + atlas URL, as the active build keys it). */
+/** What an actor is built from: a key moved to another atlas is a different build (the stage's and the slot's key). */
+export const buildSignature = (entry: { readonly key: string; readonly atlasUrl: string }): string =>
+  `${entry.key}|${entry.atlasUrl}`;
+
+/** One switch target: its pack key and what its actor is built from (`buildSignature`). */
 export interface SlotTarget {
   readonly key: string;
   readonly signature: string;
 }
 
-/** At most one target at a time; `token` tells the current build from a superseded one still in flight. */
+/**
+ * At most one target at a time; `token` tells the current build from a superseded one still in flight; `failed` keeps
+ * the target whose build failed (nothing built, nothing to free).
+ */
 export type SlotState<A, T extends SlotTarget = SlotTarget> =
   | { readonly kind: 'idle' }
   | { readonly kind: 'loading'; readonly target: T; readonly token: number }
-  | { readonly kind: 'ready'; readonly target: T; readonly actor: A };
+  | { readonly kind: 'ready'; readonly target: T; readonly actor: A }
+  | { readonly kind: 'failed'; readonly target: T };
 
 export interface Slot<A, T extends SlotTarget = SlotTarget> {
   readonly state: SlotState<A, T>;
@@ -32,7 +43,7 @@ export type SlotEvent<A, T extends SlotTarget = SlotTarget> =
 
 export type SlotEffect<A, T extends SlotTarget = SlotTarget> =
   | { readonly kind: 'build'; readonly target: T; readonly token: number }
-  /** `stage:loaded` for the target (main accepts it only for its pending `incoming` key, once). */
+  /** `stage:loaded` for the target (main accepts it only for its pending `incoming` key, once per request). */
   | { readonly kind: 'report'; readonly key: string; readonly ok: boolean }
   | { readonly kind: 'destroy'; readonly actor: A }
   /** Main committed the target: the actor goes on stage (the caller frees the one it replaces). */
@@ -61,7 +72,10 @@ export function stepSlot<A, T extends SlotTarget = SlotTarget>(
     }
     case 'failed': {
       if (state.kind === 'loading' && state.token === event.token) {
-        return { slot: { ...slot, state: IDLE }, effects: [{ kind: 'report', key: state.target.key, ok: false }] };
+        return {
+          slot: { ...slot, state: { kind: 'failed', target: state.target } },
+          effects: [{ kind: 'report', key: state.target.key, ok: false }],
+        };
       }
       return { slot, effects: [] };
     }
@@ -80,7 +94,12 @@ export function stepSlot<A, T extends SlotTarget = SlotTarget>(
       }
       const wanted = event.incoming;
       if (current.kind !== 'idle' && current.target.signature === wanted?.signature) {
-        return { slot: { ...slot, state: current }, effects }; // same target re-pushed (size, display, reload)
+        // The same target re-pushed (size, display, reload, or an abort + re-request coalesced): the build stays, and a
+        // settled result goes out again (main ignores it unless it is waiting for one).
+        if (current.kind !== 'loading') {
+          effects.push({ kind: 'report', key: current.target.key, ok: current.kind === 'ready' });
+        }
+        return { slot: { ...slot, state: current }, effects };
       }
       // Superseded or dropped (abort): free it; a build still in flight is freed when it lands (stale token).
       if (current.kind === 'ready') effects.push({ kind: 'destroy', actor: current.actor });

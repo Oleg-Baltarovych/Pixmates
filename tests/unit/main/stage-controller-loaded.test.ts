@@ -63,6 +63,28 @@ describe('stage:loaded is accepted once per pending target', () => {
     expect(stage.core?.character.id).toBe(goth.id);
   });
 
+  // M1-30 review: the stage re-sends its result on every push of its target (a coalesced abort + re-request looks
+  // unchanged to it), so repeats after acceptance must stay free, and a report after a re-request must count again.
+  it('repeats after acceptance run no core step; a report after a re-request of the same target is accepted', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const witch = stubPack('pixmates.witch');
+    const packs = new Map([goth, witch].map((p) => [p.id, p]));
+    const { stage, window, send } = rig({ pack: (id) => packs.get(id) });
+    stage.attach(window.win);
+    run(0);
+    send('stage:input', { kind: 'drag-start' }); // held: the loaded target waits as ready (no commit yet)
+    stage.requestSwitch(goth.id);
+    for (let i = 0; i < 5; i += 1) send('stage:loaded', { key: goth.id, ok: true });
+    expect(loadedSteps()).toHaveLength(1);
+    stage.requestSwitch(witch.id); // supersedes goth
+    stage.requestSwitch(goth.id); // and back: main resets `#ready`, the stage may see one unchanged payload
+    for (let i = 0; i < 5; i += 1) send('stage:loaded', { key: goth.id, ok: true });
+    expect(loadedSteps().map((e) => (e.type === 'character-loaded' ? e.id : ''))).toEqual([goth.id, goth.id]);
+    send('stage:input', { kind: 'drag-end', x: 100, y: 100, vx: 0, vy: 0 });
+    run(10_000, 100);
+    expect(stage.core?.character.id).toBe(goth.id);
+  });
+
   it('a new request for the same target after an abort is accepted again', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const { stage, window, send } = rig({ pack: (id) => (id === goth.id ? goth : undefined) });
