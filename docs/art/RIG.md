@@ -75,7 +75,7 @@ MA-69 polish opt-ins (unset = byte-identical, tests in `rig-optins.test.ts`):
 - **`scaleRef` 48** in every built-in manifest: sizing uses the standing figure, not the frame, so S/M/L stay
   ×3/×4/×5 at 1080p / 125 % (SPEC §5.1, ADR 009). The 25 % work-area clamp also measures `scaleRef` (headroom rows
   are transparent); with the full 56 the L preset would drop to ×4 on the owner's laptop.
-- Pivot at the feet `anchor (0.5, 1)`; `sit_edge` has a per-animation `anchor` on the seat joint (≈ 0.5, 0.866).
+- Pivot at the feet `anchor (0.5, 1)`; `sit_edge` and `sleep` have a per-animation `anchor` on the seat joint: the top edge of the seat row (0.5, 46/56).
 
 ## Coordinates and joints
 - 48-px figure units, origin top-left of the figure box; body axis x = 24 on a pixel boundary (left/right mirror).
@@ -201,6 +201,7 @@ offsets per joint). A body never forks an animation; proportions go through `twe
 | `hemLiftOf(body, p)` | pose `hem.lift` + `skirtRaise` (skirt) / `shorts.raise`; used by skirt, shorts and the seated skirt knee; sum ≤ `HEM_LIFT_MAX` 5 |
 | `Body.visor` {up, upQ34?, down, downQ34?, slit?, slitQ34?, downIn} (MA-67, D-22) | movable face cover (knight's helmet visor), part 16, all masks from the head joint (author in head-mask coordinates). `downIn` = animation → `'all'` or frame indices (`visorIsDown`, `rig/views.ts`): on those frames no face part is stamped, `down` covers every skin px of the head mask and `slit[expression]` adds the eye-slit glints; on every other frame `up` is stamped over the helmet and must not cover a face part. q34 masks are required when q34 poses show the head; never together with `Body.mask`. Tests `rig-visor.test.ts` |
 | `Body.gauntlets` {ramp} (MA-67, D-22) | every arm-end px on the skin ramp (procedural hands, think chin fists) moves to `ramp` at the same shade, locked (`gauntletTones`) |
+| `Body.frameProps` {[anim]: {joint, frames}} (M1-32, vampire) | signature-animation prop: one authored mask (or `null`) per frame of a pack's own animation, placed from `joint`, stamped last (after the jaw pass) over the whole figure — face, arms, collar — with its own final tones (part 17 `frameProp`, depth 4, locked); front frames only. `null` frames render as without it. Validated: names an animation of the pack, one entry per frame. Tests `rig-frame-props.test.ts`. Vampire `cloak_hide`: `characters/vampire/cloak-hide.ts` draws each sheet from an authored outline |
 | `Body.sleeve`, `Body.chinHand`, `Body.apron` (+ `ties`), `hornOutline`, `BodyView.{sleeveHairLine, hideFarShoulder, masks.hairFar}` | see «Arm over torso», «Views» |
 
 ### Cloak slot (`back: 'cloak'`, `rig/cloak.ts`; ronin, vampire later)
@@ -223,9 +224,13 @@ Per frame: `root {dx, dy}`, `joints?` offsets, `parts {armL, armR, legs, hem?}`,
 −2…+2 (whole rows removed / duplicated at the waist row, no resampling), `breath` 0|1 (sub-pixel chest colour
 shift), `order?` (`arms_front`, `arm_l_back`, `arm_r_back`, `arms_back`), `impulse?` (chain kick), `hairLift?` 1 (back hair below the temples + side locks float 1 px: happy apex). `frame({...})` in
 `anims/kit.ts` fills defaults. The 15 animations and their budget (103 frames): idle_a 8@6, idle_b 12@6, walk 8@10,
-sit_edge 6@6, sleep 8@3, drag 4@8, fall 4@10, land 4@10, talk 6@8, think 8@6, happy 6@8, worried 8@6, wave 8@8,
+sit_edge 6@6, sleep 8@2, drag 4@8, fall 4@10, land 4@10, talk 6@8, think 8@6, happy 6@8, worried 8@6, wave 8@8,
 petted 8@8, startle 5@10. Drop order if art rounds overrun: idle_b → petted → startle. D-16 (MA-27c): `walk`
 becomes q34 and `turn` 2@10 joins → 16 animations, 105 frames.
+- Seated (`SEATED` in `anims/sit_edge.ts`, spread by `sit_edge` and `sleep`): root −2, `legs: 'sit'`, hem lift 2, so the
+  hem ends on the seat row and nothing hangs below the edge; sit → sleep keeps the hem still. Sleep: 8@2 (= the
+  stage's 2-fps sleep cap, no dropped frames), one breath per 4-s loop with overlap: chest shift on 2–4, head (+ hair,
+  helmet, ears, hat) up 1 px on 2–5, chest (shoulders, arms, bib) up 1 px on 3–4 — the head leads, the chest drops first.
 - Walk: 1-px bob (down on contact and recoil), sideways weight shift, contact foot planted, arms counter-swing, head
   and hem lag the body by exactly one frame. Happy: anticipation squash → stretch → apex −4 (head lags) → landing
   squash → settle.
@@ -275,6 +280,13 @@ cream outline for dark IDEs). Atlas 96 × 160, `fxManifestSchema`. Built by `pnp
 (electron-builder copies only `resources/characters`) and not loaded until M1. The `fx` joint (head + 9, −9) is the
 mark anchor; it is exported per frame to the sheet tool now, and reaches the manifest/IPC in M1.
 
+**Covers (D-33, `assets-src/fx/cover.ts`):** body-sized FX ≠ marks, one strip each below the mark rows at its own
+frame size (≤ 48 × 56, `FX_LIMITS.coverMax`), manifest `covers` (required, may be `{}`; never a mark's name). `poof`
+= 48 × 56, 5 frames @ 12 fps, once (`COVER_PLAY`): authored lobes (integer discs) minus hole discs, cool grey-violet
+tones lit top-left (shine arc, round light body, rim shade crescent, front-lobe cast shade), selective coloured
+outline, dithered wisps; its centre px goes on the foot pivot + `FX_COVER_OFFSET_ART` (0, −28), i.e. exactly on the
+character frame; frames 1–2 opaque over every built-in idle px. Atlas now 240 × 216.
+
 ## Builder checks (`tools/lib/sprites.ts`)
 Palette-only px, binary alpha, non-empty, frame size, **row 0 transparent** (`headroom`), frame counts = pose
 lengths, shelf atlas ≤ 1024² (first-fit decreasing, longest strips first; 48 × 56 × 103 frames → 1008 × 336,
@@ -283,4 +295,5 @@ lengths, shelf atlas ≤ 1024² (first-fit decreasing, longest strips first; 48 
 
 ## Review commands
 `pnpm sprites:sheet --review` (dummies + maid preview), `pnpm sprites:preview --review` (real-size APNGs on 4
-backdrops), `pnpm sprites:sheet --fx` (FX sheet + marks on the review bodies) → `reports/sprites/`.
+backdrops), `pnpm sprites:sheet --fx` (FX sheet + marks on the review bodies + covers over the 8 idles,
+`fx-cover.png`) → `reports/sprites/`.

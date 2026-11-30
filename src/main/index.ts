@@ -2,44 +2,87 @@
 // the stage overlay with its core, tray and the global toggle hotkey.
 import { randomInt } from 'node:crypto';
 import { join } from 'node:path';
-import { app, globalShortcut, ipcMain, Menu, protocol, screen, session } from 'electron';
+import { app, globalShortcut, ipcMain, Menu, powerMonitor, protocol, screen, session } from 'electron';
+import { HOTKEY_REPEAT_QUIET_MS } from '../content/behavior.ts';
 import { APP_ID } from '../shared/app.ts';
+import { APP_ORIGIN } from '../shared/app-scheme.ts';
 import { CHANNEL } from '../shared/ipc.ts';
 import { WINDOW_ROLES } from '../shared/windows.ts';
+import { argValue as argOf, perfSeedArg, userDataDirArg } from './app/argv.ts';
+import { devSurfaces } from './app/dev-build.ts';
 import { isDebugLaunch } from './app/launch-guard.ts';
 import { registerLifecycle } from './app/lifecycle.ts';
-import { loadRegistry } from './characters/registry.ts';
-import { parseArtLineup, selectCharacters } from './characters/selection.ts';
+import { loadFxAtlas } from './characters/fx-atlas.ts';
+import { loadRegistry, type CharacterPack } from './characters/registry.ts';
+import { nextCharacter, parseArtLineup, selectCharacters, switchTargets } from './characters/selection.ts';
 import { createTranslator } from './i18n.ts';
+import { MenuService } from './menu/service.ts';
+import { menuState } from './menu/state.ts';
 import { IpcRouter } from './ipc/handle.ts';
-import { HotkeyService } from './services/hotkeys.ts';
+import { HOTKEYS, HotkeyService, onePerHold } from './services/hotkeys.ts';
+import { createWin32Binding } from './sensors/desktop.win32.ts';
 import { TrayService } from './services/tray.ts';
+import { trayCharacter, type TrayState } from './services/tray-menu.ts';
 import { StageController, stageWindowOptions } from './stage/controller.ts';
-import { APP_ORIGIN, APP_SCHEME_PRIVILEGES, handleAppProtocol } from './windows/app-protocol.ts';
+import { PERF_WALK_CHECK_MS, perfWalkArg, perfWalkStep } from './stage/perf-walk.ts';
+import { connectSensors, ownHandles, type SensingTarget } from './stage/sensing.ts';
+import { openDb } from './storage/db.ts';
+import { MoodBuffer } from './storage/moods.ts';
+import { unsavedStores } from './storage/persistence.ts';
+import { openSettings, type Settings } from './storage/settings.ts';
+import { APP_SCHEME_PRIVILEGES, handleAppProtocol } from './windows/app-protocol.ts';
 import { WindowManager } from './windows/manager.ts';
 import { expectedPageUrl, rendererRoot, trustedDevServerUrl, type PathContext } from './windows/paths.ts';
 import { hardenSession, hardenWebContents } from './windows/secure.ts';
+// Pure and dev-only in use (inside `import.meta.env.DEV` blocks): a production build tree-shakes it (check-build).
+import { scenarioArg } from './dev/scenarios.ts';
 
-/** Global toggle for the character (owner decision D-9). */
-const TOGGLE_ACCELERATOR = 'Control+Alt+P';
-
-/** `--name=value` switch, or undefined. */
-function argValue(name: string): string | undefined {
-  const prefix = `--${name}=`;
-  return process.argv.find((arg) => arg.startsWith(prefix))?.slice(prefix.length);
-}
+/** `--name=value` switch of this process, or undefined. */
+const argValue = (name: string): string | undefined => argOf(process.argv, name);
 
 function main(): void {
-  // A packaged build never runs with a debugger endpoint (rules/security.md).
-  if (app.isPackaged && isDebugLaunch(process.argv, (name) => app.commandLine.hasSwitch(name))) {
+  // Dev-only surfaces need a dev build AND an unpackaged run (app/dev-build.ts); never `app.isPackaged` alone.
+  const dev = devSurfaces(app.isPackaged);
+  // A production build never runs with a debugger endpoint (rules/security.md).
+  if (!dev && isDebugLaunch(process.argv, (name) => app.commandLine.hasSwitch(name))) {
     // exit, not quit: terminate at once so a debugger endpoint has no window while a graceful quit runs.
     app.exit(1);
     return;
   }
+  // `--user-data-dir` (perf, tests, a second dev instance) moves Chromium's profile, but not `app.getPath('userData')`,
+  // where the lock, settings and the DB live: align it first, so a temp profile never touches the real user data.
+  // Read from argv: after `pnpm dev --` Chromium does not parse it as a switch at all. A production switch (perf uses
+  // it); only a drive-letter absolute path counts (app/argv.ts, rules/security.md).
+  const userDataDir = userDataDirArg(process.argv);
+  if (userDataDir.kind === 'dir') app.setPath('userData', userDataDir.dir);
+  else if (userDataDir.kind === 'ignored') console.warn(`[app] --user-data-dir ignored: ${userDataDir.reason}`);
   if (!app.requestSingleInstanceLock()) {
-    app.quit();
+    // exit, not quit: nothing is set up yet, and a graceful quit lets Chromium go on to open the disk / GPU caches
+    // the first instance holds ("Unable to move the cache: Access is denied" on stderr, M1-01 follow-up).
+    app.exit(0);
     return;
   }
+  // Storage only now (plan M1-19/22): a second instance must never inspect or replace the files the first one holds.
+  // A DB that is `unavailable` stays so for the session (no retry could reconcile a mood already on stage).
+  const userData = app.getPath('userData');
+  const log = (message: string): void => {
+    console.warn(message);
+  };
+  const settings = openSettings({ dir: userData, log });
+  const db = openDb({ dir: userData, log });
+  const moods = new MoodBuffer({ db, log });
+  const unsaved = unsavedStores({ settings, db });
+  // The value stays live in each store's `persistence()`: the tray reads it each time its menu opens (M1-23), settings in M5.
+  if (unsaved.length > 0) console.warn(`[storage] changes not saved: ${unsaved.join(', ')}`);
+  const saveSetting = (change: Partial<Settings>): void => {
+    try {
+      settings.set(change);
+    } catch (error: unknown) {
+      // Only a value outside the schema throws (a caller bug); disk errors show in persistence().
+      console.error(`[settings] change refused: ${error instanceof Error ? error.name : 'unknown'}`);
+    }
+  };
+  const stored = settings.get();
   // Compat mode (S3, ADR 007): software compositing for GPUs that show black instead of transparency. Before ready.
   if (process.argv.includes('--compat-mode')) app.disableHardwareAcceleration();
   app.setAppUserModelId(APP_ID);
@@ -50,7 +93,7 @@ function main(): void {
   app.on('web-contents-created', (_event, contents) => {
     hardenWebContents(contents);
     // Dev-only: renderer console (CSP violations, errors) in the terminal.
-    if (!app.isPackaged) {
+    if (dev) {
       contents.on('console-message', ({ level, message }) => {
         console.log(`[renderer:${level}] ${message}`);
       });
@@ -59,38 +102,66 @@ function main(): void {
 
   const paths: PathContext = {
     mainDir: import.meta.dirname,
-    isPackaged: app.isPackaged,
+    dev,
     devServerUrl: process.env['ELECTRON_RENDERER_URL'],
   };
   // `--perf-seed=<n>` fixes the core seed (pnpm perf); otherwise a fresh one per run. The seed only drives
   // behaviour (activity choice); never use it for anything security-relevant (tokens, ids, crypto).
-  const seedArg = Number(argValue('perf-seed'));
-  const seed = Number.isInteger(seedArg) ? seedArg : randomInt(0, 2 ** 31);
+  const seed = perfSeedArg(process.argv) ?? randomInt(0, 2 ** 31);
 
   // Built-in packs (plan M-ART MA-10/11): generated by `pnpm sprites`; outside app.asar when packaged.
-  const charactersRoot = app.isPackaged
-    ? join(process.resourcesPath, 'characters')
-    : join(import.meta.dirname, '..', '..', 'resources', 'characters');
+  // Keyed on `app.isPackaged`, not `dev`, on purpose: this is a file layout, not a dev surface. A production build run
+  // unpackaged (`electron .` on out/, Playwright `_electron` in M6) has no resources/characters under
+  // process.resourcesPath (that is Electron's own dist), so `dev` would leave it with no characters.
+  const resourcesRoot = app.isPackaged ? process.resourcesPath : join(import.meta.dirname, '..', '..', 'resources');
+  const charactersRoot = join(resourcesRoot, 'characters');
+  // FX marks atlas (plan M1-16/24): resources/fx beside characters/, served by the app://fx host only.
+  const fxRoot = join(resourcesRoot, 'fx');
   const registry = loadRegistry(charactersRoot);
   for (const error of registry.errors) console.warn(`[characters] ${error}`);
+  // Checked like a pack (M1-29); a broken FX folder only costs the marks.
+  const fxAtlas = loadFxAtlas(fxRoot);
+  if (!fxAtlas.ok) console.warn(`[fx] ${fxAtlas.error}; no marks`);
   // Dev-only art lineup (MA-31): `--art-lineup=<ids>`, up to 4 built-ins side by side; rejected when packaged.
-  const artLineup = parseArtLineup(process.argv, registry.packs, app.isPackaged);
+  const artLineup = parseArtLineup(process.argv, registry.packs, !dev);
   if (artLineup.kind === 'error') console.error(`[characters] ${artLineup.error}`);
   const lineup = artLineup.kind === 'lineup' ? artLineup.ids : undefined;
-  const selection = selectCharacters({ packs: registry.packs, requested: argValue('character'), lineup });
+  const selection = selectCharacters({
+    packs: registry.packs,
+    // `--character` (dev / perf) wins over the stored active character.
+    requested: argValue('character') ?? stored.activeCharacter,
+    lineup,
+  });
   if (selection.warning !== undefined) console.warn(`[characters] ${selection.warning}`);
   if (selection.error !== undefined) console.error(`[characters] ${selection.error}`);
   const onStage = selection.characters;
 
   const displayForStage = () => screen.getPrimaryDisplay();
   const windows = new WindowManager(paths, () => stageWindowOptions(displayForStage()));
-  const stage = new StageController({
+  const stage: StageController = new StageController({
     stage: () => windows.windowOf('stage'),
     display: displayForStage,
+    cursor: () => screen.getCursorScreenPoint(),
     now: () => Date.now(),
+    tzOffsetMin: () => -new Date().getTimezoneOffset(),
     seed,
+    initial: { preset: stored.sizePreset, layer: stored.layer },
+    pack: (id) => registry.packs.get(id),
+    moods,
+    persistActive: (id) => {
+      saveSetting({ activeCharacter: id });
+    },
     characters: () => onStage,
-    animCycle: lineup !== undefined || (!app.isPackaged && process.argv.includes('--anim-cycle')),
+    onCommit: (pack) => {
+      tray?.setCharacter(pack);
+    },
+    // The menu service is built below; the stage first dispatches after `ready` (attach), when it exists.
+    openMenu: (x, y) => menu.open(x, y),
+    syncMenu: () => {
+      menu.sync();
+    },
+    animCycle: lineup !== undefined || (dev && process.argv.includes('--anim-cycle')),
+    ...(fxAtlas.ok ? { fx: fxAtlas.atlas } : {}),
   });
   const ipc = new IpcRouter(ipcMain, {
     roleOf: (id) => WINDOW_ROLES.find((role) => windows.windowOf(role)?.webContents.id === id),
@@ -99,47 +170,134 @@ function main(): void {
   ipc.handle(CHANNEL.ping, ({ nonce }) => ({ nonce, version: app.getVersion() }));
   stage.register(ipc);
 
+  // Tray list and "next" (M1-23): every registered pack, built-ins in roster order; none in the dev lineup.
+  const switchable = switchTargets(registry.packs.keys(), lineup !== undefined);
+  // Radial menu (M1-25, ADR 015): its gallery = the switch targets, or just the one on stage when there are none.
+  const menuGallery = (): CharacterPack[] => {
+    const ids = switchable.length > 0 ? switchable : [stage.active].filter((id) => id !== undefined);
+    return ids.flatMap((id) => registry.packs.get(id) ?? []);
+  };
+  const menu: MenuService = new MenuService({
+    windows,
+    stage,
+    workArea: () => displayForStage().workArea,
+    gallery: menuGallery,
+    switchable: () => switchable,
+    now: () => Date.now(),
+    clock: () => performance.now(),
+    hideStage: () => {
+      if (windows.windowOf('stage')?.isVisible()) toggleStage();
+    },
+    showSettings: () => {
+      windows.showSettings();
+    },
+    // Dev only: how long a right-click takes to show the window (ADR 015 budget: pre-warm if > 400 ms).
+    ...(dev
+      ? {
+          onLatency: (ms: number) => {
+            console.log(`[menu] open → ready-to-show ${ms.toFixed(0)} ms`);
+          },
+        }
+      : {}),
+  });
+  menu.register(ipc);
+  const trayCharacters = switchable.flatMap((id) => {
+    const pack = registry.packs.get(id);
+    return pack ? [trayCharacter(pack)] : [];
+  });
+  const switchTo = (id: string): void => {
+    stage.requestSwitch(id);
+  };
+  // From where the stage is heading (a pending target while it loads), so a second press moves past it (SPEC §4.4).
+  const switchNext = (): void => {
+    const next = nextCharacter(switchable, stage.heading);
+    if (next !== undefined) switchTo(next);
+  };
   const t = createTranslator('uk');
   const hotkeys = new HotkeyService(globalShortcut);
   let tray: TrayService | undefined;
-  const refreshTray = (): void => {
-    tray?.update({
-      stageVisible: windows.windowOf('stage')?.isVisible() ?? false,
-      layer: stage.layer,
-      preset: stage.preset,
-      hotkey: hotkeys.status,
-    });
-  };
+  /** Read by the tray each time its menu opens (no snapshot to keep fresh). */
+  const trayState = (): TrayState => ({
+    stageVisible: windows.windowOf('stage')?.isVisible() ?? false,
+    layer: stage.layer,
+    preset: stage.preset,
+    hotkeys: hotkeys.statuses(),
+    characters: trayCharacters,
+    active: stage.active,
+    unsaved: unsavedStores({ settings, db }).length > 0,
+  });
   const toggleStage = (): void => {
     const win = windows.windowOf('stage');
-    if (win?.isVisible()) win.hide();
-    else (win ?? windows.createStage()).showInactive();
-    refreshTray();
+    if (win?.isVisible()) {
+      win.hide();
+      stage.setShown(false);
+    } else {
+      (win ?? windows.createStage()).showInactive();
+      stage.setShown(true);
+    }
   };
 
   void registerLifecycle(app, {
     ready: () => {
       hardenSession(session.defaultSession);
       const devOrigin = trustedDevServerUrl(paths);
+      const allowedOrigins = devOrigin === undefined ? [APP_ORIGIN] : [APP_ORIGIN, devOrigin];
       handleAppProtocol(protocol, rendererRoot(paths), {
-        root: charactersRoot,
-        known: (id, file) => registry.packs.get(id)?.atlas === `sprites/${file}`,
-        allowedOrigins: devOrigin === undefined ? [APP_ORIGIN] : [APP_ORIGIN, devOrigin],
+        characters: {
+          root: charactersRoot,
+          known: (id, file) => registry.packs.get(id)?.atlas === `sprites/${file}`,
+          allowedOrigins,
+        },
+        fx: { root: fxRoot, allowedOrigins },
       });
       Menu.setApplicationMenu(null); // before any window: no default menu (and its devtools/reload accelerators)
       stage.attach(windows.createStage());
+      // Dev `--capture-scenario` (M1-33): the scenario scripts the windows (a fake window top) and the idle time (the
+      // sleep override), so the real desktop and user-idle reports never reach the core while it runs. Only when one
+      // really runs: a valid name and a `--capture-stage` dir (else the app runs as usual, with real sensors).
+      let sensed: SensingTarget = stage;
+      if (
+        import.meta.env.DEV &&
+        dev &&
+        scenarioArg(argValue('capture-scenario')).kind === 'scenario' &&
+        argValue('capture-stage') !== undefined
+      ) {
+        sensed = {
+          onSensing: (sink) => {
+            stage.onSensing(sink);
+          },
+          onWindows: () => undefined,
+          onUserIdle: () => undefined,
+          onPower: (state) => {
+            stage.onPower(state);
+          },
+        };
+      }
+      // Same tick as ready and attach: the idle sensor listens before any lock could slip by (plan M1-21/22).
+      const sensors = connectSensors(sensed, {
+        desktop: {
+          binding: createWin32Binding,
+          toDip: (rect) => screen.screenToDipRect(null, rect),
+          workArea: () => displayForStage().workArea,
+          ownHandles: () => ownHandles(WINDOW_ROLES.map((role) => windows.windowOf(role)?.getNativeWindowHandle())),
+        },
+        monitor: powerMonitor,
+      });
 
       const onDisplayChanged = (): void => {
         stage.onDisplayChanged();
+        // Work area or scale changed (the stage display may be another one now): the window rects need a re-list.
+        sensors.refresh();
       };
       screen.on('display-metrics-changed', onDisplayChanged);
       screen.on('display-added', onDisplayChanged);
       screen.on('display-removed', onDisplayChanged);
-
       tray = new TrayService(
         t,
         {
           toggleStage,
+          switchTo,
+          nextCharacter: switchNext,
           showChat: () => {
             windows.showChat();
           },
@@ -148,11 +306,11 @@ function main(): void {
           },
           setLayer: (layer) => {
             stage.setLayer(layer);
-            refreshTray();
+            saveSetting({ layer });
           },
           setPreset: (preset) => {
             stage.setPreset(preset);
-            refreshTray();
+            saveSetting({ sizePreset: preset });
           },
           nudge: (delta) => {
             stage.nudge(delta);
@@ -161,13 +319,20 @@ function main(): void {
             app.quit();
           },
         },
+        trayState,
         onStage[0]?.pack,
         charactersRoot,
       );
-      hotkeys.bind(TOGGLE_ACCELERATOR, toggleStage);
-      refreshTray();
+      hotkeys.bind('toggle', HOTKEYS.toggle, toggleStage);
+      // Windows repeats a held global shortcut: one switch per hold (M1-23 security review).
+      hotkeys.bind(
+        'next',
+        HOTKEYS.next,
+        onePerHold(() => Date.now(), HOTKEY_REPEAT_QUIET_MS, switchNext),
+      );
 
-      if (!app.isPackaged) {
+      // `import.meta.env.DEV` literally here (not only via `dev`): a production build drops this block and its chunks.
+      if (import.meta.env.DEV && dev) {
         // Dev-only helpers: open the lazy windows at start; capture the stage over light/dark backdrops.
         if (process.argv.includes('--dev-windows')) {
           windows.showChat();
@@ -175,17 +340,90 @@ function main(): void {
         }
         const captureDir = argValue('capture-stage');
         if (captureDir !== undefined) {
-          // Loaded on demand: a separate chunk that a packaged app never imports.
-          void import('./dev/capture.ts').then(({ captureStageForDev }) => {
-            captureStageForDev(() => windows.windowOf('stage'), captureDir);
+          // Loaded on demand: dev-build-only chunks.
+          // `--capture-scenario=<name>` (M1-33): one behaviour scenario on the real core for every switchable
+          // character, captured into `<dir>/<name>/<id>/`; then the app quits.
+          const scenario = argValue('capture-scenario');
+          if (scenario !== undefined) {
+            void import('./dev/capture-scenario.ts').then(({ captureScenarioForDev }) => {
+              captureScenarioForDev(
+                {
+                  stage: () => windows.windowOf('stage'),
+                  controller: stage,
+                  roster: switchable,
+                  quit: () => {
+                    app.quit();
+                  },
+                },
+                scenario,
+                captureDir,
+              );
+            });
+          } else {
+            // `--dev-switches=<n>` (M1-30, `DEV_SWITCHES` bounds): that many «next character» switches, captured,
+            // instead of one shot.
+            void import('./dev/capture.ts').then(({ captureStageForDev, captureSwitchesForDev, devSwitchCount }) => {
+              const switches = devSwitchCount(argValue('dev-switches'));
+              if (switches !== undefined) {
+                captureSwitchesForDev(() => windows.windowOf('stage'), captureDir, switchNext, switches);
+                return;
+              }
+              const poses = process.argv.includes('--capture-poses')
+                ? { character: () => stage.active, scale: () => stage.scale }
+                : undefined;
+              captureStageForDev(() => windows.windowOf('stage'), captureDir, poses);
+            });
+          }
+        } else {
+          if (argValue('dev-switches') !== undefined)
+            console.warn('[dev] --dev-switches does nothing without --capture-stage=<dir>');
+          if (argValue('capture-scenario') !== undefined)
+            console.warn('[dev] --capture-scenario does nothing without --capture-stage=<dir>');
+        }
+        // `--capture-menu=<dir>` (M1-31): the radial menu page in fixed states, light + dark, and its open latency.
+        const menuCaptureDir = argValue('capture-menu');
+        if (menuCaptureDir !== undefined) {
+          void import('./dev/capture-menu.ts').then(({ captureMenuForDev }) => {
+            captureMenuForDev(
+              {
+                paths,
+                workArea: () => displayForStage().workArea,
+                state: (anchor, switching) => {
+                  const current = stage.active;
+                  return current === undefined
+                    ? undefined
+                    : menuState({
+                        characters: menuGallery(),
+                        current,
+                        switching,
+                        canSwitch: switchable.length > 0,
+                        anchor,
+                      });
+                },
+              },
+              menuCaptureDir,
+            );
           });
         }
       }
+
+      // `pnpm perf --walk` (M1-34): keep the character crossing its surface so a walk can be measured; the core runs it.
+      // Created last, right before the teardown that clears it, so no earlier throw can leave it unregistered.
+      const perfWalk = perfWalkArg(process.argv)
+        ? setInterval(() => {
+            stage.runCore(perfWalkStep);
+          }, PERF_WALK_CHECK_MS)
+        : undefined;
 
       return () => {
         screen.removeListener('display-metrics-changed', onDisplayChanged);
         screen.removeListener('display-added', onDisplayChanged);
         screen.removeListener('display-removed', onDisplayChanged);
+        clearInterval(perfWalk);
+        // No sensor timer, hook or power listener and no wake timer outlive the quit (plan M1-22).
+        sensors.dispose();
+        menu.dispose();
+        stage.dispose();
         tray?.dispose();
         tray = undefined;
       };
@@ -193,10 +431,13 @@ function main(): void {
     // A second launch only brings the companion back.
     secondInstance: () => {
       windows.createStage().showInactive();
-      refreshTray();
+      stage.setShown(true);
     },
     beforeQuit: () => {
       ipc.dispose();
+      // After the ready teardown stopped the core: the last moods reach the disk, then the DB closes (WAL checkpoint).
+      moods.dispose();
+      db.close();
       windows.destroyAll();
     },
     willQuit: () => {

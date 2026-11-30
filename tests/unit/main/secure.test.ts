@@ -1,8 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 
 // secure.ts imports BrowserWindow; the guards under test never touch it.
-vi.mock('electron', () => ({ BrowserWindow: vi.fn() }));
-const { SECURE_WEB_PREFERENCES, hardenSession, hardenWebContents } =
+// createSecureWindow only constructs it and starts the page load.
+vi.mock('electron', () => ({
+  BrowserWindow: vi.fn(function BrowserWindow() {
+    return { loadURL: () => Promise.resolve() };
+  }),
+}));
+const { BrowserWindow } = await import('electron');
+const { preloadPath } = await import('../../../src/main/windows/paths.ts');
+const { SECURE_WEB_PREFERENCES, createSecureWindow, hardenSession, hardenWebContents } =
   await import('../../../src/main/windows/secure.ts');
 
 type Listener = (event: { preventDefault(): void }) => void;
@@ -82,6 +89,23 @@ describe('SECURE_WEB_PREFERENCES', () => {
       webviewTag: false,
       allowRunningInsecureContent: false,
       experimentalFeatures: false,
+    });
+  });
+});
+
+describe('createSecureWindow', () => {
+  it.each(['stage', 'chat', 'settings', 'menu'] as const)('gives the %s window the fixed hardening', (role) => {
+    vi.mocked(BrowserWindow).mockClear();
+    const paths = { mainDir: 'C:/app/out/main', dev: false, devServerUrl: undefined };
+    // A caller cannot smuggle webPreferences in through the window options.
+    const window = { width: 10, webPreferences: { sandbox: false } };
+    createSecureWindow({ role, paths, window });
+    const options = vi.mocked(BrowserWindow).mock.calls[0]?.[0];
+    expect(options?.show).toBe(false);
+    expect(options?.webPreferences).toEqual({
+      ...SECURE_WEB_PREFERENCES,
+      preload: preloadPath(role, paths),
+      devTools: false,
     });
   });
 });

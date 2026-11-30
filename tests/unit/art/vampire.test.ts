@@ -4,7 +4,7 @@
 // bounds (R-V2), gold kept inside the costume (no edge trim), the normal face (blush only on happy and petted) and the
 // q34 owner rules. Ramp gates: vampire-palette.test.ts.
 import { describe, expect, it } from 'vitest';
-import { createVampirePack, VAMPIRE } from '../../../assets-src/characters/vampire/body.ts';
+import { createVampirePack, VAMPIRE, VAMPIRE_ANIMS } from '../../../assets-src/characters/vampire/body.ts';
 import { COLLAR, HEAD, HEAD_Q34 } from '../../../assets-src/characters/vampire/masks.ts';
 import { LEGEND, type Mask } from '../../../assets-src/lib/mask.ts';
 import { ANIMS } from '../../../assets-src/rig/anims/index.ts';
@@ -12,6 +12,7 @@ import { armTorsoContrast, armTorsoProblems } from '../../../assets-src/rig/chec
 import { ARM_LABEL, bodyViewOf, createRigRenderer } from '../../../assets-src/rig/compose.ts';
 import type { Body, RigAnim } from '../../../assets-src/rig/types.ts';
 import { COLLAR_MAX, validateBody } from '../../../assets-src/rig/validate.ts';
+import { CURSOR_REACTIONS } from '../../../src/content/behavior.ts';
 import { checkStrips, facingOf, manifestSchema } from '../../../src/shared/pack.ts';
 import { ATLAS_FILE, buildPack, deepestTones, loadMasterPalette, renderContext } from '../../../tools/lib/sprites.ts';
 
@@ -19,7 +20,7 @@ const palette = loadMasterPalette();
 const ctx = renderContext(palette);
 const renderer = createRigRenderer(VAMPIRE);
 const anim = (name: string): RigAnim => {
-  const a = ANIMS.find((x) => x.name === name);
+  const a = VAMPIRE_ANIMS.find((x) => x.name === name);
   if (!a) throw new Error(name);
   return a;
 };
@@ -58,15 +59,16 @@ const rampPx = (name: string, f: number, rampName: string): [number, number][] =
   for (let y = 0; y < p.h; y++) for (let x = 0; x < p.w; x++) if (p.at(x, y)?.[0] === rampName) out.push([x, y]);
   return out;
 };
-const allFrames = (): [string, number][] => ANIMS.flatMap((a) => a.frames.map((_, f): [string, number] => [a.name, f]));
+const allFrames = (): [string, number][] =>
+  VAMPIRE_ANIMS.flatMap((a) => a.frames.map((_, f): [string, number] => [a.name, f]));
 const slotOf = (c: string): string | undefined => LEGEND[c]?.[0];
 
 describe('pixmates.vampire pack (D-20 chibi, normal face)', () => {
-  it('builds all 16 shared animations at 48 × 56 within 1024², walk facing right, deterministically', () => {
+  it('builds the 16 shared animations + cloak_hide at 48 × 56 within 1024², walk facing right, deterministically', () => {
     const built = buildPack(createVampirePack(), ctx);
     const m = manifestSchema.parse(built.manifest);
     expect(m.frameSize).toEqual({ w: 48, h: 56 });
-    expect(Object.keys(m.animations)).toEqual(ANIMS.map((a) => a.name));
+    expect(Object.keys(m.animations)).toEqual([...ANIMS.map((a) => a.name), 'cloak_hide']);
     expect(facingOf(m.animations['walk'] ?? {})).toBe('right');
     expect(checkStrips(m, new Map([[ATLAS_FILE, built.atlasSize]]))).toEqual([]);
     expect(buildPack(createVampirePack(), ctx).sha256).toBe(built.sha256);
@@ -83,7 +85,7 @@ describe('pixmates.vampire pack (D-20 chibi, normal face)', () => {
   });
   it('passes the arm-over-torso gate on every frame', () => {
     const deepest = deepestTones(palette);
-    const problems = ANIMS.flatMap((a) =>
+    const problems = VAMPIRE_ANIMS.flatMap((a) =>
       a.frames.flatMap((_, f) => {
         const { image, labels } = renderer.renderLabeled(a, f, ctx);
         const far = bodyViewOf(a, f) === 'q34' ? ('R' as const) : undefined;
@@ -257,7 +259,7 @@ describe('fan collar bounds (R-V2, vampire.md §7)', () => {
     expect(COLLAR.length).toBeLessThanOrEqual(COLLAR_MAX.h);
     expect(Math.max(...COLLAR.map((r) => r.length))).toBeLessThanOrEqual(COLLAR_MAX.w);
     expect(() => {
-      validateBody(VAMPIRE, ANIMS, 56);
+      validateBody(VAMPIRE, VAMPIRE_ANIMS, 56);
     }).not.toThrow();
   });
   // Round 2 lowered the eye by 1 row (no red row under the iris), so the up limit is now 2 rows; the collar keeps its
@@ -273,10 +275,10 @@ describe('fan collar bounds (R-V2, vampire.md §7)', () => {
       },
     });
     expect(() => {
-      validateBody(moved(0, -2, 25), ANIMS, 56);
+      validateBody(moved(0, -2, 25), VAMPIRE_ANIMS, 56);
     }).toThrow(/not under the eyes/);
     expect(() => {
-      validateBody(moved(-1, 0, 27), ANIMS, 56);
+      validateBody(moved(-1, 0, 27), VAMPIRE_ANIMS, 56);
     }).toThrow(/leave x 11\.\.37/);
   });
   it('shows the 2-px gold inner face on both front wings at rest', () => {
@@ -521,5 +523,69 @@ describe('q34 owner rules (RIG.md: monotonic contour, no cheek bump, head never 
       if (count > 2) bad.push(`${name}/${String(f)}: ${String(count)} skin-6 cheek-edge px`);
     }
     expect(bad).toEqual([]);
+  });
+
+  describe('cloak_hide (M1-32, his startle)', () => {
+    const CLOAK_HIDE = anim('cloak_hide');
+    const frames = CLOAK_HIDE.frames.map((_, f) => f);
+
+    it('plays once, 9 frames at 10 fps, facing front, within the startle hold (the core shows it that long)', () => {
+      const m = manifestSchema.parse(buildPack(createVampirePack(), ctx).manifest);
+      const a = m.animations['cloak_hide'];
+      expect(a).toMatchObject({ frames: 9, fps: 10, loop: false });
+      expect(facingOf(a ?? {})).toBe('front');
+      // FX anchor per frame (M1-16): over the head, 1 px higher while it peeks (5–6), lower on the squash (0).
+      expect(a?.fx?.map((p) => p.y)).toEqual([15, 13, 13, 13, 13, 12, 12, 13, 13]);
+      expect((9 * 1000) / 10).toBeLessThanOrEqual(CURSOR_REACTIONS.startle.holdMs);
+    });
+
+    it('keeps the feet planted: the sole row (cols 16–31) matches the rest frame on every frame, never covered', () => {
+      const rest = pixels('idle_a', 0);
+      const row = (p: ReturnType<typeof pixels>, y: number): string =>
+        Array.from({ length: 16 }, (_, k) => p.at(16 + k, y)?.join(':') ?? '.').join(',');
+      for (const f of frames) {
+        const p = pixels('cloak_hide', f);
+        expect(row(p, 55), `cloak_hide/${String(f)}`).toBe(row(rest, 55));
+      }
+    });
+
+    it('hides the mouth and fangs behind the raised sheet and shows both crimson eyes over it (frames 3–6)', () => {
+      for (const f of [3, 4, 5, 6]) {
+        const p = pixels('cloak_hide', f);
+        const red: number[] = [];
+        const mouth: string[] = [];
+        for (let y = 0; y < p.h; y++) {
+          for (let x = 0; x < p.w; x++) {
+            const r = p.at(x, y)?.[0];
+            if (r === 'fx_red') red.push(x);
+            if (y >= 29 && x >= 17 && x <= 30 && (r === 'ink' || r === 'cloth_cream' || r === 'skin')) {
+              mouth.push(`${r} ${String(x)},${String(y)}`);
+            }
+          }
+        }
+        expect(red.some((x) => x < 24) && red.some((x) => x >= 24), `cloak_hide/${String(f)} eyes`).toBe(true);
+        expect(mouth, `cloak_hide/${String(f)}`).toEqual([]);
+      }
+    });
+
+    it('startle eyes widen in place: crimson in the same columns and bottom row as the rest eyes (owner, M1-32)', () => {
+      const red = (name: string, f: number): [number, number][] => rampPx(name, f, 'fx_red');
+      const cols = (px: [number, number][]): number[] => [...new Set(px.map(([x]) => x))].sort((a, b) => a - b);
+      const bottom = (px: [number, number][]): number => Math.max(...px.map(([, y]) => y));
+      const rest = red('idle_a', 0);
+      for (const f of [1, 2, 3, 4]) {
+        const px = red('cloak_hide', f);
+        expect(cols(px), `cloak_hide/${String(f)}`).toEqual(cols(rest));
+        expect(bottom(px), `cloak_hide/${String(f)}`).toBe(bottom(rest));
+      }
+    });
+
+    it('shows the face again with the sheet lowered, and ends on the plain rest silhouette (frame 8 = idle_a/0)', () => {
+      const ink = (f: number): number => rampPx('cloak_hide', f, 'ink').filter(([, y]) => y >= 29).length;
+      expect(ink(7)).toBeGreaterThan(0);
+      const last = renderer.renderLabeled(CLOAK_HIDE, 8, ctx).image.data;
+      const rest = renderer.renderLabeled(anim('idle_a'), 0, ctx).image.data;
+      expect(Buffer.from(last).equals(Buffer.from(rest))).toBe(true);
+    });
   });
 });

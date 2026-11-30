@@ -72,6 +72,7 @@ describe('FX stamps (review nit)', () => {
       version: '0.0.1',
       frameSize: { w: 16, h: 16 },
       marks: { sweat: { frames: 4, fps: 8, loop: false, origin: { x: 480, y: 0 } } },
+      covers: {},
       files: { 'sprites/fx.png': 'a'.repeat(64) },
     };
     expect(fxManifestSchema.safeParse(fx).success).toBe(false);
@@ -81,5 +82,21 @@ describe('FX stamps (review nit)', () => {
     expect(
       fxManifestSchema.safeParse({ ...fx, marks: { sweat: { ...fx.marks.sweat, origin: { x: 0, y: 497 } } } }).success,
     ).toBe(false);
+  });
+  it('requires the covers record (D-33) and keeps cover strips inside the atlas, apart from the marks', () => {
+    const fx = {
+      version: '0.0.1',
+      frameSize: { w: 16, h: 16 },
+      marks: { smoke: { frames: 4, fps: 10, loop: false, origin: { x: 0, y: 0 } } },
+      covers: { poof: { frameSize: { w: 44, h: 44 }, frames: 5, fps: 12, loop: false, origin: { x: 0, y: 16 } } },
+      files: { 'sprites/fx.png': 'a'.repeat(64) },
+    };
+    expect(fxManifestSchema.safeParse(fx).success).toBe(true);
+    expect(fxManifestSchema.safeParse({ ...fx, covers: undefined }).success).toBe(false);
+    const poof = fx.covers.poof;
+    expect(fxManifestSchema.safeParse({ ...fx, covers: { poof: { ...poof, origin: { x: 300, y: 0 } } } }).success).toBe(
+      false,
+    );
+    expect(fxManifestSchema.safeParse({ ...fx, covers: { smoke: poof } }).success).toBe(false);
   });
 });

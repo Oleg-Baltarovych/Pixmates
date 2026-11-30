@@ -7,7 +7,8 @@ import type { Outfit } from '../../lib/mask.ts';
 import type { PackDef } from '../../lib/types.ts';
 import { ANIMS } from '../../rig/anims/index.ts';
 import { createRigPack } from '../../rig/compose.ts';
-import type { Body, BodyView } from '../../rig/types.ts';
+import type { Body, BodyView, RigAnim } from '../../rig/types.ts';
+import { CLOAK_HIDE, CLOAK_HIDE_PROP } from './cloak-hide.ts';
 import { VAMPIRE_FACE, VAMPIRE_FACE_Q34 } from './face.ts';
 import * as M from './masks.ts';
 
@@ -92,9 +93,17 @@ export const VAMPIRE: Body = {
     flareRows: 1,
   },
   views: { q34: Q34 },
+  // Signature startle (M1-32): the raised cloak sheet over the figure, per frame of `cloak_hide`.
+  frameProps: { cloak_hide: CLOAK_HIDE_PROP },
 };
+
+/** The 16 shared animations plus his signature `cloak_hide` (M1-32; content: his startle). */
+export const VAMPIRE_ANIMS: readonly RigAnim[] = [...ANIMS, CLOAK_HIDE];
 
 /** Manifest `emotions` (plan MA-32 content-integrity list): each is an animation of the pack. */
 export const VAMPIRE_EMOTIONS = ['happy', 'think', 'worried', 'startle'] as const;
 
-export const createVampirePack = (): PackDef => ({ ...createRigPack(VAMPIRE, ANIMS), emotions: VAMPIRE_EMOTIONS });
+export const createVampirePack = (): PackDef => ({
+  ...createRigPack(VAMPIRE, VAMPIRE_ANIMS),
+  emotions: VAMPIRE_EMOTIONS,
+});

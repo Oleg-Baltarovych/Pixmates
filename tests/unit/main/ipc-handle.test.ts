@@ -1,20 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   checkMessage,
+  sendEvent,
   IpcRouter,
   type IpcMainLike,
   type Sender,
   type SenderRegistry,
 } from '../../../src/main/ipc/handle.ts';
-import { CHANNEL, LIMITS } from '../../../src/shared/ipc.ts';
+import { CHANNEL, LIMITS, type PayloadOf } from '../../../src/shared/ipc.ts';
 import type { WindowRole } from '../../../src/shared/windows.ts';
 
 const URLS: Record<WindowRole, string> = {
   stage: 'app://renderer/stage/index.html',
   chat: 'app://renderer/chat/index.html',
   settings: 'app://renderer/settings/index.html',
+  menu: 'app://renderer/menu/index.html',
 };
-const ID_OF: Record<WindowRole, number> = { stage: 1, chat: 2, settings: 3 };
+const ID_OF: Record<WindowRole, number> = { stage: 1, chat: 2, settings: 3, menu: 4 };
 const registry: SenderRegistry = {
   roleOf: (id) => (Object.keys(ID_OF) as WindowRole[]).find((role) => ID_OF[role] === id),
   expectedUrl: (role) => URLS[role],
@@ -77,11 +79,54 @@ describe('checkMessage', () => {
 
   it('accepts only the declared stage input kinds', () => {
     expect(checkMessage(CHANNEL.stageInput, from('stage'), { kind: 'drag-start' }, registry).ok).toBe(true);
+    const dragEnd = { kind: 'drag-end', x: 1, y: 2, vx: 0, vy: 0 };
+    expect(checkMessage(CHANNEL.stageInput, from('stage'), dragEnd, registry)).toEqual({
+      ok: true,
+      data: dragEnd,
+      role: 'stage',
+    });
     expect(checkMessage(CHANNEL.stageInput, from('stage'), { kind: 'drop-table' }, registry)).toEqual({
       ok: false,
       code: 'invalid',
     });
   });
+});
+
+describe('checkMessage: M1 channel roles (M1-17)', () => {
+  const MESSAGES = {
+    [CHANNEL.stageInput]: { kind: 'click' },
+    [CHANNEL.stageLoaded]: { key: 'pixmates.maid', ok: true },
+    [CHANNEL.menuAction]: { kind: 'close' },
+  } as const;
+  const SENDERS = {
+    [CHANNEL.stageInput]: 'stage',
+    [CHANNEL.stageLoaded]: 'stage',
+    [CHANNEL.menuAction]: 'menu',
+  } as const;
+  const ROLES = ['stage', 'chat', 'settings', 'menu'] as const;
+
+  it.each(Object.keys(MESSAGES) as (keyof typeof MESSAGES)[])('%s: only its own window may send', (channel) => {
+    for (const role of ROLES) {
+      const result = checkMessage(channel, from(role), MESSAGES[channel], registry);
+      expect(result.ok, `${channel} from ${role}`).toBe(role === SENDERS[channel]);
+      if (!result.ok) expect(result.code).toBe('forbidden');
+    }
+  });
+
+  it('the menu window is held to its own page URL', () => {
+    const action = MESSAGES[CHANNEL.menuAction];
+    expect(checkMessage(CHANNEL.menuAction, from('menu', { frameUrl: URLS.stage }), action, registry).ok).toBe(false);
+    expect(checkMessage(CHANNEL.menuAction, from('menu', { isMainFrame: false }), action, registry).ok).toBe(false);
+  });
+
+  it.each([CHANNEL.stageFrameState, CHANNEL.menuState, CHANNEL.stageCharacters])(
+    '%s flows main → renderer only: a renderer sending on it is forbidden',
+    (channel) => {
+      for (const role of ROLES) {
+        expect(checkMessage(channel, from(role), {}, registry)).toEqual({ ok: false, code: 'forbidden' });
+      }
+    },
+  );
 });
 
 type InvokeListener = (event: unknown, payload: unknown) => Promise<unknown>;
@@ -167,5 +212,70 @@ describe('IpcRouter', () => {
     router.dispose();
     expect(fake.invoke.size).toBe(0);
     expect(fake.send.size).toBe(0);
+  });
+});
+
+describe('sendEvent (main → renderer, M1-17 security review)', () => {
+  const frame: PayloadOf<'stage:frame-state'> = {
+    seq: 1,
+    key: 'pixmates.maid',
+    anim: 'idle_a',
+    facing: 'front',
+    playback: 'fwd',
+    motion: { kind: 'still', x: 10, y: 20 },
+    sinceMs: 0,
+    fx: [],
+    visible: true,
+    rest: 'anchor',
+  };
+  const rig = () => {
+    const sent: { role: WindowRole; channel: string; payload: unknown }[] = [];
+    const contents = (role: WindowRole) => ({
+      isDestroyed: () => false,
+      send: (channel: string, payload: unknown) => sent.push({ role, channel, payload }),
+    });
+    return { sent, resolve: (role: WindowRole) => contents(role) };
+  };
+
+  it('delivers a valid payload to a window the channel lists', () => {
+    const { sent, resolve } = rig();
+    expect(sendEvent(resolve, 'stage', CHANNEL.stageFrameState, frame)).toBe(true);
+    expect(sent).toEqual([{ role: 'stage', channel: CHANNEL.stageFrameState, payload: frame }]);
+  });
+
+  it.each(['chat', 'settings', 'menu'] as const)('refuses to push stage:frame-state to the %s window', (role) => {
+    const { sent, resolve } = rig();
+    expect(sendEvent(resolve, role, CHANNEL.stageFrameState, frame)).toBe(false);
+    expect(sent).toEqual([]);
+  });
+
+  it('refuses to push menu:state to the stage window', () => {
+    const { sent, resolve } = rig();
+    const state: PayloadOf<'menu:state'> = {
+      items: [],
+      characters: [
+        {
+          key: 'pixmates.maid',
+          nameKey: 'character.maid.name',
+          thumb: { url: 'app://characters/pixmates.maid/sprites/atlas.png', rect: { x: 0, y: 0, w: 48, h: 56 } },
+        },
+      ],
+      current: 'pixmates.maid',
+      switching: { kind: 'none' },
+      anchor: { x: 0, y: 0 },
+    };
+    expect(sendEvent(resolve, 'menu', CHANNEL.menuState, state)).toBe(true);
+    expect(sendEvent(resolve, 'stage', CHANNEL.menuState, state)).toBe(false);
+    expect(sent.map((s) => s.role)).toEqual(['menu']);
+  });
+
+  it('sends nothing without a live window or with a payload outside the contract', () => {
+    const { sent } = rig();
+    expect(sendEvent(() => undefined, 'stage', CHANNEL.stageFrameState, frame)).toBe(false);
+    const destroyed = { isDestroyed: () => true, send: () => sent.push({ role: 'stage', channel: '', payload: 0 }) };
+    expect(sendEvent(() => destroyed, 'stage', CHANNEL.stageFrameState, frame)).toBe(false);
+    const bad = { ...frame, seq: -1 };
+    expect(sendEvent(rig().resolve, 'stage', CHANNEL.stageFrameState, bad)).toBe(false);
+    expect(sent).toEqual([]);
   });
 });

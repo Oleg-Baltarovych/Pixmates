@@ -1,6 +1,7 @@
 // `pnpm sprites` (plan M-ART MA-08): builds every pack in assets-src/packs.ts into resources/characters/<id>/
 // (manifest.json + sprites/atlas.png; generated, git-ignored, never edited) plus the FX marks atlas into
-// resources/fx/ (MA-26; not shipped or loaded until M1; `pnpm sprites fx` builds only it), and prints a SHA-256 per file.
+// resources/fx/ (MA-26; shipped from M1-16, loaded from M1-29; `pnpm sprites fx` builds only it), and prints a SHA-256
+// per file. Each animation in a manifest carries its per-frame FX anchor (`fx`, M1-16).
 // Same input → same bytes; assets-src/sprites.lock.json fingerprints the result (tests/unit/tools/sprites-lock.test.ts).
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';

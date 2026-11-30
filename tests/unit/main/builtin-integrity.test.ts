@@ -6,7 +6,10 @@ import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { PACKS } from '../../../assets-src/packs.ts';
-import { CLICK_REACTIONS, DEFAULT_CHARACTER, DEV_ANIM_CYCLE, type CoreAnimation } from '../../../src/content/stage.ts';
+import { ACTIVITY_CATALOGUES } from '../../../src/content/characters/index.ts';
+import { CURSOR_ANIMS } from '../../../src/content/cursor.ts';
+import { SLEEP_SHOW } from '../../../src/content/behavior.ts';
+import { DEFAULT_CHARACTER, DEV_ANIM_CYCLE } from '../../../src/content/stage.ts';
 import { loadRegistry } from '../../../src/main/characters/registry.ts';
 import { builtinPackId, facingOf, resolveAnim, type Manifest } from '../../../src/shared/pack.ts';
 import { ROOT } from '../../../tools/lib/sprites.ts';
@@ -14,11 +17,25 @@ import { ROSTER, writeBuiltinPacks } from '../../fixtures/builtin-packs.ts';
 
 const EMOTIONS = ['happy', 'think', 'worried', 'startle'];
 const RIGHT_FACING = new Set(['walk', 'turn']);
-/** Every animation the M0 core asks for; the record forces a key per `CoreAnimation` member. */
-const CORE_ANIMS = Object.keys({ idle_a: true, drag: true, happy: true, wave: true } satisfies Record<
-  CoreAnimation,
-  true
->);
+/**
+ * Animations the engine shows by name outside activities and cursor reactions: base idle, drag → fall → land, the
+ * travel turn and walk (also the switch walk), and sleep (`SLEEP_SHOW`).
+ */
+const CORE_ANIMS = ['idle_a', 'drag', 'fall', 'land', 'turn', 'walk', SLEEP_SHOW.anim];
+
+/** Animations `core/activities.ts` asks for from a catalogue: each `play` anim, `walk` + `turn` (stroll), `sit_edge`. */
+const activityAnims = (id: string): string[] => {
+  const catalogue = ACTIVITY_CATALOGUES[builtinPackId(id)];
+  if (catalogue === undefined) throw new Error(`no activity catalogue for ${id}`);
+  return [
+    ...new Set([
+      ...catalogue.flatMap((a) => (a.does.kind === 'play' ? [a.does.anim] : [])),
+      'walk',
+      'turn',
+      'sit_edge',
+    ]),
+  ];
+};
 
 const registry = loadRegistry(writeBuiltinPacks());
 const manifestOf = (rosterId: string): Manifest => {
@@ -45,8 +62,20 @@ describe('built-in pack content integrity (MA-32)', () => {
 
     it('every animation resolves to itself and every animation src/content asks for exists', () => {
       for (const name of Object.keys(m.animations)) expect(resolveAnim(name, m)).toBe(name);
-      for (const name of [...CORE_ANIMS, ...CLICK_REACTIONS]) expect(has(m, name), name).toBe(true);
+      for (const name of CORE_ANIMS) expect(has(m, name), name).toBe(true);
       for (const { anim } of DEV_ANIM_CYCLE) expect(has(m, anim), `dev cycle ${anim}`).toBe(true);
+    });
+
+    it("every animation the character's activities use exists (play anims, plus walk/turn for a stroll, sit_edge)", () => {
+      expect(activityAnims(id).length).toBeGreaterThan(3);
+      for (const name of activityAnims(id)) expect(has(m, name), name).toBe(true);
+    });
+
+    it("every anim of the character's cursor table exists (startle, petted, poke, poke burst)", () => {
+      const anims = CURSOR_ANIMS[builtinPackId(id)];
+      if (anims === undefined) throw new Error(`no cursor anims for ${id}`);
+      const { startle, petted, poked, pokeBurst } = anims;
+      for (const name of [startle, petted, poked, pokeBurst]) expect(has(m, name), name).toBe(true);
     });
 
     it('every fallback targets an animation of the pack', () => {

@@ -5,8 +5,15 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { encodePng } from '../../../tools/lib/png.ts';
 import { loadRegistry, pngSize } from '../../../src/main/characters/registry.ts';
-import { parseArtLineup, selectCharacters } from '../../../src/main/characters/selection.ts';
+import {
+  nextCharacter,
+  parseArtLineup,
+  selectCharacters,
+  switchOrder,
+  switchTargets,
+} from '../../../src/main/characters/selection.ts';
 import { handleAppProtocol, readContainedFile, resolveCharacterFile } from '../../../src/main/windows/app-protocol.ts';
+import { APP_HOST, CHARACTERS_HOST, FX_HOST } from '../../../src/shared/app-scheme.ts';
 import { stageAnimation } from '../../../src/main/stage/controller.ts';
 import { IPC } from '../../../src/shared/ipc.ts';
 import {
@@ -16,6 +23,8 @@ import {
   fxManifestSchema,
   isBuiltinPackId,
   manifestSchema,
+  PACK_ID,
+  RESERVED_PACK_IDS,
   resolveAnim,
 } from '../../../src/shared/pack.ts';
 
@@ -38,6 +47,41 @@ const makeManifest = (over: Record<string, unknown> = {}) => ({
 });
 
 describe('manifest schema (MA-09)', () => {
+  it('reserves the app:// host names as pack ids (M1-16 security review)', () => {
+    expect(RESERVED_PACK_IDS).toEqual(expect.arrayContaining([APP_HOST, CHARACTERS_HOST, FX_HOST]));
+    for (const id of RESERVED_PACK_IDS) {
+      expect(PACK_ID.test(id), id).toBe(false);
+      expect(manifestSchema.safeParse(makeManifest({ id })).success, id).toBe(false);
+    }
+    for (const id of ['fx2', 'my.fx', 'fx-pack', 'renderers']) expect(PACK_ID.test(id), id).toBe(true);
+  });
+  it('NFC-normalises name and author and refuses control, format and separator characters (M1-23 security review)', () => {
+    const parsed = manifestSchema.parse(makeManifest({ name: 'Café & Co', author: 'Zoë' }));
+    expect(parsed.name).toBe('Café & Co');
+    expect(parsed.author).toBe('Zoë');
+    expect(manifestSchema.safeParse(makeManifest({ name: 'Відьма · 魔女 \u{1F408}' })).success).toBe(true);
+    const bad = [
+      '‮evil', // RLO
+      'a‪b', // bidi embedding
+      'a⁦b', // bidi isolate
+      'a⁩b', // pop isolate
+      'a​b', // zero-width space
+      'a‍b', // zero-width joiner (Cf)
+      'a﻿b', // BOM / ZWNBSP (Cf)
+      'a b', // line separator
+      'a b', // paragraph separator
+      'a\nb',
+      'a\rb',
+      'a\tb',
+      'a\u0000b',
+      'a\u007Fb',
+      'a\u0085b', // NEL (Cc)
+    ];
+    for (const text of bad) {
+      expect(manifestSchema.safeParse(makeManifest({ name: text })).success, JSON.stringify(text)).toBe(false);
+      expect(manifestSchema.safeParse(makeManifest({ author: text })).success, JSON.stringify(text)).toBe(false);
+    }
+  });
   it('accepts a valid built-in manifest with origin strips', () => {
     expect(manifestSchema.safeParse(makeManifest()).success).toBe(true);
   });
@@ -215,14 +259,20 @@ describe('app://characters host (MA-10)', () => {
       expect(resolveCharacterFile(url, root, known), url).toBeUndefined();
     }
   });
+  it('never serves a reserved id, even one the registry claims to know (M1-16 security: fx gets its own host)', () => {
+    for (const id of RESERVED_PACK_IDS) {
+      expect(
+        resolveCharacterFile(`app://characters/${id}/sprites/fx.png`, root, () => true),
+        id,
+      ).toBeUndefined();
+    }
+  });
   it('answers CORS only for allowed page origins, and only GET', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'pixmates-host-'));
     packDir(dir, 'maid', makeManifest({ id: 'maid' }));
     let handler: ((r: Request) => Promise<Response>) | undefined;
     handleAppProtocol({ handle: (_s, h) => (handler = h) }, join(dir, 'renderer'), {
-      root: dir,
-      known,
-      allowedOrigins: ['app://renderer'],
+      characters: { root: dir, known, allowedOrigins: ['app://renderer'] },
     });
     const get = (origin: string, method = 'GET') =>
       (handler as (r: Request) => Promise<Response>)(
@@ -241,6 +291,7 @@ describe('stage:characters contract (MA-11)', () => {
   const schema = IPC['stage:characters'].payload;
   const entry = {
     key: 'A',
+    slot: 'active',
     label: 'A',
     frameSize: { w: 48, h: 48 },
     anchor: { x: 0.5, y: 1 },
@@ -250,15 +301,15 @@ describe('stage:characters contract (MA-11)', () => {
     scale: 4,
   };
   it('accepts up to four entries from app://characters', () => {
-    expect(schema.safeParse({ entries: [entry], animCycle: true }).success).toBe(true);
+    expect(schema.safeParse({ entries: [entry], fx: null, animCycle: true }).success).toBe(true);
     const seat = (anchor: unknown) => ({
       ...entry,
       animations: { ...entry.animations, sit_edge: { frames: 6, fps: 6, loop: true, origin: { x: 0, y: 56 }, anchor } },
     });
-    expect(schema.safeParse({ entries: [seat({ x: 0.5, y: 0.8 })], animCycle: false }).success).toBe(true);
-    expect(schema.safeParse({ entries: [seat({ x: 0.5, y: 1.1 })], animCycle: false }).success).toBe(false);
-    expect(schema.safeParse({ entries: [seat({ x: -0.1, y: 0.5 })], animCycle: false }).success).toBe(false);
-    expect(schema.safeParse({ entries: [], animCycle: false }).success).toBe(true);
+    expect(schema.safeParse({ entries: [seat({ x: 0.5, y: 0.8 })], fx: null, animCycle: false }).success).toBe(true);
+    expect(schema.safeParse({ entries: [seat({ x: 0.5, y: 1.1 })], fx: null, animCycle: false }).success).toBe(false);
+    expect(schema.safeParse({ entries: [seat({ x: -0.1, y: 0.5 })], fx: null, animCycle: false }).success).toBe(false);
+    expect(schema.safeParse({ entries: [], fx: null, animCycle: false }).success).toBe(true);
   });
   it('carries the manifest facing from main to the renderer and rejects unknown facings (MA-27a)', () => {
     const manifest = manifestSchema.parse(
@@ -269,13 +320,13 @@ describe('stage:characters contract (MA-11)', () => {
     );
     expect(animations.walk?.facing).toBe('right');
     expect(animations.idle_a && 'facing' in animations.idle_a).toBe(false);
-    const parsed = schema.parse({ entries: [{ ...entry, animations }], animCycle: false });
+    const parsed = schema.parse({ entries: [{ ...entry, animations }], fx: null, animCycle: false });
     expect(parsed.entries[0]?.animations.walk?.facing).toBe('right');
     const bad = { ...entry, animations: { walk: { ...entry.animations.idle_a, facing: 'up' } } };
-    expect(schema.safeParse({ entries: [bad], animCycle: false }).success).toBe(false);
+    expect(schema.safeParse({ entries: [bad], fx: null, animCycle: false }).success).toBe(false);
   });
   it('rejects foreign atlas URLs, five entries, bad scale and extra fields', () => {
-    const bad = (e: object) => schema.safeParse({ entries: [{ ...entry, ...e }], animCycle: false });
+    const bad = (e: object) => schema.safeParse({ entries: [{ ...entry, ...e }], fx: null, animCycle: false });
     expect(bad({ atlasUrl: 'https://evil.example/a.png' }).success).toBe(false);
     expect(bad({ atlasUrl: 'app://renderer/stage/a.png' }).success).toBe(false);
     expect(bad({ atlasUrl: 'app://characters/../x/sprites/a.png' }).success).toBe(false);
@@ -283,8 +334,10 @@ describe('stage:characters contract (MA-11)', () => {
     expect(bad({ label: 'E' }).success).toBe(false);
     expect(bad({ extra: 1 }).success).toBe(false);
     // MA-30: the M0 placeholder field is gone from the contract.
-    expect(schema.safeParse({ entries: [], placeholderScale: 4, animCycle: false }).success).toBe(false);
-    expect(schema.safeParse({ entries: Array(5).fill(entry), animCycle: false }).success).toBe(false);
+    expect(schema.safeParse({ entries: [], placeholderScale: 4, fx: null, animCycle: false }).success).toBe(false);
+    const five = Array.from({ length: 5 }, (_, i) => ({ ...entry, key: `k${String(i)}` }));
+    expect(schema.safeParse({ entries: five.slice(0, 4), fx: null, animCycle: false }).success).toBe(true);
+    expect(schema.safeParse({ entries: five, fx: null, animCycle: false }).success).toBe(false);
   });
 });
 
@@ -325,9 +378,48 @@ describe('links and junctions (security review L3)', () => {
     const real = await readContainedFile(root, join(root, 'pixmates.maid', 'sprites', 'atlas.png'), 1 << 20);
     expect(real?.subarray(1, 4).toString('latin1')).toBe('PNG');
   });
+  it.runIf(linkedSprites)('registry reasons name files relative to the pack root, never the absolute path', () => {
+    const { errors } = loadRegistry(root);
+    const sneaky = errors.find((e) => e.startsWith('pixmates.sneaky: '));
+    expect(sneaky).toBe('pixmates.sneaky: pixmates.sneaky/sprites/atlas.png resolves outside the pack root');
+    for (const e of errors) expect(e).not.toContain(base);
+  });
   it('the host refuses files over the size cap and missing files', async () => {
     expect(await readContainedFile(root, join(root, 'pixmates.maid', 'sprites', 'atlas.png'), 10)).toBeUndefined();
     expect(await readContainedFile(root, join(root, 'pixmates.maid', 'sprites', 'none.png'), 1 << 20)).toBeUndefined();
+  });
+});
+
+describe('registry reasons carry no absolute path (M1-29 security review)', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pixmates-reasons-'));
+  packDir(root, 'pixmates.maid', makeManifest({ id: 'pixmates.maid' }));
+  packDir(root, 'pixmates.big', makeManifest({ id: 'pixmates.big', name: 'x'.repeat(10) }));
+  writeFileSync(join(root, 'pixmates.big', 'manifest.json'), ' '.repeat(70 * 1024));
+  packDir(root, 'pixmates.badjson', makeManifest({ id: 'pixmates.badjson' }));
+  writeFileSync(join(root, 'pixmates.badjson', 'manifest.json'), '{"id": C:\secret');
+  mkdirSync(join(root, 'pixmates.noatlas'));
+  writeFileSync(
+    join(root, 'pixmates.noatlas', 'manifest.json'),
+    JSON.stringify(makeManifest({ id: 'pixmates.noatlas' })),
+  );
+
+  it('oversize manifest, bad JSON and a missing atlas → fixed or root-relative reasons', () => {
+    const { packs, errors } = loadRegistry(root);
+    expect([...packs.keys()]).toEqual(['pixmates.maid']);
+    expect(errors).toEqual([
+      'pixmates.badjson: invalid JSON',
+      'pixmates.big: pixmates.big/manifest.json is too large',
+      'pixmates.noatlas: unreadable (ENOENT)',
+    ]);
+    for (const e of errors) {
+      expect(e).not.toContain(root);
+      expect(e).not.toContain(tmpdir());
+    }
+  });
+
+  it('a missing characters folder names no path', () => {
+    const missing = join(root, 'nowhere');
+    expect(loadRegistry(missing).errors).toEqual(['no character folder']);
   });
 });
 
@@ -377,6 +469,7 @@ describe('M-ART phase 2 manifest fields (MA-21)', () => {
       version: '0.0.1',
       frameSize: { w: 16, h: 16 },
       marks: { sweat: { frames: 4, fps: 8, loop: false, origin: { x: 0, y: 0 } } },
+      covers: {},
       files: { 'sprites/fx.png': 'a'.repeat(64) },
     };
     expect(fxManifestSchema.safeParse(fx).success).toBe(true);
@@ -384,6 +477,75 @@ describe('M-ART phase 2 manifest fields (MA-21)', () => {
     const long = { ...fx, marks: { sweat: { frames: 7, fps: 8, loop: false, origin: { x: 0, y: 0 } } } };
     expect(fxManifestSchema.safeParse(long).success).toBe(false);
     expect(fxManifestSchema.safeParse({ ...fx, script: 'x' }).success).toBe(false);
+  });
+});
+
+describe('per-animation fx anchors (M1-16)', () => {
+  // Frame 16 × 16, `walk` has 2 frames: one integer frame px per frame, inside the frame.
+  const withFx = (fx: unknown) => makeManifest({ animations: { idle_a: anim(0), walk: { ...anim(16), fx } } });
+  it('accepts one integer point per frame inside the frame', () => {
+    const parsed = manifestSchema.safeParse(
+      withFx([
+        { x: 0, y: 0 },
+        { x: 15, y: 15 },
+      ]),
+    );
+    expect(parsed.success).toBe(true);
+    expect(parsed.data?.animations.walk?.fx).toEqual([
+      { x: 0, y: 0 },
+      { x: 15, y: 15 },
+    ]);
+    expect(manifestSchema.parse(makeManifest()).animations.walk?.fx).toBeUndefined();
+  });
+  it('rejects a count other than the frame count', () => {
+    expect(manifestSchema.safeParse(withFx([{ x: 1, y: 1 }])).success).toBe(false);
+    expect(manifestSchema.safeParse(withFx([])).success).toBe(false);
+    const three = [1, 2, 3].map((x) => ({ x, y: 1 }));
+    expect(manifestSchema.safeParse(withFx(three)).success).toBe(false);
+  });
+  it('rejects points outside the frame, fractional, non-finite or with extra fields', () => {
+    const ok = { x: 1, y: 1 };
+    for (const bad of [
+      { x: 16, y: 1 },
+      { x: 1, y: 16 },
+      { x: -1, y: 1 },
+      { x: 1.5, y: 1 },
+      { x: Number.NaN, y: 1 },
+      { x: 1 },
+      { x: 1, y: 1, z: 0 },
+      [1, 1],
+      null,
+    ]) {
+      expect(manifestSchema.safeParse(withFx([ok, bad])).success, JSON.stringify(bad)).toBe(false);
+    }
+    expect(manifestSchema.safeParse(withFx({ 0: ok, 1: ok })).success).toBe(false);
+  });
+  it('joins stage:characters through stageAnimation under the same rule (M1-17)', () => {
+    const points = [
+      { x: 1, y: 1 },
+      { x: 15, y: 15 },
+    ];
+    const m = manifestSchema.parse(withFx(points));
+    const walk = m.animations.walk;
+    if (!walk) throw new Error('walk missing');
+    expect(stageAnimation(walk).fx).toEqual(points);
+    expect(stageAnimation(manifestSchema.parse(makeManifest()).animations.walk ?? walk)).not.toHaveProperty('fx');
+    const animations = Object.fromEntries(Object.entries(m.animations).map(([n, a]) => [n, stageAnimation(a)]));
+    const entry = {
+      key: 'pixmates.maid',
+      slot: 'active',
+      frameSize: m.frameSize,
+      anchor: m.anchor,
+      animations,
+      fallbacks: m.fallbacks,
+      atlasUrl: 'app://characters/pixmates.maid/sprites/atlas.png',
+      scale: 4,
+    };
+    const schema = IPC['stage:characters'].payload;
+    expect(schema.safeParse({ entries: [entry], fx: null, animCycle: false }).success).toBe(true);
+    // The manifest frame bounds the anchors on the wire too: a 15-px frame no longer holds (15, 15).
+    const smaller = { ...entry, frameSize: { w: 15, h: 16 } };
+    expect(schema.safeParse({ entries: [smaller], fx: null, animCycle: false }).success).toBe(false);
   });
 });
 
@@ -406,5 +568,32 @@ describe('registry: built-ins only, dev and packaged (MA-21, MA-31)', () => {
     const result = loadRegistry(dir);
     expect([...result.packs.keys()]).toEqual(['pixmates.maid']);
     expect(result.errors.join(' | ')).toMatch(/pixmates\.x: manifest id/);
+  });
+});
+
+describe('switch order and "next" (M1-23)', () => {
+  it('orders built-ins by the roster, then any other pack by id', () => {
+    expect(
+      switchOrder(['com.b.cat', 'pixmates.vampire', 'pixmates.goth', 'com.a.dog', 'pixmates.maid', 'pixmates.kitsune']),
+    ).toEqual(['pixmates.maid', 'pixmates.kitsune', 'pixmates.goth', 'pixmates.vampire', 'com.a.dog', 'com.b.cat']);
+  });
+
+  it('"next" is the following character, wrapping after the last', () => {
+    const order = ['pixmates.maid', 'pixmates.kitsune', 'pixmates.goth'];
+    expect(nextCharacter(order, 'pixmates.maid')).toBe('pixmates.kitsune');
+    expect(nextCharacter(order, 'pixmates.goth')).toBe('pixmates.maid');
+  });
+
+  it('"next" from a character not in the list is the first; nothing to switch to with fewer than two', () => {
+    expect(nextCharacter(['pixmates.maid', 'pixmates.goth'], 'com.gone.cat')).toBe('pixmates.maid');
+    expect(nextCharacter(['pixmates.maid', 'pixmates.goth'], undefined)).toBe('pixmates.maid');
+    expect(nextCharacter(['pixmates.maid'], 'pixmates.maid')).toBeUndefined();
+    expect(nextCharacter([], undefined)).toBeUndefined();
+  });
+
+  it('switch targets are every pack in switch order, none in the dev lineup (a switch would replace it)', () => {
+    const ids = ['com.a.dog', 'pixmates.goth', 'pixmates.maid'];
+    expect(switchTargets(ids, false)).toEqual(['pixmates.maid', 'pixmates.goth', 'com.a.dog']);
+    expect(switchTargets(ids, true)).toEqual([]);
   });
 });

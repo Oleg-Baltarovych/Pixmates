@@ -42,7 +42,7 @@ export interface PackDef {
   readonly emotions?: readonly string[];
   /** Built-ins with headroom (ADR 009): the builder fails when a frame has an opaque px on row 0. */
   readonly headroom?: boolean;
-  /** FX mark anchor per frame (frame px), for previews; reaches the manifest/IPC in M1. */
+  /** FX mark anchor per frame (integer frame px): previews and the manifest's per-animation `fx` (M1-16). */
   fxAnchor?(anim: string, frame: number): readonly [number, number];
   /** Renders frame `frame` of `anim` as RGBA (palette colours, alpha 0 or 255). */
   render(anim: string, frame: number, ctx: RenderContext): RgbaImage;

@@ -192,7 +192,7 @@ describe('the 16 shared poses (MA-25, MA-27c)', () => {
     walk: [8, 10],
     turn: [2, 10],
     sit_edge: [6, 6],
-    sleep: [8, 3],
+    sleep: [8, 2],
     drag: [4, 8],
     fall: [4, 10],
     land: [4, 10],

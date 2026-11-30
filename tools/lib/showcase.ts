@@ -1,6 +1,7 @@
 // Logic behind `pnpm showcase`: the README media in docs/media/, built from the generated packs (resources/characters).
 // Frame selection from a manifest strip, nearest-neighbour integer upscale, the shared GIF palette, grids and GIFs.
 // Pure (no file access): the wiring lives in tools/showcase.ts. Same packs → same bytes.
+import { WALK_TRAVEL } from '../../src/content/stage.ts';
 import { Canvas, type Rgb } from './canvas.ts';
 import { encodeGif, type GifFrame } from './gif.ts';
 import type { RgbaImage } from './png.ts';
@@ -11,6 +12,8 @@ Runs \`pnpm sprites\`, then writes the README media from resources/characters/ i
   cast.png, cast-dark.png      all characters in idle, ×4, on a light and on a dark backdrop
   cast.gif                     all characters together, idle → walk → happy, ×2, transparent
   <id>.gif                     one per character, idle → walk → happy, ×4, transparent
+  <id>-walk.gif                one per character, turn → walk → mirrored walk back, moving at the app's travel
+                               speed, ×4, transparent
 Fails when a pack is missing or does not match assets-src/sprites.lock.json.
 
 Options:
@@ -21,12 +24,18 @@ export interface Strip {
   readonly frames: number;
   readonly fps: number;
   readonly origin?: { readonly x: number; readonly y: number } | undefined;
+  /** Authored facing of a sided animation (`turn`, `walk` face right, ADR 010); absent = front. */
+  readonly facing?: string | undefined;
+  /** This animation's own pivot (0…1 of the frame), else the pack's. */
+  readonly anchor?: { readonly x: number } | undefined;
 }
 
 /** A generated pack: frame size, strips by animation name and the decoded atlas. */
 export interface ShowcasePack {
   readonly id: string;
   readonly frameSize: { readonly w: number; readonly h: number };
+  /** The pack's foot pivot x, 0…1 of the frame width (manifest `anchor.x`). */
+  readonly anchorX: number;
   readonly animations: Readonly<Record<string, Strip>>;
   readonly atlas: RgbaImage;
 }
@@ -48,6 +57,9 @@ export const SHOWCASE_SEQUENCE: readonly Step[] = [
 export const CAST_SCALE = 4;
 export const CHARACTER_GIF_SCALE = 4;
 export const CAST_GIF_SCALE = 2;
+export const WALK_GIF_SCALE = 4;
+/** Whole walk cycles per leg of the walk GIF (8 frames each in the built-ins: 32 strides, 64 art px, 3.2 s). */
+export const WALK_GIF_CYCLES = 4;
 /** Cast sheet: 4 columns (2 rows of 4 at ×4 ≈ 850 px wide, GitHub's README column without downscaling). */
 export const CAST_COLUMNS = 4;
 /** Gap around and between grid cells, in native (pre-upscale) pixels. */
@@ -243,3 +255,86 @@ export const castSheet = (packs: readonly ShowcasePack[], backdrop: Rgb): RgbaIm
     GRID_GAP,
     backdrop,
   );
+
+/** Horizontal mirror of an image (the stage's runtime mirror of a right-facing frame, ADR 010). */
+export function mirror(img: RgbaImage): RgbaImage {
+  const data = new Uint8Array(img.data.length);
+  for (let y = 0; y < img.height; y++) {
+    for (let x = 0; x < img.width; x++) {
+      const from = (y * img.width + x) * 4;
+      data.set(img.data.subarray(from, from + 4), (y * img.width + img.width - 1 - x) * 4);
+    }
+  }
+  return { width: img.width, height: img.height, data };
+}
+
+/** One beat of the walk GIF: a frame, drawn mirrored or not, with the foot pivot at `pivotX` art px from the start. */
+export interface WalkBeat extends Beat {
+  readonly mirrored: boolean;
+  readonly pivotX: number;
+}
+
+/**
+ * The app's travel loop in beats (plan M1 → Travel, ADR 010): front idle → `turn` → `walk` for `cycles` whole cycles →
+ * `turn` reversed, then the same leg mirrored back to the start. Walk frame i stands at i strides (`walkX`: the sprite
+ * moves one `WALK_TRAVEL.pxPerFrame` per finished walk frame), the turn back at the arrival, so the planted foot stays
+ * put exactly as on the desktop. Throws when the walk is not at the travel fps or turn / walk do not face right.
+ */
+export function walkBeats(pack: ShowcasePack, cycles: number = WALK_GIF_CYCLES): WalkBeat[] {
+  const idle = stripOf(pack, CAST_ANIM);
+  const turn = stripOf(pack, 'turn');
+  const walk = stripOf(pack, 'walk');
+  if (walk.fps !== WALK_TRAVEL.fps) {
+    throw new Error(`${pack.id}: walk at ${String(walk.fps)} fps, the travel needs ${String(WALK_TRAVEL.fps)}`);
+  }
+  if (turn.facing !== 'right' || walk.facing !== 'right')
+    throw new Error(`${pack.id}: turn and walk must be authored facing right`);
+  const steps = cycles * walk.frames;
+  const travel = steps * WALK_TRAVEL.pxPerFrame;
+  const at = (anim: string, strip: Strip, frame: number, pivotX: number, mirrored = false): WalkBeat => ({
+    anim,
+    frame,
+    delayCs: delayCs(strip.fps),
+    mirrored,
+    pivotX,
+  });
+  const leg = (from: number, sign: 1 | -1, mirrored: boolean): WalkBeat[] => {
+    const to = from + sign * travel;
+    const turnFrames = Array.from({ length: turn.frames }, (_, i) => i);
+    return [
+      ...Array.from({ length: idle.frames }, (_, i) => at(CAST_ANIM, idle, i, from)),
+      ...turnFrames.map((i) => at('turn', turn, i, from, mirrored)),
+      ...Array.from({ length: steps }, (_, i) =>
+        at('walk', walk, i % walk.frames, from + sign * i * WALK_TRAVEL.pxPerFrame, mirrored),
+      ),
+      ...turnFrames.reverse().map((i) => at('turn', turn, i, to, mirrored)),
+    ];
+  };
+  return [...leg(0, 1, false), ...leg(travel, -1, true)];
+}
+
+/** Frame left edge (art px, relative to the start pivot) of a beat: its anchor, flipped when mirrored, on the pivot. */
+function beatLeft(pack: ShowcasePack, beat: WalkBeat): number {
+  const ax = stripOf(pack, beat.anim).anchor?.x ?? pack.anchorX;
+  const pivotCol = (beat.mirrored ? 1 - ax : ax) * pack.frameSize.w;
+  const whole = Math.round(pivotCol);
+  // The rig writes anchors as whole columns (4 decimals in the manifest); anything else would blur the art.
+  if (Math.abs(pivotCol - whole) > 1e-3) throw new Error(`${pack.id}/${beat.anim}: pivot is not on a whole column`);
+  return beat.pivotX - whole;
+}
+
+/** One character walking out and back across the canvas at the true travel speed, at WALK_GIF_SCALE. */
+export function walkGif(pack: ShowcasePack, cycles: number = WALK_GIF_CYCLES): Buffer {
+  const beats = walkBeats(pack, cycles);
+  const lefts = beats.map((b) => beatLeft(pack, b));
+  const min = Math.min(...lefts);
+  const width = Math.max(...lefts) - min + pack.frameSize.w;
+  return animatedGif(
+    beats.map((b, i) => {
+      const canvas = new Canvas(width * WALK_GIF_SCALE, pack.frameSize.h * WALK_GIF_SCALE);
+      const frame = sliceFrame(pack, b.anim, b.frame);
+      canvas.blit(b.mirrored ? mirror(frame) : frame, ((lefts[i] ?? 0) - min) * WALK_GIF_SCALE, 0, WALK_GIF_SCALE);
+      return { image: canvas.image(), delayCs: b.delayCs };
+    }),
+  );
+}

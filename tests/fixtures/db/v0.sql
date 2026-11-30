@@ -1,0 +1,2 @@
+-- Pixmates DB schema version 0 (PRAGMA user_version = 0): the state before the first migration — no file yet, or an
+-- empty one. Nothing to create. Immutable once committed (/db-migration).

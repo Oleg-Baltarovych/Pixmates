@@ -8,7 +8,7 @@ import { manifestSchema } from '../src/shared/pack.ts';
 import { DARK, LIGHT } from './lib/canvas.ts';
 import { parseCli, runCli, wantsHelp } from './lib/cli.ts';
 import { decodePng, encodePng } from './lib/png.ts';
-import { castGif, castSheet, characterGif, SHOWCASE_USAGE, type ShowcasePack } from './lib/showcase.ts';
+import { castGif, castSheet, characterGif, SHOWCASE_USAGE, walkGif, type ShowcasePack } from './lib/showcase.ts';
 import { readLock } from './lib/sprite-outputs.ts';
 import { ATLAS_FILE, ROOT, sha256 } from './lib/sprites.ts';
 
@@ -22,7 +22,13 @@ function loadPack(id: string, locked: string | undefined): ShowcasePack {
   if (sha256(bytes) !== locked) {
     throw new Error(`${id}: ${ATLAS_FILE} does not match assets-src/sprites.lock.json (run \`pnpm sprites\`)`);
   }
-  return { id, frameSize: manifest.frameSize, animations: manifest.animations, atlas: decodePng(bytes) };
+  return {
+    id,
+    frameSize: manifest.frameSize,
+    anchorX: manifest.anchor.x,
+    animations: manifest.animations,
+    atlas: decodePng(bytes),
+  };
 }
 
 function write(name: string, bytes: Buffer): void {
@@ -42,5 +48,9 @@ await runCli(SHOWCASE_USAGE, () => {
   write('cast.png', encodePng(castSheet(packs, LIGHT)));
   write('cast-dark.png', encodePng(castSheet(packs, DARK)));
   write('cast.gif', castGif(packs));
-  for (const pack of packs) write(`${pack.id.replace(/^pixmates\./, '')}.gif`, characterGif(pack));
+  for (const pack of packs) {
+    const name = pack.id.replace(/^pixmates\./, '');
+    write(`${name}.gif`, characterGif(pack));
+    write(`${name}-walk.gif`, walkGif(pack));
+  }
 });

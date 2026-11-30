@@ -33,6 +33,8 @@ export const PART_ID = {
   prop: 15,
   /** Mouth mask (`Body.mask`, MA-63): label none. */
   mask: 16,
+  /** Signature-animation prop over the whole figure (`Body.frameProps`, M1-32): label none. */
+  frameProp: 17,
   /** Far (R) arm, as the near one. */
   armUpperR: 19,
   armForeR: 20,

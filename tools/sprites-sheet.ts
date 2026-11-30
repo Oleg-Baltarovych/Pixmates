@@ -6,14 +6,17 @@
 //   pnpm sprites:sheet --swatch   master palette swatch → docs/art/palette.png
 //   pnpm sprites:sheet --review   the rig review bodies (dummies + maid preview, never built into resources/)
 //   pnpm sprites:sheet --fx       FX marks sheet on light + dark, and marks composited at the rig fx anchor
-//                                 → reports/sprites/fx-sheet.png, fx-on-<id>.png
+//                                 → reports/sprites/fx-sheet.png, fx-on-<id>.png; the switch covers over every
+//                                 built-in idle (D-33) → reports/sprites/fx-cover.png
 //   pnpm sprites:sheet --real     real M size on the 4 backdrops: first frame of every animation + the walk cycle
 //                                 and its runtime mirror (walking left) → reports/sprites/<id>-real.png
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { FX_COVERS } from '../assets-src/fx/cover.ts';
 import { FX_MARKS } from '../assets-src/fx/marks.ts';
 import { PACKS } from '../assets-src/packs.ts';
 import { MAID_PREVIEW, reviewPacks } from '../assets-src/rig/dummies.ts';
+import { FX_COVER_OFFSET_ART } from '../src/content/stage.ts';
 import { facingOf } from '../src/shared/pack.ts';
 import { Canvas, DARK, IDE, LIGHT, WHITE, type Rgb } from './lib/canvas.ts';
 import { encodeApng, encodePng, type RgbaImage } from './lib/png.ts';
@@ -87,8 +90,9 @@ if (args.includes('--fx')) {
   writeFileSync(sheetFile, encodePng(sheet.image()));
   console.log(`${sheetFile}  (rows: ${FX_MARKS.map((m) => m.name).join(', ')})`);
   // [anim, frame, mark, mark frame, offsets of the 16² mark frame centre from the fx anchor]
+  // (keep in step with `FX_MARK_OFFSET_ART` in src/content/stage.ts, which the stage places them with)
   const cases: readonly (readonly [string, number, string, number, readonly (readonly [number, number])[]])[] = [
-    ['worried', 2, 'sweat', 2, [[0, 2]]],
+    ['worried', 2, 'sweat', 2, [[3, 7]]],
     ['idle_a', 0, 'vein', 1, [[1, 5]]],
     [
       'petted',
@@ -100,10 +104,14 @@ if (args.includes('--fx')) {
         [-3, 16],
       ],
     ],
-    ['happy', 5, 'heart', 2, [[1, -1]]],
-    ['think', 3, 'question', 2, [[1, -2]]],
-    ['startle', 1, 'exclaim', 2, [[0, -2]]],
-    ['sleep', 2, 'zzz', 2, [[2, -3]]],
+    ['happy', 5, 'heart', 2, [[10, -6]]],
+    ['think', 3, 'question', 2, [[10, -6]]],
+    // «!» bobs 8-7-8 (frames 0-1-2): all three, so the highest one can be checked against the frame top.
+    ['startle', 1, 'exclaim', 0, [[10, -6]]],
+    ['startle', 1, 'exclaim', 1, [[10, -6]]],
+    ['startle', 1, 'exclaim', 2, [[10, -6]]],
+    ['sleep', 2, 'zzz', 2, [[15, -7]]],
+    ['sleep', 2, 'zzz', 3, [[15, -7]]],
     // Smoke (switch puff) sits above and beside the head, clear of the eye and cheek.
     ['idle_a', 0, 'smoke', 2, [[9, -5]]],
   ];
@@ -132,6 +140,42 @@ if (args.includes('--fx')) {
     const file = join(reports, 'sprites', `fx-on-${def.id}.png`);
     writeFileSync(file, encodePng(c.image()));
     console.log(`${file}  (${cases.map(([a, , m]) => `${a}+${m}`).join(', ')})`);
+  }
+  // Covers (D-33): per built-in, its base idle alone then each cover frame over it, placed from the foot pivot by
+  // `FX_COVER_OFFSET_ART` as the stage places it; light half left, dark half right.
+  const cs = 3;
+  for (const cover of FX_COVERS) {
+    const images = fx.covers.get(cover.name) ?? [];
+    const offset = FX_COVER_OFFSET_ART[cover.name as keyof typeof FX_COVER_OFFSET_ART];
+    const builtIns = packs.filter((p) => PACKS.some((d) => d.id === p.def.id));
+    const cw = 48 * cs + 8;
+    const chh = 56 * cs + 8;
+    const cols = images.length + 1;
+    const c = new Canvas(cols * cw * 2, builtIns.length * chh);
+    builtIns.forEach(({ def, built }, row) => {
+      const idle = built.frames.get('idle_a')?.[0];
+      if (!idle) return;
+      const { w, h } = def.frameSize;
+      const left = Math.floor(w / 2) + offset.x - Math.floor(cover.w / 2);
+      const top = h + offset.y - Math.floor(cover.h / 2);
+      for (const [half, kind] of [
+        [0, 'light'],
+        [1, 'dark'],
+      ] as const) {
+        for (let col = 0; col < cols; col++) {
+          const x = (half * cols + col) * cw;
+          backdrop(c, x, row * chh, cw, chh, kind);
+          c.blit(idle, x + 4, row * chh + 4, cs);
+          const img = images[col - 1];
+          if (img) c.blit(img, x + 4 + left * cs, row * chh + 4 + top * cs, cs);
+        }
+      }
+    });
+    const file = join(reports, 'sprites', `fx-cover${cover.name === 'poof' ? '' : `-${cover.name}`}.png`);
+    writeFileSync(file, encodePng(c.image()));
+    console.log(
+      `${file}  (rows: ${builtIns.map((p) => p.def.id).join(', ')}; cols: idle, ${cover.name} 0–${String(images.length - 1)}; light | dark)`,
+    );
   }
 } else if (args.includes('--real')) {
   const kinds = ['light', 'dark', 'browser', 'ide'] as const;

@@ -2,7 +2,7 @@
 // silently), measures a built-in with `--character=<id>`, and names the report per character.
 import { describe, expect, it } from 'vitest';
 import { UsageError } from '../../../tools/lib/cli.ts';
-import { checkShipped, parsePerfArgs, perfReportName } from '../../../tools/lib/perf-args.ts';
+import { checkShipped, parsePerfArgs, perfAppFlags, perfReportName } from '../../../tools/lib/perf-args.ts';
 
 /** The UsageError message parsePerfArgs throws for `argv` ('' when it does not throw one). */
 function usageMessage(argv: readonly string[]): string {
@@ -17,12 +17,31 @@ function usageMessage(argv: readonly string[]): string {
 
 describe('parsePerfArgs', () => {
   it('defaults: build, 30 s warm-up, 120 s measured, the app default character', () => {
-    expect(parsePerfArgs([])).toEqual({ help: false, skipBuild: false, warmupS: 30, durationS: 120 });
+    expect(parsePerfArgs([])).toEqual({
+      help: false,
+      skipBuild: false,
+      compat: false,
+      walk: false,
+      warmupS: 30,
+      durationS: 120,
+    });
   });
   it('reads every flag in the = form, after an optional pnpm `--` separator', () => {
-    expect(parsePerfArgs(['--', '--character=knight', '--skip-build', '--warmup=10', '--duration=60'])).toEqual({
+    expect(
+      parsePerfArgs([
+        '--',
+        '--character=knight',
+        '--skip-build',
+        '--compat-mode',
+        '--walk',
+        '--warmup=10',
+        '--duration=60',
+      ]),
+    ).toEqual({
       help: false,
       skipBuild: true,
+      compat: true,
+      walk: true,
       warmupS: 10,
       durationS: 60,
       character: 'pixmates.knight',
@@ -49,6 +68,8 @@ describe('parsePerfArgs', () => {
   it('rejects repeated flags', () => {
     expect(() => parsePerfArgs(['--character=maid', '--character=goth'])).toThrow(/once/);
     expect(() => parsePerfArgs(['--warmup=5', '--warmup=6'])).toThrow(/once/);
+    expect(() => parsePerfArgs(['--walk', '--walk'])).toThrow(/once/);
+    expect(() => parsePerfArgs(['--compat-mode', '--compat-mode'])).toThrow(/once/);
   });
   it('rejects anything that is not a built-in id, echoing at most 64 chars of it', () => {
     for (const bad of ['Maid', '', 'pixmates.', '../maid', 'pixmates.maid;rm']) {
@@ -71,6 +92,24 @@ describe('perfReportName', () => {
     expect(perfReportName('2026-11-27', 'pixmates.maid')).toBe('2026-11-27-maid.md');
     expect(perfReportName('2026-11-27', 'pixmates.goth')).toBe('2026-11-27-goth.md');
     expect(perfReportName('2026-11-27', undefined)).toBe('2026-11-27-default.md');
+  });
+  it('names the mode, so a compat or walk run never overwrites the idle report of the same character', () => {
+    expect(perfReportName('2026-11-30', 'pixmates.maid', { compat: true, walk: true })).toBe(
+      '2026-11-30-maid-compat-walk.md',
+    );
+    expect(perfReportName('2026-11-30', 'pixmates.maid', { compat: true, walk: false })).toBe(
+      '2026-11-30-maid-compat.md',
+    );
+    expect(perfReportName('2026-11-30', undefined, { compat: false, walk: true })).toBe('2026-11-30-default-walk.md');
+    expect(perfReportName('2026-11-30', 'pixmates.maid', { compat: false, walk: false })).toBe('2026-11-30-maid.md');
+  });
+});
+
+describe('perfAppFlags', () => {
+  it('passes the app its own switches: --compat-mode (software rendering), --perf-walk (keep walking)', () => {
+    expect(perfAppFlags({ compat: false, walk: false })).toEqual([]);
+    expect(perfAppFlags({ compat: true, walk: false })).toEqual(['--compat-mode']);
+    expect(perfAppFlags({ compat: true, walk: true })).toEqual(['--compat-mode', '--perf-walk']);
   });
 });
 

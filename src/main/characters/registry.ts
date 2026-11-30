@@ -3,12 +3,15 @@
 // against the strips and keeps only valid packs. Only reserved `pixmates.*` folders are listed, in dev and packaged
 // builds alike (MA-21, MA-31); imported packs (M5) get their own root.
 import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from 'node:fs';
-import { isAbsolute, join, relative } from 'node:path';
+import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { checkStrips, isBuiltinPackId, manifestSchema, PACK_ID, type Manifest } from '../../shared/pack.ts';
 
 /** Built-in atlases are smaller than the import limit (rules/render.md). */
 export const BUILTIN_ATLAS_MAX = 2048;
-const MANIFEST_MAX_BYTES = 64 * 1024;
+/** Byte cap of a pack's (or the FX atlas's) `manifest.json`. */
+export const MANIFEST_MAX_BYTES = 64 * 1024;
+/** PNG signature + IHDR: all `pngSize` reads. */
+export const PNG_HEADER_BYTES = 24;
 
 export interface CharacterPack {
   readonly id: string;
@@ -25,31 +28,39 @@ export interface RegistryResult {
   readonly errors: readonly string[];
 }
 
-/** Width and height from a PNG signature + IHDR (first 24 bytes), or undefined if it is not a PNG. */
+/** Width and height from a PNG signature + IHDR (first `PNG_HEADER_BYTES`), or undefined if it is not a PNG. */
 export function pngSize(head: Uint8Array): { width: number; height: number } | undefined {
   const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
   const buf = Buffer.from(head.buffer, head.byteOffset, head.byteLength);
-  if (buf.length < 24 || sig.some((b, i) => buf[i] !== b) || buf.toString('latin1', 12, 16) !== 'IHDR') {
+  if (buf.length < PNG_HEADER_BYTES || sig.some((b, i) => buf[i] !== b) || buf.toString('latin1', 12, 16) !== 'IHDR') {
     return undefined;
   }
   return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 }
 
+/** `file` as a log may show it: relative to `root` with `/`, else its base name (logs carry no absolute path). */
+function shownName(root: string, file: string): string {
+  const rel = relative(root, file);
+  return rel === '' || rel.startsWith('..') || isAbsolute(rel) ? basename(file) : rel.split(sep).join('/');
+}
+
 /**
  * Reads up to `length` bytes (or the whole file, capped by `maxBytes`) of a regular, non-symlink file whose real path
  * stays inside the real `root` (junctions/links on any segment resolved). Size check and read use one handle, so
- * the file cannot be swapped between them.
+ * the file cannot be swapped between them. Refusals name the file relative to `root` (rules/main.md: no absolute
+ * paths in logs); fs errors keep their `code`.
  */
 export function readContainedSync(root: string, file: string, maxBytes: number, length?: number): Buffer {
-  if (lstatSync(file).isSymbolicLink()) throw new Error(`${file} is a link`);
+  const name = shownName(root, file);
+  if (lstatSync(file).isSymbolicLink()) throw new Error(`${name} is a link`);
   const real = realpathSync(file);
   const rel = relative(realpathSync(root), real);
-  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) throw new Error(`${file} resolves outside the pack root`);
+  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) throw new Error(`${name} resolves outside the pack root`);
   const fd = openSync(real, 'r');
   try {
     const info = fstatSync(fd);
-    if (!info.isFile()) throw new Error(`${file} is not a file`);
-    if (length === undefined && info.size > maxBytes) throw new Error(`${file} is too large`);
+    if (!info.isFile()) throw new Error(`${name} is not a file`);
+    if (length === undefined && info.size > maxBytes) throw new Error(`${name} is too large`);
     const size = length === undefined ? info.size : Math.min(length, info.size);
     const bytes = Buffer.alloc(size);
     const read = readSync(fd, bytes, 0, size, 0);
@@ -59,19 +70,35 @@ export function readContainedSync(root: string, file: string, maxBytes: number, 
   }
 }
 
+/** `JSON.parse` with a fixed reason: the parser's message quotes the input. */
+export function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new Error('invalid JSON');
+  }
+}
+
+/** A load failure as a log reason: our own messages (root-relative) as they are, fs errors by code only. */
+export function loadFailure(error: unknown): string {
+  if (!(error instanceof Error)) return 'unreadable';
+  if ('code' in error) return typeof error.code === 'string' ? `unreadable (${error.code})` : 'unreadable';
+  return error.message;
+}
+
 function loadPack(root: string, id: string): CharacterPack {
   const dir = join(root, id);
   if (lstatSync(dir).isSymbolicLink()) throw new Error('the pack folder is a link');
   const manifestPath = join(dir, 'manifest.json');
   const raw = readContainedSync(root, manifestPath, MANIFEST_MAX_BYTES).toString('utf8');
-  const parsed = manifestSchema.safeParse(JSON.parse(raw));
+  const parsed = manifestSchema.safeParse(parseJson(raw));
   if (!parsed.success) throw new Error(`invalid manifest: ${parsed.error.issues.map((i) => i.message).join('; ')}`);
   const manifest = parsed.data;
   if (manifest.id !== id) throw new Error(`manifest id "${manifest.id}" does not match its folder`);
   const files = new Set(Object.values(manifest.animations).map((a) => a.file));
   const [atlas] = [...files];
   if (files.size !== 1 || atlas === undefined) throw new Error('a built-in pack keeps every animation in one atlas');
-  const size = pngSize(readContainedSync(root, join(dir, atlas), 0, 24));
+  const size = pngSize(readContainedSync(root, join(dir, atlas), 0, PNG_HEADER_BYTES));
   if (!size) throw new Error(`${atlas} is not a PNG`);
   const problems = checkStrips(manifest, new Map([[atlas, size]]), BUILTIN_ATLAS_MAX);
   if (problems.length > 0) throw new Error(problems.join('; '));
@@ -88,14 +115,14 @@ export function loadRegistry(root: string): RegistryResult {
       .map((d) => d.name)
       .sort();
   } catch {
-    return { packs, errors: [`no character folder at ${root}`] };
+    return { packs, errors: ['no character folder'] };
   }
   for (const id of names) {
     if (!PACK_ID.test(id) || !isBuiltinPackId(id)) continue;
     try {
       packs.set(id, loadPack(root, id));
     } catch (error) {
-      errors.push(`${id}: ${error instanceof Error ? error.message : String(error)}`);
+      errors.push(`${id}: ${loadFailure(error)}`);
     }
   }
   return { packs, errors };

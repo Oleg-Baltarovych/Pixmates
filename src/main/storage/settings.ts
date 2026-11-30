@@ -1,0 +1,244 @@
+// User settings (plan M1-18, SPEC §9, ADR 008: electron-store for settings, SQLite for everything else). The zod
+// schema is the one source of the shape and the defaults. The file is untrusted and read here, not by conf: a field
+// that fails its schema falls back to its default alone; a file with no usable structure (bad JSON, not an object,
+// oversized, no valid version, an older version without a migration) gives the defaults, and its bytes are copied to
+// the one backup slot before the first overwrite. Logs name the reason or the fields, never the file text. A file
+// from a newer app version is read for the fields this version knows and never overwritten. No secrets here.
+import { copyFileSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { ipcMain } from 'electron';
+import Store from 'electron-store';
+import { z } from 'zod';
+import {
+  DEFAULT_CHARACTER,
+  DEFAULT_LAYER,
+  DEFAULT_SIZE_PRESET,
+  LAYERS,
+  SIZE_PRESETS_DIP,
+} from '../../content/stage.ts';
+import type { SizePreset } from '../../content/stage.ts';
+import { PACK_ID } from '../../shared/pack.ts';
+import type { StoragePersistence } from './persistence.ts';
+
+/** Bump with a migration from the previous version (none yet: v1 is the first, anything older is unusable). */
+export const SETTINGS_VERSION = 1;
+const SETTINGS_NAME = 'settings';
+export const SETTINGS_FILE = `${SETTINGS_NAME}.json`;
+/** The one backup slot: the last unusable file, copied before it is first overwritten. */
+export const SETTINGS_BACKUP_FILE = `${SETTINGS_FILE}.bak`;
+/** A settings file is a few hundred bytes; anything past this is not one and is not read. */
+export const SETTINGS_MAX_BYTES = 64 * 1024;
+/** electron-store's sync channel (userData path + app version) for renderer-side stores; this app has none. */
+const ELECTRON_STORE_CHANNEL = 'electron-store-get-data';
+
+const sizePreset = z.custom<SizePreset>((v) => typeof v === 'string' && Object.hasOwn(SIZE_PRESETS_DIP, v));
+
+const settingsSchema = z.object({
+  /** Pack id of the character on stage; whether that pack still exists is the registry's call, not this file's. */
+  activeCharacter: z.string().regex(PACK_ID).default(DEFAULT_CHARACTER),
+  sizePreset: sizePreset.default(DEFAULT_SIZE_PRESET),
+  layer: z.enum(LAYERS).default(DEFAULT_LAYER),
+});
+
+export type Settings = z.infer<typeof settingsSchema>;
+
+export const DEFAULT_SETTINGS: Settings = settingsSchema.parse({});
+
+const versionSchema = z.object({ version: z.int().min(0) });
+
+export interface SettingsStore {
+  get(): Settings;
+  /**
+   * Validates and saves the change. Throws on a value outside the schema or a key holding `undefined` (a caller bug);
+   * a disk error is logged and shows in `persistence()`.
+   */
+  set(change: Partial<Settings>): void;
+  /** `unavailable`: the file could not be opened; the first change retries the open once. */
+  persistence(): StoragePersistence;
+}
+
+export interface SettingsOptions {
+  /** Directory of `settings.json`: `app.getPath('userData')`, a temp dir in tests. */
+  readonly dir: string;
+  readonly log: (message: string) => void;
+}
+
+type Loaded =
+  | { readonly settings: Settings; readonly writable: true; readonly backup: boolean }
+  /** A file from a newer version: it stays as written. */
+  | { readonly settings: Settings; readonly writable: false };
+
+type FileRead =
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'unusable'; readonly why: string }
+  | {
+      readonly kind: 'parsed';
+      readonly value: unknown;
+    };
+
+interface Opened {
+  readonly store: Store;
+  readonly loaded: Loaded;
+}
+
+type Report = (why: string) => void;
+
+export function openSettings({ dir, log }: SettingsOptions): SettingsStore {
+  const report: Report = (why) => {
+    log(`[settings] ${SETTINGS_FILE} ${why}`);
+  };
+  const path = join(dir, SETTINGS_FILE);
+  let writer: Store | undefined;
+  let backupDue = false;
+  let state: StoragePersistence = 'unavailable';
+  let current = DEFAULT_SETTINGS;
+  let retryOpen = false;
+
+  const adopt = ({ store, loaded }: Opened): void => {
+    current = loaded.settings;
+    if (loaded.writable) {
+      writer = store;
+      backupDue = loaded.backup;
+      state = 'persistent';
+    } else {
+      state = 'read-only';
+    }
+  };
+
+  const opened = tryOpen(dir, path, report);
+  if (opened instanceof Error) {
+    // Permissions, a file in place of the directory: defaults in memory, one retry on the first change.
+    report(`unreadable (${errorCode(opened)}): using the defaults, changes not saved`);
+    retryOpen = true;
+  } else {
+    adopt(opened);
+  }
+
+  return {
+    get: () => current,
+    persistence: () => state,
+    set(change) {
+      // Typed out by exactOptionalPropertyTypes; a JS caller or a spread of a wider type still gets here.
+      const values: readonly unknown[] = Object.values(change);
+      if (values.includes(undefined)) throw new TypeError('[settings] a change key holds undefined');
+      current = settingsSchema.parse({ ...current, ...change });
+      if (retryOpen) {
+        retryOpen = false;
+        const reopened = tryOpen(dir, path, report);
+        if (!(reopened instanceof Error)) {
+          adopt(reopened);
+          current = settingsSchema.parse({ ...current, ...change });
+        }
+      }
+      if (writer === undefined) return;
+      if (backupDue) {
+        backupDue = false;
+        try {
+          copyFileSync(path, join(dir, SETTINGS_BACKUP_FILE));
+        } catch (error) {
+          report(`not backed up (${errorCode(error)})`);
+        }
+      }
+      try {
+        writer.store = { version: SETTINGS_VERSION, ...current };
+        if (state === 'write-failed') report('saved again');
+        state = 'persistent';
+      } catch (error) {
+        if (state !== 'write-failed') report(`not saved (${errorCode(error)})`);
+        state = 'write-failed';
+      }
+    },
+  };
+}
+
+/** The store as the writer plus what the file holds; the error when either cannot be opened. */
+function tryOpen(dir: string, path: string, report: Report): Opened | Error {
+  let store: Store;
+  try {
+    // conf's own read is not used: the file is read below, so conf never sees (or throws on) its text.
+    store = new Store<Record<string, unknown>>({
+      cwd: dir,
+      name: SETTINGS_NAME,
+      deserialize: () => ({}),
+      clearInvalidConfig: false,
+    });
+  } catch (error) {
+    return toError(error);
+  } finally {
+    // The constructor registers this channel once per process; no page uses it, and it is outside the zod contracts.
+    ipcMain.removeAllListeners(ELECTRON_STORE_CHANNEL);
+  }
+  try {
+    return { store, loaded: load(readSettingsFile(path), report) };
+  } catch (error) {
+    return toError(error);
+  }
+}
+
+/** Throws for a file that is there but cannot be read (the caller's open failure). */
+function readSettingsFile(path: string): FileRead {
+  let size: number;
+  try {
+    size = statSync(path).size;
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return { kind: 'missing' };
+    throw error;
+  }
+  if (size > SETTINGS_MAX_BYTES) return { kind: 'unusable', why: `is larger than ${String(SETTINGS_MAX_BYTES)} bytes` };
+  // An editor (Notepad) may save a byte order mark, which is not JSON.
+  const text = readFileSync(path, 'utf8').replace(/^﻿/u, '');
+  try {
+    return { kind: 'parsed', value: JSON.parse(text) };
+  } catch {
+    // The parse error quotes the file: only the fact is kept.
+    return { kind: 'unusable', why: 'is not valid JSON' };
+  }
+}
+
+function load(read: FileRead, report: Report): Loaded {
+  if (read.kind === 'missing') return { settings: DEFAULT_SETTINGS, writable: true, backup: false };
+  if (read.kind === 'unusable') return unusable(read.why, report);
+  const raw = read.value;
+  if (!isRecord(raw)) return unusable('is not a JSON object', report);
+  // An empty object: first run.
+  if (Object.keys(raw).length === 0) return { settings: DEFAULT_SETTINGS, writable: true, backup: false };
+  const version = versionSchema.safeParse(raw);
+  if (!version.success) return unusable('has no valid version', report);
+  const v = version.data.version;
+  if (v < SETTINGS_VERSION) return unusable(`version ${String(v)} has no migration`, report);
+  const { settings, invalid } = readFields(raw);
+  const defaulted = invalid.length > 0 ? `invalid fields (${invalid.join(', ')}) use the defaults` : undefined;
+  if (v > SETTINGS_VERSION) {
+    const why = `is from a newer version (${String(v)} > ${String(SETTINGS_VERSION)}): kept unchanged, known fields read`;
+    report(defaulted === undefined ? why : `${why}, ${defaulted}`);
+    return { settings, writable: false };
+  }
+  if (defaulted !== undefined) report(`has ${defaulted}`);
+  return { settings, writable: true, backup: false };
+}
+
+function unusable(why: string, report: Report): Loaded {
+  report(`${why}: using the defaults`);
+  return { settings: DEFAULT_SETTINGS, writable: true, backup: true };
+}
+
+/** Each field on its own: one that fails its schema gets its default. Only schema keys are named, never values. */
+function readFields(raw: Record<string, unknown>): { settings: Settings; invalid: string[] } {
+  const invalid = Object.entries(settingsSchema.shape)
+    .filter(([key, field]) => !field.safeParse(raw[key]).success)
+    .map(([key]) => key);
+  const valid = Object.fromEntries(Object.entries(raw).filter(([key]) => !invalid.includes(key)));
+  // Every field left passed its own schema, and the object adds no cross-field rule, so this cannot throw.
+  return { settings: settingsSchema.parse(valid), invalid };
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const toError = (error: unknown): Error => (error instanceof Error ? error : new Error('unknown error'));
+
+function errorCode(error: unknown): string {
+  if (!(error instanceof Error)) return 'unknown error';
+  const code = 'code' in error ? error.code : undefined;
+  return typeof code === 'string' && /^[A-Z0-9_]{1,32}$/u.test(code) ? code : error.name;
+}

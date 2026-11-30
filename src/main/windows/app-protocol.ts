@@ -3,13 +3,9 @@
 // a page can only ever read files inside out/renderer.
 import { lstat, open, realpath } from 'node:fs/promises';
 import { extname, isAbsolute, join, normalize, relative } from 'node:path';
+import { APP_HOST, APP_SCHEME, CHARACTERS_HOST, FONT_MIME, FX_HOST, FX_PATH } from '../../shared/app-scheme.ts';
+import { APP_CSP_HEADER } from '../../shared/csp.ts';
 import { PACK_ID } from '../../shared/pack.ts';
-
-export const APP_SCHEME = 'app';
-export const APP_HOST = 'renderer';
-export const APP_ORIGIN = `${APP_SCHEME}://${APP_HOST}`;
-/** Read-only host for character atlases (plan M-ART MA-10): `app://characters/<id>/sprites/<file>.png`. */
-export const CHARACTERS_HOST = 'characters';
 
 /** Registered before ready: standard (origin, relative URLs, CSP 'self'), secure context, fetch for module scripts. */
 export const APP_SCHEME_PRIVILEGES = {
@@ -29,7 +25,7 @@ const MIME: Readonly<Record<string, string>> = {
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
   '.webp': 'image/webp',
-  '.woff2': 'font/woff2',
+  ...FONT_MIME,
   '.wasm': 'application/wasm',
 };
 
@@ -41,15 +37,24 @@ export interface ResolvedFile {
   readonly mime: string;
 }
 
-/** Maps an `app://renderer/...` URL to a file inside `root`, or undefined (wrong origin, traversal, unknown type). */
-export function resolveAppFile(rawUrl: string, root: string): ResolvedFile | undefined {
+const inside = (root: string, path: string): boolean => {
+  const rel = relative(root, path);
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+};
+
+/**
+ * The decoded path segments of an `app://<host>/...` URL, or undefined: another scheme or host, a query or hash when
+ * `bare`, bad percent-encoding, NUL, `\`, a `..` segment (also when encoded) or a DOS device name in any segment.
+ */
+function pathSegments(rawUrl: string, host: string, bare: boolean): string[] | undefined {
   let url: URL;
   try {
     url = new URL(rawUrl);
   } catch {
     return undefined;
   }
-  if (url.protocol !== `${APP_SCHEME}:` || url.host !== APP_HOST) return undefined;
+  if (url.protocol !== `${APP_SCHEME}:` || url.host !== host) return undefined;
+  if (bare && (url.search !== '' || url.hash !== '')) return undefined;
   let pathname: string;
   try {
     pathname = decodeURIComponent(url.pathname);
@@ -57,12 +62,17 @@ export function resolveAppFile(rawUrl: string, root: string): ResolvedFile | und
     return undefined;
   }
   if (pathname.includes('\0') || pathname.includes('\\') || pathname.split('/').includes('..')) return undefined;
-  // Every segment is a plain build-output name: no `:` (NTFS streams), no trailing dot/space, no DOS device names.
   const segments = pathname.split('/').slice(1);
-  if (segments.some((s) => !SAFE_SEGMENT.test(s) || DOS_DEVICE.test(s))) return undefined;
-  const file = normalize(join(root, pathname));
-  const rel = relative(root, file);
-  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return undefined;
+  return segments.some((s) => DOS_DEVICE.test(s)) ? undefined : segments;
+}
+
+/** Maps an `app://renderer/...` URL to a file inside `root`, or undefined (wrong origin, traversal, unknown type). */
+export function resolveAppFile(rawUrl: string, root: string): ResolvedFile | undefined {
+  const segments = pathSegments(rawUrl, APP_HOST, false);
+  // Every segment is a plain build-output name: no `:` (NTFS streams), no trailing dot/space.
+  if (segments === undefined || segments.some((s) => !SAFE_SEGMENT.test(s))) return undefined;
+  const file = normalize(join(root, ...segments));
+  if (!inside(root, file)) return undefined;
   const mime = MIME[extname(file).toLowerCase()];
   return mime === undefined ? undefined : { path: file, mime };
 }
@@ -81,33 +91,26 @@ export function resolveCharacterFile(
   root: string,
   known: (id: string, file: string) => boolean,
 ): ResolvedFile | undefined {
-  let url: URL;
-  try {
-    url = new URL(rawUrl);
-  } catch {
-    return undefined;
-  }
-  if (url.protocol !== `${APP_SCHEME}:` || url.host !== CHARACTERS_HOST || url.search !== '' || url.hash !== '') {
-    return undefined;
-  }
-  let pathname: string;
-  try {
-    pathname = decodeURIComponent(url.pathname);
-  } catch {
-    return undefined;
-  }
-  if (pathname.includes('\0') || pathname.includes('\\') || pathname.split('/').includes('..')) return undefined;
-  const segments = pathname.split('/').slice(1);
+  const segments = pathSegments(rawUrl, CHARACTERS_HOST, true);
+  if (segments === undefined) return undefined;
   const [id, dir, file] = segments;
   if (segments.length !== 3 || id === undefined || dir !== 'sprites' || file === undefined) return undefined;
-  if (!PACK_ID.test(id) || !CHARACTER_FILE.test(file) || segments.some((s) => DOS_DEVICE.test(s)) || !known(id, file)) {
-    return undefined;
-  }
+  if (!PACK_ID.test(id) || !CHARACTER_FILE.test(file) || !known(id, file)) return undefined;
   const path = normalize(join(root, id, dir, file));
-  const rel = relative(root, path);
-  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return undefined;
+  if (!inside(root, path)) return undefined;
   const mime = CHARACTER_MIME[extname(path).toLowerCase()];
   return mime === undefined ? undefined : { path, mime };
+}
+
+/** The built FX atlas is under 1 KB (a strip of small marks); 64 KiB leaves room to grow, anything larger is refused. */
+export const FX_FILE_MAX_BYTES = 64 * 1024;
+
+/** Maps exactly `app://fx/sprites/fx.png` (no query/hash) to the file inside the FX `root`, or undefined. */
+export function resolveFxFile(rawUrl: string, root: string): ResolvedFile | undefined {
+  const segments = pathSegments(rawUrl, FX_HOST, true);
+  // The one allowed path is a constant, so no containment check is needed here (readContainedFile still does one).
+  if (segments?.join('/') !== FX_PATH) return undefined;
+  return { path: join(root, ...segments), mime: 'image/png' };
 }
 
 export interface CharacterHost {
@@ -119,9 +122,22 @@ export interface CharacterHost {
   readonly allowedOrigins: readonly string[];
 }
 
-async function serveCharacter(request: Request, host: CharacterHost): Promise<Response> {
+export interface FxHost {
+  /** process.resourcesPath/fx packaged, resources/fx unpackaged; never userData. */
+  readonly root: string;
+  /** Page origins that may read the atlas (CORS), as for {@link CharacterHost}. */
+  readonly allowedOrigins: readonly string[];
+}
+
+/** A read-only image host: GET only, resolved + containment-checked file, CORS echoes an allowed origin (never `*`). */
+async function serveImage(
+  request: Request,
+  host: { readonly root: string; readonly allowedOrigins: readonly string[] },
+  resolve: (url: string) => ResolvedFile | undefined,
+  maxBytes: number,
+): Promise<Response> {
   if (request.method !== 'GET') return new Response(null, { status: 405 });
-  const file = resolveCharacterFile(request.url, host.root, host.known);
+  const file = resolve(request.url);
   if (!file) return new Response(null, { status: 404 });
   const origin = request.headers.get('origin');
   const headers: Record<string, string> = {
@@ -130,17 +146,12 @@ async function serveCharacter(request: Request, host: CharacterHost): Promise<Re
     vary: 'Origin',
   };
   if (origin !== null && host.allowedOrigins.includes(origin)) headers['access-control-allow-origin'] = origin;
-  const bytes = await readContainedFile(host.root, file.path, CHARACTER_FILE_MAX_BYTES);
+  const bytes = await readContainedFile(host.root, file.path, maxBytes);
   return bytes === undefined ? new Response(null, { status: 404 }) : new Response(bytes, { headers });
 }
 
 /** Renderer build files are small; anything larger is not served. */
 export const RENDERER_FILE_MAX_BYTES = 32 * 1024 * 1024;
-
-const inside = (root: string, path: string): boolean => {
-  const rel = relative(root, path);
-  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
-};
 
 /**
  * Reads `path` only if it is a regular file (not a symlink) whose real path (junctions and links on any segment
@@ -176,14 +187,36 @@ export interface ProtocolLike {
   handle(scheme: string, handler: (request: Request) => Promise<Response>): void;
 }
 
-export function handleAppProtocol(protocol: ProtocolLike, root: string, characters?: CharacterHost): void {
+export interface AppHosts {
+  readonly characters?: CharacterHost;
+  readonly fx?: FxHost;
+}
+
+/** `root` = out/renderer (`app://renderer`); each image host answers only when given. */
+export function handleAppProtocol(protocol: ProtocolLike, root: string, hosts: AppHosts = {}): void {
+  const { characters, fx } = hosts;
   protocol.handle(APP_SCHEME, async (request) => {
     const { url } = request;
-    if (characters && url.startsWith(`${APP_SCHEME}://${CHARACTERS_HOST}/`)) return serveCharacter(request, characters);
+    if (characters && url.startsWith(`${APP_SCHEME}://${CHARACTERS_HOST}/`)) {
+      const resolve = (u: string) => resolveCharacterFile(u, characters.root, characters.known);
+      return serveImage(request, characters, resolve, CHARACTER_FILE_MAX_BYTES);
+    }
+    if (fx && url.startsWith(`${APP_SCHEME}://${FX_HOST}/`)) {
+      return serveImage(request, fx, (u) => resolveFxFile(u, fx.root), FX_FILE_MAX_BYTES);
+    }
+    if (request.method !== 'GET') return new Response(null, { status: 405 });
     const file = resolveAppFile(url, root);
     if (!file) return new Response(null, { status: 404 });
     const bytes = await readContainedFile(root, file.path, RENDERER_FILE_MAX_BYTES);
     if (bytes === undefined) return new Response(null, { status: 404 });
-    return new Response(bytes, { headers: { 'content-type': file.mime, 'x-content-type-options': 'nosniff' } });
+    // Every response carries the CSP header (M0 security review L2): pages and SVGs are documents, and a dedicated
+    // worker takes its policy from its own script response.
+    return new Response(bytes, {
+      headers: {
+        'content-type': file.mime,
+        'x-content-type-options': 'nosniff',
+        'content-security-policy': APP_CSP_HEADER,
+      },
+    });
   });
 }

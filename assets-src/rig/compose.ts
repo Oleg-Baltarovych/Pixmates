@@ -136,6 +136,8 @@ const DEPTH_HAIR_FAR = 0.5;
 const DEPTH_TRIM_MASK = 1.7;
 /** Hip prop: over the cloak / back slot, under the torso (1), hem (1) and arms. */
 const DEPTH_PROP = 0.6;
+/** `Body.frameProps` (M1-32): in front of everything, face and visor included. */
+const DEPTH_FRAME_PROP = 4;
 
 /** Previous frame index: looped clips wrap; one-shot clips (land, startle) reuse frame 0 (no lag there). */
 const prevFrameOf = (anim: RigAnim, frame: number): number =>
@@ -603,6 +605,13 @@ export function createRigRenderer(body: Body, frameH: number = layoutOf().frameH
       for (const foot of [j.footL, j.footR]) feet.push(stampShoe(shoe, foot));
     }
     if (body.jawOverNeckAcc) jawOverNeckAcc(buf, neckAccPx, headPx, locked);
+    // Signature prop (M1-32): this frame's authored mask over the whole figure, after the jaw pass so nothing clears it.
+    const fp = body.frameProps?.[anim.name];
+    const fm = fp?.frames[frame];
+    if (fp && fm) {
+      const [x, y] = [Math.round(j[fp.joint][0] + fm.at[0]), Math.round(j[fp.joint][1] + fm.at[1])];
+      stampMask(buf, body, fm.mask, x, y, DEPTH_FRAME_PROP, MAT.cloth, locked, { partId: PART_ID.frameProp });
+    }
     return { tieAt, hairFarPx, headPx, feet };
   };
 
@@ -860,7 +869,9 @@ export function createRigPack(body: Body, anims: readonly RigAnim[], frameH: num
       frames: a.frames.length,
       fps: a.fps,
       loop: a.loop,
-      ...(seat ? { anchor: { x: round4(seat[0] / rigW), y: round4(seat[1] / frameH) } } : {}),
+      // The seat joint sits at a pixel centre (row k + ½); the anchor is the top edge of that row, an exact boundary,
+      // so the surface lands between the skirt (above) and the legs (below) without the stage's rounding guard.
+      ...(seat ? { anchor: { x: round4(seat[0] / rigW), y: round4(Math.floor(seat[1]) / frameH) } } : {}),
       // q34 is authored facing screen-right (ADR 010); the runtime mirrors it for walking left.
       ...(animFacing(a) === 'front' ? {} : { facing: animFacing(a) }),
     };

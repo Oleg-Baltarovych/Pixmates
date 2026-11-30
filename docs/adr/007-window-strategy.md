@@ -25,7 +25,7 @@ Measured on the owner's laptop (Ryzen 7730U iGPU, 125 %, 1536×816 DIP work area
 - **Value (approved): ≤ 280 MB private-bytes sum** at idle with one character. That is measured A 250 MB plus about 30 MB headroom for the M1 rig atlas. SPEC §1 currently says ≤ 200 MB, which A cannot meet.
 - Rejected alternative budget: keeping ≤ 200 MB would have forced B (185 MB, 15 MB headroom).
 - Compat mode with A must not walk at full-overlay redraw cost (15.9 % CPU). Before M1 walking ships, limit the redraw region or cap the FPS in compat mode, or document the cost.
-- Pixi `maxFPS = 60` skips vsyncs on 60 Hz panels (33 ms gaps). M1 uses an uncapped ticker with its own throttle.
+- Pixi `maxFPS = 60` skips vsyncs on 60 Hz panels (33 ms gaps). M1 result: the ticker runs only during flight and drag with `maxFPS = 60` (idle, walk and sleep use frame timers); an own throttle was not built — follow-up if 33 ms gaps show during drag on a 60 Hz panel.
 
 ## Alternatives considered
 - **B, per-character window:** less RAM, cheap in compat mode, smoothness equal to A when driven by rAF. Costs:
@@ -43,3 +43,6 @@ Measured on the owner's laptop (Ryzen 7730U iGPU, 125 %, 1536×816 DIP work area
   - `capturePage` alpha is not proof of desktop transparency;
   - the A overlay's GPU memory scales with work-area size.
 - `--compat-mode` stays a manual switch (M0-10 flag, M5 settings toggle).
+
+## Notes
+- 2026-11-30 (M1-29 review): render budget exception for looping emotion marks. In `sleep` the body stays capped at 2 fps (`STAGE_FPS.byAnim`), but a looping mark plays its own strip at its own fps (Zzz 3 fps, still ≤ `STAGE_FPS.max`) on the same frame timer, with no ticker. Measured asleep with the Zzz looping (maid, idle forced ≥ 1 h): 0.32 % CPU, 269.8 MB private, within budget.

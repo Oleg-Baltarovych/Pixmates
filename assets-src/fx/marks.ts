@@ -1,10 +1,11 @@
 // FX marks (plan M-ART MA-26, ART-BIBLE §11.6): anime emotion marks drawn over the head at the rig's `fx` anchor
 // (and the blush hatching on the cheeks). Authored masks in the shared legend, painted through FX_OUTFIT, each mark
-// gets a 1-px outline in one tone. Glyphs («?», «!», ^^, ><) are cream with a dark coloured outline (a dark
-// interior would read as a hollow ring on dark IDEs); coloured marks get their own darkest tone so they hold on
-// white. The anger vein is the four-curve cross mark in `fx_red`, self-outlined (a ring would close its centre gap)
-// and placed low-left in its frame so it lands on the temple from the `fx` anchor. Built into resources/fx/ by `pnpm sprites`;
-// not shipped or loaded until M1.
+// gets a 1-px outline in one tone. Glyphs («?», ^^, ><) are cream with a dark coloured outline (a dark interior would
+// read as a hollow ring on dark IDEs); «!» is a saturated warm red-orange bar in a dark-red outline and the Zzz a mid
+// violet (D-34); coloured marks get their own darkest tone so they hold on white. The anger vein is the four-curve
+// cross mark in `fx_red`, self-outlined (a ring would close its centre gap) and placed low-left in its frame so it
+// lands on the temple from the `fx` anchor. Built into resources/fx/ by `pnpm sprites`; shipped from M1-16
+// (electron-builder `extraResources` → resources/fx/), placed by the stage from M1-29.
 import type { Mask, Outfit, Slot, Tone } from '../lib/mask.ts';
 
 /** FX frame side (px); marks themselves are ≤ 7 × 7 (smoke and zzz drift over the frame). */
@@ -28,8 +29,9 @@ export interface FxMark {
 const T6 = [0, 1, 2, 3, 4, 5] as const;
 export const FX_OUTFIT: Outfit = {
   skin: { ramp: 'skin', tones: T6 },
-  hair: { ramp: 'hair_lilac', tones: [0, 1, 3, 4, 5, 6] },
-  /** Anger-vein red (no FX mark uses horn). */
+  /** Zzz violet (D-34: one ramp step darker, so it holds on white): `H` ramp 4 (top bar + diagonal), `h` ramp 2. */
+  hair: { ramp: 'hair_lilac', tones: [0, 1, 2, 4, 5, 6] },
+  /** Anger-vein red; also the «!» fill (D-34: saturated warm accent, `u` lit / `O` shade). */
   horn: { ramp: 'fx_red', tones: T6 },
   dress: { ramp: 'fur_snow', tones: T6 },
   apron: { ramp: 'cloth_cream', tones: T6 },
@@ -82,12 +84,25 @@ const HATCH: Mask = ['..F.F.F', '.F.F.F.', 'F.F.F..'];
 const HATCH_SOFT: Mask = ['..f.F.f', '.f.F.f.', 'f.F.f..'];
 const CARET: Mask = ['..P..', '.P.P.', 'P...P'];
 const CHEVRON: Mask = ['P...', '.PP.', '...P', '.PP.', 'P...'];
-const Z4: Mask = ['yyyy', '..h.', '.h..', 'hhhh'];
-const Z3: Mask = ['yyy', '.h.', 'hhh'];
+const Z4: Mask = ['HHHH', '..H.', '.H..', 'hhhh'];
+const Z3: Mask = ['HHH', '.H.', 'hhh'];
 const HEART_BIG: Mask = ['.TT.TT.', 'TrTTTTT', 'TTTTTTt', '.TTTTt.', '..TTt..', '...t...'];
 const HEART_SMALL: Mask = ['.T.T.', 'TrTTt', '.TTt.', '..t..'];
 const QUESTION: Mask = ['.PPP.', 'P...P', '....P', '..PP.', '..P..', '.....', '..P..'];
-const EXCLAIM: Mask = ['PP', 'PP', 'PP', 'PP', '..', 'PP'];
+/**
+ * «!»: the dot sits 3 rows under the bar, so the two 1-px outline rings keep one clear row between them (a 1-row gap
+ * filled with outline and fused the dot to the bar: it read as «g» on light wallpaper). The bar is two-tone, a
+ * saturated warm accent (D-34, `fx_red`: lit column ramp 4, shade column ramp 3) inside a dark-red outline, so it
+ * reads as a solid alarm bar on white and on dark IDEs. «?» keeps its 1-row gap: with a 3-row gap its hook would have
+ * to drop to 3 rows inside the 7 × 7 mark limit and turns into a blob.
+ */
+const EXCLAIM: Mask = ['uO', 'uO', 'uO', '..', '..', '..', 'uO'];
+/** Centred on `cx` like `at`, but placed by its bottom row so a taller glyph grows upward (on-screen bottom kept). */
+const atBottom = (mask: Mask, cx: number, bottom: number): FxStamp => ({
+  mask,
+  x: cx - (Math.max(...mask.map((r) => r.length)) >> 1),
+  y: bottom - mask.length + 1,
+});
 
 /** A round puff of radius r (light fur_snow, shaded lower right); `bite` removes px where (x·3 + y·5) % bite == 0. */
 function puff(r: number, bite = 0): Mask {
@@ -137,17 +152,21 @@ export const FX_MARKS: readonly FxMark[] = [
     fps: 3,
     loop: true,
     outline: ['hair', 0],
+    // Slow rise (art-director M1-29 review): each Z drifts ≤ 1 px per frame; the small Z joins at frame 2 and the
+    // big one fades out at frame 4 before the loop restarts low-left.
     frames: [
-      [{ mask: Z4, x: 2, y: 10 }],
+      [{ mask: Z4, x: 2, y: 9 }],
       [{ mask: Z4, x: 3, y: 8 }],
+      [
+        { mask: Z4, x: 3, y: 7 },
+        { mask: Z3, x: 10, y: 4 },
+      ],
       [
         { mask: Z4, x: 4, y: 6 },
         { mask: Z3, x: 10, y: 3 },
       ],
-      [
-        { mask: Z3, x: 11, y: 1 },
-        { mask: Z4, x: 2, y: 10 },
-      ],
+      [{ mask: Z3, x: 11, y: 2 }],
+      [{ mask: Z4, x: 2, y: 10 }],
     ],
   },
   {
@@ -168,8 +187,9 @@ export const FX_MARKS: readonly FxMark[] = [
     name: 'exclaim',
     fps: 8,
     loop: false,
-    outline: ['eye', 0],
-    frames: [[at(EXCLAIM, 8, 10)], [at(EXCLAIM, 8, 7)], [at(EXCLAIM, 8, 8)]],
+    outline: ['horn', 0],
+    // Bottom rows as before the taller glyph (centre y 10 / 7 / 8 of the old 6-row mask: bottom 12 / 9 / 10).
+    frames: [[atBottom(EXCLAIM, 8, 12)], [atBottom(EXCLAIM, 8, 9)], [atBottom(EXCLAIM, 8, 10)]],
   },
   {
     name: 'smoke',

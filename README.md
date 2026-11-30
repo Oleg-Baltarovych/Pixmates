@@ -17,12 +17,16 @@ and window edges, reacts to you and to your system, and talks in character throu
 
 </div>
 
-> 🚧 **In development.** M0 (scaffold) and M-ART (all 8 characters) are done; M1, the behaviour core, is being
-> built now. Today the app runs the hardened overlay and shows the chosen character in idle — it does not walk or
-> talk yet. Expect breaking changes until v1.
+> 🚧 **In development.** M0 (scaffold), M-ART (all 8 characters) and M1 (the behaviour core) are done: the
+> character lives on your desktop — walks the taskbar and window tops, sleeps, reacts to the cursor, can be dragged,
+> flung and switched from the tray or a radial menu. It does not talk yet (M2). Expect breaking changes until v1.
 
 <p align="center">
   <img src="docs/media/cast.gif" alt="The eight Pixmates characters: idle, walk, happy">
+</p>
+
+<p align="center">
+  <img src="docs/media/maid-walk.gif" alt="Nyx the maid turns, walks right at the app's real travel speed, turns back and walks home mirrored" width="448">
 </p>
 
 ## Why
@@ -36,9 +40,9 @@ on CPU and memory that you forget it is there.
 
 Planned for v1. ✅ done · 🚧 in progress · ⏳ planned.
 
-- 🚧 **Lives on your desktop** — one character at a time on a transparent, click-through overlay. It stands on the
+- ✅ **Lives on your desktop** — one character at a time on a transparent, click-through overlay. It stands on the
   taskbar and on the top edges of your windows, falls when a window closes, and can be dragged and flung.
-- 🚧 **Behaves like a creature, not a loop** — idle activities picked by mood and personality, sleep when you are
+- ✅ **Behaves like a creature, not a loop** — idle activities picked by mood and personality, sleep when you are
   away, reactions to the cursor (petting, poking, startle), and a walk-off or a puff of smoke when you switch
   characters.
 - ⏳ **Notices your system** — CPU, battery and fullscreen; keeps quiet when you focus, with throttled reactions
@@ -146,7 +150,7 @@ flowchart LR
 | --- | --- | --- |
 | M0 | Scaffold, typed IPC, hardening, CI, perf harness, spikes (overlay, RAM/CPU, SQLite, GPU transparency) | ✅ done |
 | M-ART | Palette, rig, 16 animations, all 8 characters, FX atlas, stage loads packs | ✅ done |
-| M1 | Behaviour core: state machine, physics, window surfaces, cursor, drag/fling, sleep, tray, character switch | 🚧 in progress |
+| M1 | Behaviour core: state machine, physics, window surfaces, cursor, drag/fling, sleep, tray, radial menu, character switch | ✅ done |
 | M2 | AI: 3 providers, `{say, emotion, action}` replies, tools, memory, token budget, evals | ⏳ |
 | M3 | Sensors, quiet mode, throttled reactions, Pomodoro, reminders | ⏳ |
 | M4 | Dev companion: Claude Code hooks, MCP server, git/CI | ⏳ |

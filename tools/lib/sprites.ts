@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { COVER_TONES, coverTones, FX_COVERS, type CoverDef } from '../../assets-src/fx/cover.ts';
 import { FX_FRAME, FX_MARKS, FX_OUTFIT } from '../../assets-src/fx/marks.ts';
 import { LEGEND } from '../../assets-src/lib/mask.ts';
 import { loadPalette, type Palette } from '../../assets-src/lib/palette.ts';
@@ -46,7 +47,7 @@ export interface BuiltPack {
   readonly sha256: string;
   /** Rendered frames per animation (for sheets and previews). */
   readonly frames: ReadonlyMap<string, readonly RgbaImage[]>;
-  /** FX anchor per frame (packs that define `fxAnchor`). */
+  /** FX anchor per frame (packs that define `fxAnchor`); also written to the manifest as per-animation `fx`. */
   readonly fx: ReadonlyMap<string, readonly (readonly [number, number])[]>;
 }
 
@@ -149,11 +150,14 @@ export function buildPack(def: PackDef, ctx: RenderContext): BuiltPack {
       }
     }
     frames.set(name, list);
-    if (def.fxAnchor)
-      fx.set(
-        name,
-        list.map((_, f) => def.fxAnchor?.(name, f) ?? [0, 0]),
-      );
+    const anchorOf = def.fxAnchor?.bind(def);
+    const anchors = anchorOf ? list.map((_, f) => anchorOf(name, f)) : undefined;
+    anchors?.forEach(([x, y], f) => {
+      if (x < 0 || y < 0 || x >= w || y >= h) {
+        throw new Error(`${def.id}/${name}/${String(f)}: fx anchor outside frame`);
+      }
+    });
+    if (anchors) fx.set(name, anchors);
     animations[name] = {
       file: ATLAS_FILE,
       frames: anim.frames,
@@ -162,6 +166,8 @@ export function buildPack(def: PackDef, ctx: RenderContext): BuiltPack {
       origin,
       ...(anim.anchor ? { anchor: anim.anchor } : {}),
       ...(anim.facing ? { facing: anim.facing } : {}),
+      // FX anchor per frame (plan M1-16), after the existing keys so older manifests diff only by this field.
+      ...(anchors ? { fx: anchors.map(([x, y]) => ({ x, y })) } : {}),
     };
   }
   const atlas = encodePng({ width, height, data });
@@ -188,6 +194,8 @@ export interface BuiltFx {
   readonly atlasSize: Size;
   readonly sha256: string;
   readonly frames: ReadonlyMap<string, readonly RgbaImage[]>;
+  /** Cover frames by name (D-33), each at its own frame size. */
+  readonly covers: ReadonlyMap<string, readonly RgbaImage[]>;
 }
 
 const N4: readonly (readonly [number, number])[] = [
@@ -235,11 +243,32 @@ export function renderFxFrame(mark: (typeof FX_MARKS)[number], frame: number, ct
   return { width: size, height: size, data };
 }
 
-/** FX marks atlas: one row per mark, frames left to right (plan MA-26; loaded from M1). */
+/** One cover frame (D-33): the tones `assets-src/fx/cover.ts` assigns, through the master palette. */
+export function renderCoverFrame(def: CoverDef, frame: number, ctx: RenderContext): RgbaImage {
+  const tones = coverTones(def, frame);
+  const data = new Uint8Array(def.w * def.h * 4);
+  tones.forEach((tone, i) => {
+    if (tone === null) return;
+    const [ramp, index] = COVER_TONES[tone];
+    const rgb = ctx.palette.ramps.get(ramp)?.[index];
+    if (rgb === undefined) throw new Error(`fx/${def.name}: no colour ${ramp}[${String(index)}]`);
+    data.set([(rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff, 255], i * 4);
+  });
+  return { width: def.w, height: def.h, data };
+}
+
+/**
+ * FX atlas: one row per mark (16² frames, left to right; plan MA-26), then one row per cover strip below them at the
+ * cover's own frame size (D-33). Loaded from M1.
+ */
 export function buildFx(ctx: RenderContext): BuiltFx {
   const size = FX_FRAME;
-  const width = Math.max(...FX_MARKS.map((m) => m.frames.length)) * size;
-  const height = FX_MARKS.length * size;
+  const markRows = FX_MARKS.length * size;
+  const width = Math.max(
+    ...FX_MARKS.map((m) => m.frames.length * size),
+    ...FX_COVERS.map((c) => c.frames.length * c.w),
+  );
+  const height = markRows + FX_COVERS.reduce((sum, c) => sum + c.h, 0);
   if (width > MAX_FX_SIDE || height > MAX_FX_SIDE) throw new Error(`fx atlas ${String(width)}×${String(height)}`);
   for (const m of FX_MARKS) {
     for (const f of m.frames)
@@ -249,6 +278,11 @@ export function buildFx(ctx: RenderContext): BuiltFx {
         }
   }
   const data = new Uint8Array(width * height * 4);
+  const blit = (image: RgbaImage, x0: number, y0: number): void => {
+    for (let y = 0; y < image.height; y++) {
+      data.set(image.data.subarray(y * image.width * 4, (y + 1) * image.width * 4), ((y0 + y) * width + x0) * 4);
+    }
+  };
   const frames = new Map<string, RgbaImage[]>();
   const marks: Record<string, unknown> = {};
   FX_MARKS.forEach((m, row) => {
@@ -257,17 +291,42 @@ export function buildFx(ctx: RenderContext): BuiltFx {
       const image = renderFxFrame(m, f, ctx);
       checkPixels(`fx/${m.name}/${String(f).padStart(2, '0')}`, image, ctx.palette);
       list.push(image);
-      for (let y = 0; y < size; y++) {
-        data.set(image.data.subarray(y * size * 4, (y + 1) * size * 4), ((row * size + y) * width + f * size) * 4);
-      }
+      blit(image, f * size, row * size);
     });
     frames.set(m.name, list);
     marks[m.name] = { frames: m.frames.length, fps: m.fps, loop: m.loop, origin: { x: 0, y: row * size } };
   });
+  const covers = new Map<string, RgbaImage[]>();
+  const coverEntries: Record<string, unknown> = {};
+  let top = markRows;
+  for (const c of FX_COVERS) {
+    if (Object.hasOwn(marks, c.name)) throw new Error(`fx/${c.name}: a cover may not share a mark's name`);
+    const list = c.frames.map((_, f) => {
+      const image = renderCoverFrame(c, f, ctx);
+      checkPixels(`fx/${c.name}/${String(f).padStart(2, '0')}`, image, ctx.palette);
+      blit(image, f * c.w, top);
+      return image;
+    });
+    covers.set(c.name, list);
+    coverEntries[c.name] = {
+      frameSize: { w: c.w, h: c.h },
+      frames: c.frames.length,
+      fps: c.fps,
+      loop: c.loop,
+      origin: { x: 0, y: top },
+    };
+    top += c.h;
+  }
   const atlas = encodePng({ width, height, data });
   const hash = sha256(atlas);
-  const manifest = { version: '0.1.0', frameSize: { w: size, h: size }, marks, files: { [FX_FILE]: hash } };
-  return { manifest, atlas, atlasSize: { width, height }, sha256: hash, frames };
+  const manifest = {
+    version: '0.1.0',
+    frameSize: { w: size, h: size },
+    marks,
+    covers: coverEntries,
+    files: { [FX_FILE]: hash },
+  };
+  return { manifest, atlas, atlasSize: { width, height }, sha256: hash, frames, covers };
 }
 
 /**

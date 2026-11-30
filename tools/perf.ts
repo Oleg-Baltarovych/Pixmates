@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { runCli } from './lib/cli.ts';
-import { checkShipped, parsePerfArgs, PERF_USAGE, perfReportName } from './lib/perf-args.ts';
+import { checkShipped, parsePerfArgs, perfAppFlags, PERF_USAGE, perfReportName } from './lib/perf-args.ts';
 
 // Memory is checked on the private-bytes sum (avg) for now; working set is reported alongside. The final metric is
 // decided in ADR 007.
@@ -79,7 +79,8 @@ const avg = (values: readonly number[]): number => values.reduce((a, b) => a + b
 
 async function main(): Promise<void> {
   // Arguments first, so a usage error shows on any platform; then the Windows-only check.
-  const { help, skipBuild, warmupS, durationS, character } = parsePerfArgs(process.argv.slice(2));
+  const { help, skipBuild, compat, walk, warmupS, durationS, character } = parsePerfArgs(process.argv.slice(2));
+  const mode = { compat, walk };
   if (help) {
     console.log(PERF_USAGE);
     return;
@@ -101,7 +102,7 @@ async function main(): Promise<void> {
   // Own temp profile: a running `pnpm dev` or installed instance holds the single-instance lock of the default
   // userData, which would make the measured launch quit at once; it also keeps perf runs off real user data.
   const userData = mkdtempSync(path.join(os.tmpdir(), 'pixmates-perf-'));
-  const extra = character === undefined ? [] : [`--character=${character}`];
+  const extra = [...(character === undefined ? [] : [`--character=${character}`]), ...perfAppFlags(mode)];
   const samples: Sample[] = [];
   const totalS = warmupS + durationS;
   let app: ReturnType<typeof spawn> | undefined;
@@ -199,9 +200,9 @@ async function main(): Promise<void> {
   const verdict = cpuAvg < BUDGET.cpuPercent && priv.avg <= BUDGET.memoryMb ? 'within budget' : 'OVER BUDGET';
   const date = new Date().toISOString().slice(0, 10);
   const report = [
-    `# Perf — ${date} — idle ${character ?? 'default character'}`,
+    `# Perf — ${date} — ${walk ? 'walking' : 'idle'} ${character ?? 'default character'}${compat ? ' — compat mode' : ''}`,
     '',
-    `- Build: release/win-unpacked (electron-builder --dir, fuses on), \`--perf-seed=1\``,
+    `- Build: release/win-unpacked (electron-builder --dir, fuses on), \`${['--perf-seed=1', ...perfAppFlags(mode)].join(' ')}\``,
     `- Machine: ${os.cpus()[0]?.model ?? 'unknown CPU'}, ${String(cores)} logical cores, ${String(Math.round(mb(os.totalmem())))} MB RAM, Windows ${os.release()}`,
     `- Power: ${powerSource()}`,
     `- Warm-up ${String(warmupS)} s, measured ${String(durationS)} s at 1 Hz (${String(measured.length)} samples), ${String(processCount)} processes`,
@@ -223,7 +224,7 @@ async function main(): Promise<void> {
   ].join('\n');
   const dir = path.join(root, 'reports', 'perf');
   mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, perfReportName(date, character));
+  const file = path.join(dir, perfReportName(date, character, mode));
   writeFileSync(file, report);
   console.log(report);
   console.log(`[perf] report: ${file}`);
