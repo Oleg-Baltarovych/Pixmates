@@ -200,22 +200,22 @@ describe('trayTemplate', () => {
     expect(a.quit).toHaveBeenCalledTimes(1);
   });
 
-  it('lists the characters by their i18n names in order, the active one checked (SPEC §8, D-30)', () => {
+  it('lists the characters by their i18n names in order, the active one checked (SPEC §8, D-30, D-31)', () => {
     const characters = submenuOf(trayTemplate(state, t, actions()), 'Персонаж').filter((i) => i.type === 'radio');
     expect(characters.map((i) => [i.label, i.checked])).toEqual([
-      ['Марта', false],
-      ['Нікс', true],
+      ['Нікс', false],
+      ['Марта', true],
       ['Граф Веспер', false],
     ]);
     const english = submenuOf(trayTemplate(state, createTranslator('en'), actions()), 'Character');
-    expect(english.filter((i) => i.type === 'radio').map((i) => i.label)).toEqual(['Marta', 'Nyx', 'Count Vesper']);
+    expect(english.filter((i) => i.type === 'radio').map((i) => i.label)).toEqual(['Nyx', 'Marta', 'Count Vesper']);
   });
 
   it('a character item requests the switch; the active one does nothing; "next" asks for the next one', () => {
     const a = actions();
     const items = trayTemplate(state, t, a);
     click(find(items, 'Граф Веспер'));
-    click(find(items, 'Нікс'));
+    click(find(items, 'Марта'));
     click(find(items, 'Наступний персонаж'));
     expect(a.switchTo).toHaveBeenCalledTimes(1);
     expect(a.switchTo).toHaveBeenCalledWith('pixmates.vampire');

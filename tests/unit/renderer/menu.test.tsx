@@ -154,7 +154,7 @@ describe('radial menu page', () => {
     await user.keyboard('{Enter}');
     const gallery = screen.getByRole('menu', { name: 'Обрати персонажа' });
     const cells = within(gallery).getAllByRole('menuitemradio');
-    expect(cells.map((el) => el.textContent)).toEqual(['Марта', 'Ліска', 'Тецу']);
+    expect(cells.map((el) => el.textContent)).toEqual(['Нікс', 'Ліска', 'Тецу']);
     expect(cells.map((el) => el.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false']);
     expect(document.activeElement).toBe(cells[0]);
     expect(switchItem.getAttribute('aria-expanded')).toBe('true');
