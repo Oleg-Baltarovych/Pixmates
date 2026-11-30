@@ -421,7 +421,8 @@ export class StageController {
    * Dev capture scenarios only (plan M1-33, the scenario runner under `main/dev`; nothing in the product calls it, no
    * IPC reaches it): runs `transition` — core functions such as a fixed start state from `initialState`, then `startTravel` — on
    * the core as one step, its effects interpreted like an event's, then the core's own deadline is armed. Main still
-   * decides nothing: the transition is the core's.
+   * decides nothing: the transition is the core's. Deliberately kept in the production bundle (a class method is not
+   * tree-shaken): unreachable from IPC or any product path, so it is not a dev leak — don't add it to `DEV_MARKERS`.
    */
   runCore(transition: CoreTransition): void {
     this.#run((core, now) => {

@@ -20,8 +20,11 @@ import { sendEvent } from '../ipc/handle.ts';
 const DELAY_MS = 4000;
 const PAD = 24;
 export const CAPTURE_BACKDROPS = { light: [236, 240, 244], dark: [27, 31, 42] } as const;
-/** The edge marker colour (`Shot.marker`): magenta, on neither backdrop nor any built-in palette. */
-const MARKER = [255, 0, 255] as const;
+/**
+ * The edge marker (`Shot.marker`): a 1-device-px neutral grey "window top" line, readable on both backdrops (M1-33
+ * review), drawn behind the sprite like a real window edge (the hanging legs stay on top of it).
+ */
+const MARKER = [128, 128, 128] as const;
 
 type FrameState = PayloadOf<'stage:frame-state'>;
 
@@ -101,7 +104,7 @@ export function composeShot(image: NativeImage, dir: string, name: string, edge?
         out[d + 1] = Math.round((bgra[s + 1] ?? 0) + g * (1 - a));
         out[d + 2] = Math.round((bgra[s + 2] ?? 0) + r * (1 - a));
         out[d + 3] = 255;
-        if (edge?.marker === true && y + y0 === edgeRow) {
+        if (edge?.marker === true && y + y0 === edgeRow && a === 0) {
           [out[d + 2], out[d + 1], out[d]] = MARKER;
         }
       }

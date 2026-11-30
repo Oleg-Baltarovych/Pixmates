@@ -74,8 +74,11 @@ const PHASE_TIMEOUT_MS = 12_000;
 /** The fake window of the sit scenario (overlay fractions): wide, its top a bit below the middle. */
 const SCENARIO_WINDOW_ID = 'dev-scenario-window';
 const FAKE_WINDOW = { left: 0.2, top: 0.55, width: 0.6 } as const;
-/** Fling from the floor: up and to the right, DIP/s (physics clamps it). */
-const FLING = { vx: 700, vy: -1_100 } as const;
+/**
+ * Fling from the floor: up and to the right, art px/s (under `PHYSICS.flingMaxArtS`), so every scale throws the same
+ * arc in art px; turned into DIP/s at the release (`artPxDipOf`).
+ */
+const FLING_ART_S = { vx: 400, vy: -700 } as const;
 /** Where the walk-off switch starts: this many art px in from the right side (≤ 36 walks off, D-29). */
 const NEAR_SIDE_ART = 30;
 /** Zzz frames shot (3 fps strip): mid-frame 0, 2 and 4. */
@@ -164,6 +167,23 @@ class Run {
     this.record();
   }
 
+  /**
+   * The scenario's fixed start at `where` (`scenarioStart`), then `next` in the same step if given. False when it did
+   * not start (the core refused it, or no core runs): the reason goes into `problems` and the script stops there.
+   */
+  begin(where: (state: CoreState) => Placement, next?: CoreTransition): boolean {
+    // Set by the transition, which `runCore` runs synchronously when a core is on stage.
+    const outcome: { failure: string | undefined } = { failure: 'no core on stage' };
+    this.run((state, now) => {
+      const start = scenarioStart(state, where(state), now);
+      outcome.failure = start.ok ? undefined : start.reason;
+      if (!start.ok) return { state, effects: [] };
+      return next ? andThen(start.step, (s) => next(s, now)) : start.step;
+    });
+    if (outcome.failure !== undefined) this.problems.push(outcome.failure);
+    return outcome.failure === undefined;
+  }
+
   /** Polls until `ok` holds (true) or `PHASE_TIMEOUT_MS` passes (false, noted as a problem). */
   async until(what: string, ok: (core: CoreState) => boolean): Promise<boolean> {
     for (let waited = 0; waited < PHASE_TIMEOUT_MS; waited += POLL_MS) {
@@ -190,9 +210,7 @@ class Run {
 type Script = (run: Run, deps: ScenarioDeps, next: CharacterId) => Promise<void>;
 
 const walk: Script = async (run) => {
-  run.run((state, now) =>
-    andThen(scenarioStart(state, floorAt(state, state.world.workArea.width / 2), now), (s) => only('stroll')(s, now)),
-  );
+  if (!run.begin((state) => floorAt(state, state.world.workArea.width / 2), only('stroll'))) return;
   await wait(120);
   await run.shot('turn');
   if (!(await run.until('walk', (c) => c.behavior.kind === 'walk'))) return;
@@ -226,7 +244,7 @@ const sit: Script = async (run, deps) => {
     y: top,
   };
   // Re-homed onto the segment the core computes for that window (`supportOf`), as a landing would.
-  run.run((state, now) => scenarioStart(state, supportOf(state.world, onTop) ?? floorAt(state, width / 2), now));
+  if (!run.begin((state) => supportOf(state.world, onTop) ?? floorAt(state, width / 2))) return;
   await wait(400);
   await run.shot('stand', { y: top, marker: false });
   run.run(only('sit'));
@@ -247,7 +265,7 @@ const sit: Script = async (run, deps) => {
 };
 
 const fling: Script = async (run) => {
-  run.run((state, now) => scenarioStart(state, floorAt(state, state.world.workArea.width * 0.3), now));
+  if (!run.begin((state) => floorAt(state, state.world.workArea.width * 0.3))) return;
   await wait(300);
   await run.shot('start');
   run.run(event({ type: 'input', input: { kind: 'drag-start' } }));
@@ -256,7 +274,9 @@ const fling: Script = async (run) => {
   // Released where the stage shows it (the floor), thrown up and to the right.
   run.run((state, now) => {
     const { x, y } = state.pos;
-    return step(state, { type: 'input', input: { kind: 'drag-end', x, y, ...FLING } }, now);
+    const dip = artPxDipOf(state.world);
+    const input = { kind: 'drag-end', x, y, vx: FLING_ART_S.vx * dip, vy: FLING_ART_S.vy * dip } as const;
+    return step(state, { type: 'input', input }, now);
   });
   await wait(120);
   await run.shot('fall-a');
@@ -270,7 +290,7 @@ const fling: Script = async (run) => {
 };
 
 const sleep: Script = async (run) => {
-  run.run((state, now) => scenarioStart(state, floorAt(state, state.world.workArea.width / 2), now));
+  if (!run.begin((state) => floorAt(state, state.world.workArea.width / 2))) return;
   await wait(300);
   await run.shot('awake');
   // The idle override: a report past the sleep threshold (the real idle sensor is muted for the run).
@@ -304,9 +324,8 @@ const switching: Script = async (run, deps, next) => {
   const self = run.core?.character.id;
   if (self === undefined) return;
   // 1: walk-off from near the right side.
-  run.run((state, now) =>
-    scenarioStart(state, floorAt(state, state.world.workArea.width - NEAR_SIDE_ART * artPxDipOf(state.world)), now),
-  );
+  if (!run.begin((state) => floorAt(state, state.world.workArea.width - NEAR_SIDE_ART * artPxDipOf(state.world))))
+    return;
   await wait(300);
   await run.shot('walk-start');
   deps.controller.requestSwitch(next);
@@ -330,7 +349,7 @@ const switching: Script = async (run, deps, next) => {
   await run.shot('walk-arrived');
   // Back to this character (not shot), then 2: a poof from mid-floor.
   if (!(await switchTo(run, deps, self))) return;
-  run.run((state, now) => scenarioStart(state, floorAt(state, state.world.workArea.width / 2), now));
+  if (!run.begin((state) => floorAt(state, state.world.workArea.width / 2))) return;
   await wait(300);
   await run.shot('poof-start');
   deps.controller.requestSwitch(next);

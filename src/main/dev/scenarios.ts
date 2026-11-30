@@ -35,12 +35,16 @@ export function scenarioArg(raw: string | undefined): ScenarioArg {
   return { kind: 'error', error: `--capture-scenario wants one of ${CAPTURE_SCENARIOS.join('|')}` };
 }
 
+export type ScenarioStart =
+  { readonly ok: true; readonly step: StepResult } | { readonly ok: false; readonly reason: string };
+
 /**
  * The fixed start of a scenario: the core's own first state (`initialState`, `SCENARIO_SEED`) for the character on
  * stage, in the current world and mood, standing idle at `placement` with nothing due (the scenario says what happens
- * next). Shown at once; click-through and the sensor cadence follow the new state.
+ * next). Shown at once; click-through and the sensor cadence follow the new state. A start the core refuses comes back
+ * with its reason, so the run records it as a problem instead of capturing whatever was on stage.
  */
-export function scenarioStart(state: CoreState, placement: Placement, now: number): StepResult {
+export function scenarioStart(state: CoreState, placement: Placement, now: number): ScenarioStart {
   const fresh = initialState({
     seed: SCENARIO_SEED,
     character: { id: state.character.id, anims: state.character.anims },
@@ -48,8 +52,7 @@ export function scenarioStart(state: CoreState, placement: Placement, now: numbe
     mood: state.mood,
     now,
   });
-  // The state on stage was built from the same character, world and mood, so the core never refuses them here.
-  if (!fresh.ok) return { state, effects: [] };
+  if (!fresh.ok) return { ok: false, reason: `the core refused the scenario start: ${fresh.reason}` };
   const { idle } = fresh.state.character;
   const next: CoreState = {
     ...fresh.state,
@@ -60,12 +63,15 @@ export function scenarioStart(state: CoreState, placement: Placement, now: numbe
   };
   const { x, y } = placement;
   return {
-    state: next,
-    effects: [
-      { type: 'Show', anim: idle, facing: 'front', playback: 'fwd', motion: { kind: 'still', x, y } },
-      { type: 'SetHitThrough', ignore: next.hitThrough },
-      ...sensingChange(state, next),
-    ],
+    ok: true,
+    step: {
+      state: next,
+      effects: [
+        { type: 'Show', anim: idle, facing: 'front', playback: 'fwd', motion: { kind: 'still', x, y } },
+        { type: 'SetHitThrough', ignore: next.hitThrough },
+        ...sensingChange(state, next),
+      ],
+    },
   };
 }
 

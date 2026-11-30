@@ -61,7 +61,9 @@ describe('scenarioStart', () => {
       hitThrough: false,
       wakeAt: 5_000,
     };
-    const { state, effects } = scenarioStart(busy, { surface: { kind: 'floor' }, x: 300, y: 824 }, 2_000);
+    const started = scenarioStart(busy, { surface: { kind: 'floor' }, x: 300, y: 824 }, 2_000);
+    if (!started.ok) throw new Error(started.reason);
+    const { state, effects } = started.step;
     expect(state.rng).toBe(core(33).rng);
     expect(state.character).toBe(busy.character);
     expect(state.pos).toEqual({ surface: { kind: 'floor' }, x: 300, y: 824 });
@@ -76,6 +78,11 @@ describe('scenarioStart', () => {
         { type: 'SetSensing', desktop: 'slow', idle: 'slow' },
       ]),
     );
+  });
+
+  it('a start the core refuses comes back with its reason (the run records it), not as a silent no-op', () => {
+    const refused = scenarioStart(core(), { surface: { kind: 'floor' }, x: 300, y: 824 }, Number.NaN);
+    expect(refused).toEqual({ ok: false, reason: 'the core refused the scenario start: non-finite' });
   });
 });
 

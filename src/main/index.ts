@@ -33,6 +33,8 @@ import { APP_SCHEME_PRIVILEGES, handleAppProtocol } from './windows/app-protocol
 import { WindowManager } from './windows/manager.ts';
 import { expectedPageUrl, rendererRoot, trustedDevServerUrl, type PathContext } from './windows/paths.ts';
 import { hardenSession, hardenWebContents } from './windows/secure.ts';
+// Pure and dev-only in use (inside `import.meta.env.DEV` blocks): a production build tree-shakes it (check-build).
+import { scenarioArg } from './dev/scenarios.ts';
 
 /** `--name=value` switch of this process, or undefined. */
 const argValue = (name: string): string | undefined => argOf(process.argv, name);
@@ -250,9 +252,15 @@ function main(): void {
       Menu.setApplicationMenu(null); // before any window: no default menu (and its devtools/reload accelerators)
       stage.attach(windows.createStage());
       // Dev `--capture-scenario` (M1-33): the scenario scripts the windows (a fake window top) and the idle time (the
-      // sleep override), so the real desktop and user-idle reports never reach the core while it runs.
+      // sleep override), so the real desktop and user-idle reports never reach the core while it runs. Only when one
+      // really runs: a valid name and a `--capture-stage` dir (else the app runs as usual, with real sensors).
       let sensed: SensingTarget = stage;
-      if (import.meta.env.DEV && dev && argValue('capture-scenario') !== undefined) {
+      if (
+        import.meta.env.DEV &&
+        dev &&
+        scenarioArg(argValue('capture-scenario')).kind === 'scenario' &&
+        argValue('capture-stage') !== undefined
+      ) {
         sensed = {
           onSensing: (sink) => {
             stage.onSensing(sink);
