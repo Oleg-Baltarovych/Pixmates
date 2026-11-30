@@ -15,7 +15,8 @@ import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { nativeImage, type BrowserWindow } from 'electron';
 import { SHARED_ACTIVITIES } from '../../content/activities.ts';
-import { USER_IDLE_SLEEP_MS } from '../../content/behavior.ts';
+import { SWITCH_POOF, USER_IDLE_SLEEP_MS } from '../../content/behavior.ts';
+import { COVER_PLAY } from '../../content/stage.ts';
 import { ACTIVITY_CATALOGUES } from '../../content/characters/index.ts';
 import { startActivity } from '../../core/activities.ts';
 import { step } from '../../core/behavior/engine.ts';
@@ -354,11 +355,17 @@ const switching: Script = async (run, deps, next) => {
   await run.shot('poof-start');
   deps.controller.requestSwitch(next);
   if (!(await run.until('poof out', (c) => c.behavior.kind === 'switch_out'))) return;
-  await wait(150);
-  await run.shot('poof-out');
-  if (!(await run.until('poof in', (c) => c.behavior.kind === 'switch_in'))) return;
-  await wait(150);
-  await run.shot('poof-in');
+  // D-33: one shot aimed mid each cover frame, timed from the cloud's start (the core's `since`, main's clock); a
+  // capture takes tens of ms, so each is named by the frame it actually started in.
+  const since = run.core?.behavior.since ?? Date.now();
+  const frameMs = 1_000 / COVER_PLAY.fps;
+  for (let k = 0; k < COVER_PLAY.frames; k++) {
+    const target = since + (k + 0.5) * frameMs;
+    if (target > Date.now()) await wait(target - Date.now());
+    const elapsed = Date.now() - since;
+    if (elapsed >= SWITCH_POOF.coverMs) break;
+    await run.shot(`poof-f${String(Math.floor(elapsed / frameMs))}-${elapsed.toFixed(0)}ms`);
+  }
   await run.until('arrival', (c) => c.character.id === next && isResting(c.behavior.kind));
   await wait(300);
   await run.shot('poof-arrived');

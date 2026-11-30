@@ -5,13 +5,14 @@
 // above main's, so the core's own pushes are dropped as stale, and captures each one: the stage renderer is checked on
 // exactly the poses an art review needs. A shot on a raised edge records where the edge falls (device px) next to the
 // sprite's rows; `marker` draws it as a 1-device-px line in the composites. M1-29 adds FX marks: petted (heart),
-// startle («!»), poke burst (sweat), sweat on a mirrored walk, sleep with its Zzz at several of its frames, the switch
-// puff (smoke) at two moments. M1-32 adds the vampire's `cloak_hide` startle at six moments (sweep, overshoot, hold,
+// startle («!»), poke burst (sweat), sweat on a mirrored walk, sleep with its Zzz at several of its frames. D-33: the
+// switch cover `poof` over the idle, one shot mid each of its 5 frames. M1-32 adds the vampire's `cloak_hide` startle at six moments (sweep, overshoot, hold,
 // peek, lowering, the held last frame); a pack without it shows its fallback (`*` → idle_a).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { nativeImage, screen, type BrowserWindow, type NativeImage } from 'electron';
-import { WALK_TRAVEL } from '../../content/stage.ts';
+import { SWITCH_POOF } from '../../content/behavior.ts';
+import { COVER_PLAY, WALK_TRAVEL } from '../../content/stage.ts';
 import type { FxMark } from '../../core/types.ts';
 import type { PayloadOf } from '../../shared/ipc.ts';
 import { CHANNEL } from '../../shared/ipc-channels.ts';
@@ -206,8 +207,13 @@ const SHOTS: readonly Shot[] = [
     pose: (x, y, step) => walk('left', x, y, step),
     fx: [{ mark: 'sweat', forMs: 2_000 }],
   },
-  { name: 'poof-a', atMs: 150, pose: (x, y) => still('idle_a', x, y), fx: [{ mark: 'smoke', forMs: 400 }] },
-  { name: 'poof-b', atMs: 330, pose: (x, y) => still('idle_a', x, y), fx: [{ mark: 'smoke', forMs: 400 }] },
+  // The switch cover (D-33, 5 frames at 12 fps): one shot mid each frame; frames 1–2 must hide the whole body.
+  ...Array.from({ length: COVER_PLAY.frames }, (_, k): Shot => ({
+    name: `poof-f${String(k)}`,
+    atMs: Math.round(((k + 0.5) * 1_000) / COVER_PLAY.fps),
+    pose: (x, y) => still('idle_a', x, y),
+    fx: [{ mark: SWITCH_POOF.fx, forMs: SWITCH_POOF.coverMs }],
+  })),
   { name: 'hidden', atMs: 300, pose: (x, y) => still('idle_a', x, y, { visible: false }) },
 ];
 
