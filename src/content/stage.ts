@@ -55,14 +55,18 @@ export const STAGE_FPS: { readonly max: number; readonly byAnim: Readonly<Record
  * Where each FX mark's centre px (8, 8 of its 16² frame) sits from the animation's `fx` anchor, art px, authored
  * facing (x mirrors with a mirrored frame; the mark is never flipped). The values the art review placed the marks
  * with on the rig (`pnpm sprites:sheet --fx`, MA-26; re-placed in the M1-29 art review): sweat at the temple, heart / «?» / «!» just above, the Zzz up
- * and to the side, the switch puff beside and above the head, clear of the eye and cheek (plan M1-29).
+ * and to the side, the switch puff beside and above the head, clear of the eye and cheek (plan M1-29). Art round 2: the
+ * overhead marks (heart / «?» / «!» / Zzz) float up and to the right of the head-top anchor, clear of the tallest head
+ * accessories (maid horn tip, kitsune ear, witch hat) by ≥ 1 transparent art px on every frame of every built-in pack;
+ * the same offsets apply to an imported pack's fallback anchor (top-centre of the opaque bbox). The Zzz may reach 1 px
+ * past the frame's right edge (sleep is front-only, never mirrored; marks are not clipped to the actor).
  */
 export const FX_MARK_OFFSET_ART = {
   sweat: { x: 3, y: 7 },
-  heart: { x: 4, y: -2 },
-  question: { x: 1, y: -6 },
-  exclaim: { x: 1, y: -6 },
-  zzz: { x: 3, y: -7 },
+  heart: { x: 10, y: -6 },
+  question: { x: 10, y: -6 },
+  exclaim: { x: 10, y: -6 },
+  zzz: { x: 15, y: -7 },
   smoke: { x: 9, y: -5 },
 } as const satisfies Readonly<Record<FxMark, { readonly x: number; readonly y: number }>>;
 

@@ -101,14 +101,14 @@ if (args.includes('--fx')) {
         [-3, 16],
       ],
     ],
-    ['happy', 5, 'heart', 2, [[4, -2]]],
-    ['think', 3, 'question', 2, [[1, -6]]],
+    ['happy', 5, 'heart', 2, [[10, -6]]],
+    ['think', 3, 'question', 2, [[10, -6]]],
     // «!» bobs 8-7-8 (frames 0-1-2): all three, so the highest one can be checked against the frame top.
-    ['startle', 1, 'exclaim', 0, [[1, -6]]],
-    ['startle', 1, 'exclaim', 1, [[1, -6]]],
-    ['startle', 1, 'exclaim', 2, [[1, -6]]],
-    ['sleep', 2, 'zzz', 2, [[3, -7]]],
-    ['sleep', 2, 'zzz', 3, [[3, -7]]],
+    ['startle', 1, 'exclaim', 0, [[10, -6]]],
+    ['startle', 1, 'exclaim', 1, [[10, -6]]],
+    ['startle', 1, 'exclaim', 2, [[10, -6]]],
+    ['sleep', 2, 'zzz', 2, [[15, -7]]],
+    ['sleep', 2, 'zzz', 3, [[15, -7]]],
     // Smoke (switch puff) sits above and beside the head, clear of the eye and cheek.
     ['idle_a', 0, 'smoke', 2, [[9, -5]]],
   ];
