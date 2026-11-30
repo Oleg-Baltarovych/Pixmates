@@ -15,10 +15,13 @@ export interface Lobe {
   readonly r: number;
   /** Carries a lit body (a disc shifted toward the light): the big front lobe and the crown. */
   readonly lit: boolean;
-  /** Carries a 1-px highlight arc on its upper-left rim. */
-  readonly shine: boolean;
-  /** Draws a 1-px shade separation where it overlaps the lobes behind it (its lower-right edge over them). */
-  readonly sep: boolean;
+  /** A 1-px highlight arc on its upper-left rim: all of it (`rim`), only where the rim meets the silhouette (`outer`). */
+  readonly shine: 'none' | 'rim' | 'outer';
+  /**
+   * A 1-px shade separation where it overlaps the lobes behind it: along its whole lower-right edge (`edge`), or only a
+   * short arc on its lower-right (`arc`; an interior lobe that must not read as a closed ring).
+   */
+  readonly sep: 'none' | 'edge' | 'arc';
 }
 
 export interface CoverFrame {
@@ -53,12 +56,15 @@ export const COVER_TONES: Readonly<Record<CoverTone, readonly [RampName, number]
   shine: ['fur_snow', 5],
 };
 
-type LobeRole = 'plain' | 'sep' | 'lit' | 'front';
+type LobeRole = 'plain' | 'sep' | 'shine' | 'lit' | 'front' | 'inner';
 const ROLES: Readonly<Record<LobeRole, Pick<Lobe, 'lit' | 'shine' | 'sep'>>> = {
-  plain: { lit: false, shine: false, sep: false },
-  sep: { lit: false, shine: false, sep: true },
-  lit: { lit: true, shine: true, sep: false },
-  front: { lit: true, shine: true, sep: true },
+  plain: { lit: false, shine: 'none', sep: 'none' },
+  sep: { lit: false, shine: 'none', sep: 'edge' },
+  shine: { lit: false, shine: 'rim', sep: 'none' },
+  lit: { lit: true, shine: 'rim', sep: 'none' },
+  front: { lit: true, shine: 'rim', sep: 'edge' },
+  /** A lit lobe inside the mass: shade arc on its lower-right only, upper-left open into the lit fill. */
+  inner: { lit: true, shine: 'outer', sep: 'arc' },
 };
 const lobe = (x: number, y: number, r: number, role: LobeRole = 'plain'): Lobe => ({ x, y, r, ...ROLES[role] });
 /** A round puff dot: 3 × 3 at an integer centre, 2 × 2 at a half-px one. */
@@ -80,21 +86,24 @@ const wisps = (lobes: readonly Lobe[], holes: readonly Lobe[]): CoverFrame => ({
 
 /** Frames 1–2 share the body of the cloud (sides, base, the big lit lobe); frame 2 lifts the lit lobe 1 px. */
 const cloudBody = (lift: number): Lobe[] => [
-  // Sides: two lobes each, out into the frame margins (left spare 8 px, right 5 px); a slight pinch between them.
+  // Left side: two lobes out into the margin, a slight pinch between them.
   lobe(9, 13, 8),
   lobe(10, 31, 9),
-  lobe(40, 36, 6),
-  lobe(37, 21, 9, 'sep'),
-  // Base: three lobes, the outer two spilling past the body box; a flat floor row.
-  lobe(14, 47, 9),
-  lobe(37, 48, 9),
-  lobe(25, 49, 10, 'sep'),
+  // Right side: two lobes out into the margin, offset down from the left pair, a shallow pinch between them.
+  lobe(40, 21, 6),
+  lobe(39, 37, 7),
+  lobe(38, 29, 4.5),
+  // Base: three bumps (small / big / small), the outer two spilling past the body box, shallow dips between them.
+  lobe(10, 48.5, 6.5),
+  lobe(12, 41, 3.5),
+  lobe(41.5, 50, 5),
+  lobe(26.5, 44.5, 12.5, 'sep'),
   // Interior mass behind the front lobe.
   lobe(27, 18, 6),
   lobe(28, 40, 7),
   lobe(30, 28, 9),
   // The big lit front lobe, centre-left.
-  lobe(20, 30 - lift, 12, 'front'),
+  lobe(20, 30 - lift, 12, 'inner'),
 ];
 
 /**
@@ -121,13 +130,13 @@ export const POOF: CoverDef = {
       dot(24.5, 16.5),
     ]),
     // 1: the full cloud over the body box.
-    cloud([lobe(33, 11, 8), ...cloudBody(0), lobe(19, 13, 10, 'front')]),
+    cloud([lobe(33, 11, 8), ...cloudBody(0), lobe(19, 13, 10, 'inner')]),
     // 2: the puff: the crown rises and swells, its highlight goes up with it; the base stays.
-    cloud([lobe(33, 10, 9), ...cloudBody(1), lobe(19, 12, 11, 'front')]),
+    cloud([lobe(33, 10, 9), ...cloudBody(1), lobe(19, 12, 11, 'inner')]),
     // 3: the cloud breaks into clumps drifting out and up; merged pairs share one outline; the base sags.
     clumps(
       [
-        lobe(30, 7, 5),
+        lobe(30, 7, 5, 'shine'),
         lobe(19, 8, 7, 'front'),
         lobe(6, 32, 5),
         lobe(7, 22, 6, 'sep'),
@@ -138,7 +147,7 @@ export const POOF: CoverDef = {
         lobe(39, 52, 4),
         lobe(23, 30, 9, 'front'),
       ],
-      [lobe(25, 27, 2), lobe(27, 29, 1.5), lobe(18, 35, 1.5), lobe(31, 7, 1)],
+      [lobe(25, 27, 2), lobe(27, 29, 1.5), lobe(18, 35, 1.5)],
     ),
     // 4: wisps drifting up, off the face; two low tufts at the feet.
     wisps(
@@ -168,6 +177,8 @@ const litOf = (l: Lobe, x: number, y: number): number => (l.x - x + (l.y - y)) /
 
 /** Lit share from which a rim px of a `shine` lobe is its highlight arc. */
 const SHINE_FROM = 1;
+/** An `arc` separation: px at least this share of the radius right of and below the lobe centre (≈ a 50° arc). */
+const SEP_ARC_FROM = 0.35;
 /** The lit body of a `lit` lobe: a disc shifted toward the light (round, not a straight split across the lobe). */
 const LIGHT_SHIFT = 0.3;
 const LIGHT_SIZE = 0.5;
@@ -214,7 +225,9 @@ export function coverTones(def: CoverDef, index: number): (CoverTone | null)[] {
       // A `sep` lobe in front, left of or above this px: the 1-px separation along its lower-right edge.
       const front = (fx: number, fy: number): boolean => {
         const j = ownerAt(fx, fy);
-        return j > k && (f.lobes[j]?.sep ?? false);
+        const s = f.lobes[j];
+        if (j <= k || !s || s.sep === 'none') return false;
+        return s.sep === 'edge' || (x - s.x >= SEP_ARC_FROM * s.r && y - s.y >= SEP_ARC_FROM * s.r);
       };
       if (front(x - 1, y) || front(x, y - 1)) {
         tones[y * w + x] = 'shade';
@@ -227,7 +240,9 @@ export function coverTones(def: CoverDef, index: number): (CoverTone | null)[] {
       }
       const rim = !inside({ x: l.x, y: l.y, r: l.r - 1 }, x, y);
       let tone: CoverTone = 'mid';
-      if (l.shine && rim && litOf(l, x, y) >= SHINE_FROM) tone = 'shine';
+      const shine =
+        l.shine === 'rim' || (l.shine === 'outer' && (outside(x - 1, y) || outside(x, y - 1) || outside(x - 1, y - 1)));
+      if (shine && rim && litOf(l, x, y) >= SHINE_FROM) tone = 'shine';
       else if (l.lit && inside({ x: l.x - LIGHT_SHIFT * l.r, y: l.y - LIGHT_SHIFT * l.r, r: LIGHT_SIZE * l.r }, x, y)) {
         tone = 'light';
       }
