@@ -9,6 +9,8 @@ export interface Holdable<P> {
   readonly pivot: { readonly x: number; readonly y: number };
   readonly held: boolean;
   readonly pose: P | undefined;
+  /** The live marks on the actor (`fx.ts` `LiveMark`). */
+  readonly marks: readonly { readonly mark: string }[];
 }
 
 /** What the newcomer takes from the actor in the hand. */
@@ -21,21 +23,26 @@ export interface HandOver<A extends Holdable<unknown>> {
   readonly drag: DragState<A> | undefined;
   /** Set when the hand moved: apply it to the newcomer and show the newcomer now. */
   readonly carry: Carry<A> | undefined;
+  /** The replaced actors' live covers: the newcomer takes them before its first frame-state (D-33). */
+  readonly covers: A['marks'][number][];
 }
 
 export function handOver<A extends Holdable<unknown>>(
   onStage: readonly A[],
   newcomer: A,
   drag: DragState<A> | undefined,
+  isCover: (mark: string) => boolean,
 ): HandOver<A> {
   const replaced = onStage.filter((actor) => actor !== newcomer);
+  const covers = replaced.flatMap((actor) => actor.marks.filter((m) => isCover(m.mark)));
   const held = drag?.actor;
   if (drag === undefined || held === undefined || !replaced.includes(held)) {
-    return { replaced, drag, carry: undefined };
+    return { replaced, drag, carry: undefined, covers };
   }
   return {
     replaced,
     drag: { ...drag, actor: newcomer },
     carry: { pivot: held.pivot, held: held.held, pose: held.pose },
+    covers,
   };
 }

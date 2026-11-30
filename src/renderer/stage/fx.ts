@@ -7,7 +7,9 @@
 //   hide, which main enforces by not listing it again); the stage converts each end once, at receipt.
 // - Clock: every mark plays its own strip at its own fps from when it first appeared, so a Zzz over the 2 fps sleep
 //   never steps with the body.
-import { FX_MARK_OFFSET_ART } from '../../content/stage.ts';
+// - Covers (D-33): body-sized FX (the switch `poof`) placed from the foot pivot by `FX_COVER_OFFSET_ART`, never
+//   mirrored, drawn above the marks and the body; they share the marks' lifetime and clock rules.
+import { FX_COVER_OFFSET_ART, FX_MARK_OFFSET_ART } from '../../content/stage.ts';
 import type { FramePoint } from '../../shared/pack.ts';
 import { mirrorFxX } from './facing.ts';
 import { OPAQUE_ALPHA, type AlphaMask } from './hit-test.ts';
@@ -85,6 +87,38 @@ export function markOffsetOf(mark: string): { readonly x: number; readonly y: nu
 }
 /** Atlas names are data: own keys only, so `toString` / `__proto__` never resolve. */
 const hasOffset = (mark: string): mark is keyof typeof FX_MARK_OFFSET_ART => Object.hasOwn(FX_MARK_OFFSET_ART, mark);
+
+/** Is `name` a cover (D-33)? Own keys only (atlas names are data). */
+export const isCoverMark = (name: string): name is keyof typeof FX_COVER_OFFSET_ART =>
+  Object.hasOwn(FX_COVER_OFFSET_ART, name);
+
+/** Where cover `name`'s centre px sits from the foot pivot (`FX_COVER_OFFSET_ART`); not a cover → undefined. */
+export function coverOffsetOf(name: string): { readonly x: number; readonly y: number } | undefined {
+  return isCoverMark(name) ? FX_COVER_OFFSET_ART[name] : undefined;
+}
+
+export interface CoverPlacement {
+  /** The character's foot pivot, overlay DIP. */
+  readonly pivot: { readonly x: number; readonly y: number };
+  /** Where the cover's centre px sits from the pivot, art px (`FX_COVER_OFFSET_ART`). */
+  readonly offset: { readonly x: number; readonly y: number };
+  /** Cover frame size, art px. */
+  readonly w: number;
+  readonly h: number;
+  /** DIP per art px of the character (covers are drawn at its scale). */
+  readonly pixelDip: number;
+  readonly dpr: number;
+}
+
+/**
+ * Top-left (overlay DIP, device-px snapped like the body) of a cover frame whose centre px (⌊w/2⌋, ⌊h/2⌋) lands on
+ * the foot pivot + offset. Never mirrored: the cloud covers the body box whichever way the character faces.
+ */
+export function coverTopLeft(p: CoverPlacement): { readonly x: number; readonly y: number } {
+  const x = p.offset.x - Math.floor(p.w / HALF);
+  const y = p.offset.y - Math.floor(p.h / HALF);
+  return { x: snapDip(p.pivot.x + x * p.pixelDip, p.dpr), y: snapDip(p.pivot.y + y * p.pixelDip, p.dpr) };
+}
 
 export interface MarkPlacement {
   /** Top-left of the character's frame, overlay DIP (device-px snapped, `spriteTopLeft`). */

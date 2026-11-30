@@ -20,6 +20,7 @@ import {
 } from '../../content/stage.ts';
 import { resolveAnim } from '../../shared/anim.ts';
 import type { PayloadOf } from '../../shared/ipc.ts';
+import { MS_PER_S } from '../../shared/motion.ts';
 import { RateGate } from '../../shared/rate-gate.ts';
 import { pingMain } from '../shared/ping.ts';
 import { stageWindowApi } from '../shared/window-api.ts';
@@ -27,7 +28,17 @@ import { createActor, destroyActor, openAtlasCount, type Actor, type Entry, type
 import { restAnchorY, snapDip, spriteTopLeft } from './anchor.ts';
 import { stepDrag, type DragEffect, type DragEvent, type DragState } from './drag.ts';
 import { planFrame, type FramePlan } from './frame-plan.ts';
-import { markOffsetOf, markTopLeft, planMarks, receiveMarks, shownAnchor } from './fx.ts';
+import {
+  coverOffsetOf,
+  coverTopLeft,
+  isCoverMark,
+  markOffsetOf,
+  markTopLeft,
+  planMarks,
+  receiveMarks,
+  shownAnchor,
+  type LiveMark,
+} from './fx.ts';
 import { createFxAtlas, destroyFxAtlas, type FxAtlas } from './fx-atlas.ts';
 import { hitChange, isNear, leftNear, topHit } from './hit-test.ts';
 import { isNewer, toStageClock } from './motion.ts';
@@ -209,13 +220,13 @@ async function start(): Promise<void> {
 
   /**
    * Draws the actor's live marks over the frame `plan` shows (M1-29): each on its own frame clock, at the frame's FX
-   * anchor + the mark's offset, at the character's scale; nothing while the actor shows nothing. Returns ms until a
-   * mark changes frame or ends (null = never).
+   * anchor + the mark's offset, at the character's scale; covers (D-33) from the foot pivot, never mirrored, above the
+   * marks (`zIndex`); nothing while the actor shows nothing. Returns ms until a mark changes frame or ends (null =
+   * never).
    */
   const placeMarks = (actor: Actor, plan: FramePlan, now: number): number | null => {
     const atlas = fxAtlas;
-    const marks =
-      plan.kind === 'show' && atlas ? planMarks(actor.marks, atlas.entry.marks, now, STAGE_FPS.max) : undefined;
+    const marks = plan.kind === 'show' && atlas ? planMarks(actor.marks, atlas.strips, now, STAGE_FPS.max) : undefined;
     const drawn = new Set<string>();
     if (marks && atlas && plan.kind === 'show') {
       const anchor = shownAnchor(
@@ -225,27 +236,44 @@ async function start(): Promise<void> {
         plan.mirrored,
       );
       const dip = pixelDip(actor);
+      const dpr = window.devicePixelRatio;
       for (const { mark, index } of marks.shown) {
         const texture = atlas.textures.get(mark)?.[index];
-        const offset = markOffsetOf(mark);
-        if (!texture || !anchor || !offset) continue;
+        if (!texture) continue;
+        const cover = isCoverMark(mark);
+        let at: { readonly x: number; readonly y: number } | undefined;
+        if (cover) {
+          const offset = coverOffsetOf(mark);
+          const strip = Object.hasOwn(atlas.entry.covers, mark) ? atlas.entry.covers[mark] : undefined;
+          if (offset && strip) {
+            const { w, h } = strip.frameSize;
+            at = coverTopLeft({ pivot: actor.pivot, offset, w, h, pixelDip: dip, dpr });
+          }
+        } else {
+          const offset = markOffsetOf(mark);
+          if (anchor && offset) {
+            at = markTopLeft({
+              frameX: actor.sprite.x,
+              frameY: actor.sprite.y,
+              anchor,
+              offset,
+              mirrored: plan.mirrored,
+              markW: atlas.entry.frameSize.w,
+              markH: atlas.entry.frameSize.h,
+              pixelDip: dip,
+              dpr,
+            });
+          }
+        }
+        if (!at) continue;
         let sprite = actor.markSprites.get(mark);
         if (!sprite) {
           sprite = new Sprite(texture);
+          // Covers hide the swap: above every mark (the layer itself is above the body).
+          sprite.zIndex = cover ? 1 : 0;
           actor.markSprites.set(mark, sprite);
           actor.fxLayer.addChild(sprite);
         }
-        const at = markTopLeft({
-          frameX: actor.sprite.x,
-          frameY: actor.sprite.y,
-          anchor,
-          offset,
-          mirrored: plan.mirrored,
-          markW: atlas.entry.frameSize.w,
-          markH: atlas.entry.frameSize.h,
-          pixelDip: dip,
-          dpr: window.devicePixelRatio,
-        });
         sprite.texture = texture;
         sprite.scale.set(dip);
         sprite.position.set(at.x, at.y);
@@ -427,12 +455,14 @@ async function start(): Promise<void> {
    * with the held pose until main's frame-state for it arrives (`hand-over.ts`).
    */
   const adopt = (actor: Actor, entries: readonly Entry[]): void => {
-    const swap = handOver(actors, actor, drag);
+    const swap = handOver(actors, actor, drag, isCoverMark);
     drag = swap.drag;
     for (const old of swap.replaced) destroyActor(old);
     actors = [actor];
+    // The cloud over the swap keeps its clock: the newcomer's frame-state lists it with the same end (D-33).
+    actor.marks = swap.covers;
     syncTicker();
-    if (import.meta.env.DEV) logOpenAtlases(actor.id);
+    if (import.meta.env.DEV) logSwap(actor.id, swap.covers);
     builtFor = buildSignature(actor.entry);
     actor.scale = entries.find((e) => e.key === actor.id)?.scale ?? actor.scale;
     if (swap.carry) {
@@ -445,9 +475,19 @@ async function start(): Promise<void> {
     app.stage.addChild(actor.fxLayer);
     if (!applyFrame() && swap.carry) showActor(actor, true);
   };
-  /** Dev leak check (M1-30): decoded character atlases still open right after a swap (on stage: 1). */
-  const logOpenAtlases = (to: string): void => {
-    console.info(`[stage] switch to ${to}: open character atlases ${String(openAtlasCount())}`);
+  /**
+   * Dev swap log: decoded character atlases still open right after a swap (M1-30 leak check; on stage: 1), and where
+   * the switch cover cloud was when the newcomer took over (D-33: inside the opaque frames).
+   */
+  const logSwap = (to: string, covers: readonly LiveMark[]): void => {
+    const now = clock();
+    const clouds = covers.map(({ mark, start }) => {
+      const strip = Object.hasOwn(fxAtlas?.strips ?? {}, mark) ? fxAtlas?.strips[mark] : undefined;
+      const elapsed = now - start;
+      const index = strip ? Math.floor((elapsed * Math.min(strip.fps, STAGE_FPS.max)) / MS_PER_S) : -1;
+      return `, cover ${mark} ${elapsed.toFixed(0)} ms (frame ${String(index)})`;
+    });
+    console.info(`[stage] switch to ${to}: open character atlases ${String(openAtlasCount())}${clouds.join('')}`);
   };
 
   let building = Promise.resolve();

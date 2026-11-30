@@ -207,7 +207,7 @@ export async function createActor(entry: Entry, load: AtlasLoader = loadAtlas): 
       releaseAtlas: release,
       anchors,
       lowestRows,
-      fxLayer: new Container(),
+      fxLayer: new Container({ sortableChildren: true }), // covers (zIndex 1) above the marks (D-33)
       markSprites: new Map(),
       marks: [],
       scale: entry.scale,

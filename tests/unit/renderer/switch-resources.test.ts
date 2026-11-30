@@ -5,7 +5,7 @@
 // Vitest). The cycles include a superseded target, one main drops (abort), a failed atlas, a build that lands after it
 // was superseded and a commit during a drag. Every Pixi `Texture` / `BufferImageSource` made is counted (the classes
 // are subclassed below), so a partial build that throws half way is checked too.
-import { BufferImageSource } from 'pixi.js';
+import { BufferImageSource, Rectangle, Sprite, Texture } from 'pixi.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createActor,
@@ -15,6 +15,7 @@ import {
   type Entry,
 } from '../../../src/renderer/stage/actor.ts';
 import type { DragState } from '../../../src/renderer/stage/drag.ts';
+import { isCoverMark } from '../../../src/renderer/stage/fx.ts';
 import { handOver } from '../../../src/renderer/stage/hand-over.ts';
 import { buildSignature, SwitchSlot, type SlotTarget } from '../../../src/renderer/stage/switch-slot.ts';
 
@@ -141,7 +142,7 @@ describe('switch resources', () => {
     const push = (incoming: string | undefined, active = onStage.map((a) => buildSignature(a.entry))): void => {
       const adopted = slot.payload(incoming === undefined ? undefined : targetOf(incoming), active);
       if (!adopted) return;
-      const swap = handOver(onStage, adopted, drag);
+      const swap = handOver(onStage, adopted, drag, isCoverMark);
       for (const old of swap.replaced) destroyActor(old);
       onStage = [adopted];
       drag = swap.drag;
@@ -205,6 +206,35 @@ describe('switch resources', () => {
     expect(books.live()).toEqual(baseline);
 
     for (const actor of onStage) destroyActor(actor);
+    expect(books.live()).toEqual(NOTHING);
+  });
+
+  it('a commit under the poof frees the old cover sprite with its actor, keeps the shared FX texture, carries the cloud (D-33)', async () => {
+    const books = atlases();
+    const fxSource = new BufferImageSource({
+      resource: new Uint8Array(4 * 4 * 4),
+      width: 4,
+      height: 4,
+      format: 'rgba8unorm',
+    });
+    const cloudFrame = new Texture({ source: fxSource, frame: new Rectangle(0, 0, 4, 4) });
+    const maid = await createActor(entry('maid', 'active'), books.load);
+    const cloud = { mark: 'poof', untilMs: 5_000, start: 1_000, end: 1_417 };
+    maid.marks = [{ mark: 'heart', untilMs: null, start: 900, end: null }, cloud];
+    const sprite = new Sprite(cloudFrame);
+    maid.markSprites.set('poof', sprite);
+    maid.fxLayer.addChild(sprite);
+    const witch = await createActor(entry('witch', 'incoming'), books.load);
+
+    const swap = handOver([maid], witch, undefined, isCoverMark);
+    for (const old of swap.replaced) destroyActor(old);
+    expect(sprite.destroyed).toBe(true);
+    expect(cloudFrame.destroyed).toBe(false); // shared, freed only with the FX atlas
+    expect(swap.covers).toEqual([cloud]); // the head mark stays with the old pose
+
+    destroyActor(witch);
+    cloudFrame.destroy();
+    fxSource.destroy();
     expect(books.live()).toEqual(NOTHING);
   });
 

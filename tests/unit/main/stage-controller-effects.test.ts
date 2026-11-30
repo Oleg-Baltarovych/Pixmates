@@ -134,6 +134,27 @@ describe('floor sleep stands on its lowest opaque row (D-32)', () => {
     expect(window.lastFrame()?.rest).toBe('anchor');
   });
 
+  it('a floor sleeper switched by poof: the idle under the cover stands on its anchor, the new sleeper on its lowest row (D-33)', () => {
+    const anims = [...ALL_ANIMS.filter((anim) => anim !== 'walk'), 'sleep'];
+    const maid = stubPack('pixmates.maid', anims, {}, { sleep: SEAT, sit_edge: SEAT });
+    const goth = stubPack('pixmates.goth', anims, {}, { sleep: SEAT, sit_edge: SEAT });
+    const r = rig({ pack: (id) => (id === goth.id ? goth : undefined) }, [maid]);
+    r.stage.attach(r.window.win);
+    run(0);
+    r.stage.onUserIdle(USER_IDLE_SLEEP_MS);
+    run(20_000);
+    expect(r.window.lastFrame()).toMatchObject({ anim: 'sleep', rest: 'lowest-row' });
+    r.stage.requestSwitch(goth.id);
+    r.send('stage:loaded', { key: goth.id, ok: true });
+    expect(r.stage.core?.behavior).toMatchObject({ kind: 'switch_out', mode: 'poof' });
+    expect(r.window.lastFrame()).toMatchObject({ key: 'pixmates.maid', anim: 'idle_a', rest: 'anchor' });
+    run(SWITCH_POOF.swapMs + 10, 10);
+    expect(r.window.lastFrame()).toMatchObject({ key: goth.id, anim: 'idle_a', rest: 'anchor' });
+    run(20_000);
+    expect(r.stage.core?.behavior.kind).toBe('sleep');
+    expect(r.window.lastFrame()).toMatchObject({ key: goth.id, anim: 'sleep', rest: 'lowest-row' });
+  });
+
   it("main's right-click box follows: under a floor sleeper's feet is not on the character", () => {
     const openMenu = vi.fn(() => true);
     let dy = 5;

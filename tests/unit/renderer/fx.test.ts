@@ -4,7 +4,10 @@
 // and the marks' own frame clock (a Zzz at its own fps, never the body's 2 fps sleep steps).
 import { describe, expect, it } from 'vitest';
 import {
+  coverOffsetOf,
+  coverTopLeft,
   frameAnchors,
+  isCoverMark,
   markOffsetOf,
   markTopLeft,
   opaqueTopCentre,
@@ -14,7 +17,7 @@ import {
   type LiveMark,
 } from '../../../src/renderer/stage/fx.ts';
 import type { AlphaMask } from '../../../src/renderer/stage/hit-test.ts';
-import { FX_MARK_OFFSET_ART } from '../../../src/content/stage.ts';
+import { FX_COVER_OFFSET_ART, FX_MARK_OFFSET_ART } from '../../../src/content/stage.ts';
 
 /** An atlas mask `width` × `height` with opaque px at the given (x, y). */
 function mask(width: number, height: number, opaque: readonly (readonly [number, number])[]): AlphaMask {
@@ -107,6 +110,52 @@ describe('markOffsetOf', () => {
     expect(markOffsetOf('vein')).toBeUndefined();
     expect(markOffsetOf('toString')).toBeUndefined();
     expect(markOffsetOf('__proto__')).toBeUndefined();
+  });
+});
+
+describe('covers (D-33)', () => {
+  it('knows the covers by own keys only; marks are not covers', () => {
+    expect(isCoverMark('poof')).toBe(true);
+    expect(coverOffsetOf('poof')).toEqual(FX_COVER_OFFSET_ART.poof);
+    for (const name of ['smoke', 'zzz', 'toString', '__proto__']) {
+      expect(isCoverMark(name), name).toBe(false);
+      expect(coverOffsetOf(name), name).toBeUndefined();
+    }
+  });
+
+  it("puts the cover frame's centre px (⌊w/2⌋, ⌊h/2⌋) on the foot pivot + offset, in art px of the character", () => {
+    const at = coverTopLeft({
+      pivot: { x: 400, y: 1_000 },
+      offset: { x: 0, y: -28 },
+      w: 48,
+      h: 56,
+      pixelDip: 4,
+      dpr: 1,
+    });
+    expect(at).toEqual({ x: 400 - 24 * 4, y: 1_000 + (-28 - 28) * 4 });
+    const odd = coverTopLeft({
+      pivot: { x: 400, y: 1_000 },
+      offset: { x: 3, y: -20 },
+      w: 41,
+      h: 39,
+      pixelDip: 4,
+      dpr: 1,
+    });
+    expect(odd).toEqual({ x: 400 + (3 - 20) * 4, y: 1_000 + (-20 - 19) * 4 });
+  });
+
+  it('lands on whole device px at 125 %', () => {
+    const at = coverTopLeft({
+      pivot: { x: 333.3, y: 801.7 },
+      offset: { x: 0, y: -28 },
+      w: 48,
+      h: 56,
+      pixelDip: 3.2,
+      dpr: 1.25,
+    });
+    // Snapped like the body sprite (`snapDip`): the nearest whole device px.
+    expect(at.x).toBe(Math.round((333.3 - 24 * 3.2) * 1.25) / 1.25);
+    expect(at.y).toBe(Math.round((801.7 - 56 * 3.2) * 1.25) / 1.25);
   });
 });
 
