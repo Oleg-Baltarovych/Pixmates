@@ -10,6 +10,7 @@ import { FX_ATLAS_URL } from '../../../src/shared/app-scheme.ts';
 import { FX_LIMITS } from '../../../src/shared/pack.ts';
 import { IPC } from '../../../src/shared/ipc.ts';
 import { encodePng } from '../../../tools/lib/png.ts';
+import { writeFxPack } from '../../fixtures/builtin-packs.ts';
 
 const png = (width: number, height: number) => encodePng({ width, height, data: new Uint8Array(width * height * 4) });
 const MARKS = {
@@ -47,8 +48,8 @@ describe('loadFxAtlas (M1-29)', () => {
     expect(parsed.success).toBe(true);
   });
 
-  it('the generated resources/fx loads', () => {
-    expect(loadFxAtlas(join(import.meta.dirname, '..', '..', '..', 'resources', 'fx')).ok).toBe(true);
+  it('the FX atlas `pnpm sprites` writes to resources/fx loads (built in-test: resources/ is git-ignored)', () => {
+    expect(loadFxAtlas(writeFxPack()).ok).toBe(true);
   });
 
   it.each([
