@@ -34,5 +34,14 @@
   "character.knight.name": "Sir Odo",
   "character.knight.trait": "Noble knight, a little afraid of everything",
   "character.vampire.name": "Count Vesper",
-  "character.vampire.trait": "Theatrical count who comes alive at night"
+  "character.vampire.trait": "Theatrical count who comes alive at night",
+  "menu.label": "Character menu",
+  "menu.item.switch": "Character",
+  "menu.item.quiet": "Quiet mode",
+  "menu.item.settings": "Settings",
+  "menu.item.hide": "Hide",
+  "menu.quiet.soon": "Coming later",
+  "menu.gallery": "Choose a character",
+  "menu.pack.loading": "Loading {{name}}…",
+  "menu.pack.failed": "Could not load {{name}}"
 }

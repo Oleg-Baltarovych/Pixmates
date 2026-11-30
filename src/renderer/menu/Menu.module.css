@@ -1,0 +1,291 @@
+/*
+ * Radial menu (UI-GUIDE §3, D-26 spike `a-pixel.html`): 54-DIP icon boxes on a 175-DIP ring around the anchor, Tiny5 16
+ * labels in a 2-px box, a Rubik 13 reason under a disabled item while it is hovered or focused, a dotted ring 13–16 DIP
+ * inside the item radius (159–162 at 175), mustard on hover / focus / expanded, a floating gallery of fixed cells (the
+ * ring fades out under it). Positions come from `radialLayout` / `galleryPanel` (inline
+ * `left` / `top`, set through the CSSOM, which the CSP allows). The window around it stays transparent.
+ */
+.backdrop {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+}
+
+.ring {
+  position: absolute;
+  /* width / height = 2 × the layout radius (inline). */
+  translate: -50% -50%;
+  border-radius: 50%;
+  pointer-events: none;
+  background: repeating-conic-gradient(
+    from 0deg,
+    transparent 0 4deg,
+    color-mix(in srgb, var(--ink) 40%, transparent) 4deg 5deg
+  );
+  mask: radial-gradient(
+    circle closest-side,
+    transparent calc(100% - 17px),
+    #000 calc(100% - 16px) calc(100% - 13px),
+    transparent calc(100% - 12px)
+  );
+  animation: fade 220ms ease-out both;
+}
+
+/* The items are positioned in the window; the menu box itself takes no clicks (gaps fall to the backdrop). */
+.menu {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* While the gallery is open the ring steps back: it stays in the accessibility tree, out of sight and clicks. */
+.under {
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+
+.under .item {
+  pointer-events: none;
+}
+
+.item {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+  /* The icon box's centre sits on the layout point. */
+  translate: -50% -27px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+  animation: pop 220ms ease-out both;
+}
+
+.icon {
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 54px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--pixel-box), var(--drop);
+}
+
+.icon svg {
+  width: 26px;
+  height: 26px;
+}
+
+.label {
+  padding: 0 var(--sp-2);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-head);
+  font-size: 16px;
+  line-height: 22px;
+  font-synthesis: none;
+  white-space: nowrap;
+  box-shadow: var(--pixel-box-2);
+}
+
+/* Shown while the disabled item is hovered or focused, over its neighbours (no layout room, MENU_ITEM_EXTENT). */
+.reason {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 50%;
+  translate: -50% 0;
+  z-index: 1;
+  display: none;
+  padding: 0 var(--sp-2);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 13px;
+  line-height: 18px;
+  white-space: nowrap;
+  box-shadow: var(--pixel-box-2);
+}
+
+.item:hover .reason,
+.item:focus .reason {
+  display: block;
+}
+
+.item:hover:not([aria-disabled='true']) .icon,
+.item:focus-visible:not([aria-disabled='true']) .icon,
+.item[aria-expanded='true'] .icon {
+  background: var(--select);
+  color: var(--select-ink);
+}
+
+.item:focus-visible {
+  outline: none;
+}
+
+/* Focus ring around the icon box (on mustard inside, the ring sits outside the 3-px box). */
+.item:focus-visible .icon {
+  outline: 3px solid var(--focus);
+  outline-offset: 5px;
+}
+
+.item[aria-disabled='true'] {
+  cursor: default;
+}
+
+.item[aria-disabled='true'] .icon,
+.item[aria-disabled='true'] .label {
+  color: color-mix(in srgb, var(--ink) 40%, var(--surface));
+}
+
+.gallery {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--pixel-box), var(--drop);
+  animation: pop 220ms ease-out both;
+}
+
+.cells {
+  display: grid;
+  gap: 6px;
+  grid-auto-rows: 100px;
+}
+
+.cell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--sp-1);
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--sp-2) var(--sp-1);
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.cell:hover:not([aria-disabled='true']) {
+  background: var(--surface-3);
+}
+
+.cell:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: -3px;
+}
+
+.cell.current {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 3px var(--accent);
+}
+
+.cell[aria-disabled='true'] {
+  cursor: default;
+}
+
+.cell[aria-disabled='true']:not(.busy) {
+  opacity: 0.4;
+}
+
+.busy .thumb {
+  animation: blink 600ms steps(2) infinite;
+}
+
+.thumb {
+  position: relative;
+  flex: none;
+  overflow: hidden;
+}
+
+.thumb img {
+  position: absolute;
+  max-width: none;
+  image-rendering: pixelated;
+}
+
+.name {
+  font-family: var(--font-head);
+  font-size: 15px;
+  line-height: 16px;
+  font-synthesis: none;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 10px;
+  height: 10px;
+  color: var(--accent-text);
+}
+
+.failed {
+  color: var(--danger);
+}
+
+.note {
+  margin: var(--sp-2) 0 0;
+  min-height: 18px;
+  font-family: var(--font-body);
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--ink-2);
+  text-align: center;
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    scale: 0.3;
+  }
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ring,
+  .item,
+  .gallery,
+  .busy .thumb {
+    animation: none;
+  }
+}
+
+/* Windows contrast themes: shadows are not drawn, so boxes get outlines and focus uses Highlight. */
+@media (forced-colors: active) {
+  .icon,
+  .label,
+  .reason,
+  .gallery {
+    outline: 3px solid CanvasText;
+  }
+
+  .item:focus-visible .icon,
+  .cell:focus-visible {
+    outline-color: Highlight;
+  }
+}

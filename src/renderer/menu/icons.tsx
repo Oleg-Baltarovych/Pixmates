@@ -1,0 +1,100 @@
+// Pixel icons of the radial menu (UI-GUIDE §3, from the D-26 spike `docs/design/ui-spike/a-pixel.html`), drawn by code:
+// 10 × 10 bitmaps, one `#` per lit pixel, rendered as crisp SVG rects in `currentColor`. Decorative: the item's label
+// names it (`aria-hidden`).
+const ICONS = {
+  swap: [
+    '..#.......',
+    '.##.......',
+    '##########',
+    '.##.......',
+    '..#.......',
+    '.......#..',
+    '.......##.',
+    '##########',
+    '.......##.',
+    '.......#..',
+  ],
+  moon: [
+    '..#####...',
+    '.###......',
+    '###.......',
+    '##........',
+    '##........',
+    '##........',
+    '###.......',
+    '.###....#.',
+    '..#######.',
+    '...#####..',
+  ],
+  gear: [
+    '....##....',
+    '.#.####.#.',
+    '..######..',
+    '.###..###.',
+    '####..####',
+    '####..####',
+    '.###..###.',
+    '..######..',
+    '.#.####.#.',
+    '....##....',
+  ],
+  hide: [
+    '#.........',
+    '.#..###...',
+    '..######..',
+    '.##.#..##.',
+    '##..##..##',
+    '##...##.##',
+    '.##...#.#.',
+    '..####.#..',
+    '........#.',
+    '.........#',
+  ],
+  check: [
+    '.........#',
+    '........##',
+    '.......##.',
+    '#.....##..',
+    '##...##...',
+    '.##.##....',
+    '..###.....',
+    '...#......',
+    '..........',
+    '..........',
+  ],
+  cross: [
+    '##......##',
+    '.##....##.',
+    '..##..##..',
+    '...####...',
+    '....##....',
+    '...####...',
+    '..##..##..',
+    '.##....##.',
+    '##......##',
+    '..........',
+  ],
+} as const;
+
+export type IconName = keyof typeof ICONS;
+
+/** One path of unit squares per lit pixel. */
+const pathOf = (rows: readonly string[]): string =>
+  rows
+    .flatMap((row, y) =>
+      row.split('').flatMap((cell, x) => (cell === '#' ? [`M${String(x)} ${String(y)}h1v1h-1z`] : [])),
+    )
+    .join('');
+
+const PATHS = Object.fromEntries(Object.entries(ICONS).map(([name, rows]) => [name, pathOf(rows)])) as Record<
+  IconName,
+  string
+>;
+
+export function Icon({ name, className }: { readonly name: IconName; readonly className?: string | undefined }) {
+  return (
+    <svg className={className} viewBox="0 0 10 10" shapeRendering="crispEdges" aria-hidden="true" focusable="false">
+      <path fill="currentColor" d={PATHS[name]} />
+    </svg>
+  );
+}

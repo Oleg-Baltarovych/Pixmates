@@ -34,5 +34,14 @@
   "character.knight.name": "Сер Одо",
   "character.knight.trait": "Шляхетний лицар, якому трохи страшно від усього",
   "character.vampire.name": "Граф Веспер",
-  "character.vampire.trait": "Театральний граф, що оживає вночі"
+  "character.vampire.trait": "Театральний граф, що оживає вночі",
+  "menu.label": "Меню персонажа",
+  "menu.item.switch": "Персонаж",
+  "menu.item.quiet": "Тихий режим",
+  "menu.item.settings": "Налаштування",
+  "menu.item.hide": "Сховати",
+  "menu.quiet.soon": "З’явиться пізніше",
+  "menu.gallery": "Обрати персонажа",
+  "menu.pack.loading": "Завантажуємо: {{name}}…",
+  "menu.pack.failed": "Не вдалося завантажити: {{name}}"
 }

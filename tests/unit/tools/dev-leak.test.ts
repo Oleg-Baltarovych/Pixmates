@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -59,12 +59,16 @@ describe('findDevLeaks', () => {
   it('matches the dev block in src/main/index.ts', () => {
     const index = readFileSync(join(root, 'src', 'main', 'index.ts'), 'utf8');
     const bundle = outDir({ 'index.js': index });
-    expect(findDevLeaks(bundle)).toEqual(expect.arrayContaining(['index.js: capture-stage', 'index.js: dev-windows']));
+    expect(findDevLeaks(bundle)).toEqual(
+      expect.arrayContaining(['index.js: capture-stage', 'index.js: dev-windows', 'index.js: capture-menu']),
+    );
   });
 
   // Exported dev identifiers survive minification in a chunk's export list; each must exist in src/main/dev.
   it('matches the exports of src/main/dev', () => {
-    const dev = ['capture.ts'].map((name) => readFileSync(join(root, 'src', 'main', 'dev', name), 'utf8')).join('\n');
+    const dev = readdirSync(join(root, 'src', 'main', 'dev'))
+      .map((name) => readFileSync(join(root, 'src', 'main', 'dev', name), 'utf8'))
+      .join('\n');
     const exported = [...dev.matchAll(/^export (?:function|const) (\w+)/gm)].flatMap((m) =>
       m[1] === undefined ? [] : [m[1]],
     );

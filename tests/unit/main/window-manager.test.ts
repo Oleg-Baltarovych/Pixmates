@@ -141,7 +141,7 @@ describe('WindowManager menu window (M1-25)', () => {
       },
     ],
     [
-      'Esc',
+      'Esc before the page loaded',
       (w: FakeWindow) => {
         w.emitContents('before-input-event', { preventDefault: vi.fn() }, { type: 'keyDown', key: 'Escape' });
       },
@@ -214,7 +214,7 @@ describe('WindowManager menu window (M1-25)', () => {
     }
   });
 
-  it('Esc is taken from the page; other keys and key-ups pass', () => {
+  it('Esc is taken from a page that has not loaded; other keys and key-ups pass', () => {
     const windows = new WindowManager(paths, () => ({}));
     windows.openMenu(bounds, hooks());
     const menu = menuWindow();
@@ -227,6 +227,17 @@ describe('WindowManager menu window (M1-25)', () => {
     menu?.emitContents('before-input-event', esc, { type: 'keyDown', key: 'Escape' });
     expect(esc.preventDefault).toHaveBeenCalled();
     expect(menu?.destroyed).toBe(true);
+  });
+
+  it('once the page loaded, Esc goes to it (Esc closes the gallery first, M1-31): main neither takes nor closes', () => {
+    const windows = new WindowManager(paths, () => ({}));
+    windows.openMenu(bounds, hooks());
+    const menu = menuWindow();
+    menu?.emitContents('did-finish-load');
+    const esc = { preventDefault: vi.fn() };
+    menu?.emitContents('before-input-event', esc, { type: 'keyDown', key: 'Escape' });
+    expect(esc.preventDefault).not.toHaveBeenCalled();
+    expect(menu?.destroyed).toBe(false);
   });
 
   it('destroyAll destroys every window it created, the menu included', () => {

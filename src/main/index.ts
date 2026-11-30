@@ -13,10 +13,11 @@ import { devSurfaces } from './app/dev-build.ts';
 import { isDebugLaunch } from './app/launch-guard.ts';
 import { registerLifecycle } from './app/lifecycle.ts';
 import { loadFxAtlas } from './characters/fx-atlas.ts';
-import { loadRegistry } from './characters/registry.ts';
+import { loadRegistry, type CharacterPack } from './characters/registry.ts';
 import { nextCharacter, parseArtLineup, selectCharacters, switchTargets } from './characters/selection.ts';
 import { createTranslator } from './i18n.ts';
 import { MenuService } from './menu/service.ts';
+import { menuState } from './menu/state.ts';
 import { IpcRouter } from './ipc/handle.ts';
 import { HOTKEYS, HotkeyService, onePerHold } from './services/hotkeys.ts';
 import { createWin32Binding } from './sensors/desktop.win32.ts';
@@ -169,14 +170,15 @@ function main(): void {
   // Tray list and "next" (M1-23): every registered pack, built-ins in roster order; none in the dev lineup.
   const switchable = switchTargets(registry.packs.keys(), lineup !== undefined);
   // Radial menu (M1-25, ADR 015): its gallery = the switch targets, or just the one on stage when there are none.
+  const menuGallery = (): CharacterPack[] => {
+    const ids = switchable.length > 0 ? switchable : [stage.active].filter((id) => id !== undefined);
+    return ids.flatMap((id) => registry.packs.get(id) ?? []);
+  };
   const menu: MenuService = new MenuService({
     windows,
     stage,
     workArea: () => displayForStage().workArea,
-    gallery: () => {
-      const ids = switchable.length > 0 ? switchable : [stage.active].filter((id) => id !== undefined);
-      return ids.flatMap((id) => registry.packs.get(id) ?? []);
-    },
+    gallery: menuGallery,
     switchable: () => switchable,
     now: () => Date.now(),
     clock: () => performance.now(),
@@ -331,6 +333,31 @@ function main(): void {
           });
         } else if (argValue('dev-switches') !== undefined) {
           console.warn('[dev] --dev-switches does nothing without --capture-stage=<dir>');
+        }
+        // `--capture-menu=<dir>` (M1-31): the radial menu page in fixed states, light + dark, and its open latency.
+        const menuCaptureDir = argValue('capture-menu');
+        if (menuCaptureDir !== undefined) {
+          void import('./dev/capture-menu.ts').then(({ captureMenuForDev }) => {
+            captureMenuForDev(
+              {
+                paths,
+                workArea: () => displayForStage().workArea,
+                state: (anchor, switching) => {
+                  const current = stage.active;
+                  return current === undefined
+                    ? undefined
+                    : menuState({
+                        characters: menuGallery(),
+                        current,
+                        switching,
+                        canSwitch: switchable.length > 0,
+                        anchor,
+                      });
+                },
+              },
+              menuCaptureDir,
+            );
+          });
         }
       }
 

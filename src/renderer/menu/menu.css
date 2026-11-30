@@ -1,4 +1,6 @@
-/* The radial menu window is transparent around its items (ADR 015); M1-31 adds tokens.css and the menu styles. */
+/* The radial menu window is transparent around its items (ADR 015); tokens and fonts are the shared UI ones (D-26). */
+@import '../shared/tokens.css';
+
 html,
 body {
   margin: 0;
@@ -7,4 +9,10 @@ body {
   overflow: hidden;
   background: transparent;
   user-select: none;
+  font-family: var(--font-body);
+  color: var(--ink);
+}
+
+#root {
+  height: 100%;
 }

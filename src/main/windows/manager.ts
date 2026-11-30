@@ -11,7 +11,7 @@ const SETTINGS_WINDOW = { width: 640, height: 520, title: 'Pixmates', autoHideMe
  * The radial menu (ADR 015): transparent, frameless, out of the taskbar, fixed in place, always on top; focusable
  * (unlike the stage) so Esc and focus loss reach it.
  */
-const MENU_WINDOW = {
+export const MENU_WINDOW_OPTIONS = {
   transparent: true,
   backgroundColor: '#00000000',
   frame: false,
@@ -138,11 +138,11 @@ export class WindowManager {
   /**
    * Opens the radial menu window at `bounds` (screen DIP); false while one is still open. It is raised above the stage
    * (`screen-saver` + `moveTop`) and focused once ready, and destroyed on focus loss, on Esc, or when it never got focus
-   * (ADR 015); Esc is taken in main before the page sees it, so a page that never loads still closes.
+   * (ADR 015); Esc is taken in main until the page loads, so a page that never loads still closes.
    */
   openMenu(bounds: MenuBounds, hooks: MenuHooks): boolean {
     if (this.windowOf('menu')) return false;
-    const win = createSecureWindow({ role: 'menu', paths: this.#paths, window: { ...MENU_WINDOW, ...bounds } });
+    const win = createSecureWindow({ role: 'menu', paths: this.#paths, window: { ...MENU_WINDOW_OPTIONS, ...bounds } });
     let focusCheck: ReturnType<typeof setTimeout> | undefined;
     win.once('ready-to-show', () => {
       // Bounds again, as the stage does: at 125 % the constructor rounds the DIP size to whole physical px (490 → 492)
@@ -164,12 +164,16 @@ export class WindowManager {
     win.on('blur', () => {
       win.destroy();
     });
+    // Esc until the page has loaded (one that never loads still closes); after that the page owns Esc, which closes
+    // the gallery first and else sends `menu:action close` (M1-31). Blur still closes a page that stopped answering.
+    let pageLoaded = false;
     win.webContents.on('before-input-event', (event, input) => {
-      if (input.type !== 'keyDown' || input.key !== 'Escape') return;
+      if (pageLoaded || input.type !== 'keyDown' || input.key !== 'Escape') return;
       event.preventDefault();
       win.destroy();
     });
     win.webContents.on('did-finish-load', () => {
+      pageLoaded = true;
       hooks.onLoad();
     });
     win.on('closed', () => {
