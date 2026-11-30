@@ -280,6 +280,13 @@ cream outline for dark IDEs). Atlas 96 × 160, `fxManifestSchema`. Built by `pnp
 (electron-builder copies only `resources/characters`) and not loaded until M1. The `fx` joint (head + 9, −9) is the
 mark anchor; it is exported per frame to the sheet tool now, and reaches the manifest/IPC in M1.
 
+**Covers (D-33, `assets-src/fx/cover.ts`):** body-sized FX ≠ marks, one strip each below the mark rows at its own
+frame size (≤ 48 × 56, `FX_LIMITS.coverMax`), manifest `covers` (required, may be `{}`; never a mark's name). `poof`
+= 48 × 56, 5 frames @ 12 fps, once (`COVER_PLAY`): authored lobes (integer discs) minus hole discs, cool grey-violet
+tones lit top-left (shine arc, round light body, rim shade crescent, front-lobe cast shade), selective coloured
+outline, dithered wisps; its centre px goes on the foot pivot + `FX_COVER_OFFSET_ART` (0, −28), i.e. exactly on the
+character frame; frames 1–2 opaque over every built-in idle px. Atlas now 240 × 216.
+
 ## Builder checks (`tools/lib/sprites.ts`)
 Palette-only px, binary alpha, non-empty, frame size, **row 0 transparent** (`headroom`), frame counts = pose
 lengths, shelf atlas ≤ 1024² (first-fit decreasing, longest strips first; 48 × 56 × 103 frames → 1008 × 336,
@@ -288,4 +295,5 @@ lengths, shelf atlas ≤ 1024² (first-fit decreasing, longest strips first; 48 
 
 ## Review commands
 `pnpm sprites:sheet --review` (dummies + maid preview), `pnpm sprites:preview --review` (real-size APNGs on 4
-backdrops), `pnpm sprites:sheet --fx` (FX sheet + marks on the review bodies) → `reports/sprites/`.
+backdrops), `pnpm sprites:sheet --fx` (FX sheet + marks on the review bodies + covers over the 8 idles,
+`fx-cover.png`) → `reports/sprites/`.
