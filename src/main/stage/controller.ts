@@ -24,10 +24,12 @@ import type {
   CoreState,
   DesktopWindow,
   Effect,
+  EngineStep,
   FxMark,
   Layer,
   MoodState,
   PowerState,
+  StepResult,
   World,
 } from '../../core/types.ts';
 import { CHANNEL, type PayloadOf, type StageAnimation, type StageInput } from '../../shared/ipc.ts';
@@ -135,6 +137,10 @@ export interface StageControllerDeps {
 }
 
 type FrameState = PayloadOf<'stage:frame-state'>;
+/** One step of the core: an event through the engine, or a dev scenario's transition (`runCore`). */
+type CoreStep = (core: CoreState, now: number) => EngineStep;
+/** A pure core transition (core functions on the state), as a dev scenario runs it (`runCore`). */
+export type CoreTransition = (state: CoreState, now: number) => StepResult;
 type ShowEffect = Extract<Effect, { type: 'Show' }>;
 /** The last `Show` as the stage draws it: the anim resolved through the manifest fallbacks, stamped at its `now`. */
 type Shown = Omit<ShowEffect, 'type'> & { readonly sinceMs: number };
@@ -164,7 +170,7 @@ export class StageController {
   /** `stage:hit` per sender role, ≤ `STAGE_HIT.hz`, the latest always delivered. */
   readonly #hitGates = new Map<WindowRole, LatestGate<boolean>>();
   /** Events raised while effects are interpreted (a refused load, a menu that cannot open) run after them, in order. */
-  readonly #queue: CoreEvent[] = [];
+  readonly #queue: CoreStep[] = [];
   #draining = false;
   /** Sensed desktop windows (overlay DIP, front to back); empty until the desktop sensor reports. */
   #windows: readonly DesktopWindow[] = [];
@@ -396,6 +402,20 @@ export class StageController {
     this.#dispatch({ type: 'menu-closed' });
   }
 
+  /**
+   * Dev capture scenarios only (plan M1-33, the scenario runner under `main/dev`; nothing in the product calls it, no
+   * IPC reaches it): runs `transition` — core functions such as a fixed start state from `initialState`, then `startTravel` — on
+   * the core as one step, its effects interpreted like an event's, then the core's own deadline is armed. Main still
+   * decides nothing: the transition is the core's.
+   */
+  runCore(transition: CoreTransition): void {
+    this.#run((core, now) => {
+      const result = transition(core, now);
+      // A deadline already due runs at the scheduler's next timer turn.
+      return { ...result, wakeAt: wakeAtOf(result.state, now) };
+    });
+  }
+
   /** Switch to `id` (tray, menu, hotkey): it arrives with its stored mood; the core runs the transition. */
   requestSwitch(id: CharacterId): void {
     if (this.#disposed) return;
@@ -570,8 +590,13 @@ export class StageController {
 
   /** Steps the core with `event` and every event its effects raise, then pushes the stage snapshot once. */
   #dispatch(event: CoreEvent): void {
+    this.#run(stepWith(event));
+  }
+
+  /** Runs `next` and every event its effects raise, then pushes the stage snapshot once. */
+  #run(next: CoreStep): void {
     if (this.#disposed) return;
-    this.#queue.push(event);
+    this.#queue.push(next);
     if (this.#draining) return;
     this.#draining = true;
     try {
@@ -593,13 +618,13 @@ export class StageController {
     this.#deps.syncMenu?.();
   }
 
-  #step(event: CoreEvent): void {
+  #step(next: CoreStep): void {
     const core = this.#ensureCore();
     if (!core) return;
     const now = this.#deps.now();
     let wakeAt: number | null | undefined;
     try {
-      const result = step(core, event, now);
+      const result = next(core, now);
       this.#core = result.state;
       for (const effect of result.effects) {
         // An effect reset the core (`#commit`): the rest of this step belongs to the core that was dropped.
@@ -647,7 +672,7 @@ export class StageController {
         return;
       }
       case 'OpenMenu':
-        if (!(this.#deps.openMenu?.(effect.x, effect.y) ?? false)) this.#queue.push({ type: 'menu-closed' });
+        if (!(this.#deps.openMenu?.(effect.x, effect.y) ?? false)) this.#queue.push(stepWith({ type: 'menu-closed' }));
         return;
       case 'LoadCharacter':
         this.#load(effect.id);
@@ -735,18 +760,20 @@ export class StageController {
     if (primary?.pack.id === id) {
       // A request back to the one on stage: its atlas is already there.
       this.#ready = primary;
-      this.#queue.push({
-        type: 'character-loaded',
-        id,
-        ok: true,
-        anims: Object.keys(primary.pack.manifest.animations),
-      });
+      this.#queue.push(
+        stepWith({
+          type: 'character-loaded',
+          id,
+          ok: true,
+          anims: Object.keys(primary.pack.manifest.animations),
+        }),
+      );
       return;
     }
     const pack = this.#deps.pack?.(id);
     if (!pack) {
       console.warn(`[switch] ${id}: no such pack`);
-      this.#queue.push({ type: 'character-loaded', id, ok: false });
+      this.#queue.push(stepWith({ type: 'character-loaded', id, ok: false }));
       return;
     }
     this.#incoming = { key: pack.id, pack };
@@ -806,12 +833,18 @@ export class StageController {
     const after = this.#sizing();
     if (before?.frameH !== after?.frameH || before?.refH !== after?.refH) {
       this.#scale = this.#presetScale(this.#preset);
-      this.#queue.push({ type: 'world', world: this.#world() });
+      this.#queue.push(stepWith({ type: 'world', world: this.#world() }));
     }
     this.#pushCharacters();
     this.#deps.onCommit?.(ready.pack);
   }
 }
+
+/** `event` through the engine. */
+const stepWith =
+  (event: CoreEvent): CoreStep =>
+  (core, now) =>
+    step(core, event, now);
 
 /** The rate gate of `role` in `gates`, created on first use. */
 function gateOf(

@@ -24,7 +24,7 @@ import { createWin32Binding } from './sensors/desktop.win32.ts';
 import { TrayService } from './services/tray.ts';
 import { trayCharacter, type TrayState } from './services/tray-menu.ts';
 import { StageController, stageWindowOptions } from './stage/controller.ts';
-import { connectSensors, ownHandles } from './stage/sensing.ts';
+import { connectSensors, ownHandles, type SensingTarget } from './stage/sensing.ts';
 import { openDb } from './storage/db.ts';
 import { MoodBuffer } from './storage/moods.ts';
 import { unsavedStores } from './storage/persistence.ts';
@@ -249,8 +249,23 @@ function main(): void {
       });
       Menu.setApplicationMenu(null); // before any window: no default menu (and its devtools/reload accelerators)
       stage.attach(windows.createStage());
+      // Dev `--capture-scenario` (M1-33): the scenario scripts the windows (a fake window top) and the idle time (the
+      // sleep override), so the real desktop and user-idle reports never reach the core while it runs.
+      let sensed: SensingTarget = stage;
+      if (import.meta.env.DEV && dev && argValue('capture-scenario') !== undefined) {
+        sensed = {
+          onSensing: (sink) => {
+            stage.onSensing(sink);
+          },
+          onWindows: () => undefined,
+          onUserIdle: () => undefined,
+          onPower: (state) => {
+            stage.onPower(state);
+          },
+        };
+      }
       // Same tick as ready and attach: the idle sensor listens before any lock could slip by (plan M1-21/22).
-      const sensors = connectSensors(stage, {
+      const sensors = connectSensors(sensed, {
         desktop: {
           binding: createWin32Binding,
           toDip: (rect) => screen.screenToDipRect(null, rect),
@@ -317,22 +332,45 @@ function main(): void {
         }
         const captureDir = argValue('capture-stage');
         if (captureDir !== undefined) {
-          // Loaded on demand: a dev-build-only chunk.
-          // `--dev-switches=<n>` (M1-30, `DEV_SWITCHES` bounds): that many «next character» switches, captured, instead
-          // of one shot.
-          void import('./dev/capture.ts').then(({ captureStageForDev, captureSwitchesForDev, devSwitchCount }) => {
-            const switches = devSwitchCount(argValue('dev-switches'));
-            if (switches !== undefined) {
-              captureSwitchesForDev(() => windows.windowOf('stage'), captureDir, switchNext, switches);
-              return;
-            }
-            const poses = process.argv.includes('--capture-poses')
-              ? { character: () => stage.active, scale: () => stage.scale }
-              : undefined;
-            captureStageForDev(() => windows.windowOf('stage'), captureDir, poses);
-          });
-        } else if (argValue('dev-switches') !== undefined) {
-          console.warn('[dev] --dev-switches does nothing without --capture-stage=<dir>');
+          // Loaded on demand: dev-build-only chunks.
+          // `--capture-scenario=<name>` (M1-33): one behaviour scenario on the real core for every switchable
+          // character, captured into `<dir>/<name>/<id>/`; then the app quits.
+          const scenario = argValue('capture-scenario');
+          if (scenario !== undefined) {
+            void import('./dev/capture-scenario.ts').then(({ captureScenarioForDev }) => {
+              captureScenarioForDev(
+                {
+                  stage: () => windows.windowOf('stage'),
+                  controller: stage,
+                  roster: switchable,
+                  quit: () => {
+                    app.quit();
+                  },
+                },
+                scenario,
+                captureDir,
+              );
+            });
+          } else {
+            // `--dev-switches=<n>` (M1-30, `DEV_SWITCHES` bounds): that many «next character» switches, captured,
+            // instead of one shot.
+            void import('./dev/capture.ts').then(({ captureStageForDev, captureSwitchesForDev, devSwitchCount }) => {
+              const switches = devSwitchCount(argValue('dev-switches'));
+              if (switches !== undefined) {
+                captureSwitchesForDev(() => windows.windowOf('stage'), captureDir, switchNext, switches);
+                return;
+              }
+              const poses = process.argv.includes('--capture-poses')
+                ? { character: () => stage.active, scale: () => stage.scale }
+                : undefined;
+              captureStageForDev(() => windows.windowOf('stage'), captureDir, poses);
+            });
+          }
+        } else {
+          if (argValue('dev-switches') !== undefined)
+            console.warn('[dev] --dev-switches does nothing without --capture-stage=<dir>');
+          if (argValue('capture-scenario') !== undefined)
+            console.warn('[dev] --capture-scenario does nothing without --capture-stage=<dir>');
         }
         // `--capture-menu=<dir>` (M1-31): the radial menu page in fixed states, light + dark, and its open latency.
         const menuCaptureDir = argValue('capture-menu');

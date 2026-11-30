@@ -19,23 +19,32 @@ import { sendEvent } from '../ipc/handle.ts';
 
 const DELAY_MS = 4000;
 const PAD = 24;
-const BACKDROPS = { light: [236, 240, 244], dark: [27, 31, 42] } as const;
+export const CAPTURE_BACKDROPS = { light: [236, 240, 244], dark: [27, 31, 42] } as const;
 /** The edge marker colour (`Shot.marker`): magenta, on neither backdrop nor any built-in palette. */
 const MARKER = [255, 0, 255] as const;
 
 type FrameState = PayloadOf<'stage:frame-state'>;
 
 /** The surface the sprite stands or sits on (overlay DIP), and whether to draw it. */
-interface Edge {
+export interface Edge {
   readonly y: number;
   /** The display's scale factor: the captured bitmap is in device px whatever the image reports. */
   readonly scaleFactor: number;
   readonly marker: boolean;
 }
 
+/** One shot composited over both backdrops (BGRA, device px), as written to disk. */
+export interface Composite {
+  readonly width: number;
+  readonly height: number;
+  readonly light: Buffer;
+  readonly dark: Buffer;
+}
+
 /** Writes `<name>-light.png` / `<name>-dark.png` (the sprite crop over each backdrop) and `<name>-capture.json` (geometry,
- * device px; with `edge`: its device row and the sprite's opaque rows above and below it). */
-function compose(image: NativeImage, dir: string, name: string, edge?: Edge): void {
+ * device px; with `edge`: its device row and the sprite's opaque rows above and below it). Returns the two composites
+ * (M1-33 contact sheets), or undefined when nothing on the page is opaque. */
+export function composeShot(image: NativeImage, dir: string, name: string, edge?: Edge): Composite | undefined {
   const page = image.getSize();
   // The bitmap is in device px (125 % → 1.25× the DIP size): crop and scan in device px, never resample.
   const scaleFactor = image.getScaleFactors()[0] ?? 1;
@@ -73,12 +82,14 @@ function compose(image: NativeImage, dir: string, name: string, edge?: Edge): vo
         }),
   };
   writeFileSync(join(dir, `${name}-capture.json`), JSON.stringify(info, null, 2));
-  if (maxX < 0) return;
+  if (maxX < 0) return undefined;
   const x0 = Math.max(0, minX - PAD);
   const y0 = Math.max(0, minY - PAD);
   const cw = Math.min(w, maxX + PAD + 1) - x0;
   const ch = Math.min(height, maxY + PAD + 1) - y0;
-  for (const [backdrop, [r, g, b]] of Object.entries(BACKDROPS)) {
+  const composites: Partial<Record<keyof typeof CAPTURE_BACKDROPS, Buffer>> = {};
+  for (const backdrop of ['light', 'dark'] as const) {
+    const [r, g, b] = CAPTURE_BACKDROPS[backdrop];
     const out = Buffer.alloc(cw * ch * 4);
     for (let y = 0; y < ch; y++) {
       for (let x = 0; x < cw; x++) {
@@ -97,7 +108,10 @@ function compose(image: NativeImage, dir: string, name: string, edge?: Edge): vo
     }
     const png = nativeImage.createFromBitmap(out, { width: cw, height: ch }).toPNG();
     writeFileSync(join(dir, `${name}-${backdrop}.png`), png);
+    composites[backdrop] = out;
   }
+  const { light, dark } = composites;
+  return light && dark ? { width: cw, height: ch, light, dark } : undefined;
 }
 
 /** What the pose series needs from the stage controller. */
@@ -214,7 +228,7 @@ function capturePoses(stage: () => BrowserWindow | undefined, dir: string, sourc
       push(win, character, SEQ_BASE + 2 * index + 1, pose, shot.fx);
       await new Promise((resolve) => setTimeout(resolve, shot.atMs));
       const edge = shot.raised === true ? { y, scaleFactor, marker: shot.marker === true } : undefined;
-      compose(await win.webContents.capturePage(), dir, `stage-${shot.name}`, edge);
+      composeShot(await win.webContents.capturePage(), dir, `stage-${shot.name}`, edge);
     }
     // The stage now drops the core's own snapshots (their seq is lower) until a restart: leave it showing a standing
     // idle on the floor rather than the last (hidden) shot.
@@ -241,7 +255,7 @@ export function captureStageForDev(stage: () => BrowserWindow | undefined, dir: 
     const win = stage();
     if (!win) return;
     void win.webContents.capturePage().then((image) => {
-      compose(image, dir, 'stage');
+      composeShot(image, dir, 'stage');
       console.log(`[dev] stage captured to ${dir}`);
     });
   }, DELAY_MS);
@@ -286,7 +300,7 @@ export function captureSwitchesForDev(
         waited = at;
         const win = stage();
         if (!win) return;
-        compose(await win.webContents.capturePage(), dir, `switch-${String(i)}-${String(at)}`);
+        composeShot(await win.webContents.capturePage(), dir, `switch-${String(i)}-${String(at)}`);
       }
       await new Promise((resolve) => setTimeout(resolve, SWITCH_EVERY_MS - waited));
     }

@@ -18,13 +18,27 @@ export const DEV_MARKERS = [
   'capture-poses',
   'dev-switches',
   'capture-menu',
+  'capture-scenario',
   // Exported names of src/main/dev/capture.ts.
   'captureStageForDev',
   'captureSwitchesForDev',
   'DEV_SWITCHES',
   'devSwitchCount',
+  'composeShot',
+  'CAPTURE_BACKDROPS',
   // Exported name of src/main/dev/capture-menu.ts (M1-31).
   'captureMenuForDev',
+  // Exported names of src/main/dev/capture-scenario.ts and scenarios.ts (M1-33).
+  'captureScenarioForDev',
+  'CAPTURE_SCENARIOS',
+  'scenarioArg',
+  'scenarioPhaseOf',
+  'scenarioFolderOf',
+  'scenarioStart',
+  'scenarioProblems',
+  'scenarioIndex',
+  'switchHalves',
+  'SCENARIO_SEED',
 ] as const;
 
 /**
