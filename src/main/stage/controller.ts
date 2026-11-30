@@ -677,8 +677,11 @@ export class StageController {
         this.#show(effect, now);
         return;
       case 'Fx':
-        // An end already past adds nothing.
-        if (effect.untilMs !== null && effect.untilMs <= now) return;
+        // An end already past ends that mark now (D-33: the core cuts the switch cover short when a poof is left early).
+        if (effect.untilMs !== null && effect.untilMs <= now) {
+          if (this.#fx.delete(effect.mark)) this.#frameDirty = true;
+          return;
+        }
         this.#fx.set(effect.mark, effect.untilMs);
         this.#frameDirty = true;
         return;

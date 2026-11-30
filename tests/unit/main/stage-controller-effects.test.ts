@@ -2,7 +2,7 @@
 // the switch's main side, persistence and sensing — on a fake stage window, the real core, fake timers.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { POINTER_SAMPLES, POKE, STAGE_ACTIONS, STAGE_HIT } from '../../../src/content/cursor.ts';
-import { SWITCH_LOAD_TIMEOUT_MS, USER_IDLE_SLEEP_MS } from '../../../src/content/behavior.ts';
+import { SWITCH_LOAD_TIMEOUT_MS, SWITCH_POOF, USER_IDLE_SLEEP_MS } from '../../../src/content/behavior.ts';
 import { shownAt } from '../../../src/core/behavior/engine.ts';
 import { FX_ATLAS_URL } from '../../../src/shared/app-scheme.ts';
 import { IPC } from '../../../src/shared/ipc.ts';
@@ -691,6 +691,30 @@ describe('character switch (main side)', () => {
     for (const frame of after) expect(gothAnims).toContain(frame.anim);
     // The arrival names an anim goth lacks (walk-in → walk, poof → its smoke pose); it is drawn as goth's fallback.
     expect(after.some((f) => f.anim === 'idle_b' || f.anim === 'wave')).toBe(true);
+  });
+
+  it('a poof left early (drag) drops the cover from the next snapshot: an Fx whose end has passed deletes it (D-33)', () => {
+    // A maid without `walk` never walks off: she always poofs.
+    const still = stubPack(
+      'pixmates.maid',
+      ALL_ANIMS.filter((anim) => anim !== 'walk'),
+    );
+    const { stage, window, send } = rig({ pack: (id) => packs.get(id) }, [still]);
+    stage.attach(window.win);
+    run(0);
+    stage.requestSwitch('pixmates.goth');
+    send('stage:loaded', { key: 'pixmates.goth', ok: true });
+    expect(stage.core?.behavior).toMatchObject({ kind: 'switch_out', mode: 'poof' });
+    expect(window.lastFrame()?.fx.map((f) => f.mark)).toEqual(['poof']);
+    run(SWITCH_POOF.swapMs + 10, 10);
+    expect(stage.core?.behavior).toMatchObject({ kind: 'switch_in', mode: 'poof' });
+    // The cloud carries on over the swap with the same end.
+    expect(window.lastFrame()?.key).toBe('pixmates.goth');
+    expect(window.lastFrame()?.fx.map((f) => f.mark)).toEqual(['poof']);
+    send('stage:hit', { overOpaque: true });
+    send('stage:input', { kind: 'drag-start' });
+    expect(stage.core?.behavior.kind).toBe('drag');
+    expect(window.lastFrame()?.fx).toEqual([]);
   });
 
   it('the target arrives with its stored mood', () => {
