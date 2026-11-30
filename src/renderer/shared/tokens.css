@@ -1,0 +1,88 @@
+/*
+ * Design tokens, direction A "Pixel-native" (D-26, docs/design/UI-GUIDE.md §2 v0). One source for the styled React
+ * pages (radial menu M1-31, bubble M2, settings M5). The theme follows Windows light/dark (`prefers-color-scheme`
+ * follows `nativeTheme`). Radius is always 0; boxes are drawn with zero-blur shadows (`--pixel-box`).
+ */
+@import './fonts.css';
+
+:root {
+  /* Cast colours (both themes). */
+  --lilac: #7656c9;
+  --fox: #2f5aa6;
+  --herb: #3f7a3a;
+  --menpo: #c0392b;
+  --mustard: #e0a52e;
+  --steel: #aeb7c4;
+  --night: #24304d;
+  --skin: #f3c9a8;
+
+  /* Light theme. */
+  --page: #f2e8d5;
+  --surface: #fffaf0;
+  --surface-2: #f4e7cf;
+  --surface-3: #e8d6b4;
+  --ink: #2a2238;
+  --ink-2: #5d536e;
+  --line: #2a2238;
+  --edge: var(--line);
+  --shadow: rgba(42, 34, 56, 0.28);
+  --accent: var(--lilac);
+  --accent-ink: #fff;
+  --accent-text: #6548b8;
+  --accent-soft: #e6ddff;
+  --select: var(--mustard);
+  --select-ink: #2a2238;
+  --ok: #2f6e2b;
+  --danger: #b3261e;
+  --danger-soft: #fbe1dc;
+  --warn-soft: #fbefcf;
+  --focus: #2a2238;
+  --focus-on-accent: #ffffff;
+  --code-bg: #1d1830;
+  --code-ink: #f4eeff;
+
+  /* Type (UI-GUIDE §2.2). */
+  --font-body: 'Rubik', 'Segoe UI', sans-serif;
+  --font-head: 'Tiny5', 'Rubik', sans-serif;
+  --font-tiny: 'Press Start 2P', monospace;
+  --font-mono: 'Cascadia Mono', Consolas, monospace;
+
+  /* Spacing, borders, shadows (UI-GUIDE §2.3). */
+  --sp-1: 3px;
+  --sp-2: 6px;
+  --sp-3: 8px;
+  --sp-4: 12px;
+  --sp-5: 16px;
+  --sp-6: 24px;
+  --sp-7: 32px;
+  --b: 3px;
+  --pixel-box:
+    0 calc(-1 * var(--b)) 0 0 var(--line), 0 var(--b) 0 0 var(--line), calc(-1 * var(--b)) 0 0 0 var(--line),
+    var(--b) 0 0 0 var(--line);
+  --pixel-box-2: 0 -2px 0 0 var(--line), 0 2px 0 0 var(--line), -2px 0 0 0 var(--line), 2px 0 0 0 var(--line);
+  --drop: 6px 9px 0 0 var(--shadow);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #15121f;
+    --surface: #221c33;
+    --surface-2: #2c2542;
+    --surface-3: #3a3156;
+    --ink: #f4eeff;
+    --ink-2: #b8acd6;
+    --line: #0b0912;
+    --edge: #7a6ea0;
+    --shadow: rgba(0, 0, 0, 0.55);
+    --accent: #a58cf0;
+    --accent-ink: #15121f;
+    --accent-text: #a58cf0;
+    --accent-soft: #3a2f63;
+    --ok: #7fd27a;
+    --danger: #ff8a7a;
+    --danger-soft: #4a1f26;
+    --warn-soft: #4a3a18;
+    --focus: #ffd166;
+    --focus-on-accent: #15121f;
+  }
+}
