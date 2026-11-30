@@ -1,7 +1,7 @@
 # 015. Radial menu: a lazy transparent React window, not Pixi on the stage
 
-- Status: Accepted (owner, 2026-11-28)
-- Date: 2026-11-28
+- Status: Accepted (owner, 2026-11-28); **Implemented** in M1 (M1-25 window, M1-26 preload, M1-31 page; see Result)
+- Date: 2026-11-28 (result 2026-11-30)
 
 ## Context
 D-26 / UI-GUIDE §3: right-click on the character opens a radial menu (items on a 175-px radius, Tiny5 labels, Rubik
@@ -37,3 +37,15 @@ area. React 19 + CSS Modules + `tokens.css` (UI-GUIDE §2), bundled fonts. **Cre
   applies); a fourth window role in IPC, CSP and the protocol handler.
 - Follow-ups: SPEC §3.1 (window list) and §3.2 (channels); if open latency > 400 ms, pre-warm the window hidden after
   the first use (costs idle RAM — owner decision).
+
+## Result (M1 close, 2026-11-30)
+Built as decided; SPEC §3.1 / §3.2 describe it (v1.24). Deviations from the text above (plan rows M1-25, M1-31):
+- The window (490 DIP; 492 at 125 % after whole-px rounding) is centred on the **right-click point**, not on the
+  character's pivot; the page gets that point as `menu:state.anchor` and lays the arc around it.
+- Esc belongs to main only until `did-finish-load`, then to the page (gallery first). The window is also destroyed on
+  `render-process-gone` / `unresponsive`, when it does not get focus, and when the core leaves `menu`.
+- A `switch` choice keeps the menu open to show the load; it closes when the switch takes the stage.
+
+Open latency (window construction → `ready-to-show`, real React page, dev, 125 %): M1-31 101–235 ms; M1-34 12 opens
+min 99 / median 104 / max 230 ms (the max is the cold first open). Well under 400 ms → **no pre-warm**. Idle cost:
+none — no menu renderer while closed (M1-31 perf 0.63 % CPU / 270.7 MB; M1-34 ×8 within budget).

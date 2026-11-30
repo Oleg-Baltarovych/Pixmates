@@ -4,6 +4,10 @@
 > Entries are verbatim and not maintained: finished-task narratives, superseded decisions (D-17, D-19 / ADR 011, MA-46), review rounds.
 > Current state, rules and gotchas live in `docs/CONTEXT.md`; decisions in `docs/adr/` and `docs/SPEC-REVIEW.md`.
 
+> 2026-11-30 (M1-36): the per-step M1 status entry (M1-00…M1-34) and the long "Last updated" line were trimmed from
+> CONTEXT.md, not copied here; read them in git at `f20bc26:docs/CONTEXT.md` or in the plan rows of
+> `docs/plans/2026-11-28-m1.md`.
+
 ## Status header at the time of the move
 > Last updated: 2026-11-25 (**D-20: back to chibi 48 × 56 — ADR 012 supersedes ADR 011**; maid/kitsune/witch signed off, goth re-sign-off after the stern pass; ronin = armoured samurai with a menpō; plan §«D-20» MA-60 ✅ docs, MA-61 ✅ adult layer removed + chibi ronin base, MA-62 ✅ stern kit + rules, MA-63 ✅ mouth-mask slot, MA-64 ✅ goth stern, owner sign-off 2026-11-25; MA-65 ✅ ronin armoured chibi, owner sign-off 2026-11-25; next MA-66 coder)
 

@@ -1,7 +1,7 @@
 # 014. Desktop window sensing: own Win32 calls over koffi FFI, not `get-windows`
 
-- Status: Accepted (owner, 2026-11-28); spike S4 (M1-02, 2026-11-28) passed → mode (a) event hook (see Spike S4 result)
-- Date: 2026-11-28
+- Status: Accepted (owner, 2026-11-28); spike S4 (M1-02, 2026-11-28) passed → mode (a) event hook; **Implemented** in M1 (M1-20, wired M1-22; see Result)
+- Date: 2026-11-28 (result 2026-11-30)
 
 ## Context
 M1 lets the character stand and walk on the top edges of other apps' windows and fall when a window moves or closes
@@ -133,3 +133,18 @@ Code + security review fixes; tests in `tests/unit/main/desktop-{sensor,win32}.t
   most of it), so its far part can be off by the scale ratio; accepted (rare; the overlay is one display).
 - **Maximised windows:** sent as they are (top at the work-area top); core `visibleTops` never makes a top inside the
   sprite headroom (`SPRITE_FRAME_HEIGHT_ART` art px) a ledge, so no sensor filter is needed (SPEC §4.2, M1-06).
+
+## Result (M1 close, 2026-11-30)
+Built as decided: WinEvent hook + slow refresh, no titles, no process access, `get-windows` never added. SPEC §2 and
+§4.2 describe it (v1.24). Measured (plan `docs/plans/2026-11-28-m1.md`, § M1-02 result, rows M1-20, M1-22, M1-34):
+- Enumeration p95 ≤ 1.8 ms (175 handles); typing in another app +0.03 pp main CPU vs polling.
+- M1-20 spot run, packaged, sensor `fast`: CPU 0.47 / 0.24 % vs off 0.31 / 0.35 %, private ≈ +3.5 MB (inside the
+  gpu-plateau noise). Location events only while `fast`: ≈ 40–230 µs per delivered event (+0.2–0.7 pp at 37 ev/s
+  from another process); 0 events in `slow`.
+- M1-22 (sensor + SQLite + core wired): maid 0.32 % CPU / 269.2 MB; browser process +≈ 9–10 MB vs M1-00 (SQLite,
+  koffi, conf/ajv).
+- M1-34, `pnpm perf` ×8 with the sensor live: CPU avg 0.25–0.54 %, private avg 266.4–275.8 MB (high gpu plateau),
+  within the ADR 007 budget; headroom 4–14 MB.
+- **Open:** the `OBJID_CURSOR` load while the mouse moves over a character standing on a window (`fast`) is still
+  unmeasured (estimate +0.3–3 pp while the mouse moves); owner check carried over from M1-33. Fallback if too high:
+  hook `EVENT_OBJECT_LOCATIONCHANGE` per pid of the window under the character (not built).
