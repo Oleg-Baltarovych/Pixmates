@@ -12,6 +12,7 @@ import { argValue as argOf, perfSeedArg, userDataDirArg } from './app/argv.ts';
 import { devSurfaces } from './app/dev-build.ts';
 import { isDebugLaunch } from './app/launch-guard.ts';
 import { registerLifecycle } from './app/lifecycle.ts';
+import { loadFxAtlas } from './characters/fx-atlas.ts';
 import { loadRegistry } from './characters/registry.ts';
 import { nextCharacter, parseArtLineup, selectCharacters, switchTargets } from './characters/selection.ts';
 import { createTranslator } from './i18n.ts';
@@ -114,6 +115,9 @@ function main(): void {
   const fxRoot = join(resourcesRoot, 'fx');
   const registry = loadRegistry(charactersRoot);
   for (const error of registry.errors) console.warn(`[characters] ${error}`);
+  // Checked like a pack (M1-29); a broken FX folder only costs the marks.
+  const fxAtlas = loadFxAtlas(fxRoot);
+  if (!fxAtlas.ok) console.warn(`[fx] ${fxAtlas.error}; no marks`);
   // Dev-only art lineup (MA-31): `--art-lineup=<ids>`, up to 4 built-ins side by side; rejected when packaged.
   const artLineup = parseArtLineup(process.argv, registry.packs, !dev);
   if (artLineup.kind === 'error') console.error(`[characters] ${artLineup.error}`);
@@ -153,6 +157,7 @@ function main(): void {
       menu.sync();
     },
     animCycle: lineup !== undefined || (dev && process.argv.includes('--anim-cycle')),
+    ...(fxAtlas.ok ? { fx: fxAtlas.atlas } : {}),
   });
   const ipc = new IpcRouter(ipcMain, {
     roleOf: (id) => WINDOW_ROLES.find((role) => windows.windowOf(role)?.webContents.id === id),

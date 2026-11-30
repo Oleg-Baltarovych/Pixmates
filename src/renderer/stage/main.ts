@@ -6,12 +6,13 @@
 // Dev (`--art-lineup` / `--anim-cycle`): every actor plays `DEV_ANIM_CYCLE` in place and frame-states are ignored.
 import 'pixi.js/unsafe-eval'; // first: strict CSP has no 'unsafe-eval'; swaps Pixi's generated shader code for static code
 // Named imports only; `skipExtensionImports` below stops Pixi from loading its browser bundle at init.
-import { Application } from 'pixi.js';
+import { Application, Sprite, Texture } from 'pixi.js';
 import { NEAR_SAMPLES } from '../../content/cursor.ts';
 import {
   DEV_ANIM_CYCLE,
   DRAG_FPS,
   DRAG_STALL_MS,
+  FX_MARK_OFFSET_ART,
   STAGE_FPS,
   STAGE_LAYOUT_DIP,
   WALK_TRAVEL,
@@ -24,13 +25,19 @@ import { stageWindowApi } from '../shared/window-api.ts';
 import { createActor, destroyActor, type Actor, type Pose } from './actor.ts';
 import { snapDip, spriteTopLeft } from './anchor.ts';
 import { stepDrag, type DragEffect, type DragEvent, type DragState } from './drag.ts';
-import { planFrame } from './frame-plan.ts';
+import { planFrame, type FramePlan } from './frame-plan.ts';
+import { markTopLeft, planMarks, receiveMarks, shownAnchor } from './fx.ts';
+import { createFxAtlas, destroyFxAtlas, type FxAtlas } from './fx-atlas.ts';
 import { hitChange, isNear, leftNear, topHit } from './hit-test.ts';
 import { isNewer, toStageClock } from './motion.ts';
 import { devStepMs, playFps } from './timing.ts';
 
 type Payload = PayloadOf<'stage:characters'>;
 type FrameState = PayloadOf<'stage:frame-state'>;
+
+/** Where a mark sits from the FX anchor (`content/stage.ts`); a mark the table lacks is not drawn. */
+const markOffset = (mark: string): { readonly x: number; readonly y: number } | undefined =>
+  Object.entries(FX_MARK_OFFSET_ART).find(([name]) => name === mark)?.[1];
 
 const bridge = stageWindowApi();
 const api = bridge.stage;
@@ -44,8 +51,9 @@ const isDisposed = (): boolean => disposed;
 // Subscribe before any await: main pushes on did-finish-load, which can fire while Pixi initialises.
 let latest: Payload = { entries: [], fx: null, animCycle: false };
 let onPayload = (): void => undefined;
-/** The newest frame-state with its start converted once, at receipt, to the stage clock. */
-let frame: { readonly state: FrameState; readonly start: number } | undefined;
+/** The newest frame-state with its start converted once, at receipt, to the stage clock (and both clocks then). */
+let frame:
+  { readonly state: FrameState; readonly start: number; readonly wallMs: number; readonly monoMs: number } | undefined;
 let onFrame = (): void => undefined;
 const teardown: (() => void)[] = [
   api.onCharacters((payload) => {
@@ -54,7 +62,9 @@ const teardown: (() => void)[] = [
   }),
   api.onFrameState((state) => {
     if (!isNewer(state.seq, frame?.state.seq)) return; // late or out of order
-    frame = { state, start: toStageClock(state.sinceMs, Date.now(), clock()) };
+    const wallMs = Date.now();
+    const monoMs = clock();
+    frame = { state, start: toStageClock(state.sinceMs, wallMs, monoMs), wallMs, monoMs };
     onFrame();
   }),
 ];
@@ -91,6 +101,9 @@ async function start(): Promise<void> {
 
   let actors: Actor[] = [];
   let builtFor = '';
+  /** The shared FX marks atlas (M1-29); undefined = none (no marks drawn). */
+  let fxAtlas: FxAtlas | undefined;
+  let fxBuiltFor = '';
   let renderQueued = false;
   let dragging = false;
   /** Last click-through report: the cursor is over an opaque pixel of a shown actor. */
@@ -194,6 +207,56 @@ async function start(): Promise<void> {
     }
   };
 
+  /**
+   * Draws the actor's live marks over the frame `plan` shows (M1-29): each on its own frame clock, at the frame's FX
+   * anchor + the mark's offset, at the character's scale; nothing while the actor shows nothing. Returns ms until a
+   * mark changes frame or ends (null = never).
+   */
+  const placeMarks = (actor: Actor, plan: FramePlan, now: number): number | null => {
+    const atlas = fxAtlas;
+    const marks =
+      plan.kind === 'show' && atlas ? planMarks(actor.marks, atlas.entry.marks, now, STAGE_FPS.max) : undefined;
+    const drawn = new Set<string>();
+    if (marks && atlas && plan.kind === 'show') {
+      const anchor = shownAnchor(
+        actor.anchors.get(plan.name) ?? [],
+        plan.index,
+        actor.entry.frameSize.w,
+        plan.mirrored,
+      );
+      const dip = pixelDip(actor);
+      for (const { mark, index } of marks.shown) {
+        const texture = atlas.textures.get(mark)?.[index];
+        const offset = markOffset(mark);
+        if (!texture || !anchor || !offset) continue;
+        let sprite = actor.markSprites.get(mark);
+        if (!sprite) {
+          sprite = new Sprite(texture);
+          actor.markSprites.set(mark, sprite);
+          actor.fxLayer.addChild(sprite);
+        }
+        const at = markTopLeft({
+          frameX: actor.sprite.x,
+          frameY: actor.sprite.y,
+          anchor,
+          offset,
+          mirrored: plan.mirrored,
+          markW: atlas.entry.frameSize.w,
+          markH: atlas.entry.frameSize.h,
+          pixelDip: dip,
+          dpr: window.devicePixelRatio,
+        });
+        sprite.texture = texture;
+        sprite.scale.set(dip);
+        sprite.position.set(at.x, at.y);
+        sprite.visible = true;
+        drawn.add(mark);
+      }
+    }
+    for (const [mark, sprite] of actor.markSprites) if (!drawn.has(mark)) sprite.visible = false;
+    return marks?.wakeInMs ?? null;
+  };
+
   /** Shows `actor.pose` at `now` (frame, mirror, pivot) and sleeps until the next frame or stride (`planFrame`). */
   const refresh = (actor: Actor, now = clock()): void => {
     clearTimeout(actor.frameTimer);
@@ -216,15 +279,22 @@ async function start(): Promise<void> {
       actor.rect = plan.rect;
       if (plan.pivot) actor.pivot = plan.pivot;
       place(actor, plan.name);
-      render();
     }
+    const markWake = placeMarks(actor, plan, now);
+    render();
     rehit();
     // The character moved away from (or hid under) a still cursor: the hover ends without a mouse move.
     if (leftNear(nearSent, cursor, hitTargets(), NEAR_SAMPLES.marginArt)) leaveNear();
-    if (plan.kind === 'none' || plan.wakeInMs === null) return;
-    actor.frameTimer = setTimeout(() => {
-      refresh(actor);
-    }, plan.wakeInMs);
+    if (plan.kind === 'none' || plan.continuous) return;
+    // The body's next frame or stride, or a mark's (its own fps) or its end: one timer, to the earliest.
+    const waits = [plan.wakeInMs, markWake].filter((ms): ms is number => ms !== null);
+    if (waits.length === 0) return;
+    actor.frameTimer = setTimeout(
+      () => {
+        refresh(actor);
+      },
+      Math.max(1, Math.ceil(Math.min(...waits))),
+    );
   };
 
   const showActor = (actor: Actor, shown: boolean): void => {
@@ -241,6 +311,8 @@ async function start(): Promise<void> {
     const actor = actors.find((a) => a.id === state.key);
     if (!actor) return; // not built yet (applied after the build) or a switch target (M1-30)
     actor.pose = { anim: state.anim, facing: state.facing, playback: state.playback, motion: state.motion, start };
+    // Listed again unchanged = keeps its clock; not listed = gone (a null-`untilMs` Zzz ends at the next Show / hide).
+    actor.marks = receiveMarks(actor.marks, state.fx, frame.wallMs, frame.monoMs);
     actor.held = actor.held && dragging; // a drop holds the pivot until main's answer to it
     showActor(actor, state.visible);
     if (!state.visible) leaveNear(); // hidden: nothing is near, the trail no longer describes one motion
@@ -294,6 +366,36 @@ async function start(): Promise<void> {
     syncTicker();
   };
 
+  /** Unhooks every mark sprite from the atlas textures (before they are freed) and drops the atlas. */
+  const dropFxAtlas = (): void => {
+    for (const actor of actors) {
+      for (const sprite of actor.markSprites.values()) {
+        sprite.texture = Texture.EMPTY;
+        sprite.visible = false;
+      }
+    }
+    if (fxAtlas) destroyFxAtlas(fxAtlas);
+    fxAtlas = undefined;
+  };
+  /** (Re)builds the FX atlas when `stage:characters.fx` changed; a failure is logged and leaves no marks. */
+  const syncFxAtlas = async (entry: Payload['fx']): Promise<void> => {
+    const signature = entry === null ? '' : JSON.stringify(entry);
+    if (signature === fxBuiltFor) return;
+    dropFxAtlas();
+    fxBuiltFor = signature;
+    if (entry === null) return;
+    try {
+      const built = await createFxAtlas(entry);
+      if (isDisposed()) {
+        destroyFxAtlas(built);
+        return;
+      }
+      fxAtlas = built;
+    } catch (error) {
+      console.error(`[stage] fx: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
   let building = Promise.resolve();
   const apply = (): void => {
     building = building.then(async () => {
@@ -323,6 +425,7 @@ async function start(): Promise<void> {
         for (const actor of actors) {
           app.stage.addChild(actor.sprite);
           if (actor.label) app.stage.addChild(actor.label);
+          app.stage.addChild(actor.fxLayer);
         }
         if (payload.animCycle) {
           lineUp();
@@ -339,6 +442,8 @@ async function start(): Promise<void> {
           actor.scale = entries.find((e) => e.key === actor.id)?.scale ?? actor.scale;
         }
       }
+      await syncFxAtlas(payload.fx);
+      if (isDisposed()) return;
       layout();
       document.body.dataset['ready'] = 'true';
     });
@@ -519,6 +624,7 @@ async function start(): Promise<void> {
     observer.disconnect();
     app.ticker.remove(onTick);
     destroyActors();
+    dropFxAtlas();
     app.destroy();
   });
   apply();

@@ -4,11 +4,14 @@
 // moments, walk left, reversed turn, standing and sitting on a raised edge, sleep at three moments, hidden) with a seq
 // above main's, so the core's own pushes are dropped as stale, and captures each one: the stage renderer is checked on
 // exactly the poses an art review needs. A shot on a raised edge records where the edge falls (device px) next to the
-// sprite's rows; `marker` draws it as a 1-device-px line in the composites.
+// sprite's rows; `marker` draws it as a 1-device-px line in the composites. M1-29 adds FX marks: petted (heart),
+// startle («!»), poke burst (sweat), sweat on a mirrored walk, sleep with its Zzz at several of its frames, the switch
+// puff (smoke) at two moments.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { nativeImage, screen, type BrowserWindow, type NativeImage } from 'electron';
 import { WALK_TRAVEL } from '../../content/stage.ts';
+import type { FxMark } from '../../core/types.ts';
 import type { PayloadOf } from '../../shared/ipc.ts';
 import { CHANNEL } from '../../shared/ipc-channels.ts';
 import { sendEvent } from '../ipc/handle.ts';
@@ -115,6 +118,8 @@ interface Shot {
   /** Draw the raised edge as a 1-device-px line (dev review of the seat row). */
   readonly marker?: boolean;
   readonly pose: (x: number, y: number, stepDip: number) => Pose;
+  /** FX marks listed with the pose: each lasts `forMs` from the push (null = until the next pose, like the Zzz). */
+  readonly fx?: readonly { readonly mark: FxMark; readonly forMs: number | null }[];
 }
 
 const FRAME_MS = 1000 / WALK_TRAVEL.fps;
@@ -138,6 +143,8 @@ const walk = (dir: 'left' | 'right', x: number, y: number, stepDip: number): Pos
   visible: true,
 });
 
+const ZZZ = [{ mark: 'zzz', forMs: null }] as const;
+
 const SHOTS: readonly Shot[] = [
   { name: 'idle', atMs: 500, pose: (x, y) => still('idle_a', x, y) },
   // Two moments of one walk: the second is 8 strides (8 frames) further along.
@@ -150,15 +157,33 @@ const SHOTS: readonly Shot[] = [
   { name: 'idle-raised', atMs: 500, raised: true, pose: (x, y) => still('idle_a', x, y) },
   { name: 'sit', atMs: 500, raised: true, marker: true, pose: (x, y) => still('sit_edge', x, y) },
   // Sleep plays at the 2 fps cap (`STAGE_FPS`): one shot inside each of its first three frames.
-  { name: 'sleep-a', atMs: 250, raised: true, pose: (x, y) => still('sleep', x, y) },
-  { name: 'sleep-b', atMs: 750, raised: true, pose: (x, y) => still('sleep', x, y) },
-  { name: 'sleep-c', atMs: 1250, raised: true, pose: (x, y) => still('sleep', x, y) },
+  // With its Zzz (M1-29), which plays its own 3 fps strip: 250 / 500 / 750 / 1250 ms = Zzz frames 0 / 1 / 2 / 3.
+  { name: 'sleep-a', atMs: 250, raised: true, pose: (x, y) => still('sleep', x, y), fx: ZZZ },
+  { name: 'sleep-zzz', atMs: 500, raised: true, pose: (x, y) => still('sleep', x, y), fx: ZZZ },
+  { name: 'sleep-b', atMs: 750, raised: true, pose: (x, y) => still('sleep', x, y), fx: ZZZ },
+  { name: 'sleep-c', atMs: 1250, raised: true, pose: (x, y) => still('sleep', x, y), fx: ZZZ },
+  // FX marks (M1-29) as the core emits them with their reactions.
+  { name: 'petted-a', atMs: 200, pose: (x, y) => still('petted', x, y), fx: [{ mark: 'heart', forMs: 2_000 }] },
+  { name: 'petted-b', atMs: 450, pose: (x, y) => still('petted', x, y), fx: [{ mark: 'heart', forMs: 2_000 }] },
+  { name: 'startle', atMs: 450, pose: (x, y) => still('startle', x, y), fx: [{ mark: 'exclaim', forMs: 1_000 }] },
+  { name: 'poke-burst', atMs: 300, pose: (x, y) => still('worried', x, y), fx: [{ mark: 'sweat', forMs: 2_000 }] },
+  // Mirrored frame: the sweat drop follows the mirrored anchor and its side offset flips with it.
+  {
+    name: 'walk-left-sweat',
+    atMs: 2.5 * FRAME_MS,
+    pose: (x, y, step) => walk('left', x, y, step),
+    fx: [{ mark: 'sweat', forMs: 2_000 }],
+  },
+  { name: 'poof-a', atMs: 150, pose: (x, y) => still('idle_a', x, y), fx: [{ mark: 'smoke', forMs: 400 }] },
+  { name: 'poof-b', atMs: 330, pose: (x, y) => still('idle_a', x, y), fx: [{ mark: 'smoke', forMs: 400 }] },
   { name: 'hidden', atMs: 300, pose: (x, y) => still('idle_a', x, y, { visible: false }) },
 ];
 
 function capturePoses(stage: () => BrowserWindow | undefined, dir: string, source: PoseSource): void {
-  const push = (win: BrowserWindow, character: string, seq: number, pose: Pose): void => {
-    const frame: FrameState = { seq, key: character, sinceMs: Date.now(), fx: [], ...pose };
+  const push = (win: BrowserWindow, character: string, seq: number, pose: Pose, fx: Shot['fx'] = []): void => {
+    const now = Date.now();
+    const marks = fx.map(({ mark, forMs }) => ({ mark, untilMs: forMs === null ? null : now + forMs }));
+    const frame: FrameState = { seq, key: character, sinceMs: now, fx: marks, ...pose };
     sendEvent((role) => (role === 'stage' ? win.webContents : undefined), 'stage', CHANNEL.stageFrameState, frame);
   };
   const run = async (): Promise<void> => {
@@ -170,7 +195,7 @@ function capturePoses(stage: () => BrowserWindow | undefined, dir: string, sourc
       const scaleFactor = screen.getDisplayMatching(bounds).scaleFactor;
       const stepDip = (WALK_TRAVEL.pxPerFrame * source.scale()) / scaleFactor;
       const y = shot.raised === true ? Math.round(bounds.height * (1 - RAISE)) : bounds.height;
-      push(win, character, SEQ_BASE + index, shot.pose(Math.round(bounds.width / 2), y, stepDip));
+      push(win, character, SEQ_BASE + index, shot.pose(Math.round(bounds.width / 2), y, stepDip), shot.fx);
       await new Promise((resolve) => setTimeout(resolve, shot.atMs));
       const edge = shot.raised === true ? { y, scaleFactor, marker: shot.marker === true } : undefined;
       compose(await win.webContents.capturePage(), dir, `stage-${shot.name}`, edge);

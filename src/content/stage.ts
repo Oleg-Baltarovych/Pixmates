@@ -1,5 +1,5 @@
 // Stage numbers (SPEC v1.4 §3.3, owner decision D-10). Tuned by the owner by eye; logic never hard-codes them.
-import type { Layer } from '../core/types.ts';
+import type { FxMark, Layer } from '../core/types.ts';
 import type { BUILTIN_PREFIX, Facing } from '../shared/pack.ts';
 
 /**
@@ -50,6 +50,21 @@ export const STAGE_FPS: { readonly max: number; readonly byAnim: Readonly<Record
   max: 12,
   byAnim: { sleep: 2 },
 };
+
+/**
+ * Where each FX mark's centre px (8, 8 of its 16² frame) sits from the animation's `fx` anchor, art px, authored
+ * facing (x mirrors with a mirrored frame; the mark is never flipped). The values the art review placed the marks
+ * with on the rig (`pnpm sprites:sheet --fx`, MA-26): sweat at the temple, heart / «?» / «!» just above, the Zzz up
+ * and to the side, the switch puff beside and above the head, clear of the eye and cheek (plan M1-29).
+ */
+export const FX_MARK_OFFSET_ART = {
+  sweat: { x: 0, y: 2 },
+  heart: { x: 1, y: -1 },
+  question: { x: 1, y: -2 },
+  exclaim: { x: 0, y: -2 },
+  zzz: { x: 2, y: -3 },
+  smoke: { x: 9, y: -5 },
+} as const satisfies Readonly<Record<FxMark, { readonly x: number; readonly y: number }>>;
 
 /** Stage placement in DIP: first spot from the overlay's right edge, gap between lineup actors, label above the head. */
 export const STAGE_LAYOUT_DIP = { rightMargin: 64, lineupGap: 40, labelGap: 8 } as const;

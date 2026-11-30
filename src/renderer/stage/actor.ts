@@ -1,10 +1,20 @@
 // One character on the stage (plan M1 Renderer, M1-27): its atlas, cut into frame textures (nearest filtering), plus
 // mirrored frames for the sided animations, and the sprite that shows them. Where it stands and which frame it shows
 // come from `main.ts` (frame-state or the dev cycle); this module only builds and frees GPU resources.
-import { BufferImageSource, groupD8, ImageSource, Rectangle, Sprite, Texture, type TextureSource } from 'pixi.js';
+import {
+  BufferImageSource,
+  Container,
+  groupD8,
+  ImageSource,
+  Rectangle,
+  Sprite,
+  Texture,
+  type TextureSource,
+} from 'pixi.js';
 import type { Motion } from '../../shared/motion.ts';
 import type { PayloadOf } from '../../shared/ipc.ts';
-import type { Facing } from '../../shared/pack.ts';
+import type { Facing, FramePoint } from '../../shared/pack.ts';
+import { frameAnchors, type LiveMark } from './fx.ts';
 import type { AlphaMask, FrameRect } from './hit-test.ts';
 import { labelGlyph } from './label.ts';
 
@@ -29,6 +39,13 @@ export interface Actor {
   /** Mirrored frames of the sided (`facing` right/left) animations, for travel the other way (ADR 010). */
   readonly mirroredTextures: ReadonlyMap<string, readonly Texture[]>;
   readonly sources: readonly TextureSource[];
+  /** FX anchor per frame of each animation, authored facing: the manifest's `fx`, else the opaque-bbox top-centre. */
+  readonly anchors: ReadonlyMap<string, readonly FramePoint[]>;
+  /** Above the body and label: one sprite per mark shown (textures from the shared FX atlas, never owned here). */
+  readonly fxLayer: Container;
+  readonly markSprites: Map<string, Sprite>;
+  /** The marks the latest frame-state lists, on the stage clock (`receiveMarks`). */
+  marks: readonly LiveMark[];
   scale: number;
   /** Foot pivot, overlay DIP. */
   pivot: { x: number; y: number };
@@ -77,7 +94,10 @@ function destroyGpu(
 export function destroyActor(actor: Actor): void {
   clearTimeout(actor.frameTimer);
   clearTimeout(actor.cycleTimer);
-  // The body shows a frame texture (freed below) or `Texture.EMPTY` (shared, never destroyed); the label owns its own.
+  // The body shows a frame texture (freed below) or `Texture.EMPTY` (shared, never destroyed); the label owns its own;
+  // mark sprites show the shared FX atlas's textures (freed with the atlas), so only the sprites go here.
+  actor.fxLayer.destroy({ children: true });
+  actor.markSprites.clear();
   actor.sprite.destroy();
   const labelTexture = actor.label?.texture;
   actor.label?.destroy();
@@ -91,6 +111,7 @@ export async function createActor(entry: Entry): Promise<Actor> {
   const textures = new Map<string, Texture[]>();
   const mirroredTextures = new Map<string, Texture[]>();
   const sources: TextureSource[] = [];
+  const anchors = new Map<string, readonly FramePoint[]>();
   try {
     const source = new ImageSource({ resource: bitmap, scaleMode: 'nearest', autoGenerateMipmaps: false });
     sources.push(source);
@@ -111,6 +132,8 @@ export async function createActor(entry: Entry): Promise<Actor> {
       }
       textures.set(name, list);
       if (sided) mirroredTextures.set(name, mirroredList);
+      // Once per frame, from the mask the hit-test already keeps (only packs without `fx` scan it).
+      anchors.set(name, frameAnchors(anim, entry.frameSize, mask));
     }
     let label: Sprite | undefined;
     if (entry.label !== undefined) {
@@ -138,6 +161,10 @@ export async function createActor(entry: Entry): Promise<Actor> {
       textures,
       mirroredTextures,
       sources,
+      anchors,
+      fxLayer: new Container(),
+      markSprites: new Map(),
+      marks: [],
       scale: entry.scale,
       pivot: { x: 0, y: 0 },
       pose: undefined,

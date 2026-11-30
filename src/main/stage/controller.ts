@@ -34,6 +34,7 @@ import { CHANNEL, type PayloadOf, type StageAnimation, type StageInput } from '.
 import { resolveAnim, type Manifest } from '../../shared/pack.ts';
 import type { WindowRole } from '../../shared/windows.ts';
 import { sendEvent, type EventTargets, type IpcRouter } from '../ipc/handle.ts';
+import type { StageFxAtlas } from '../characters/fx-atlas.ts';
 import type { CharacterPack } from '../characters/registry.ts';
 import type { StageCharacter } from '../characters/selection.ts';
 import type { MenuSwitching } from '../menu/state.ts';
@@ -129,6 +130,8 @@ export interface StageControllerDeps {
   readonly syncMenu?: () => void;
   /** After a `CommitSwitch`: the pack now on stage (tray icon and list follow it). */
   readonly onCommit?: (pack: CharacterPack) => void;
+  /** The validated FX marks atlas (`characters/fx-atlas.ts`, M1-29); absent = none (the stage draws no marks). */
+  readonly fx?: StageFxAtlas;
 }
 
 type FrameState = PayloadOf<'stage:frame-state'>;
@@ -496,10 +499,9 @@ export class StageController {
           index === 0 || slot === 'incoming' ? this.#scale : this.#presetScale(this.#preset, this.#sizing(manifest)),
       };
     });
-    // The FX atlas joins once its host serves it (M1-24) and the stage draws marks (M1-29).
     const payload = {
       entries,
-      fx: null,
+      fx: this.#deps.fx ?? null,
       animCycle: this.#deps.animCycle ?? false,
     };
     // No stage window yet: nothing to draw on; did-finish-load pushes again. Contract failures are logged by sendEvent.

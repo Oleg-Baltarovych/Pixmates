@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { POINTER_SAMPLES, POKE, STAGE_ACTIONS, STAGE_HIT } from '../../../src/content/cursor.ts';
 import { SWITCH_LOAD_TIMEOUT_MS, USER_IDLE_SLEEP_MS } from '../../../src/content/behavior.ts';
 import { shownAt } from '../../../src/core/behavior/engine.ts';
+import { FX_ATLAS_URL } from '../../../src/shared/app-scheme.ts';
 import { IPC } from '../../../src/shared/ipc.ts';
 import { CURSOR_ON_BODY_DIP, memoryMoods, rig, run, stubPack } from '../../fixtures/stage-controller.ts';
 
@@ -99,6 +100,37 @@ describe('Fx marks', () => {
     stage.onUserIdle(0);
     expect(stage.core?.behavior.kind).not.toBe('sleep');
     expect(window.lastFrame()?.fx).toEqual([]);
+  });
+});
+
+describe('FX atlas in stage:characters (M1-29)', () => {
+  const atlas = {
+    url: FX_ATLAS_URL,
+    frameSize: { w: 16, h: 16 },
+    marks: { zzz: { frames: 4, fps: 3, loop: true, origin: { x: 0, y: 0 } } },
+  };
+  it('sends the loaded FX atlas with the characters on every (re)load, and with a switch target', () => {
+    const { stage, window, send } = rig({
+      fx: atlas,
+      pack: (id) => (id === 'pixmates.goth' ? stubPack(id) : undefined),
+    });
+    stage.attach(window.win);
+    window.reload();
+    run(0);
+    expect(window.characters()).toHaveLength(1);
+    expect(window.characters().at(-1)?.fx).toEqual(atlas);
+    stage.requestSwitch('pixmates.goth');
+    send('stage:loaded', { key: 'pixmates.goth', ok: true });
+    run(10_000, 100);
+    expect(window.characters().length).toBeGreaterThan(1);
+    for (const payload of window.characters()) expect(payload.fx).toEqual(atlas);
+  });
+  it('none loaded → null (the stage draws no marks)', () => {
+    const { stage, window } = rig();
+    stage.attach(window.win);
+    window.reload();
+    run(0);
+    expect(window.characters().at(-1)?.fx).toBeNull();
   });
 });
 
