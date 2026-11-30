@@ -39,6 +39,8 @@ export interface Actor {
   /** Mirrored frames of the sided (`facing` right/left) animations, for travel the other way (ADR 010). */
   readonly mirroredTextures: ReadonlyMap<string, readonly Texture[]>;
   readonly sources: readonly TextureSource[];
+  /** Frees the decoded atlas image (`LoadedAtlas.release`). */
+  readonly releaseAtlas: () => void;
   /** FX anchor per frame of each animation, authored facing: the manifest's `fx`, else the opaque-bbox top-centre. */
   readonly anchors: ReadonlyMap<string, readonly FramePoint[]>;
   /** Above the body and label: one sprite per mark shown (textures from the shared FX atlas, never owned here). */
@@ -62,10 +64,31 @@ export interface Actor {
   cycleStep: number;
 }
 
-async function loadAtlas(url: string): Promise<{ bitmap: ImageBitmap; mask: AlphaMask }> {
+/** A decoded atlas: its texture source (not yet on the GPU), the alpha mask, and how to free the decoded image. */
+export interface LoadedAtlas {
+  readonly source: TextureSource;
+  readonly mask: AlphaMask;
+  /** Frees the decoded image (Pixi's `destroy` frees only the GPU copy). Called once, with the actor. */
+  readonly release: () => void;
+}
+
+/** Fetches and decodes an atlas; a rejection has freed whatever it made. */
+export type AtlasLoader = (url: string) => Promise<LoadedAtlas>;
+
+/** Character atlas bitmaps decoded by `loadAtlas` and not yet closed (dev leak log, M1-30). */
+let openAtlases = 0;
+export const openAtlasCount = (): number => openAtlases;
+
+/** The stage's loader: `app://` fetch, decoded once to an `ImageBitmap` plus its alpha mask. */
+export async function loadAtlas(url: string): Promise<LoadedAtlas> {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`atlas ${url}: HTTP ${String(response.status)}`);
   const bitmap = await createImageBitmap(await response.blob(), { premultiplyAlpha: 'none' });
+  openAtlases += 1;
+  const close = (): void => {
+    bitmap.close();
+    openAtlases -= 1;
+  };
   try {
     // The alpha hit-test reads the atlas once (rules/render.md: hit-test against the current frame).
     const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
@@ -75,9 +98,14 @@ async function loadAtlas(url: string): Promise<{ bitmap: ImageBitmap; mask: Alph
     const rgba = context.getImageData(0, 0, bitmap.width, bitmap.height).data;
     const alpha = new Uint8Array(bitmap.width * bitmap.height);
     for (let i = 0; i < alpha.length; i++) alpha[i] = rgba[i * 4 + 3] ?? 0;
-    return { bitmap, mask: { width: bitmap.width, height: bitmap.height, alpha } };
+    const source = new ImageSource({ resource: bitmap, scaleMode: 'nearest', autoGenerateMipmaps: false });
+    return {
+      source,
+      mask: { width: bitmap.width, height: bitmap.height, alpha },
+      release: close,
+    };
   } catch (error) {
-    bitmap.close();
+    close();
     throw error;
   }
 }
@@ -90,7 +118,7 @@ function destroyGpu(
   for (const source of sources) source.destroy();
 }
 
-/** Frees the actor's timers, sprites, textures and sources. */
+/** Frees the actor's timers, sprites, textures, sources and decoded atlas image. Call once per actor. */
 export function destroyActor(actor: Actor): void {
   clearTimeout(actor.frameTimer);
   clearTimeout(actor.cycleTimer);
@@ -103,18 +131,20 @@ export function destroyActor(actor: Actor): void {
   actor.label?.destroy();
   labelTexture?.destroy();
   destroyGpu([actor.textures, actor.mirroredTextures], actor.sources);
+  actor.releaseAtlas();
 }
 
-/** Loads `entry`'s atlas and builds its actor (hidden, no pose yet). A failure frees whatever was built. */
-export async function createActor(entry: Entry): Promise<Actor> {
-  const { bitmap, mask } = await loadAtlas(entry.atlasUrl);
+/**
+ * Loads `entry`'s atlas and builds its actor (hidden, off stage, no pose yet: nothing reaches the GPU until it is
+ * drawn). A failure frees whatever was built. `load` is replaced only in tests (no DOM there).
+ */
+export async function createActor(entry: Entry, load: AtlasLoader = loadAtlas): Promise<Actor> {
+  const { source, mask, release } = await load(entry.atlasUrl);
   const textures = new Map<string, Texture[]>();
   const mirroredTextures = new Map<string, Texture[]>();
-  const sources: TextureSource[] = [];
+  const sources: TextureSource[] = [source];
   const anchors = new Map<string, readonly FramePoint[]>();
   try {
-    const source = new ImageSource({ resource: bitmap, scaleMode: 'nearest', autoGenerateMipmaps: false });
-    sources.push(source);
     for (const [name, anim] of Object.entries(entry.animations)) {
       const sided = anim.facing !== undefined && anim.facing !== 'front';
       const list: Texture[] = [];
@@ -161,6 +191,7 @@ export async function createActor(entry: Entry): Promise<Actor> {
       textures,
       mirroredTextures,
       sources,
+      releaseAtlas: release,
       anchors,
       fxLayer: new Container(),
       markSprites: new Map(),
@@ -177,9 +208,9 @@ export async function createActor(entry: Entry): Promise<Actor> {
       cycleStep: 0,
     };
   } catch (error) {
-    // Partial build: free whatever was created before the throw, and the atlas bitmap.
+    // Partial build: free whatever was created before the throw, and the decoded atlas.
     destroyGpu([textures, mirroredTextures], sources);
-    bitmap.close();
+    release();
     throw error;
   }
 }

@@ -4,6 +4,8 @@
 // time on a frame timer that sleeps until the next frame or stride; the Pixi ticker runs only during a flight or a
 // drag; a still single-frame pose, a held one-shot or `visible: false` keeps nothing running (ADR 007, SPEC §3.3).
 // Dev (`--art-lineup` / `--anim-cycle`): every actor plays `DEV_ANIM_CYCLE` in place and frame-states are ignored.
+// A switch (M1-30): main names the target as the `incoming` entry; it is built off stage (`switch-slot.ts`), reported
+// with `stage:loaded`, and put on stage in place of the old actor when main commits it (it comes back as `active`).
 import 'pixi.js/unsafe-eval'; // first: strict CSP has no 'unsafe-eval'; swaps Pixi's generated shader code for static code
 // Named imports only; `skipExtensionImports` below stops Pixi from loading its browser bundle at init.
 import { Application, Sprite, Texture } from 'pixi.js';
@@ -21,7 +23,7 @@ import type { PayloadOf } from '../../shared/ipc.ts';
 import { RateGate } from '../../shared/rate-gate.ts';
 import { pingMain } from '../shared/ping.ts';
 import { stageWindowApi } from '../shared/window-api.ts';
-import { createActor, destroyActor, type Actor, type Pose } from './actor.ts';
+import { createActor, destroyActor, openAtlasCount, type Actor, type Pose } from './actor.ts';
 import { snapDip, spriteTopLeft } from './anchor.ts';
 import { stepDrag, type DragEffect, type DragEvent, type DragState } from './drag.ts';
 import { planFrame, type FramePlan } from './frame-plan.ts';
@@ -29,10 +31,15 @@ import { markOffsetOf, markTopLeft, planMarks, receiveMarks, shownAnchor } from 
 import { createFxAtlas, destroyFxAtlas, type FxAtlas } from './fx-atlas.ts';
 import { hitChange, isNear, leftNear, topHit } from './hit-test.ts';
 import { isNewer, toStageClock } from './motion.ts';
+import { SwitchSlot, type SlotTarget } from './switch-slot.ts';
 import { devStepMs, playFps } from './timing.ts';
 
 type Payload = PayloadOf<'stage:characters'>;
 type FrameState = PayloadOf<'stage:frame-state'>;
+type Entry = Payload['entries'][number];
+
+/** What an actor is built from: a key moved to another atlas is a different build. */
+const buildSignature = (entry: Entry): string => `${entry.key}|${entry.atlasUrl}`;
 
 const bridge = stageWindowApi();
 const api = bridge.stage;
@@ -304,7 +311,7 @@ async function start(): Promise<void> {
     if (!frame || latest.animCycle) return;
     const { state, start } = frame;
     const actor = actors.find((a) => a.id === state.key);
-    if (!actor) return; // not built yet (applied after the build) or a switch target (M1-30)
+    if (!actor) return; // not built yet (applied after the build or the switch adopt)
     actor.pose = { anim: state.anim, facing: state.facing, playback: state.playback, motion: state.motion, start };
     // Listed again unchanged = keeps its clock; not listed = gone (a null-`untilMs` Zzz ends at the next Show / hide).
     actor.marks = receiveMarks(actor.marks, state.fx, frame.wallMs, frame.monoMs);
@@ -391,20 +398,62 @@ async function start(): Promise<void> {
     }
   };
 
+  // The switch target (M1-30): built hidden and off stage, never drawn before main commits it.
+  const switchSlot = new SwitchSlot<Actor, SlotTarget & { readonly entry: Entry }>({
+    build: (target) => createActor(target.entry),
+    destroy: destroyActor,
+    report: (key, ok) => {
+      api.reportLoaded(key, ok);
+    },
+    failed: (key, error) => {
+      console.error(`[stage] ${key}: ${error instanceof Error ? error.message : String(error)}`);
+    },
+  });
+  /** Main committed the switch: the target replaces the actor(s) on stage, which are freed (the FX atlas stays). */
+  const adopt = (actor: Actor, entries: readonly Entry[]): void => {
+    const held = drag?.actor;
+    const replaced = held !== undefined && held !== actor ? held : undefined;
+    if (replaced) {
+      // A drag during the transition commits it at once (SPEC §4.4): the newcomer is the one in the hand now.
+      actor.pivot = replaced.pivot;
+      actor.held = replaced.held;
+      if (drag) drag = { ...drag, actor };
+    }
+    destroyActors();
+    if (import.meta.env.DEV) logOpenAtlases(actor.id);
+    actors = [actor];
+    builtFor = buildSignature(actor.entry);
+    actor.scale = entries.find((e) => e.key === actor.id)?.scale ?? actor.scale;
+    app.stage.addChild(actor.sprite);
+    if (actor.label) app.stage.addChild(actor.label);
+    app.stage.addChild(actor.fxLayer);
+    applyFrame();
+  };
+  /** Dev leak check (M1-30): decoded character atlases still open right after a swap (on stage: 1). */
+  const logOpenAtlases = (to: string): void => {
+    console.info(`[stage] switch to ${to}: open character atlases ${String(openAtlasCount())}`);
+  };
+
   let building = Promise.resolve();
   const apply = (): void => {
     building = building.then(async () => {
       if (isDisposed()) return; // queued before the teardown destroyed the app
       app.renderer.resolution = window.devicePixelRatio;
       const payload = latest;
-      // Only the characters on stage now; a switch target (`incoming`) is built by M1-30.
+      // The characters on stage now; the switch target (`incoming`) goes to the switch slot, built off stage.
       const entries = payload.entries.filter((e) => e.slot === 'active');
-      const signature = entries.map((e) => `${e.key}|${e.atlasUrl}`).join(';');
+      const incoming = payload.entries.find((e) => e.slot === 'incoming');
+      const adopted = switchSlot.payload(
+        incoming && { key: incoming.key, signature: buildSignature(incoming), entry: incoming },
+        entries.map(buildSignature),
+      );
+      if (adopted) adopt(adopted, entries);
+      const signature = entries.map(buildSignature).join(';');
       // Rebuild only when the set of packs changes: a failed atlas is not retried on every nudge or display event.
       // No fallback art: a failed entry is just not drawn (logged), the others still are.
       if (signature !== builtFor) {
         destroyActors();
-        const settled = await Promise.allSettled(entries.map(createActor));
+        const settled = await Promise.allSettled(entries.map((e) => createActor(e)));
         if (isDisposed()) {
           for (const result of settled) if (result.status === 'fulfilled') destroyActor(result.value);
           return;
@@ -619,6 +668,7 @@ async function start(): Promise<void> {
     observer.disconnect();
     app.ticker.remove(onTick);
     destroyActors();
+    switchSlot.teardown();
     dropFxAtlas();
     app.destroy();
   });

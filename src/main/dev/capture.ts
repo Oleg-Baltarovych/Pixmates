@@ -237,3 +237,39 @@ export function captureStageForDev(stage: () => BrowserWindow | undefined, dir: 
     });
   }, DELAY_MS);
 }
+
+/** After each switch request (ms): the load, the leave (poof smoke or walk-off), the commit and the arrival. */
+const SWITCH_SHOTS_MS = [150, 450, 1_200, 2_400, 4_000] as const;
+/** Between requests: a whole switch (≤ 3 s per half, D-29) plus the load and some idle. */
+const SWITCH_EVERY_MS = 10_000;
+
+/**
+ * Dev `--dev-switches=<n>` (M1-30): requests `n` switches through the same path as the tray's «Наступний персонаж»
+ * and captures the stage at fixed moments after each one (`switch-<i>-<ms>`); the stage renderer logs its open
+ * character atlases after every swap (dev), so a leak shows as a count above 1 that grows across the run.
+ */
+export function captureSwitchesForDev(
+  stage: () => BrowserWindow | undefined,
+  dir: string,
+  next: () => void,
+  count: number,
+): void {
+  const run = async (): Promise<void> => {
+    for (let i = 1; i <= count; i++) {
+      next();
+      let waited = 0;
+      for (const at of SWITCH_SHOTS_MS) {
+        await new Promise((resolve) => setTimeout(resolve, at - waited));
+        waited = at;
+        const win = stage();
+        if (!win) return;
+        compose(await win.webContents.capturePage(), dir, `switch-${String(i)}-${String(at)}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, SWITCH_EVERY_MS - waited));
+    }
+    console.log(`[dev] ${String(count)} switches captured to ${dir}`);
+  };
+  setTimeout(() => {
+    void run();
+  }, DELAY_MS);
+}

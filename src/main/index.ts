@@ -316,7 +316,13 @@ function main(): void {
         const captureDir = argValue('capture-stage');
         if (captureDir !== undefined) {
           // Loaded on demand: a dev-build-only chunk.
-          void import('./dev/capture.ts').then(({ captureStageForDev }) => {
+          // `--dev-switches=<1..16>` (M1-30): that many «next character» switches, captured, instead of one shot.
+          const switches = Number(argValue('dev-switches'));
+          void import('./dev/capture.ts').then(({ captureStageForDev, captureSwitchesForDev }) => {
+            if (Number.isInteger(switches) && switches >= 1 && switches <= 16) {
+              captureSwitchesForDev(() => windows.windowOf('stage'), captureDir, switchNext, switches);
+              return;
+            }
             const poses = process.argv.includes('--capture-poses')
               ? { character: () => stage.active, scale: () => stage.scale }
               : undefined;
