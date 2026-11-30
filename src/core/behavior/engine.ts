@@ -274,25 +274,28 @@ function closeMenu(state: CoreState, now: number): StepResult {
 /**
  * The clock stepped back past the start of a state with a deadline (NTP, a manual change): its times are shifted so
  * its deadline is `now`, and it ends at once, instead of holding a timed state until the clock catches up
- * (`core/clock.ts` `runsAt` covers the "since the last X" limits the same way). Event-ended states are left alone.
+ * (`core/clock.ts` `runsAt` covers the "since the last X" limits the same way). Every stamp of the state moves with it
+ * (a poof's `coverUntil` too: the newcomer's cloud keeps its length). Event-ended states are left alone.
  */
-function rebase(state: CoreState, now: number): CoreState {
+export function rebase(state: CoreState, now: number): CoreState {
   const { behavior, wakeAt } = state;
   if (behavior.since <= now || wakeAt === null) return state;
   const shift = Math.min(0, now - wakeAt);
   const by = (time: number): number => time + shift;
   const since = by(behavior.since);
   const shifted: Behavior =
-    behavior.kind === 'react'
-      ? {
-          ...behavior,
-          since,
-          until: by(behavior.until),
-          restUntil: behavior.restUntil === null ? null : by(behavior.restUntil),
-        }
-      : behavior.until === null
-        ? { ...behavior, since }
-        : { ...behavior, since, until: by(behavior.until) };
+    behavior.kind === 'switch_out' && behavior.mode === 'poof'
+      ? { ...behavior, since, until: by(behavior.until), coverUntil: by(behavior.coverUntil) }
+      : behavior.kind === 'react'
+        ? {
+            ...behavior,
+            since,
+            until: by(behavior.until),
+            restUntil: behavior.restUntil === null ? null : by(behavior.restUntil),
+          }
+        : behavior.until === null
+          ? { ...behavior, since }
+          : { ...behavior, since, until: by(behavior.until) };
   return { ...state, behavior: shifted, wakeAt: by(wakeAt) };
 }
 

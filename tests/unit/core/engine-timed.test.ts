@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { PENDING_MAX_AGE_MS, USER_IDLE_SLEEP_MS } from '../../../src/content/behavior.ts';
 import { MOOD_BANDS } from '../../../src/content/mood.ts';
-import { step } from '../../../src/core/behavior/engine.ts';
+import { rebase, step } from '../../../src/core/behavior/engine.ts';
 import type { Behavior, CoreEvent, CoreState } from '../../../src/core/types.ts';
 import { makeCharacter, makeCoreState } from '../../fixtures/core-state.ts';
 import { drive, findWalk, input, shownAnims, shows, TICK } from '../../fixtures/engine.ts';
@@ -247,6 +247,25 @@ describe('clock', () => {
     expect(result.state.behavior).not.toEqual(start.behavior);
     expect(result.state.behavior.since).toBe(BACK);
     expect(result.wakeAt ?? 0).toBeGreaterThan(BACK);
+  });
+
+  it('rebase shifts the cover end of a poof switch_out with its deadline, keeping the cloud length', () => {
+    const start = makeCoreState({
+      behavior: { kind: 'switch_out', mode: 'poof', to: goth, since: 40_000, until: 40_125, coverUntil: 40_417 },
+      wakeAt: 40_125,
+    });
+    expect(rebase(start, BACK)).toMatchObject({
+      behavior: { kind: 'switch_out', mode: 'poof', since: BACK - 125, until: BACK, coverUntil: BACK + 292 },
+      wakeAt: BACK,
+    });
+  });
+
+  it('rebase leaves a state that started before now alone', () => {
+    const start = makeCoreState({
+      behavior: { kind: 'switch_out', mode: 'poof', to: goth, since: 40_000, until: 40_125, coverUntil: 40_417 },
+      wakeAt: 40_125,
+    });
+    expect(rebase(start, 40_050)).toBe(start);
   });
 
   it('a clock stepped back past a reaction with a rest deadline resumes the rest for the time it had left', () => {

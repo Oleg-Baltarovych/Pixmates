@@ -307,6 +307,20 @@ describe('the switch cover ends with the poof it hides (D-33)', () => {
     expect(poofFx(fell.effects)).toEqual([{ type: 'Fx', mark: 'poof', untilMs: 2_200 }]);
   });
 
+  it('a clock stepped back mid-poof: the newcomer arrives under a cloud that ends within coverMs', () => {
+    const back = 1_000;
+    const result = step(poofing(), TICK, back);
+    expect(result.state.character.id).toBe(GOTH);
+    expect(result.state.behavior).toMatchObject({ kind: 'switch_in', mode: 'poof' });
+    const fx = poofFx(result.effects);
+    expect(fx.length).toBeGreaterThan(0);
+    for (const effect of fx) expect(effect.untilMs).toBeLessThanOrEqual(back + SWITCH_POOF.coverMs);
+    expect(result.wakeAt).not.toBeNull();
+    expect(result.wakeAt).toBeLessThanOrEqual(back + SWITCH_POOF.coverMs);
+    const done = drive(result.state, [], back + SWITCH_POOF.coverMs + 1);
+    expect(done.state.behavior.kind).not.toMatch(/^switch_/);
+  });
+
   it('leaving after the cloud has ended sends nothing more', () => {
     const late = step(poofing(), TICK, coverEnd + 50);
     expect(late.state.behavior.kind).not.toMatch(/^switch_/);

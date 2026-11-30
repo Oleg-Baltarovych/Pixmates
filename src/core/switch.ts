@@ -239,7 +239,9 @@ function commitTo(state: CoreState, to: Arrival): StepResult {
 function arrive(state: CoreState, walk: SwitchWalk | null, coverUntil: number | null, now: number): StepResult {
   const { x, y } = state.pos;
   if (walk === null || !state.character.anims.includes(WALK_ANIM)) {
-    const until = coverUntil ?? now + SWITCH_POOF.coverMs;
+    // Never past a whole cloud from now: a stamp left stale by a clock step back must not hold the newcomer.
+    const fresh = now + SWITCH_POOF.coverMs;
+    const until = coverUntil === null ? fresh : Math.min(coverUntil, fresh);
     return {
       state: {
         ...state,
