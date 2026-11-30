@@ -21,3 +21,12 @@ Use Vercel AI SDK 7 (`ai`) with `@ai-sdk/anthropic`, `@ai-sdk/openai-compatible`
 - Positive: one API for streaming, tools and structured output across providers; local-first via Ollama.
 - Negative: depends on a fast-moving SDK. Pin exact versions and read the docs bundled in `node_modules/ai/docs` (ai-sdk skill), not memory.
 - Follow-ups: `ai-reviewer` agent, `/ai-tool` and `/prompt-eval` skills.
+
+## Addendum (2026-12-01, M2 plan, D-42)
+- **Model instances only.** `ai` 7 depends on `@ai-sdk/gateway`, and a plain string model id resolves through the
+  global default provider, which is the Vercel AI Gateway (network to a third party). Pixmates always passes provider
+  model instances (`anthropic(modelId)`, Ollama, OpenAI-compatible) built in `main/ai/providers.ts`. A string id is
+  rejected by the service (unit test).
+- The AI layer runs in a lazy Electron utility process that is ended after a long chat-idle period (ADR 017). Secrets,
+  the DB, the clipboard and tool execution stay in main.
+- Step caps per SPEC §6.4: ≤ 4 with built-in tools only, ≤ 6 when MCP tools are offered (ADR 013).
