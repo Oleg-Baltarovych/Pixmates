@@ -228,7 +228,8 @@ petted 8@8, startle 5@10. Drop order if art rounds overrun: idle_b → petted �
 becomes q34 and `turn` 2@10 joins → 16 animations, 105 frames.
 - Seated (`SEATED` in `anims/sit_edge.ts`, spread by `sit_edge` and `sleep`): root −2, `legs: 'sit'`, hem lift 2, so the
   hem ends on the seat row and nothing hangs below the edge; sit → sleep keeps the hem still. Sleep: 8@2 (= the
-  stage's 2-fps sleep cap, no dropped frames), one in-phase breath per 4-s loop (chest shift + 1-px rise on frames 2–4).
+  stage's 2-fps sleep cap, no dropped frames), one breath per 4-s loop with overlap: chest shift on 2–4, head (+ hair,
+  helmet, ears, hat) up 1 px on 2–5, chest (shoulders, arms, bib) up 1 px on 3–4 — the head leads, the chest drops first.
 - Walk: 1-px bob (down on contact and recoil), sideways weight shift, contact foot planted, arms counter-swing, head
   and hem lag the body by exactly one frame. Happy: anticipation squash → stretch → apex −4 (head lags) → landing
   squash → settle.

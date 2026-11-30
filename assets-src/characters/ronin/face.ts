@@ -29,8 +29,15 @@ const LID_UP: Mask = [
   '...ckkc......ckkc...',
 ];
 
+/**
+ * Sleep: the kit's closed lid with a 1-px downward hook at each outer end (soft ink) and a darker lash px under it —
+ * the cast's sleeping curve, still flat and stern across the top (the flat dash alone read as bored at 1×).
+ */
+const SLEEP_LIDS: Mask = ['..XXXXX......XXXXX..', '.X................X.', '.z................z.'];
+
 export const RONIN_FACE = sternFace({
   eyes: {
+    sleep: part(SLEEP_LIDS, 0, 7),
     lid_up: part(LID_UP, 0, 4),
     worried: { ...kitEye('worried'), at: [0, 3] },
     startle: { ...kitEye('startle'), at: [0, 3] },
@@ -58,6 +65,7 @@ export const RONIN_FACE = sternFace({
     talk_b: { eyes: 'side', brows: 'set', mouth: 'talk_b', cheeks: 'lit' },
     talk_c: { eyes: 'lid_up', brows: 'set_up', mouth: 'talk_c', cheeks: 'lit' },
     petted: { eyes: 'closed', brows: 'flat', mouth: 'happy', cheeks: 'blush' },
+    sleep: { eyes: 'sleep', mouth: 'sleep', cheeks: 'none' },
     happy: { eyes: 'happy', brows: 'flat', mouth: 'happy', cheeks: 'blush' },
   },
 });

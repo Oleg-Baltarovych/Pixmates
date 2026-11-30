@@ -1,35 +1,35 @@
 {
   "pixmates.maid": {
-    "sprites/atlas.png": "152684186a1218f6d1cb0389b5417dec64c2a01d5548c41e8dcdde9dbde55da3",
-    "manifest.json": "8c14f14149a69b5308e51c76a33f0a0c6fa8c98e2aa20226d285736a55a5ba92"
+    "sprites/atlas.png": "ed0bd0a1f32b3e42a59c936533109ce89750b3ab755199d0ad7e99816f7d1ad1",
+    "manifest.json": "6ac421ac7c1499d126acbd69ba635fa9627aa72f732fc66a30b7f6576e619286"
   },
   "pixmates.kitsune": {
-    "sprites/atlas.png": "2f98779087479ee74ef5c946572a38c641c9e206ce1a40b48d5b48f162cabc69",
-    "manifest.json": "653aed82d4c3e43807b80bc82cc4e2f493c7098668f1fe3ced40611770b8bf8b"
+    "sprites/atlas.png": "b1ffe3b87d0895a5f3f959fc415c4860a0399a53503832faa084067b94cd1d6d",
+    "manifest.json": "d2d27ea11ae74eb1fcfb32b7e13e15336cc746f8fadc89339e868a60000a5c83"
   },
   "pixmates.goth": {
-    "sprites/atlas.png": "7fae065ced25013c44033caecfe709f6b0f6d453894bf9a7a1f41cfd46c66930",
-    "manifest.json": "3eed742006c61c0edf8a64e0343b909441337276cc0c64cafe2b3a010ac34d29"
+    "sprites/atlas.png": "6be6905009f330421f104b5edcc4391befbd39c940768aeb26e342403b72b296",
+    "manifest.json": "1e9b5c6c9571c868195dd93e4e29a2fdea650a735a75db6b4697789490dbb5c0"
   },
   "pixmates.witch": {
-    "sprites/atlas.png": "82dc94cb710d9c1126f848d4a6583bb59def6a1320f4602e67a3f1e6b80db041",
-    "manifest.json": "78d6694d5cc0859c77e20d250b3d7b0de7923572ef04e8c695e46eedb12d78b4"
+    "sprites/atlas.png": "efd29196654e96f31830fbd3d744ff217e63eb0820f26ac0bbb7651d1faafd46",
+    "manifest.json": "0e04620106f9b2f5d50867ab457251c9003a13ca0cfd76c1c8d8c93ec554e273"
   },
   "pixmates.ronin": {
-    "sprites/atlas.png": "92ebd7fece41d226f944d9e186bd25ec1589915cfd27092ca7a6854695dee638",
-    "manifest.json": "2c06db69571cb8e6f83cf07091282b541bb014290223ed6c4074c6a9535820ad"
+    "sprites/atlas.png": "d54c82027f79d5d8b4f927f7ea669874cffd67173a17c498aa1883d9dea2f897",
+    "manifest.json": "add5a50b6d5970e31409448c8c7559c0e98fc530e86e77d145d1a95366708a84"
   },
   "pixmates.coder": {
-    "sprites/atlas.png": "a4940a2cba94c2342cf10774729ea527809d737b382b393afec3a801ea3d5eab",
-    "manifest.json": "b65583a009e7a3099c551aa9395dd08db0e9ddabda91d67b9c6f52d6c7e393cb"
+    "sprites/atlas.png": "44fbdf2e5f7f8018d4c01e10c625575569cdb124eab44a9e4a38bb23f4ea0c4f",
+    "manifest.json": "fcd3065fcdb9c7e2924d58e68f0d94772a16f61079b8f24734bcdf28f319e130"
   },
   "pixmates.knight": {
-    "sprites/atlas.png": "d0830fd211582277f7ffc64bfd09e9cd7df3f60466075b9c6d72ca91d64229a4",
-    "manifest.json": "f67734f0a5da72ccb16e8cad774eebe4e390d930acc9d3ceb1c6a74dcd2ab2e7"
+    "sprites/atlas.png": "70fb0320bd0c07ebb164c5bd9aeb6594989a97c2f3426b78b90d60accb059ba5",
+    "manifest.json": "ce198a3c28977032522b1cedfa5e7b322c3eff071fe3b4c8e70574c772f3c739"
   },
   "pixmates.vampire": {
-    "sprites/atlas.png": "cb84bf4ebc70eb9d7e42d239c0e0127f2e50044df98c557042bac25c16c6d502",
-    "manifest.json": "7eb908b8ba04b086173b9044311220fe6f0e2941d9f35dddd75fd95c21dde679"
+    "sprites/atlas.png": "f929452df5655b91e82a14bc2312d14b796b16aa4d05e5318895fe1c89078048",
+    "manifest.json": "d19226592d21a8cf03143a97ba15da74de9e2883f69f45622e9ff6596c363058"
   },
   "fx": {
     "sprites/fx.png": "8a04a42f9399595edbdd442dc6011231f1c77434a26b2939007d2c7042776ffe",
