@@ -4,6 +4,7 @@
 // IPC is keyed by them, so every name has exactly one contract.
 import { z } from 'zod';
 import type { FxMark } from '../core/types.ts';
+import { CHARACTER_NAME_KEYS } from '../i18n/keys.ts';
 import { APP_SCHEME, CHARACTERS_HOST, FX_ATLAS_URL } from './app-scheme.ts';
 import { CHANNEL } from './ipc-channels.ts';
 import { COORD_MAX_DIP, MOTION_LIMITS, SCALE_MAX, capFling } from './limits.ts';
@@ -206,7 +207,8 @@ const menuItem = z.discriminatedUnion('enabled', [
 const menuCharacter = z
   .object({
     key: packKey,
-    nameKey: z.string().regex(/^character\.[a-z][a-z0-9-]{0,31}\.name$/),
+    /** A message key both locales carry, so the page always has a name to show (M1-31 review). */
+    nameKey: z.enum(CHARACTER_NAME_KEYS),
     thumb: z
       .object({
         url: z.string().max(LIMITS.atlasUrlMax).regex(ATLAS_URL),

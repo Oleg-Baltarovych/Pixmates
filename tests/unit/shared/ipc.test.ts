@@ -4,6 +4,7 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import { INPUT_LIMITS } from '../../../src/content/behavior.ts';
 import { PHYSICS } from '../../../src/content/physics.ts';
 import type { AnimName, Effect, FxMark, PointerInput } from '../../../src/core/types.ts';
+import { CHARACTER_NAME_KEYS, isMessageKey } from '../../../src/i18n/keys.ts';
 import { FX_ATLAS_URL } from '../../../src/shared/app-scheme.ts';
 import {
   ATLAS_URL,
@@ -449,11 +450,20 @@ describe('menu:state (main → menu)', () => {
     expect(accepts(schema, { ...state, switching: { kind: 'none', key: 'pixmates.maid' } })).toBe(false);
     expect(accepts(schema, { ...state, switching: null })).toBe(false);
     expect(accepts(schema, { ...state, characters: [character('maid'), character('maid')] })).toBe(false);
-    const big = Array.from({ length: LIMITS.menuCharactersMax + 1 }, (_, i) => character(`c${String(i)}`));
+    const big = Array.from({ length: LIMITS.menuCharactersMax + 1 }, (_, i) => ({
+      ...character(`c${String(i)}`),
+      nameKey: 'character.maid.name',
+    }));
+    expect(accepts(schema, { ...state, characters: big.slice(1), current: 'pixmates.c1' })).toBe(true);
     expect(accepts(schema, { ...state, characters: big, current: 'pixmates.c0' })).toBe(false);
     const cell = (patch: object) => ({ ...state, characters: [{ ...character('maid'), ...patch }] });
     expect(accepts(schema, cell({ nameKey: 'Maid' }))).toBe(false);
     expect(accepts(schema, cell({ nameKey: 'character.maid.trait' }))).toBe(false);
+    // The name key is a message key, so the page always has a name to show (M1-31 review): a well-formed key of a
+    // character the locales do not name is refused.
+    expect(accepts(schema, cell({ nameKey: 'character.nobody.name' }))).toBe(false);
+    for (const key of CHARACTER_NAME_KEYS) expect(isMessageKey(key)).toBe(true);
+    expect(CHARACTER_NAME_KEYS).toContain('character.goth.name');
     const thumb = character('maid').thumb;
     expect(accepts(schema, cell({ thumb: { ...thumb, url: 'https://evil.example/a.png' } }))).toBe(false);
     expect(accepts(schema, cell({ thumb: { ...thumb, rect: { x: -1, y: 0, w: 48, h: 56 } } }))).toBe(false);

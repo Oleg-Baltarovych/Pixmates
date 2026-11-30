@@ -38,10 +38,11 @@ extraResources:
     to: fx
     filter: ['manifest.json', 'sprites/fx.png']
   # OFL 1.1: the copyright notice and licence text travel with every copy of the bundled UI fonts (D-26, M1-31;
-  # docs/art/LICENSES.md). Vite copies only the font files into out/renderer.
-  - from: node_modules/@fontsource/tiny5/LICENSE
+  # docs/art/LICENSES.md). Vite copies only the font files into out/renderer. All three texts are vendored next to the
+  # fonts (Tiny5 / Rubik copied from their @fontsource 5.3.0 packages), so packaging never reads devDependency paths.
+  - from: src/renderer/shared/fonts/Tiny5-OFL.txt
     to: licenses/Tiny5-OFL.txt
-  - from: node_modules/@fontsource-variable/rubik/LICENSE
+  - from: src/renderer/shared/fonts/Rubik-OFL.txt
     to: licenses/Rubik-OFL.txt
   - from: src/renderer/shared/fonts/PressStart2P-OFL.txt
     to: licenses/PressStart2P-OFL.txt

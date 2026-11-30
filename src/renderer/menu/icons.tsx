@@ -62,6 +62,18 @@ const ICONS = {
     '..........',
     '..........',
   ],
+  lock: [
+    '...####...',
+    '..##..##..',
+    '..#....#..',
+    '..#....#..',
+    '.########.',
+    '.###..###.',
+    '.###..###.',
+    '.####.###.',
+    '.########.',
+    '..........',
+  ],
   cross: [
     '##......##',
     '.##....##.',
@@ -91,9 +103,25 @@ const PATHS = Object.fromEntries(Object.entries(ICONS).map(([name, rows]) => [na
   string
 >;
 
-export function Icon({ name, className }: { readonly name: IconName; readonly className?: string | undefined }) {
+export function Icon({
+  name,
+  className,
+  testId,
+}: {
+  readonly name: IconName;
+  readonly className?: string | undefined;
+  /** `data-testid`, for a glyph that has no role or name of its own (the disabled lock). */
+  readonly testId?: string | undefined;
+}) {
   return (
-    <svg className={className} viewBox="0 0 10 10" shapeRendering="crispEdges" aria-hidden="true" focusable="false">
+    <svg
+      className={className}
+      viewBox="0 0 10 10"
+      shapeRendering="crispEdges"
+      aria-hidden="true"
+      focusable="false"
+      data-testid={testId}
+    >
       <path fill="currentColor" d={PATHS[name]} />
     </svg>
   );

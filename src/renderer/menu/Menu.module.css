@@ -68,6 +68,7 @@
 }
 
 .icon {
+  position: relative;
   display: grid;
   place-items: center;
   width: 54px;
@@ -80,6 +81,19 @@
 .icon svg {
   width: 26px;
   height: 26px;
+}
+
+/* A disabled item always shows a lock on its icon's corner, so it reads as disabled before hover / focus shows why. */
+.icon .lock {
+  position: absolute;
+  right: -8px;
+  bottom: -3px;
+  width: 12px;
+  height: 12px;
+  padding: 2px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--pixel-box-2);
 }
 
 .label {
@@ -140,7 +154,8 @@
 
 .item[aria-disabled='true'] .icon,
 .item[aria-disabled='true'] .label {
-  color: color-mix(in srgb, var(--ink) 40%, var(--surface));
+  /* ~58 % ink (UI review: readable, still clearly dimmed); the box outlines stay full strength. */
+  color: color-mix(in srgb, var(--ink) 58%, var(--surface));
 }
 
 .gallery {
@@ -191,6 +206,10 @@
   box-shadow: inset 0 0 0 3px var(--accent);
 }
 
+.cell.failedCell {
+  box-shadow: inset 0 0 0 3px var(--danger);
+}
+
 .cell[aria-disabled='true'] {
   cursor: default;
 }
@@ -226,10 +245,10 @@
 
 .badge {
   position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 10px;
-  height: 10px;
+  top: 5px;
+  right: 5px;
+  width: 14px;
+  height: 14px;
   color: var(--accent-text);
 }
 
@@ -272,6 +291,10 @@
   .gallery,
   .busy .thumb {
     animation: none;
+  }
+
+  .under {
+    transition: none;
   }
 }
 

@@ -4,7 +4,7 @@ import type { CharacterId } from '../../core/types.ts';
 import { ATLAS_URL, type PayloadOf } from '../../shared/ipc.ts';
 import { BUILTIN_PREFIX, isBuiltinPackId } from '../../shared/pack.ts';
 import type { CharacterPack } from '../characters/registry.ts';
-import { isMessageKey } from '../i18n.ts';
+import { isCharacterNameKey } from '../../i18n/keys.ts';
 import { idleFrameRect } from '../services/tray-icon.ts';
 
 export type MenuState = PayloadOf<'menu:state'>;
@@ -30,7 +30,7 @@ function cellOf(pack: CharacterPack): MenuCell | undefined {
   const nameKey = `character.${pack.id.slice(BUILTIN_PREFIX.length)}.name`;
   const rect = idleFrameRect(pack.manifest);
   const url = `app://characters/${pack.id}/${pack.atlas}`;
-  if (!isMessageKey(nameKey) || !rect || !ATLAS_URL.test(url)) return undefined;
+  if (!isCharacterNameKey(nameKey) || !rect || !ATLAS_URL.test(url)) return undefined;
   return { key: pack.id, nameKey, thumb: { url, rect: { x: rect.x, y: rect.y, w: rect.width, h: rect.height } } };
 }
 

@@ -13,7 +13,7 @@ Checked 2026-11-28 against `github.com/google/fonts` (`ofl/<family>/OFL.txt`, `M
 
 OFL 1.1 obligations that apply to us:
 - the fonts may be bundled and redistributed with the app, including commercially, as long as they are not sold on their own;
-- the copyright notice and the licence text go with every copy (in the installer/app, not only in this repo): `electron-builder.yml` `extraResources` ships `licenses/{Tiny5,Rubik,PressStart2P}-OFL.txt` beside the app (the packages' `LICENSE` files and the vendored `OFL.txt`);
+- the copyright notice and the licence text go with every copy (in the installer/app, not only in this repo): `electron-builder.yml` `extraResources` ships `licenses/{Tiny5,Rubik,PressStart2P}-OFL.txt` beside the app (all three vendored in `src/renderer/shared/fonts/`: the packages' `LICENSE` files copied as `Tiny5-OFL.txt` / `Rubik-OFL.txt`, and Press Start 2P's `OFL.txt`);
 - a Modified Version (subset, converted, edited) must not use a Reserved Font Name;
 - the fonts stay under OFL; the app's own licence is unaffected.
 

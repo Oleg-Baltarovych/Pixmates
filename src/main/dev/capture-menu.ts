@@ -141,29 +141,33 @@ export function captureMenuForDev(deps: MenuCaptureDeps, dir: string): void {
         const name = `menu-${shot.spot}-${shot.phase}-${shot.gallery ? 'gallery' : 'ring'}-${theme}`;
         const { win, readyMs, loadMs } = await openWindow(deps.paths, placement.bounds);
         latency.push({ shot: name, readyMs: Math.round(readyMs), loadMs: Math.round(loadMs) });
-        const push = (payload: MenuState): void => {
-          sendEvent((role) => (role === 'menu' ? win.webContents : undefined), 'menu', CHANNEL.menuState, payload);
-        };
-        if (shot.gallery) {
-          // As a user gets there: the gallery opens from the enabled switch item (Enter, as a key would), then the
-          // switch it started loads or fails.
-          push(probe ?? state);
+        // try/finally: a failed shot (capture, write) never leaves a topmost capture window behind.
+        try {
+          const push = (payload: MenuState): void => {
+            sendEvent((role) => (role === 'menu' ? win.webContents : undefined), 'menu', CHANNEL.menuState, payload);
+          };
+          if (shot.gallery) {
+            // As a user gets there: the gallery opens from the enabled switch item (Enter, as a key would), then the
+            // switch it started loads or fails.
+            push(probe ?? state);
+            await wait(SETTLE_MS);
+            win.webContents.focus();
+            win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
+            win.webContents.sendInputEvent({ type: 'char', keyCode: '\r' });
+            win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
+            await wait(SETTLE_MS);
+          }
+          push(state);
           await wait(SETTLE_MS);
-          win.webContents.focus();
-          win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
-          win.webContents.sendInputEvent({ type: 'char', keyCode: '\r' });
-          win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
-          await wait(SETTLE_MS);
+          const image = await win.webContents.capturePage();
+          writeFileSync(join(dir, `${name}.png`), composite(image, WALLPAPERS[theme]));
+          writeFileSync(
+            join(dir, `${name}.json`),
+            JSON.stringify({ bounds: placement.bounds, anchor: placement.anchor, workArea: area, switching }, null, 2),
+          );
+        } finally {
+          win.destroy();
         }
-        push(state);
-        await wait(SETTLE_MS);
-        const image = await win.webContents.capturePage();
-        writeFileSync(join(dir, `${name}.png`), composite(image, WALLPAPERS[theme]));
-        writeFileSync(
-          join(dir, `${name}.json`),
-          JSON.stringify({ bounds: placement.bounds, anchor: placement.anchor, workArea: area, switching }, null, 2),
-        );
-        win.destroy();
         await wait(300);
       }
     }

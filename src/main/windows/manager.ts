@@ -176,6 +176,14 @@ export class WindowManager {
       pageLoaded = true;
       hooks.onLoad();
     });
+    // A crashed or hung page can no longer close itself (it owns Esc after load), and the transparent topmost window
+    // would keep taking clicks over its whole square: destroy it.
+    win.webContents.on('render-process-gone', () => {
+      win.destroy();
+    });
+    win.on('unresponsive', () => {
+      win.destroy();
+    });
     win.on('closed', () => {
       if (focusCheck !== undefined) clearTimeout(focusCheck);
       if (this.#menu === win) this.#menu = undefined;

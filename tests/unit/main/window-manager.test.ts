@@ -152,6 +152,22 @@ describe('WindowManager menu window (M1-25)', () => {
         windows.closeMenu();
       },
     ],
+    // After did-finish-load the page owns Esc: a crashed or hung page would leave Esc dead and the transparent
+    // topmost window taking clicks (M1-31 security review).
+    [
+      'a page crash after load',
+      (w: FakeWindow) => {
+        w.emitContents('did-finish-load');
+        w.emitContents('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
+      },
+    ],
+    [
+      'a hung page after load',
+      (w: FakeWindow) => {
+        w.emitContents('did-finish-load');
+        w.emit('unresponsive');
+      },
+    ],
   ])('is destroyed on %s; the slot frees and onClosed runs once', (_name, close) => {
     const windows = new WindowManager(paths, () => ({}));
     const h = hooks();

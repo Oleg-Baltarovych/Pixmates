@@ -2,10 +2,12 @@
 // `menu:action`; main decides what happens (switch, hide, settings, close) and closes the window. Keyboard: a roving
 // focus over the items (arrows / Tab / Home / End, Enter / Space choose), the gallery is a sub-menu of the switch item
 // (Esc closes it and focus returns to that item), Esc on the ring closes the menu. A click anywhere off the items and
-// the gallery closes it too.
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+// the gallery closes it too. Tab / Shift+Tab wrap inside the menu by design: the window is a transient popup that owns
+// the keyboard while it is open (focus never leaves it; Esc or a choice ends it), as a native context menu does.
+// While the gallery is open the ring is `inert` (out of the tab order, the accessibility tree and clicks).
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { MENU_GALLERY } from '../../content/menu.ts';
-import { isMessageKey, type Translate } from '../../i18n/translator.ts';
+import type { Translate } from '../../i18n/translator.ts';
 import type { MenuAction, MenuApi, PayloadOf } from '../../shared/ipc.ts';
 import { galleryPanel, radialLayout, type Size } from '../../shared/radial-layout.ts';
 import { Icon, type IconName } from './icons.tsx';
@@ -72,7 +74,8 @@ function moveFocus(key: string, shift: boolean, index: number, n: number, column
 /** Class names that are set (CSS-module lookups are `string | undefined` under `noUncheckedIndexedAccess`). */
 const cx = (...names: readonly (string | false | undefined)[]): string => names.filter(Boolean).join(' ');
 
-const nameOf = (t: Translate, cell: Cell): string => (isMessageKey(cell.nameKey) ? t(cell.nameKey) : '');
+/** `nameKey` is a message key by contract (`menu:state`), so every cell has a name. */
+const nameOf = (t: Translate, cell: Cell): string => t(cell.nameKey);
 
 export function MenuApp({ api, t }: { readonly api: MenuApi; readonly t: Translate }) {
   const [state, setState] = useState<MenuState>();
@@ -90,6 +93,7 @@ export function MenuApp({ api, t }: { readonly api: MenuApi; readonly t: Transla
   useEffect(() => api.onState(setState), [api]);
 
   // First state only (later pushes keep the user's focus): focus the first enabled item (main focused the window).
+  // Keyed on `shown`, not `state`, on purpose: a later push must not move the focus.
   useEffect(() => {
     if (!state) return;
     const first = state.items.findIndex((item) => item.enabled);
@@ -113,19 +117,26 @@ export function MenuApp({ api, t }: { readonly api: MenuApi; readonly t: Transla
     }
   };
 
-  // Esc: the gallery first, then the menu (main closes the window on `close`).
+  // Esc: the gallery first, then the menu (main closes the window on `close`). One listener for the page's life; it
+  // calls the latest handler through a ref (refreshed after each render).
+  const onEscape = useRef<() => void>(undefined);
+  useLayoutEffect(() => {
+    onEscape.current = () => {
+      if (galleryOpen) closeGallery();
+      else api.act({ kind: 'close' });
+    };
+  });
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent): void => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
-      if (galleryOpen) closeGallery();
-      else api.act({ kind: 'close' });
+      onEscape.current?.();
     };
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('keydown', onKey);
     };
-  });
+  }, []);
 
   if (!state) return null;
 
@@ -207,6 +218,8 @@ export function MenuApp({ api, t }: { readonly api: MenuApi; readonly t: Transla
         role="menu"
         aria-label={t('menu.label')}
         className={cx(styles.menu, galleryOpen && styles.under)}
+        inert={galleryOpen}
+        aria-hidden={galleryOpen ? true : undefined}
         onKeyDown={onItemsKey}
       >
         {items.map((item, index) => {
@@ -238,6 +251,7 @@ export function MenuApp({ api, t }: { readonly api: MenuApi; readonly t: Transla
             >
               <span className={styles.icon}>
                 <Icon name={ICON[item.id]} />
+                {item.enabled ? null : <Icon name="lock" className={styles.lock} testId="menu-lock" />}
               </span>
               <span id={labelId} className={styles.label}>
                 {t(LABEL[item.id])}
@@ -280,7 +294,12 @@ export function MenuApp({ api, t }: { readonly api: MenuApi; readonly t: Transla
                   aria-busy={busy ? true : undefined}
                   aria-describedby={busy || failed ? NOTE_ID : undefined}
                   tabIndex={index === cellFocus ? 0 : -1}
-                  className={cx(styles.cell, current && styles.current, busy && styles.busy)}
+                  className={cx(
+                    styles.cell,
+                    current && styles.current,
+                    busy && styles.busy,
+                    failed && styles.failedCell,
+                  )}
                   onFocus={() => {
                     setCellFocus(index);
                   }}

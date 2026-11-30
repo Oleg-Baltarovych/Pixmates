@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 // Radial menu page (ADR 015, UI-GUIDE §3, plan M1-31): roles, keys, focus and the actions it sends. The page decides
 // nothing: it draws `menu:state` and sends `menu:action` through the preload API.
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { StrictMode } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { CharacterNameKey } from '../../../src/i18n/keys.ts';
 import { createTranslator, isMessageKey } from '../../../src/i18n/translator.ts';
 import { MenuApp } from '../../../src/renderer/menu/MenuApp.tsx';
 import { MENU_REASONS, type MenuAction, type MenuApi, type PayloadOf } from '../../../src/shared/ipc.ts';
@@ -14,7 +15,9 @@ type MenuState = PayloadOf<'menu:state'>;
 
 const t = createTranslator('uk');
 
-const cell = (id: string, x: number): MenuState['characters'][number] => ({
+type BuiltinId = CharacterNameKey extends `character.${infer Id}.name` ? Id : never;
+
+const cell = (id: BuiltinId, x: number): MenuState['characters'][number] => ({
   key: `pixmates.${id}`,
   nameKey: `character.${id}.name`,
   thumb: { url: `app://characters/pixmates.${id}/sprites/atlas.png`, rect: { x, y: 0, w: 48, h: 56 } },
@@ -72,6 +75,8 @@ function setup(state: MenuState = makeState()) {
 }
 
 const item = (name: string): HTMLElement => screen.getByRole('menuitem', { name });
+const RING = { name: 'Меню персонажа' } as const;
+const GALLERY = { name: 'Обрати персонажа' } as const;
 
 afterEach(() => {
   cleanup();
@@ -98,6 +103,16 @@ describe('radial menu page', () => {
     expect(quiet.getAttribute('aria-disabled')).toBe('true');
     expect(screen.getByText('З’явиться пізніше')).toBeTruthy();
     expect(item('Налаштування').getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('a disabled item always carries a lock on its icon (the reason itself waits for hover / focus); enabled ones do not', () => {
+    const { push } = setup();
+    expect(within(item('Тихий режим')).queryByTestId('menu-lock')).not.toBeNull();
+    for (const name of ['Персонаж', 'Налаштування', 'Сховати']) {
+      expect(within(item(name)).queryByTestId('menu-lock')).toBeNull();
+    }
+    push(makeState(LOADING));
+    for (const el of screen.getAllByRole('menuitem')) expect(within(el).queryByTestId('menu-lock')).not.toBeNull();
   });
 
   it('moves focus with the arrows, Tab / Shift+Tab, Home and End, wrapping at the ends; disabled items are reachable', async () => {
@@ -140,10 +155,59 @@ describe('radial menu page', () => {
     expect(actions).toEqual([{ kind: 'settings' }, { kind: 'close' }]);
   });
 
+  it('a right-click on the transparent backdrop closes the menu too', () => {
+    const { actions } = setup();
+    fireEvent.contextMenu(screen.getByTestId('menu-backdrop'));
+    expect(actions).toEqual([{ kind: 'close' }]);
+  });
+
+  it('a click in the gallery panel padding (off the cells) does not close the menu', async () => {
+    const { user, actions } = setup();
+    await user.keyboard('{Enter}');
+    const gallery = screen.getByRole('menu', GALLERY);
+    await user.click(gallery);
+    fireEvent.contextMenu(gallery);
+    expect(actions).toEqual([]);
+    expect(screen.getByRole('menu', GALLERY)).toBeTruthy();
+  });
+
   it('Esc closes the menu', async () => {
     const { user, actions } = setup();
     await user.keyboard('{Escape}');
     expect(actions).toEqual([{ kind: 'close' }]);
+  });
+
+  it('Esc still works while a switch loads: the gallery first, then the menu', async () => {
+    const { user, actions, push } = setup();
+    await user.keyboard('{Enter}');
+    push(makeState(LOADING));
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('menu', GALLERY)).toBeNull();
+    expect(document.activeElement).toBe(item('Персонаж'));
+    expect(actions).toEqual([]);
+    await user.keyboard('{Escape}');
+    expect(actions).toEqual([{ kind: 'close' }]);
+  });
+
+  it('listens for Esc once, however many states arrive', () => {
+    const add = vi.spyOn(window, 'addEventListener');
+    try {
+      const { push } = setup();
+      push(makeState(LOADING));
+      push(makeState());
+      expect(add.mock.calls.filter(([type]) => type === 'keydown')).toHaveLength(1);
+    } finally {
+      add.mockRestore();
+    }
+  });
+
+  it('a later state push keeps the focus where the user arrowed it', async () => {
+    const { user, push } = setup();
+    await user.keyboard('{ArrowRight}{ArrowRight}');
+    expect(document.activeElement).toBe(item('Налаштування'));
+    push(makeState({ switching: { kind: 'failed', key: 'pixmates.witch' } }));
+    push(makeState());
+    expect(document.activeElement).toBe(item('Налаштування'));
   });
 
   it('opens the gallery from the switch item: current checked and focused; Esc closes only the gallery, focus returns', async () => {
@@ -164,6 +228,20 @@ describe('radial menu page', () => {
     expect(actions).toEqual([]);
   });
 
+  it('while the gallery is open the ring is hidden from assistive tech and out of the tab order; Esc brings it back', async () => {
+    const { user } = setup();
+    await user.keyboard('{Enter}');
+    expect(screen.queryByRole('menu', RING)).toBeNull();
+    expect(screen.queryAllByRole('menuitem')).toEqual([]);
+    const ring = screen
+      .getAllByRole('menu', { hidden: true })
+      .find((el) => el.getAttribute('aria-label') === RING.name);
+    expect(ring?.hasAttribute('inert')).toBe(true);
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('menu', RING)).toBeTruthy();
+    expect(document.activeElement).toBe(item('Персонаж'));
+  });
+
   it('a gallery cell asks main to switch; the arrows move between cells', async () => {
     const { user, actions } = setup();
     await user.keyboard('{Enter}{ArrowRight}{ArrowRight}');
@@ -176,13 +254,17 @@ describe('radial menu page', () => {
     const { user, actions, push } = setup();
     await user.keyboard('{Enter}');
     push(makeState(LOADING));
-    for (const el of screen.getAllByRole('menuitem')) expect(el.getAttribute('aria-disabled')).toBe('true');
+    // The ring is inert under the open gallery: query it hidden.
+    const items = screen.getAllByRole('menuitem', { hidden: true });
+    expect(items).toHaveLength(4);
+    for (const el of items) expect(el.getAttribute('aria-disabled')).toBe('true');
     expect(screen.queryByText('З’явиться пізніше')).toBeNull();
     const cells = screen.getAllByRole('menuitemradio');
     for (const el of cells) expect(el.getAttribute('aria-disabled')).toBe('true');
     expect(screen.getByRole('menuitemradio', { name: 'Ліска' }).getAttribute('aria-busy')).toBe('true');
     expect(screen.getByText('Завантажуємо: Ліска…')).toBeTruthy();
     await user.keyboard('{ArrowRight}{Enter}');
+    await user.keyboard('{Escape}');
     await user.click(item('Сховати'));
     expect(actions).toEqual([]);
   });
@@ -191,13 +273,13 @@ describe('radial menu page', () => {
     const { user, actions } = setup(makeState({ switching: { kind: 'failed', key: 'pixmates.witch' } }));
     await user.keyboard('{Enter}');
     expect(screen.getByText('Не вдалося завантажити: Ліска')).toBeTruthy();
-    const witch = screen.getByRole('menuitemradio', { name: 'Ліска' });
-    expect(witch.getAttribute('aria-describedby')).toBeTruthy();
+    const witch = screen.getByRole('menuitemradio', { name: 'Ліска', description: 'Не вдалося завантажити: Ліска' });
     await user.click(witch);
     expect(actions).toEqual([{ kind: 'switch', key: 'pixmates.witch' }]);
   });
 
-  it('lays the items out around the anchor in the window size the page has (innerWidth / innerHeight)', () => {
+  // Wiring only: the layout itself is tested in tests/unit/shared/radial-layout.test.ts.
+  it('wiring: places each item at its radialLayout point for the anchor and innerWidth / innerHeight', () => {
     setup();
     const expected = radialLayout(
       { x: 245, y: 445 },

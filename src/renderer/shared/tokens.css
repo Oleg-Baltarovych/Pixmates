@@ -56,10 +56,12 @@
   --sp-6: 24px;
   --sp-7: 32px;
   --b: 3px;
+  /* Box outlines use `--edge`: the ink line in light, a lighter violet in dark (near-black `--line` would vanish on a
+   * dark wallpaper). */
   --pixel-box:
-    0 calc(-1 * var(--b)) 0 0 var(--line), 0 var(--b) 0 0 var(--line), calc(-1 * var(--b)) 0 0 0 var(--line),
-    var(--b) 0 0 0 var(--line);
-  --pixel-box-2: 0 -2px 0 0 var(--line), 0 2px 0 0 var(--line), -2px 0 0 0 var(--line), 2px 0 0 0 var(--line);
+    0 calc(-1 * var(--b)) 0 0 var(--edge), 0 var(--b) 0 0 var(--edge), calc(-1 * var(--b)) 0 0 0 var(--edge),
+    var(--b) 0 0 0 var(--edge);
+  --pixel-box-2: 0 -2px 0 0 var(--edge), 0 2px 0 0 var(--edge), -2px 0 0 0 var(--edge), 2px 0 0 0 var(--edge);
   --drop: 6px 9px 0 0 var(--shadow);
 }
 
