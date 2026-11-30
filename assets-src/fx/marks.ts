@@ -137,17 +137,21 @@ export const FX_MARKS: readonly FxMark[] = [
     fps: 3,
     loop: true,
     outline: ['hair', 0],
+    // Slow rise (art-director M1-29 review): each Z drifts ≤ 1 px per frame; the small Z joins at frame 2 and the
+    // big one fades out at frame 4 before the loop restarts low-left.
     frames: [
-      [{ mask: Z4, x: 2, y: 10 }],
+      [{ mask: Z4, x: 2, y: 9 }],
       [{ mask: Z4, x: 3, y: 8 }],
+      [
+        { mask: Z4, x: 3, y: 7 },
+        { mask: Z3, x: 10, y: 4 },
+      ],
       [
         { mask: Z4, x: 4, y: 6 },
         { mask: Z3, x: 10, y: 3 },
       ],
-      [
-        { mask: Z3, x: 11, y: 1 },
-        { mask: Z4, x: 2, y: 10 },
-      ],
+      [{ mask: Z3, x: 11, y: 2 }],
+      [{ mask: Z4, x: 2, y: 10 }],
     ],
   },
   {

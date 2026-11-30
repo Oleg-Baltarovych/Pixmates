@@ -87,8 +87,9 @@ if (args.includes('--fx')) {
   writeFileSync(sheetFile, encodePng(sheet.image()));
   console.log(`${sheetFile}  (rows: ${FX_MARKS.map((m) => m.name).join(', ')})`);
   // [anim, frame, mark, mark frame, offsets of the 16² mark frame centre from the fx anchor]
+  // (keep in step with `FX_MARK_OFFSET_ART` in src/content/stage.ts, which the stage places them with)
   const cases: readonly (readonly [string, number, string, number, readonly (readonly [number, number])[]])[] = [
-    ['worried', 2, 'sweat', 2, [[0, 2]]],
+    ['worried', 2, 'sweat', 2, [[3, 7]]],
     ['idle_a', 0, 'vein', 1, [[1, 5]]],
     [
       'petted',
@@ -100,10 +101,14 @@ if (args.includes('--fx')) {
         [-3, 16],
       ],
     ],
-    ['happy', 5, 'heart', 2, [[1, -1]]],
-    ['think', 3, 'question', 2, [[1, -2]]],
-    ['startle', 1, 'exclaim', 2, [[0, -2]]],
-    ['sleep', 2, 'zzz', 2, [[2, -3]]],
+    ['happy', 5, 'heart', 2, [[4, -2]]],
+    ['think', 3, 'question', 2, [[1, -6]]],
+    // «!» bobs 8-7-8 (frames 0-1-2): all three, so the highest one can be checked against the frame top.
+    ['startle', 1, 'exclaim', 0, [[1, -6]]],
+    ['startle', 1, 'exclaim', 1, [[1, -6]]],
+    ['startle', 1, 'exclaim', 2, [[1, -6]]],
+    ['sleep', 2, 'zzz', 2, [[3, -7]]],
+    ['sleep', 2, 'zzz', 3, [[3, -7]]],
     // Smoke (switch puff) sits above and beside the head, clear of the eye and cheek.
     ['idle_a', 0, 'smoke', 2, [[9, -5]]],
   ];
