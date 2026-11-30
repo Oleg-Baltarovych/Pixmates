@@ -192,41 +192,100 @@ export const manifestSchema = z
 export type Manifest = z.infer<typeof manifestSchema>;
 
 /** FX marks atlas (plan M-ART MA-26): built by `pnpm sprites` into resources/fx/, served as `app://fx/` (M1-24). */
-export const FX_LIMITS = { frameMax: 16, framesMax: 6, marksMax: 32, atlasMax: 512 } as const;
+export const FX_LIMITS = {
+  frameMax: 16,
+  framesMax: 6,
+  marksMax: 32,
+  atlasMax: 512,
+  /** A cover (D-33, ART-BIBLE §11.6) is sized to the body box: at most one character frame (ADR 012). */
+  coverMax: { w: 48, h: 56 },
+  coversMax: 4,
+} as const;
 
 export const fxFrameSizeSchema = z
   .object({ w: z.int().min(4).max(FX_LIMITS.frameMax), h: z.int().min(4).max(FX_LIMITS.frameMax) })
   .strict();
 
+const fxName = z.string().regex(/^[a-z][a-z0-9_]{0,31}$/);
+const fxOrigin = z
+  .object({ x: z.int().min(0).max(FX_LIMITS.atlasMax), y: z.int().min(0).max(FX_LIMITS.atlasMax) })
+  .strict();
+
 /** FX marks by name: strip origin, frames, playback. Shared by the FX manifest and `stage:characters` (M1-17). */
 export const fxMarksSchema = z
   .record(
-    z.string().regex(/^[a-z][a-z0-9_]{0,31}$/),
+    fxName,
     z
       .object({
         frames: z.int().min(1).max(FX_LIMITS.framesMax),
         fps: z.number().min(1).max(PACK_LIMITS.fpsMax),
         loop: z.boolean(),
-        origin: z
-          .object({ x: z.int().min(0).max(FX_LIMITS.atlasMax), y: z.int().min(0).max(FX_LIMITS.atlasMax) })
-          .strict(),
+        origin: fxOrigin,
       })
       .strict(),
   )
   .refine((m) => Object.keys(m).length <= FX_LIMITS.marksMax, 'too many marks');
 
-/** Strip check against the atlas bound (the loader also checks strips against the real PNG size). */
-export function fxStripProblems(atlas: {
+/**
+ * FX covers by name (D-33): body-sized clouds placed from the foot pivot (`FX_COVER_OFFSET_ART`), each strip with its
+ * own frame size, packed below the mark rows. Shared by the FX manifest and `stage:characters`.
+ */
+export const fxCoversSchema = z
+  .record(
+    fxName,
+    z
+      .object({
+        frameSize: z
+          .object({
+            w: z.int().min(4).max(FX_LIMITS.coverMax.w),
+            h: z.int().min(4).max(FX_LIMITS.coverMax.h),
+          })
+          .strict(),
+        frames: z.int().min(1).max(FX_LIMITS.framesMax),
+        fps: z.number().min(1).max(PACK_LIMITS.fpsMax),
+        loop: z.boolean(),
+        origin: fxOrigin,
+      })
+      .strict(),
+  )
+  .refine((m) => Object.keys(m).length <= FX_LIMITS.coversMax, 'too many covers');
+
+type FxStrip = { readonly frames: number; readonly origin: { readonly x: number; readonly y: number } };
+
+const stripLeaves = (strip: FxStrip, size: FrameSize, width: number, height: number): boolean =>
+  strip.origin.x + strip.frames * size.w > width || strip.origin.y + size.h > height;
+
+/** Every mark and cover strip with its frame size, by kind and name (the loader checks them against the real PNG). */
+export function fxStrips(atlas: {
   readonly frameSize: FrameSize;
   readonly marks: z.infer<typeof fxMarksSchema>;
-}): string[] {
+  readonly covers: z.infer<typeof fxCoversSchema>;
+}): { readonly label: string; readonly strip: FxStrip; readonly size: FrameSize }[] {
+  return [
+    ...Object.entries(atlas.marks).map(([name, strip]) => ({ label: `mark "${name}"`, strip, size: atlas.frameSize })),
+    ...Object.entries(atlas.covers).map(([name, strip]) => ({
+      label: `cover "${name}"`,
+      strip,
+      size: strip.frameSize,
+    })),
+  ];
+}
+
+/** Is any strip outside a `width` × `height` image? The first one's label, else null. */
+export function fxStripOutside(atlas: Parameters<typeof fxStrips>[0], width: number, height: number): string | null {
+  return fxStrips(atlas).find(({ strip, size }) => stripLeaves(strip, size, width, height))?.label ?? null;
+}
+
+/** Strip check against the atlas bound, and no cover named like a mark (the loader checks the real PNG size too). */
+export function fxStripProblems(atlas: Parameters<typeof fxStrips>[0]): string[] {
   const problems: string[] = [];
-  for (const [name, mark] of Object.entries(atlas.marks)) {
-    const right = mark.origin.x + mark.frames * atlas.frameSize.w;
-    const bottom = mark.origin.y + atlas.frameSize.h;
-    if (right > FX_LIMITS.atlasMax || bottom > FX_LIMITS.atlasMax) {
-      problems.push(`fx mark "${name}" strip leaves the ${String(FX_LIMITS.atlasMax)}² atlas`);
+  for (const { label, strip, size } of fxStrips(atlas)) {
+    if (stripLeaves(strip, size, FX_LIMITS.atlasMax, FX_LIMITS.atlasMax)) {
+      problems.push(`fx ${label} strip leaves the ${String(FX_LIMITS.atlasMax)}² atlas`);
     }
+  }
+  for (const name of Object.keys(atlas.covers)) {
+    if (Object.hasOwn(atlas.marks, name)) problems.push(`fx cover "${name}" shares a mark's name`);
   }
   return problems;
 }
@@ -236,6 +295,7 @@ export const fxManifestSchema = z
     version: z.string().min(1).max(32),
     frameSize: fxFrameSizeSchema,
     marks: fxMarksSchema,
+    covers: fxCoversSchema,
     files: z.record(z.string().regex(SPRITE_FILE), z.string().regex(/^[0-9a-f]{64}$/)),
   })
   .strict()

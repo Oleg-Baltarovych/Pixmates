@@ -18,6 +18,7 @@ import {
   facingSchema,
   framePoint,
   fxAnchorProblems,
+  fxCoversSchema,
   fxFrameSizeSchema,
   fxMarksSchema,
   fxStripProblems,
@@ -42,7 +43,7 @@ export const LIMITS = {
   /** Fling, flight, walk and time bounds, derived from content in `shared/limits.ts` (zod-free, for the stage). */
   ...MOTION_LIMITS,
   /** Marks on the character at once: each M1 mark at most once. */
-  frameFxMax: 6,
+  frameFxMax: 7,
   /** Characters in the radial menu gallery (8 built-ins in v1; imports from M5). */
   menuCharactersMax: 32,
 } as const;
@@ -122,9 +123,9 @@ const stageCharacter = z
     for (const message of fxAnchorProblems(c.animations, c.frameSize)) ctx.addIssue({ code: 'custom', message });
   });
 
-/** The FX marks atlas the stage draws marks from (`resources/fx/manifest.json` without its file hashes). */
+/** The FX atlas the stage draws marks and covers from (`resources/fx/manifest.json` without its file hashes). */
 const fxAtlas = z
-  .object({ url: z.literal(FX_ATLAS_URL), frameSize: fxFrameSizeSchema, marks: fxMarksSchema })
+  .object({ url: z.literal(FX_ATLAS_URL), frameSize: fxFrameSizeSchema, marks: fxMarksSchema, covers: fxCoversSchema })
   .strict()
   .superRefine((a, ctx) => {
     for (const message of fxStripProblems(a)) ctx.addIssue({ code: 'custom', message });
@@ -185,6 +186,7 @@ export const FRAME_FX_MARKS = [
   'exclaim',
   'question',
   'smoke',
+  'poof',
 ] as const satisfies readonly FxMark[];
 
 /** A mark on the character until `untilMs` (main's `Date.now()` clock); null = until the next snapshot or hide. */

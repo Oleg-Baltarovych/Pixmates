@@ -271,7 +271,7 @@ export function buildFx(ctx: RenderContext): BuiltFx {
   });
   const atlas = encodePng({ width, height, data });
   const hash = sha256(atlas);
-  const manifest = { version: '0.1.0', frameSize: { w: size, h: size }, marks, files: { [FX_FILE]: hash } };
+  const manifest = { version: '0.1.0', frameSize: { w: size, h: size }, marks, covers: {}, files: { [FX_FILE]: hash } };
   return { manifest, atlas, atlasSize: { width, height }, sha256: hash, frames };
 }
 

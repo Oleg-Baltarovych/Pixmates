@@ -5,7 +5,7 @@
 import { join } from 'node:path';
 import { FX_ATLAS_URL, FX_PATH } from '../../shared/app-scheme.ts';
 import type { PayloadOf } from '../../shared/ipc.ts';
-import { FX_LIMITS, fxManifestSchema } from '../../shared/pack.ts';
+import { FX_LIMITS, fxManifestSchema, fxStripOutside } from '../../shared/pack.ts';
 import {
   loadFailure,
   MANIFEST_MAX_BYTES,
@@ -24,18 +24,16 @@ function load(root: string): StageFxAtlas {
   const raw = readContainedSync(root, join(root, 'manifest.json'), MANIFEST_MAX_BYTES).toString('utf8');
   const parsed = fxManifestSchema.safeParse(parseJson(raw));
   if (!parsed.success) throw new Error(`invalid manifest: ${parsed.error.issues.map((i) => i.message).join('; ')}`);
-  const { frameSize, marks, files } = parsed.data;
+  const { frameSize, marks, covers, files } = parsed.data;
   const listed = Object.keys(files);
   if (listed.length !== 1 || listed[0] !== FX_PATH) throw new Error(`the FX manifest must list exactly ${FX_PATH}`);
   const size = pngSize(readContainedSync(root, join(root, FX_PATH), 0, PNG_HEADER_BYTES));
   if (!size) throw new Error(`${FX_PATH} is not a PNG`);
   if (size.width > FX_LIMITS.atlasMax || size.height > FX_LIMITS.atlasMax) throw new Error(`${FX_PATH} is too large`);
-  for (const [name, mark] of Object.entries(marks)) {
-    if (mark.origin.x + mark.frames * frameSize.w > size.width || mark.origin.y + frameSize.h > size.height) {
-      throw new Error(`fx mark "${name}" leaves the atlas`);
-    }
-  }
-  return { url: FX_ATLAS_URL, frameSize, marks };
+  // Every mark and cover strip (each cover with its own frame size, D-33) inside the real PNG.
+  const outside = fxStripOutside({ frameSize, marks, covers }, size.width, size.height);
+  if (outside !== null) throw new Error(`fx ${outside} leaves the atlas`);
+  return { url: FX_ATLAS_URL, frameSize, marks, covers };
 }
 
 /** The FX atlas under `root` (resources/fx), checked; never throws. */

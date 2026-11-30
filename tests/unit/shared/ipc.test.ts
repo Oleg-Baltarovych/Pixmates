@@ -154,6 +154,7 @@ describe('stage:frame-state (main → stage snapshot)', () => {
     const fx = [
       { mark: 'zzz', untilMs: null },
       { mark: 'sweat', untilMs: 1_764_000_000_000 },
+      { mark: 'poof', untilMs: 1_764_000_000_417 }, // the switch cover (D-33)
     ];
     expect(accepts(schema, { ...base, fx })).toBe(true);
   });
@@ -299,6 +300,7 @@ describe('stage:characters (M1-17: fx anchors, fx atlas, slots)', () => {
       zzz: { frames: 4, fps: 4, loop: true, origin: { x: 0, y: 80 } },
       heart: { frames: 4, fps: 8, loop: false, origin: { x: 0, y: 96 } },
     },
+    covers: { poof: { frameSize: { w: 44, h: 44 }, frames: 5, fps: 12, loop: false, origin: { x: 0, y: 160 } } },
   };
   const payload = (entries: unknown[], fx: unknown = atlas) => ({ entries, fx, animCycle: false });
   const withWalkFx = (fx: unknown) => ({ ...entry, animations: { ...entry.animations, walk: { ...walk, fx } } });
@@ -391,6 +393,31 @@ describe('stage:characters (M1-17: fx anchors, fx atlas, slots)', () => {
     expect(bad({ marks: many })).toBe(false);
     expect(bad({ extra: 1 })).toBe(false);
     expect(accepts(schema, { entries: [entry], animCycle: false })).toBe(false); // fx is required (null = none)
+  });
+
+  it('carries the cover strips (D-33): bounded frame size and count, inside the atlas, never a mark name', () => {
+    const bad = (covers: unknown) => accepts(schema, payload([entry], { ...atlas, covers }));
+    const poof = atlas.covers.poof;
+    expect(bad({})).toBe(true);
+    expect(bad({ poof: { ...poof, frameSize: FX_LIMITS.coverMax } })).toBe(true);
+    expect(accepts(schema, payload([entry], { ...atlas, covers: undefined }))).toBe(false); // required, may be {}
+    expect(bad({ poof: { ...poof, frameSize: { w: FX_LIMITS.coverMax.w + 1, h: 44 } } })).toBe(false);
+    expect(bad({ poof: { ...poof, frameSize: { w: 44, h: FX_LIMITS.coverMax.h + 1 } } })).toBe(false);
+    expect(bad({ poof: { ...poof, frameSize: { w: 3, h: 44 } } })).toBe(false);
+    expect(bad({ poof: { ...poof, frameSize: { w: 44.5, h: 44 } } })).toBe(false);
+    expect(bad({ poof: { ...poof, frames: FX_LIMITS.framesMax + 1 } })).toBe(false);
+    expect(bad({ poof: { ...poof, origin: { x: FX_LIMITS.atlasMax - 5 * 44 + 1, y: 0 } } })).toBe(false);
+    expect(bad({ poof: { ...poof, origin: { x: FX_LIMITS.atlasMax - 5 * 44, y: FX_LIMITS.atlasMax - 44 } } })).toBe(
+      true,
+    );
+    expect(bad({ poof: { ...poof, origin: { x: 0, y: FX_LIMITS.atlasMax - 43 } } })).toBe(false);
+    expect(bad({ zzz: poof })).toBe(false); // a cover never shares a mark's name
+    expect(bad({ poof: { ...poof, extra: 1 } })).toBe(false);
+    expect(bad({ __proto__x: poof })).toBe(false);
+    const many = Object.fromEntries(
+      Array.from({ length: FX_LIMITS.coversMax + 1 }, (_, i) => [`c${String(i)}`, { ...poof, origin: { x: 0, y: 0 } }]),
+    );
+    expect(bad(many)).toBe(false);
   });
 });
 

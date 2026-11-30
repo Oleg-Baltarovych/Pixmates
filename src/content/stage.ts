@@ -1,5 +1,5 @@
 // Stage numbers (SPEC v1.4 §3.3, owner decision D-10). Tuned by the owner by eye; logic never hard-codes them.
-import type { FxMark, Layer } from '../core/types.ts';
+import type { HeadMark, Layer } from '../core/types.ts';
 import type { BUILTIN_PREFIX, Facing } from '../shared/pack.ts';
 
 /**
@@ -68,7 +68,7 @@ export const FX_MARK_OFFSET_ART = {
   exclaim: { x: 10, y: -6 },
   zzz: { x: 15, y: -7 },
   smoke: { x: 9, y: -5 },
-} as const satisfies Readonly<Record<FxMark, { readonly x: number; readonly y: number }>>;
+} as const satisfies Readonly<Record<HeadMark, { readonly x: number; readonly y: number }>>;
 
 /** Stage placement in DIP: first spot from the overlay's right edge, gap between lineup actors, label above the head. */
 export const STAGE_LAYOUT_DIP = { rightMargin: 64, lineupGap: 40, labelGap: 8 } as const;

@@ -403,8 +403,12 @@ export type CoreEvent =
 
 export type CoreEventType = CoreEvent['type'];
 
-/** FX marks M1 uses (plan check (h)); names match `assets-src/fx/marks.ts`. */
-export type FxMark = 'zzz' | 'heart' | 'sweat' | 'exclaim' | 'question' | 'smoke';
+/** Head marks M1 uses (plan check (h)); names match `assets-src/fx/marks.ts`, placed from the rig `fx` anchor. */
+export type HeadMark = 'zzz' | 'heart' | 'sweat' | 'exclaim' | 'question' | 'smoke';
+/** Covers (D-33, ART-BIBLE §11.6): body-sized FX placed from the foot pivot; names match `assets-src/fx/cover.ts`. */
+export type CoverMark = 'poof';
+/** Everything an `Fx` effect can show: a head mark or a cover. */
+export type FxMark = HeadMark | CoverMark;
 
 export type SensingRate = 'off' | 'slow' | 'fast';
 

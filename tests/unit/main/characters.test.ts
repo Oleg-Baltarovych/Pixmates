@@ -469,6 +469,7 @@ describe('M-ART phase 2 manifest fields (MA-21)', () => {
       version: '0.0.1',
       frameSize: { w: 16, h: 16 },
       marks: { sweat: { frames: 4, fps: 8, loop: false, origin: { x: 0, y: 0 } } },
+      covers: {},
       files: { 'sprites/fx.png': 'a'.repeat(64) },
     };
     expect(fxManifestSchema.safeParse(fx).success).toBe(true);

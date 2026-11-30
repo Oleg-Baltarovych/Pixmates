@@ -161,6 +161,7 @@ describe('FX atlas in stage:characters (M1-29)', () => {
     url: FX_ATLAS_URL,
     frameSize: { w: 16, h: 16 },
     marks: { zzz: { frames: 4, fps: 3, loop: true, origin: { x: 0, y: 0 } } },
+    covers: {},
   };
   it('sends the loaded FX atlas with the characters on every (re)load, and with a switch target', () => {
     const { stage, window, send } = rig({

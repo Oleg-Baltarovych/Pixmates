@@ -16,15 +16,17 @@ const MARKS = {
   zzz: { frames: 4, fps: 3, loop: true, origin: { x: 0, y: 0 } },
   heart: { frames: 2, fps: 8, loop: true, origin: { x: 0, y: 16 } },
 };
+const COVERS = { poof: { frameSize: { w: 20, h: 24 }, frames: 4, fps: 12, loop: false, origin: { x: 0, y: 32 } } };
 const manifest = (over: Record<string, unknown> = {}) => ({
   version: '0.1.0',
   frameSize: { w: 16, h: 16 },
   marks: MARKS,
+  covers: COVERS,
   files: { 'sprites/fx.png': 'a'.repeat(64) },
   ...over,
 });
 
-function fxRoot(m: unknown, atlas: Uint8Array | null = png(64, 32)): string {
+function fxRoot(m: unknown, atlas: Uint8Array | null = png(80, 56)): string {
   const root = mkdtempSync(join(tmpdir(), 'pixmates-fx-'));
   writeFileSync(join(root, 'manifest.json'), typeof m === 'string' ? m : JSON.stringify(m));
   mkdirSync(join(root, 'sprites'));
@@ -35,7 +37,10 @@ function fxRoot(m: unknown, atlas: Uint8Array | null = png(64, 32)): string {
 describe('loadFxAtlas (M1-29)', () => {
   it('a valid FX folder → the stage:characters FX atlas (served URL, frame size, marks; no file hashes)', () => {
     const result = loadFxAtlas(fxRoot(manifest()));
-    expect(result).toEqual({ ok: true, atlas: { url: FX_ATLAS_URL, frameSize: { w: 16, h: 16 }, marks: MARKS } });
+    expect(result).toEqual({
+      ok: true,
+      atlas: { url: FX_ATLAS_URL, frameSize: { w: 16, h: 16 }, marks: MARKS, covers: COVERS },
+    });
     if (!result.ok) return;
     // It passes the contract the controller sends it through.
     const parsed = IPC['stage:characters'].payload.safeParse({ entries: [], fx: result.atlas, animCycle: false });
@@ -54,7 +59,14 @@ describe('loadFxAtlas (M1-29)', () => {
     ['another file than sprites/fx.png', () => fxRoot(manifest({ files: { 'sprites/other.png': 'a'.repeat(64) } }))],
     ['no atlas file', () => fxRoot(manifest(), null)],
     ['atlas not a PNG', () => fxRoot(manifest(), new Uint8Array(64))],
-    ['strip outside the real atlas', () => fxRoot(manifest(), png(48, 32))],
+    ['strip outside the real atlas', () => fxRoot(manifest(), png(48, 56))],
+    ['cover strip wider than the real atlas (D-33)', () => fxRoot(manifest(), png(79, 56))],
+    ['cover strip below the real atlas (D-33)', () => fxRoot(manifest(), png(80, 55))],
+    [
+      'schema: cover frame over FX_LIMITS.coverMax (D-33)',
+      () => fxRoot(manifest({ covers: { poof: { ...COVERS.poof, frameSize: { w: 49, h: 24 } } } })),
+    ],
+    ['schema: no covers record', () => fxRoot(manifest({ covers: undefined }))],
     ['manifest over the byte cap', () => fxRoot(JSON.stringify(manifest()) + ' '.repeat(70 * 1024))],
   ])('refuses %s', (_name, make) => {
     const result = loadFxAtlas(make());
@@ -65,7 +77,7 @@ describe('loadFxAtlas (M1-29)', () => {
     const outside = fxRoot(manifest());
     const root = mkdtempSync(join(tmpdir(), 'pixmates-fx-link-'));
     mkdirSync(join(root, 'sprites'));
-    writeFileSync(join(root, 'sprites', 'fx.png'), png(64, 32));
+    writeFileSync(join(root, 'sprites', 'fx.png'), png(80, 56));
     try {
       symlinkSync(join(outside, 'manifest.json'), join(root, 'manifest.json'), 'file');
     } catch {
@@ -75,7 +87,7 @@ describe('loadFxAtlas (M1-29)', () => {
   });
 
   it('refuses an atlas whose PNG header is over FX_LIMITS.atlasMax (before any strip check)', () => {
-    const result = loadFxAtlas(fxRoot(manifest(), png(FX_LIMITS.atlasMax + 1, 32)));
+    const result = loadFxAtlas(fxRoot(manifest(), png(FX_LIMITS.atlasMax + 1, 56)));
     expect(result).toEqual({ ok: false, error: 'sprites/fx.png is too large' });
   });
 });
