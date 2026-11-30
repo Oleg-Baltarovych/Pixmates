@@ -183,6 +183,12 @@ vein (rose «#»-cross at the forehead corner), blush hatching intensified (3 ro
 library also has them as `happy` / `startle` eyes), Zzz, heart, «?», «!», smoke puff (switch). Each mark ≤ 7×7, frame
 16×16, ≤ 6 frames, 1-px outline (cream around ink marks for dark IDEs); atlas `resources/fx/` (RIG.md), placed at the
 rig `fx` anchor.
+**Switch cover FX ≠ mark (D-33):** the switch poof is a *cover*, not a mark, so the 7×7 / 16×16 limits do not apply:
+frame ≤ 48 × 56 (≈ 36–44 × 40), sized to the body box and placed from the foot pivot, 5 frames @ 12 fps (burst at the
+chest + specks → full opaque lobed cloud ×2 → lobes with holes → fading wisps); cool grey-violet, 3 hue-shifted fill
+tones lit top-left, highlight arcs, selective coloured outline; frames 1–2 opaque over every body px of every
+built-in's idle; drawn above the character; the swap happens under frame 1. The small head `smoke` mark stays for
+other uses. Plan `docs/plans/2026-11-30-m1-switch-poof.md`.
 
 ### 11.7 Mascots (post-v1 backlog only)
 Robots and creatures use the same chibi head ratio with rounder forms and no human nose/mouth detail: screen eyes
