@@ -76,7 +76,8 @@ export const FX_MARK_OFFSET_ART = {
  * by the art step so frames 1–2 hide every idle px of every built-in pack (tests/unit/art/fx-cover.test.ts).
  */
 export const FX_COVER_OFFSET_ART = {
-  poof: { x: 0, y: -20 },
+  // The 48 × 56 poof frame sits exactly on the character frame: its centre (24, 28) is 28 px above the pivot.
+  poof: { x: 0, y: -28 },
 } as const satisfies Readonly<Record<CoverMark, { readonly x: number; readonly y: number }>>;
 
 /** Stage placement in DIP: first spot from the overlay's right edge, gap between lineup actors, label above the head. */
