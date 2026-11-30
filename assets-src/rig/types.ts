@@ -421,6 +421,17 @@ export interface Visor {
   readonly downIn: Readonly<Record<string, 'all' | readonly number[]>>;
 }
 
+/**
+ * Signature-animation prop (M1-32, RIG.md «Body opt-ins»; the vampire's raised cloak in `cloak_hide`): one authored
+ * mask per frame of one animation, placed from `joint`, stamped over the whole figure (head, face, arms) with its own
+ * final tones; `null` = no prop on that frame (the frame renders as without the opt-in).
+ */
+export interface FrameProp {
+  readonly joint: Joint;
+  /** One entry per frame of the animation. */
+  readonly frames: readonly (PlacedMask | null)[];
+}
+
 export interface Body {
   /** Pack id (`pixmates.<id>` for built-ins, `rig-dummy-*` for test bodies). */
   readonly id: string;
@@ -582,6 +593,8 @@ export interface Body {
   readonly mask?: MouthMask;
   /** Movable visor (D-22); unset = no visor. A body uses `mask` or `visor`, never both. */
   readonly visor?: Visor;
+  /** Signature-animation props by animation name (`FrameProp`, M1-32); front-view frames only. */
+  readonly frameProps?: Readonly<Record<string, FrameProp>>;
   /**
    * Opt-in (D-22): gauntlets — both hands (procedural hands and the think chin fists) take this ramp instead of the
    * skin ramp, same shades (final, locked).

@@ -1,5 +1,6 @@
 // vampire: theatrical aristocrat, a night owl (M1-15). Activity mix and cursor poke; numbers are starting values the owner tunes by eye (M1-33).
-// Animations are the 16 every pack has; signature animations come with the M1b art pass (SPEC §5.3).
+// Animations are the 16 every pack has plus his signature `cloak_hide` (M1-32); the other signatures come with the M1b
+// art pass (SPEC §5.3).
 import type { SharedActivityId, SharedTuning } from '../activities.ts';
 import type { CursorAnims } from '../cursor.ts';
 import type { ActivityDef } from '../../core/types.ts';
@@ -32,5 +33,8 @@ export const VAMPIRE_TUNING = {
   wave: { weight: 1.5 },
 } as const satisfies Partial<Record<SharedActivityId, SharedTuning>>;
 
-/** Declaims a reply when poked. */
-export const VAMPIRE_CURSOR = { poked: 'talk' } as const satisfies Partial<CursorAnims>;
+/**
+ * Declaims a reply when poked; a startle whips the cloak up over his face and he peeks over it (M1-32, the pack's
+ * `cloak_hide`; a pack without it plays the shared `startle`).
+ */
+export const VAMPIRE_CURSOR = { poked: 'talk', startle: 'cloak_hide' } as const satisfies Partial<CursorAnims>;

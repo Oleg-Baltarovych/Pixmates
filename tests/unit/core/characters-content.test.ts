@@ -136,12 +136,13 @@ describe('per-character catalogues', () => {
       }
     });
 
-    it('cursor anims: the persona poke anim over the defaults, every one in the pack', () => {
+    it('cursor anims: the persona poke (and signature startle) anim over the defaults, every one in the pack', () => {
       const anims = CURSOR_ANIMS[packId];
       if (anims === undefined) throw new Error('no cursor anims');
-      expect(anims).toEqual({ startle: 'startle', petted: 'petted', poked: POKED[packId], pokeBurst: 'worried' });
-      for (const name of [anims.startle, anims.petted, anims.poked, anims.pokeBurst])
-        expect(PACK_ANIMS, name).toContain(name);
+      const startle = packId === 'pixmates.vampire' ? 'cloak_hide' : 'startle';
+      expect(anims).toEqual({ startle, petted: 'petted', poked: POKED[packId], pokeBurst: 'worried' });
+      // Signature anims exist only in their own pack; builtin-integrity.test.ts checks every name against the pack.
+      for (const name of [anims.petted, anims.poked, anims.pokeBurst]) expect(PACK_ANIMS, name).toContain(name);
     });
   });
 

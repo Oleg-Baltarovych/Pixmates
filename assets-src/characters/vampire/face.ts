@@ -47,6 +47,11 @@ const BROWS: Mask = ['..............xx....', '.............x..x...', '..xxx.....
 const BROWS_HAPPY: Mask = ['..............xx....', '...xx........x......', '.....x..............'];
 /** Worried: inner ends up. */
 const BROWS_WORRIED: Mask = ['.....x........x.....', '...xx..........xx...', '....................'];
+/**
+ * Startle (M1-32): both brows up and flat — the screen-left brow 2 rows over its neutral place (a skin row over the
+ * lifted lash instead of touching it), the raised screen-right brow 1 row higher still.
+ */
+const BROWS_UP: Mask = ['..............xx....', '.............x..x...', '..xxx...............'];
 /** Hiss / wince: brows angled in. */
 const BROWS_IN: Mask = ['...xx..........xx...', '.....x........x.....', '....................'];
 
@@ -62,13 +67,20 @@ export const VAMPIRE_FACE: FaceLibrary = {
     half: part(['..XXXXX......XXXXX..', '..piXXi......iXXip..', '...iiIi......iiIi...'], 0, 5),
     /** Happy: closed flat lines, inner corner kept (no ^^ arch). */
     happy: part(['..XXXXX......XXXXX..', '.......x....x.......'], 0, 5),
+    /**
+     * Startle (M1-32 fix; it is also the face of his `cloak_hide` hold): the lash lifts 1 row over `open` and widens
+     * over the sclera, the iris stays in `open`'s columns (3–6 / 13–16) and its bottom row, so the eyes widen in place
+     * instead of jumping apart; sclera both sides, a small centred 2 × 1 pupil (shock), the cream highlight top-left in
+     * both eyes, the open eye's single lower fx_red-3 px.
+     */
     startle: part(
       [
-        '..XXXXX......XXXXX..',
-        '.pPcccp......pPcccp.',
-        '.pcciip......pcciip.',
-        '.pciXip......pciXip.',
-        '..pIIp........pIIp..',
+        '..XXXXXX....XXXXXX..',
+        '..pPcccp....pPcccp..',
+        '..pcXXcp....pcXXcp..',
+        '..pciicp....pciicp..',
+        '..piiiip....piiiip..',
+        '...iiIi......iiIi...',
       ],
       0,
       2,
@@ -81,6 +93,7 @@ export const VAMPIRE_FACE: FaceLibrary = {
     happy: part(BROWS_HAPPY, 0, 0),
     worried: part(BROWS_WORRIED, 0, 1),
     angry: part(BROWS_IN, 0, 1),
+    up: part(BROWS_UP, 0, -2),
   },
   mouths: {
     fangs: part(MOUTH_FANGS, 0, 10),
@@ -109,7 +122,7 @@ export const VAMPIRE_FACE: FaceLibrary = {
     worried: { eyes: 'low', brows: 'worried', mouth: 'frown', cheeks: 'none' },
     think: { eyes: 'glance', brows: 'neutral', mouth: 'flat', cheeks: 'none' },
     sleep: { eyes: 'closed', brows: 'neutral', mouth: 'small_o', cheeks: 'none' },
-    startle: { eyes: 'startle', brows: 'neutral', mouth: 'small_o', cheeks: 'none' },
+    startle: { eyes: 'startle', brows: 'up', mouth: 'small_o', cheeks: 'none' },
     petted: { eyes: 'side', brows: 'worried', mouth: 'fangs', cheeks: 'strong' },
     wince: { eyes: 'wince', brows: 'angry', mouth: 'talk_b', cheeks: 'none' },
     glance: { eyes: 'side', brows: 'neutral', mouth: 'fangs', cheeks: 'none' },

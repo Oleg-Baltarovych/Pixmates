@@ -79,6 +79,11 @@ export function validateBody(body: Body, anims: readonly RigAnim[], frameH: numb
   }
   masks.push(['visor.up', body.visor?.up.mask], ['visor.down', body.visor?.down.mask]);
   for (const [e, m] of Object.entries(body.visor?.slit ?? {})) masks.push([`visor.slit.${e}`, m.mask]);
+  for (const [name, fp] of Object.entries(body.frameProps ?? {})) {
+    fp.frames.forEach((m, i) => {
+      if (m) masks.push([`frameProps.${name}/${String(i).padStart(2, '0')}`, m.mask]);
+    });
+  }
   masks.push(['chinFist', FISTS[fistKindOf(body)]]);
   for (const [name, mask] of masks) if (mask) checkMask(mask, `${body.id}/${name}`);
   const partProblems: string[] = [];
@@ -232,6 +237,7 @@ export function validateBody(body: Body, anims: readonly RigAnim[], frameH: numb
   problems.push(...collarProblems(body, anims, frameH));
   problems.push(...mouthMaskProblems(body, usesQ34, faceAtOf));
   problems.push(...visorProblems(body, anims, usesQ34, faceAtOf));
+  problems.push(...framePropProblems(body, anims));
   if (problems.length > 0) throw new Error(problems.join('\n'));
   if (body.variants.back === 'spade_tail' && !body.masks.spade) throw new Error(`${body.id}: spade_tail needs a spade`);
 }
@@ -532,6 +538,30 @@ const placedPx = (m: PlacedMask): Set<string> => {
   });
   return out;
 };
+
+/**
+ * `Body.frameProps` (M1-32): each names an animation of the pack, has one entry per frame, and its masks sit on
+ * front-view frames only (the masks are authored for the front figure).
+ */
+function framePropProblems(body: Body, anims: readonly RigAnim[]): string[] {
+  const problems: string[] = [];
+  for (const [name, fp] of Object.entries(body.frameProps ?? {})) {
+    const a = anims.find((x) => x.name === name);
+    if (!a) {
+      problems.push(`${body.id}: frameProps names "${name}", not an animation of the pack`);
+      continue;
+    }
+    if (fp.frames.length !== a.frames.length) {
+      problems.push(
+        `${body.id}: frameProps.${name} has ${String(fp.frames.length)} frames, the animation ${String(a.frames.length)}`,
+      );
+    }
+    fp.frames.forEach((m, i) => {
+      if (m && bodyViewOf(a, i) !== 'front') problems.push(`${body.id}: frameProps.${name}/${String(i)} is not front`);
+    });
+  }
+  return problems;
+}
 
 /**
  * Visor rules (D-22, ART-BIBLE §11.11) per view whose head the poses use: never with a mouth mask; `downIn` names

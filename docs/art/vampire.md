@@ -126,8 +126,8 @@ a straight column reads male and tall.
 - **Signatures**: hiss (light theme) — `><` squeeze, open 4-px mouth with both fangs, brows angled in, sweat FX; smug
   talk — brow raise alternating per frame; happy — closed eyes as flat lines (inner corner kept), open smile with both
   fangs, `ff` blush; petted — eyes glance aside, strong blush, brows lose their arch ("flustered aristocrat"); morning
-  drowsy — half lids, brow 2 rows lower, yawn `O` without fangs; startle — lash lifts 1 row, pupils 1 × 1, sclera both
-  sides, small `o`; worried — inner brow ends up.
+  drowsy — half lids, brow 2 rows lower, yawn `O` without fangs; startle — lash lifts 1 row and widens over
+  the sclera, sclera both sides, small centred 2 × 1 pupil, iris in the open eye's columns, brows `up`, small `o` (M1-32); worried — inner brow ends up.
 - q34: `neutral` + `blink`; near eye full, far eye 1 px narrower; near brow full, far brow 2 px; only the near fang
   (1 px); no blush.
 
@@ -207,7 +207,7 @@ Files: `assets-src/characters/vampire/{body,face,masks}.ts`; tests `tests/unit/a
   a flat 1-px cream-4 cuff band at each wrist via the existing `kote` opt-in (both arms, no studs).
 - **q34:** facing contour holds col 25 to the mouth, then steps in 1 px per row to a 1-px chin (the spike's jaw stepped
   2 px); head steady against the hip on walk / turn.
-- **Deferred to M1** (with his reactions): the cloak-hide pose, the bow, the light-theme recoil (§5). Not built.
+- **Deferred to M1** (with his reactions): the bow, the light-theme recoil (§5). Not built. Cloak-hide built in M1-32 (§10).
 - AD round 1 note 7 done in MA-69: `Cloak.widths.taper: 1` narrows the front edge 1 px over the bottom third, hem
   width kept. `cloth_ochre` stays (note 8; witch also uses it on broad stockings vs his small accents).
 - **Walk cheek shimmer (owner MA-33, 2026-11-27, fixed):** the walk bobs the head 0 / +1 / +1 / 0 against a body bob
@@ -218,3 +218,30 @@ Files: `assets-src/characters/vampire/{body,face,masks}.ts`; tests `tests/unit/a
   collar shows only below it. Walk cheeks now differ only by the head's whole-px offset, except 1 chin-bottom AA px
   on the 2 head-dip pairs (1 skin step; tested in `vampire.test.ts`).
 - **Walk cheek rim (owner MA-33, 2026-11-27):** rim light (+2) turned the q34 facing cheek edge into a skin-6 column from the temple to the eye bottom (a white stripe on walk / turn). `HEAD_Q34` col 25 is authored `s` there, so the rim lands on skin 5; skin 6 stays only on the 2 cheekbone rows (the bottom 2 iris rows). Front view has no skin-6 cheek edge. Tested in `vampire.test.ts`.
+
+## 10. cloak_hide (M1-32, his startle; art-director 2 rounds: PASS with notes; owner sign-off pending)
+`assets-src/characters/vampire/cloak-hide.ts`; content `VAMPIRE_CURSOR.startle = 'cloak_hide'`; the pack's 17th
+animation (`VAMPIRE_ANIMS`), no other pack has it (the core falls back to `startle`). 9 @ 10, once (900 ms inside the
+1 000-ms startle hold, so the last frame holds ~100 ms):
+0 anticipation (squash 1, startle face, near hand down, far arm out) → 1 sweep low (diagonal edge at the chest, the
+free hem trails out to col 9) → 2 sweep high (edge at the chin, hem still low) → 3 overshoot (edge row 28, 1 skin row
+under the iris, hem corner whipped 3 rows up, 4-row gold corner) → 4 hold (edge row 29, corner 1 up) → 5 peek (head
+1 px up behind the still cloak, `glance`) → 6 composed raised brow (`neutral`, head still up, corner settled) → 7
+lowering to the chest (`neutral`, head back, corner up again) → 8 rest (= `idle_a/0`).
+- **Eyes (owner 2026-11-30: «the eyes look strange when the cloak closes»):** the old startle layer moved each iris
+  1 px outward and 1 row up against `open` (eyes jumping apart), put a 1-px pupil off-centre low-right (a cross-eyed
+  look held for 5 frames) and its lifted lash touched the neutral brow (a 2-row ink blob over the screen-left eye);
+  f7 `half` dropped the lids 2 rows for 1 frame. Fix: startle eyes redrawn (§4; also his shared `startle`), brows
+  `up`, f7 neutral. The sheet never covers an iris row (≥ 1 skin row, tested via the hidden-mouth / eye checks).
+- The raised sheet is a `Body.frameProps` mask per frame drawn from an authored outline: top flat over the mouth then
+  dipping 1–3 rows to the far shoulder, a 1-px elbow bulge on the far side, a 1-px hem wave; top roll lit midnight 4 →
+  3 over 3 with a 1-row 1 shadow (the forearm), 1 px of it pinched over the knuckles; near edge 3, far edge + hem 1;
+  3 folds fanning from the fist (long / short / long, 2–3 px over the hem; 1 with a lit 3 on the left); the
+  cream-cuffed fist on the top-left corner; the gold turned-back corner (2 px wide, 3–4 rows) inset 1 px. Arms
+  `chest` under it. Feet planted, never covered.
+- Tested (`vampire.test.ts`): 9 @ 10 once within `CURSOR_REACTIONS.startle.holdMs`, fx anchor per frame; sole row =
+  rest; frames 3–6 hide mouth and fangs and show both crimson eyes; startle crimson in the rest eyes' columns and
+  bottom row; frame 8 = `idle_a/0`; the gold / crimson / palette gates over all 17 animations.
+- Open (AD round 2 ⚠): f4 → f5 changes the eye layer and the head row on one frame (reads as one peek beat; owner
+  call); a sweat drop on f1–f2 would add appeal (core FX content, later); the shared «!» FX reads as «g» on light
+  wallpaper (FX follow-up, not this pack).

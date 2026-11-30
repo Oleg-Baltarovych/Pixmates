@@ -6,7 +6,8 @@
 // exactly the poses an art review needs. A shot on a raised edge records where the edge falls (device px) next to the
 // sprite's rows; `marker` draws it as a 1-device-px line in the composites. M1-29 adds FX marks: petted (heart),
 // startle («!»), poke burst (sweat), sweat on a mirrored walk, sleep with its Zzz at several of its frames, the switch
-// puff (smoke) at two moments.
+// puff (smoke) at two moments. M1-32 adds the vampire's `cloak_hide` startle at six moments (sweep, overshoot, hold,
+// peek, lowering, the held last frame); a pack without it shows its fallback (`*` → idle_a).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { nativeImage, screen, type BrowserWindow, type NativeImage } from 'electron';
@@ -169,6 +170,14 @@ const SHOTS: readonly Shot[] = [
   { name: 'petted-a', atMs: 200, pose: (x, y) => still('petted', x, y), fx: [{ mark: 'heart', forMs: 2_000 }] },
   { name: 'petted-b', atMs: 450, pose: (x, y) => still('petted', x, y), fx: [{ mark: 'heart', forMs: 2_000 }] },
   { name: 'startle', atMs: 450, pose: (x, y) => still('startle', x, y), fx: [{ mark: 'exclaim', forMs: 1_000 }] },
+  // The vampire's startle (M1-32, 9 frames @ 10 fps, once, «!» for the startle hold): one shot mid-frame 1, 3, 4, 5, 7
+  // and after the end (the last frame held).
+  ...[1, 3, 4, 5, 7, 10].map((f): Shot => ({
+    name: `cloak-hide-f${String(Math.min(f, 8))}`,
+    atMs: f * 100 + 50,
+    pose: (x, y) => still('cloak_hide', x, y),
+    fx: [{ mark: 'exclaim', forMs: 1_000 }],
+  })),
   { name: 'poke-burst', atMs: 300, pose: (x, y) => still('worried', x, y), fx: [{ mark: 'sweat', forMs: 2_000 }] },
   // Mirrored frame: the sweat drop follows the mirrored anchor and its side offset flips with it.
   {
