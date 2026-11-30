@@ -208,17 +208,18 @@ describe('switch request (SPEC §4.4): load first, the current character carries
 });
 
 describe('switch out: walk off vs poof (D-8)', () => {
-  it('mid-floor: poofs where it stands, the smoke over the old character', () => {
+  it('mid-floor: poofs where it stands, one cover cloud over the old idle until the cover ends (D-33)', () => {
     const { state, effects } = switched(make());
-    expect(effects).toEqual([still('idle_a'), { type: 'Fx', mark: SWITCH_POOF.fx, untilMs: NOW + SWITCH_POOF.outMs }]);
+    expect(effects).toEqual([still('idle_a'), { type: 'Fx', mark: 'poof', untilMs: NOW + SWITCH_POOF.coverMs }]);
     expect(state.behavior).toEqual({
       kind: 'switch_out',
       mode: 'poof',
       to: { character: GOTH, mood: GOTH_MOOD },
       since: NOW,
-      until: NOW + SWITCH_POOF.outMs,
+      until: NOW + SWITCH_POOF.swapMs,
+      coverUntil: NOW + SWITCH_POOF.coverMs,
     });
-    expect(state.wakeAt).toBe(NOW + SWITCH_POOF.outMs);
+    expect(state.wakeAt).toBe(NOW + SWITCH_POOF.swapMs);
     expect(state.switching).toBeNull();
     expect(state.character.id).toBe('pixmates.maid');
   });
@@ -348,27 +349,24 @@ describe('switch out: walk off vs poof (D-8)', () => {
 describe('switch out → commit → switch in', () => {
   it('nothing moves before the deadline', () => {
     const out = switched(make()).state;
-    const early = advanceSwitch(out, NOW + SWITCH_POOF.outMs - 0.5);
+    const early = advanceSwitch(out, NOW + SWITCH_POOF.swapMs - 0.5);
     expect(early.state).toBe(out);
     expect(early.effects).toEqual([]);
   });
 
-  it('poof: the old mood is persisted first, then the new one poofs in at the same spot', () => {
+  it('poof: the swap under the cloud — old mood persisted, the new idle shown with the same cover stamp (D-33)', () => {
     const out = switched(make()).state;
-    const at = NOW + SWITCH_POOF.outMs;
+    const at = NOW + SWITCH_POOF.swapMs;
+    const end = NOW + SWITCH_POOF.coverMs;
     const { state, effects } = advanceSwitch(out, at);
-    expect(effects).toEqual([
-      ...COMMIT,
-      still('idle_a'),
-      { type: 'Fx', mark: 'smoke', untilMs: at + SWITCH_POOF.inMs },
-    ]);
+    // The same `untilMs` as the out half: the stage keeps the cloud's clock instead of restarting it.
+    expect(effects).toEqual([...COMMIT, still('idle_a'), { type: 'Fx', mark: 'poof', untilMs: end }]);
     expect(state.character).toEqual(GOTH);
     expect(state.mood).toBe(GOTH_MOOD);
     expect(state.pos).toEqual(out.pos);
-    expect(state.behavior).toEqual({ kind: 'switch_in', mode: 'poof', since: at, until: at + SWITCH_POOF.inMs });
-    expect(state.wakeAt).toBe(at + SWITCH_POOF.inMs);
+    expect(state.behavior).toEqual({ kind: 'switch_in', mode: 'poof', since: at, until: end });
+    expect(state.wakeAt).toBe(end);
 
-    const end = at + SWITCH_POOF.inMs;
     const rest = advanceSwitch(state, end);
     expect(rest.state.behavior).toEqual({ kind: 'idle', anim: 'idle_a', since: end, until: null });
     expect(rest.state.wakeAt).toBe(end);
@@ -381,7 +379,7 @@ describe('switch out → commit → switch in', () => {
       throttle: { firedAt: { petted: NOW - 1_000 }, lastLineAt: NOW - 5_000, pending: { poked: NOW - 30 } },
       recent: [{ id: 'fidget', at: NOW - 2_000 }],
     });
-    const { state } = advanceSwitch(switched(busy).state, NOW + SWITCH_POOF.outMs);
+    const { state } = advanceSwitch(switched(busy).state, NOW + SWITCH_POOF.swapMs);
     expect(state.cursor).toEqual({ trail: [], pokes: [] });
     expect(state.throttle.pending).toEqual({});
     expect(state.recent).toEqual([]);
@@ -454,12 +452,26 @@ describe('switch out → commit → switch in', () => {
     expect(front.state.behavior).toMatchObject({ kind: 'idle', anim: 'idle_a' });
   });
 
-  it('a new pack without walk poofs in after a walk-off', () => {
+  it('a new pack without walk poofs in after a walk-off, under a fresh whole cloud', () => {
     const y = TOP_LEFT.y;
     const turning = switched(make({ pos: { surface: TOP_LEFT, x: LEFT_EDGE_X, y } }), NOW, ['idle_a']).state;
     const leaving = advanceSwitch(turning, NOW + turnMs).state;
-    const { state } = advanceSwitch(leaving, NOW + turnMs + stridesMs(MAX_STEPS));
-    expect(state.behavior).toMatchObject({ kind: 'switch_in', mode: 'poof' });
+    const at = NOW + turnMs + stridesMs(MAX_STEPS);
+    const { state, effects } = advanceSwitch(leaving, at);
+    expect(state.behavior).toEqual({ kind: 'switch_in', mode: 'poof', since: at, until: at + SWITCH_POOF.coverMs });
+    expect(effects).toContainEqual({ type: 'Fx', mark: 'poof', untilMs: at + SWITCH_POOF.coverMs });
+  });
+
+  it('a late commit (the cloud already over) arrives at once: the in-half is due, no cloud restarts (D-33)', () => {
+    const out = switched(make()).state;
+    const late = NOW + SWITCH_POOF.coverMs + 40;
+    const { state, effects } = advanceSwitch(out, late);
+    expect(state.character).toEqual(GOTH);
+    expect(state.behavior).toEqual({ kind: 'switch_in', mode: 'poof', since: late, until: NOW + SWITCH_POOF.coverMs });
+    expect(state.wakeAt).toBe(late);
+    expect(effects).toContainEqual({ type: 'Fx', mark: 'poof', untilMs: NOW + SWITCH_POOF.coverMs });
+    const rest = advanceSwitch(state, late);
+    expect(rest.state.behavior).toEqual({ kind: 'idle', anim: 'idle_a', since: late, until: null });
   });
 
   it('a request made during the transition waits for it, then starts', () => {
@@ -468,7 +480,7 @@ describe('switch out → commit → switch in', () => {
     const loaded = onCharacterLoaded(asked, loadedEvent(['idle_a'], 'pixmates.witch'), NOW + 20);
     expect(loaded.effects).toEqual([]);
     expect(loaded.state.behavior).toBe(out.behavior);
-    const arrived = advanceSwitch(advanceSwitch(loaded.state, NOW + SWITCH_POOF.outMs).state, NOW + 1_000);
+    const arrived = advanceSwitch(advanceSwitch(loaded.state, NOW + SWITCH_POOF.swapMs).state, NOW + 1_000);
     expect(arrived.state.character.id).toBe(GOTH_ID);
     expect(settle(arrived.state, NOW + 1_000).state.behavior).toMatchObject({ kind: 'switch_out' });
   });
@@ -523,9 +535,9 @@ describe('in-flight target: requests during switch_out', () => {
     expect(asked.effects).toEqual([{ type: 'LoadCharacter', id: 'pixmates.maid' }]);
     expect(asked.state.behavior).toBe(out.behavior);
     const loaded = onCharacterLoaded(asked.state, loadedEvent(ANIMS, 'pixmates.maid'), NOW + 20).state;
-    const arriving = advanceSwitch(loaded, NOW + SWITCH_POOF.outMs).state;
+    const arriving = advanceSwitch(loaded, NOW + SWITCH_POOF.swapMs).state;
     expect(arriving.character.id).toBe(GOTH_ID);
-    const rest = advanceSwitch(arriving, NOW + SWITCH_POOF.outMs + SWITCH_POOF.inMs).state;
+    const rest = advanceSwitch(arriving, NOW + SWITCH_POOF.coverMs).state;
     const back = settle(rest, NOW + 1_000);
     expect(back.state.behavior).toMatchObject({ kind: 'switch_out', to: { character: { id: 'pixmates.maid' } } });
   });

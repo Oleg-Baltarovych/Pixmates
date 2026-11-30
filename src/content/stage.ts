@@ -1,5 +1,5 @@
 // Stage numbers (SPEC v1.4 §3.3, owner decision D-10). Tuned by the owner by eye; logic never hard-codes them.
-import type { HeadMark, Layer } from '../core/types.ts';
+import type { CoverMark, HeadMark, Layer } from '../core/types.ts';
 import type { BUILTIN_PREFIX, Facing } from '../shared/pack.ts';
 
 /**
@@ -70,6 +70,15 @@ export const FX_MARK_OFFSET_ART = {
   smoke: { x: 9, y: -5 },
 } as const satisfies Readonly<Record<HeadMark, { readonly x: number; readonly y: number }>>;
 
+/**
+ * Where each cover's centre px (`floor(w / 2)`, `floor(h / 2)` of its frame) sits from the character's foot pivot, art
+ * px (D-33, ART-BIBLE §11.6). Never mirrored: the cloud is symmetric enough and covers the body box either way. Set
+ * by the art step so frames 1–2 hide every idle px of every built-in pack (tests/unit/art/fx-cover.test.ts).
+ */
+export const FX_COVER_OFFSET_ART = {
+  poof: { x: 0, y: -20 },
+} as const satisfies Readonly<Record<CoverMark, { readonly x: number; readonly y: number }>>;
+
 /** Stage placement in DIP: first spot from the overlay's right edge, gap between lineup actors, label above the head. */
 export const STAGE_LAYOUT_DIP = { rightMargin: 64, lineupGap: 40, labelGap: 8 } as const;
 
@@ -103,6 +112,13 @@ export const TURN_PLAY = { frames: 2, fps: 10 } as const;
 
 /** The built-in `land` (4 frames at 10 fps, once). The core times a landing from it; a rig test keeps it equal. */
 export const LAND_PLAY = { frames: 4, fps: 10 } as const;
+
+/**
+ * The built-in switch cover `poof` (D-33): 5 frames at 12 fps (the stage cap), once. Frames `coverFrom` up to (not
+ * including) `coverTo` are opaque over the whole body, so the swap happens under them (`SWITCH_POOF.swapMs`). The core
+ * times the poof from these; tests/unit/art/fx-cover.test.ts keeps them equal to the built `covers.poof`.
+ */
+export const COVER_PLAY = { frames: 5, fps: 12, coverFrom: 1, coverTo: 3 } as const;
 
 /**
  * How far (art px) the walking foot pivot stays inside a surface's ends: the walk's feet stand 8 art px apart, so 6

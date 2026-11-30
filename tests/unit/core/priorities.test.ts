@@ -32,6 +32,7 @@ const B = {
     ...timed,
     kind: 'switch_out',
     mode: 'poof',
+    coverUntil: 1_000,
     to: {
       character: { id: 'pixmates.goth', anims: ['idle_a'], idle: 'idle_a' },
       mood: { mood: 50, affinity: 0, updatedAt: 0 },

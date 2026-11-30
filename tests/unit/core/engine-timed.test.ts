@@ -237,7 +237,7 @@ describe('clock', () => {
       'a switch_out',
       () =>
         makeCoreState({
-          behavior: { kind: 'switch_out', mode: 'poof', to: goth, since: 40_000, until: 40_300 },
+          behavior: { kind: 'switch_out', mode: 'poof', to: goth, since: 40_000, until: 40_300, coverUntil: 40_400 },
           wakeAt: 40_300,
         }),
     ],

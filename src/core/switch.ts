@@ -154,7 +154,8 @@ function walkOff(state: CoreState, x: number): SwitchWalk | null {
   return walkMs(steps) <= SWITCH_WALK_MAX_MS ? { dir, steps, stepDip } : null;
 }
 
-const smoke = (untilMs: number): Effect => ({ type: 'Fx', mark: SWITCH_POOF.fx, untilMs });
+/** The switch cover cloud (D-33) until `untilMs`; the same stamp on both halves keeps the stage's clock. */
+const cover = (untilMs: number): Effect => ({ type: 'Fx', mark: SWITCH_POOF.fx, untilMs });
 
 const showStill = (anim: string, x: number, y: number): Effect => ({
   type: 'Show',
@@ -174,15 +175,17 @@ function leave(state: CoreState, to: Arrival, now: number): StepResult {
   const at: CoreState = { ...state, pos: { ...state.pos, x } };
   const walk = walkOff(at, x);
   if (walk === null) {
-    const until = now + SWITCH_POOF.outMs;
+    // One cloud across the commit (D-33): it starts now over the old idle, the swap happens under its opaque frames.
+    const until = now + SWITCH_POOF.swapMs;
+    const coverUntil = now + SWITCH_POOF.coverMs;
     const next: CoreState = {
       ...at,
-      behavior: { kind: 'switch_out', mode: 'poof', to, since: now, until },
+      behavior: { kind: 'switch_out', mode: 'poof', to, since: now, until, coverUntil },
       wakeAt: until,
     };
     return {
       state: next,
-      effects: [showStill(state.character.idle, x, y), smoke(until), ...sensingChange(state, next)],
+      effects: [showStill(state.character.idle, x, y), cover(coverUntil), ...sensingChange(state, next)],
     };
   }
   const until = now + turnMs;
@@ -227,16 +230,23 @@ function commitTo(state: CoreState, to: Arrival): StepResult {
 }
 
 /**
- * The new one arrives at `pos`: walks back in from off stage the way the old one left, or poofs in. The walk-in keeps
- * its sampled end `x1` (what the stage shows last), which becomes `pos.x` on arrival.
+ * The new one arrives at `pos`: walks back in from off stage the way the old one left, or poofs in. A poof arrival
+ * stays under the cloud that is already running (`coverUntil`, the same `Fx` stamp: the stage keeps its clock) and
+ * ends with it — at once when the commit came late (the cloud is over); after a walk-off (a new pack without `walk`)
+ * it starts a fresh whole cloud. The walk-in keeps its sampled end `x1` (what the stage shows last), which becomes
+ * `pos.x` on arrival.
  */
-function arrive(state: CoreState, walk: SwitchWalk | null, now: number): StepResult {
+function arrive(state: CoreState, walk: SwitchWalk | null, coverUntil: number | null, now: number): StepResult {
   const { x, y } = state.pos;
   if (walk === null || !state.character.anims.includes(WALK_ANIM)) {
-    const until = now + SWITCH_POOF.inMs;
+    const until = coverUntil ?? now + SWITCH_POOF.coverMs;
     return {
-      state: { ...state, behavior: { kind: 'switch_in', mode: 'poof', since: now, until }, wakeAt: until },
-      effects: [showStill(state.character.idle, x, y), smoke(until)],
+      state: {
+        ...state,
+        behavior: { kind: 'switch_in', mode: 'poof', since: now, until },
+        wakeAt: Math.max(until, now),
+      },
+      effects: [showStill(state.character.idle, x, y), cover(until)],
     };
   }
   const dir = opposite(walk.dir);
@@ -262,6 +272,24 @@ function arrive(state: CoreState, walk: SwitchWalk | null, now: number): StepRes
       },
     ],
   };
+}
+
+/** When the switch cover cloud of a poof on stage ends (D-33); null = no poof on stage. */
+function coverUntilOf(behavior: CoreState['behavior']): number | null {
+  if (behavior.kind === 'switch_out' && behavior.mode === 'poof') return behavior.coverUntil;
+  if (behavior.kind === 'switch_in' && behavior.mode === 'poof') return behavior.until;
+  return null;
+}
+
+/**
+ * The cloud ends with the poof it hides (D-33): when a step leaves a poof `switch_*` for anything but its own next half
+ * (a drag, a hide, a fall when the window went away) while the cloud still runs, it ends now (`Fx{poof, untilMs:
+ * now}`: main drops it). The poof out → in keeps it (same stamp); a cloud already over needs nothing.
+ */
+export function coverCut(before: CoreState, after: CoreState, now: number): readonly Effect[] {
+  const until = coverUntilOf(before.behavior);
+  if (until === null || until <= now || coverUntilOf(after.behavior) !== null) return NOTHING;
+  return [cover(now)];
 }
 
 /** Drops a still-loading request at its timeout (or after a clock step back); the current character stays. */
@@ -292,7 +320,10 @@ function advanceBehavior(state: CoreState, now: number): StepResult {
       };
     }
     const committed = commitTo(state, behavior.to);
-    const arrived = arrive(committed.state, behavior.mode === 'walk' ? behavior : null, now);
+    const arrived =
+      behavior.mode === 'walk'
+        ? arrive(committed.state, behavior, null, now)
+        : arrive(committed.state, null, behavior.coverUntil, now);
     return { state: arrived.state, effects: [...committed.effects, ...arrived.effects] };
   }
   if (behavior.kind === 'switch_in' && now >= behavior.until) {
@@ -308,8 +339,8 @@ function advanceBehavior(state: CoreState, now: number): StepResult {
 
 /**
  * At a deadline: a still-loading request times out (`AbortSwitch: timeout`), and the transition on stage moves on —
- * turn → walk off → commit → walk in → reversed turn (`core/travel.ts`) → front idle, or poof out → commit → poof in
- * → idle (`wakeAt = now`: the engine settles and picks what comes next). Anything not yet due is left as it is.
+ * turn → walk off → commit → walk in → reversed turn (`core/travel.ts`) → front idle, or poof out → commit (under the
+ * cover cloud) → poof in → idle at the cloud's end (`wakeAt = now`: the engine settles and picks what comes next). Anything not yet due is left as it is.
  */
 export function advanceSwitch(state: CoreState, now: number): StepResult {
   const expired = expire(state, now);

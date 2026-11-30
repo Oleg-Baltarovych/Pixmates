@@ -42,6 +42,7 @@ const switchOut = (): Behavior => ({
   to: { character: GOTH, mood: GOTH_MOOD },
   since: NOW - 100,
   until: NOW + 500,
+  coverUntil: NOW + 600,
 });
 
 /** A walk leg 1 s in, from X towards X − 400. */

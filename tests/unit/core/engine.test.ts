@@ -293,15 +293,17 @@ describe('one Show per step (tidy)', () => {
     expect(types(result.effects)).toEqual(['SetSensing']);
   });
 
-  it('keeps the bookkeeping in order when an earlier Show (and its smoke) is dropped', () => {
+  it('keeps the bookkeeping in order when an earlier Show (and its cover) is dropped', () => {
     // Mid-floor: too far from either side to walk off in time, so it poofs (D-29).
     const leaving = drive(calm({ pos: { surface: { kind: 'floor' }, x: 960, y: 1_032 } }), [
       [2_000, { type: 'switch', to: 'pixmates.goth', mood: MOOD }],
       [2_100, { type: 'character-loaded', id: 'pixmates.goth', ok: true, anims: makeCharacter().anims }],
     ]).state;
     expect(leaving.behavior).toMatchObject({ kind: 'switch_out', mode: 'poof' });
-    // The poof ended unseen; the drag-start catches it up (commit + poof in), then picks the newcomer up.
-    const grabbed = step(leaving, input({ kind: 'drag-start' }), (leaving.wakeAt ?? 0) + 10);
+    // The swap came due unseen; the drag-start catches it up (commit + poof in), then picks the newcomer up, and the
+    // cover cloud still running ends now (D-33).
+    const at = (leaving.wakeAt ?? 0) + 10;
+    const grabbed = step(leaving, input({ kind: 'drag-start' }), at);
     expect(types(grabbed.effects)).toEqual([
       'PersistMood',
       'CommitSwitch',
@@ -309,7 +311,9 @@ describe('one Show per step (tidy)', () => {
       'SetHitThrough',
       'Show',
       'SetSensing',
+      'Fx',
     ]);
+    expect(effectsOf(grabbed.effects, 'Fx')).toEqual([{ type: 'Fx', mark: 'poof', untilMs: at }]);
     expect(shownAnims(grabbed.effects)).toEqual(['drag']);
   });
 

@@ -27,7 +27,15 @@ import { advanceFlight, checkSupport, replanFlight, startFlight, supportOf } fro
 import { sensingChange, sensingOf } from '../sensing.ts';
 import { markPresent, onClick, onPower, onUserIdle, onVisibility, settle, sleepShow } from '../sleep.ts';
 import { NOTHING, resumeBehavior } from '../state.ts';
-import { advanceSwitch, commitLeaving, commitSwitchNow, onCharacterLoaded, onSwitch, switchDueAt } from '../switch.ts';
+import {
+  advanceSwitch,
+  commitLeaving,
+  commitSwitchNow,
+  coverCut,
+  onCharacterLoaded,
+  onSwitch,
+  switchDueAt,
+} from '../switch.ts';
 import { advanceTravel, travelX, turnBack } from '../travel.ts';
 import type {
   AnimName,
@@ -83,7 +91,14 @@ export function step(state: CoreState, event: CoreEvent, now: number): EngineSte
   const woken = then(routed, (from) => afterWake(caught.state, from, now));
   const result = then(woken, (from) => advance(from, now));
   const after = keepHoldHonest(result.state);
-  return { state: after, effects: tidy(result.effects, state, after), wakeAt: ahead(wakeAtOf(after, now), now) };
+  // A poof left early (drag, hide, a fall) ends its cover cloud in this one place (D-33).
+  const cut = coverCut(state, after, now);
+  const effects = tidy(result.effects, state, after);
+  return {
+    state: after,
+    effects: cut.length === 0 ? effects : [...effects, ...cut],
+    wakeAt: ahead(wakeAtOf(after, now), now),
+  };
 }
 
 /**

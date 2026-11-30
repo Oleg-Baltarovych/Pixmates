@@ -2,9 +2,9 @@
 // landing, a drag or hide that commits it at once, a window vanishing under a leaving character, a load timeout in
 // any state, and a pack without walk/turn that must never freeze the stage.
 import { describe, expect, it } from 'vitest';
-import { SWITCH_LOAD_TIMEOUT_MS, USER_IDLE_SLEEP_MS } from '../../../src/content/behavior.ts';
+import { SWITCH_LOAD_TIMEOUT_MS, SWITCH_POOF, USER_IDLE_SLEEP_MS } from '../../../src/content/behavior.ts';
 import { step } from '../../../src/core/behavior/engine.ts';
-import type { CoreEvent, CoreState, MoodState } from '../../../src/core/types.ts';
+import type { CoreEvent, CoreState, Effect, MoodState } from '../../../src/core/types.ts';
 import { makeCharacter, makeCoreState, makeWindow, makeWorld } from '../../fixtures/core-state.ts';
 import { drive, effectsOf, input, shownAnims, shows, TICK } from '../../fixtures/engine.ts';
 
@@ -246,7 +246,71 @@ describe('a pack without walk and turn never freezes the stage', () => {
       10_000,
     );
     expect(run.log.some((entry) => entry.result.state.behavior.kind === 'switch_out')).toBe(true);
-    expect(effectsOf(run.effects, 'Fx').some((fx) => fx.mark === 'smoke')).toBe(true);
+    expect(effectsOf(run.effects, 'Fx').some((fx) => fx.mark === 'poof')).toBe(true);
     expect(run.state.character.id).toBe(GOTH);
+  });
+});
+
+describe('the switch cover ends with the poof it hides (D-33)', () => {
+  /** Mid-floor at 2_100: poofs; the cloud lasts until 2_100 + coverMs. */
+  const poofing = (): CoreState =>
+    drive(calm({ pos: { surface: { kind: 'floor' }, x: 960, y: 1_032 } }), [
+      [2_000, ask],
+      [2_100, loaded],
+    ]).state;
+  const coverEnd = 2_100 + SWITCH_POOF.coverMs;
+  const poofFx = (effects: readonly Effect[]) => effectsOf(effects, 'Fx').filter((fx) => fx.mark === 'poof');
+
+  it('the swap at swapMs shows the new idle with the same cover stamp; the cloud is never cut short', () => {
+    const start = poofing();
+    expect(start.behavior).toMatchObject({ kind: 'switch_out', mode: 'poof' });
+    const run = drive(start, [], 10_000);
+    expect(run.state.character.id).toBe(GOTH);
+    expect(poofFx(run.effects)).toEqual([{ type: 'Fx', mark: 'poof', untilMs: coverEnd }]);
+    const swap = run.log.find((entry) => entry.result.state.behavior.kind === 'switch_in');
+    expect(swap?.now).toBe(2_100 + SWITCH_POOF.swapMs);
+  });
+
+  it('a drag during the out half commits at once and ends the cloud now', () => {
+    const picked = step(poofing(), input({ kind: 'drag-start' }), 2_150);
+    expect(picked.state.behavior.kind).toBe('drag');
+    expect(picked.state.character.id).toBe(GOTH);
+    expect(poofFx(picked.effects)).toEqual([{ type: 'Fx', mark: 'poof', untilMs: 2_150 }]);
+  });
+
+  it('a drag during the in half ends the cloud now', () => {
+    const arriving = step(poofing(), TICK, 2_100 + SWITCH_POOF.swapMs).state;
+    expect(arriving.behavior).toMatchObject({ kind: 'switch_in', mode: 'poof' });
+    const picked = step(arriving, input({ kind: 'drag-start' }), 2_300);
+    expect(picked.state.behavior.kind).toBe('drag');
+    expect(poofFx(picked.effects)).toEqual([{ type: 'Fx', mark: 'poof', untilMs: 2_300 }]);
+  });
+
+  it('a hide during the poof ends the cloud now', () => {
+    const hidden = step(poofing(), { type: 'visibility', shown: false }, 2_160);
+    expect(hidden.state.behavior.kind).toBe('hidden');
+    expect(poofFx(hidden.effects)).toEqual([{ type: 'Fx', mark: 'poof', untilMs: 2_160 }]);
+  });
+
+  it('the window going away under the poof: the newcomer falls and the cloud ends now', () => {
+    const world = makeWorld({ windows: [makeWindow('w1', 400, 500, 800, 400)] });
+    const start = calm({
+      world,
+      pos: { surface: { kind: 'window_top', id: 'w1', left: 400, right: 1_200, y: 500 }, x: 800, y: 500 },
+    });
+    const leaving = drive(start, [
+      [2_000, ask],
+      [2_100, loaded],
+    ]).state;
+    const fell = step(leaving, { type: 'world', world: makeWorld() }, 2_200);
+    expect(fell.state.behavior.kind).toBe('fall');
+    expect(poofFx(fell.effects)).toEqual([{ type: 'Fx', mark: 'poof', untilMs: 2_200 }]);
+  });
+
+  it('leaving after the cloud has ended sends nothing more', () => {
+    const late = step(poofing(), TICK, coverEnd + 50);
+    expect(late.state.behavior.kind).not.toMatch(/^switch_/);
+    const picked = step(late.state, input({ kind: 'drag-start' }), coverEnd + 60);
+    expect(poofFx(picked.effects)).toEqual([]);
   });
 });

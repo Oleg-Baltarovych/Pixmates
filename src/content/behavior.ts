@@ -1,5 +1,5 @@
 // Behaviour numbers (SPEC §4, plan M1 Content). Data only; the core reads them, never hard-codes them.
-import type { AnimName, CursorReaction, FxMark, Interrupt, QuietHours, ReactionKey } from '../core/types.ts';
+import type { AnimName, CoverMark, CursorReaction, FxMark, Interrupt, QuietHours, ReactionKey } from '../core/types.ts';
 import { COORD_MAX_DIP } from '../shared/limits.ts';
 
 /**
@@ -83,12 +83,22 @@ export const SWITCH_LOAD_TIMEOUT_MS = 3_000;
  */
 export const HOTKEY_REPEAT_QUIET_MS = 1_200;
 
-/** A poof: the smoke mark (4 frames at 10 fps) over the old character, then over the new one, each this long. */
-export const SWITCH_POOF = { outMs: 400, inMs: 400, fx: 'smoke' } as const satisfies {
-  readonly outMs: number;
-  readonly inMs: number;
-  readonly fx: FxMark;
+/**
+ * A poof (D-33, SPEC §4.4): one `poof` cover cloud (`COVER_PLAY`, 5 frames at 12 fps) over the spot; the switch
+ * commits at `swapMs` from its start — 1.5 frames, mid cover frame 1, so the old character is never seen once the
+ * cloud is opaque and the new one never before — and the arrival ends with the cloud at `coverMs` (5 frames, ceil).
+ */
+export const SWITCH_POOF = { fx: 'poof', swapMs: 125, coverMs: 417 } as const satisfies {
+  readonly fx: CoverMark;
+  readonly swapMs: number;
+  readonly coverMs: number;
 };
+
+/**
+ * The least room (ms) between the swap and either edge of the opaque cover frames (D-33): main's wake timer may run a
+ * tick late and the stage receives the commit push a little after the cloud's start push.
+ */
+export const COVER_SWAP_MARGIN_MS = 30;
 
 /** Per-reaction cooldowns the throttle reads; M3/M4 reactions join with the 30-min default (SPEC §4.1). */
 export const REACTION_COOLDOWN_MS = {

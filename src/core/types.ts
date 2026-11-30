@@ -264,10 +264,13 @@ export interface SwitchWalk {
  * How the old character leaves (D-8): a poof (smoke) where it stands, or a turn then a walk past the nearest side of
  * the stage. `pos` keeps the spot it left from, where the new one arrives.
  */
-type SwitchOut = { readonly mode: 'poof' } | (SwitchWalk & { readonly mode: 'walk'; readonly leg: 'turn' | 'walk' });
+type SwitchOut =
+  /** `until` = the swap (`SWITCH_POOF.swapMs`, under the opaque cover frames); `coverUntil` = the cloud's end (D-33). */
+  | { readonly mode: 'poof'; readonly coverUntil: number }
+  | (SwitchWalk & { readonly mode: 'walk'; readonly leg: 'turn' | 'walk' });
 
 /**
- * How the new one arrives at `pos`: a poof, or a walk in from `x0` (off stage, the side the old one left by) to
+ * How the new one arrives at `pos`: a poof (`until` = the cover cloud's end, D-33), or a walk in from `x0` (off stage, the side the old one left by) to
  * `x1 = x0 + dirSign(dir) · steps · stepDip` — the shown walk's sampled end, which the arrival takes as `pos.x` (it may
  * differ from the spot by FP rounding, as `walk.x1` does).
  */
@@ -311,9 +314,9 @@ export type Behavior =
   | (Open & { readonly kind: 'sleep' })
   /** Radial menu open: attending, front-facing (SPEC §4.1, priority 60). */
   | (Open & { readonly kind: 'menu' })
-  /** The old character leaving for `to` (already loaded); `until` = the end of the poof or of the current leg. */
+  /** The old character leaving for `to` (already loaded); `until` = the poof's swap or the end of the current leg. */
   | (Timed & { readonly kind: 'switch_out'; readonly to: Arrival } & SwitchOut)
-  /** The new character arriving (committed); `until` = the end of the poof or the walk-in arrival. */
+  /** The new character arriving (committed); `until` = the end of the cover cloud or the walk-in arrival. */
   | (Timed & { readonly kind: 'switch_in' } & SwitchIn)
   | (Open & { readonly kind: 'hidden' });
 
