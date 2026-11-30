@@ -1,8 +1,8 @@
 // FX marks (plan M-ART MA-26, ART-BIBLE §11.6): anime emotion marks drawn over the head at the rig's `fx` anchor
 // (and the blush hatching on the cheeks). Authored masks in the shared legend, painted through FX_OUTFIT, each mark
-// gets a 1-px outline in one tone. Glyphs («?», «!», ^^, ><) are cream with a dark coloured outline (a dark
-// interior would read as a hollow ring on dark IDEs); coloured marks get their own darkest tone so they hold on
-// white. The anger vein is the four-curve cross mark in `fx_red`, self-outlined (a ring would close its centre gap)
+// gets a 1-px outline in one tone. Glyphs («?», «!», ^^, ><) are cream (the «!» bar shaded teal on one side) with a
+// dark coloured outline (a dark interior would read as a hollow ring on dark IDEs); coloured marks get their own
+// darkest tone so they hold on white. The anger vein is the four-curve cross mark in `fx_red`, self-outlined (a ring would close its centre gap)
 // and placed low-left in its frame so it lands on the temple from the `fx` anchor. Built into resources/fx/ by `pnpm sprites`;
 // shipped from M1-16 (electron-builder `extraResources` → resources/fx/), placed by the stage from M1-29.
 import type { Mask, Outfit, Slot, Tone } from '../lib/mask.ts';
@@ -87,7 +87,19 @@ const Z3: Mask = ['yyy', '.h.', 'hhh'];
 const HEART_BIG: Mask = ['.TT.TT.', 'TrTTTTT', 'TTTTTTt', '.TTTTt.', '..TTt..', '...t...'];
 const HEART_SMALL: Mask = ['.T.T.', 'TrTTt', '.TTt.', '..t..'];
 const QUESTION: Mask = ['.PPP.', 'P...P', '....P', '..PP.', '..P..', '.....', '..P..'];
-const EXCLAIM: Mask = ['PP', 'PP', 'PP', 'PP', '..', 'PP'];
+/**
+ * «!»: the dot sits 3 rows under the bar, so the two 1-px outline rings keep one clear row between them (a 1-row gap
+ * filled with outline and fused the dot to the bar: it read as «g» on light wallpaper). The bar is two-tone (cream lit
+ * column, teal shade column) so it reads as a solid bar on light, not as a hollow ring. «?» keeps its 1-row gap: with
+ * a 3-row gap its hook would have to drop to 3 rows inside the 7 × 7 mark limit and turns into a blob.
+ */
+const EXCLAIM: Mask = ['PI', 'PI', 'PI', '..', '..', '..', 'PI'];
+/** Centred on `cx` like `at`, but placed by its bottom row so a taller glyph grows upward (on-screen bottom kept). */
+const atBottom = (mask: Mask, cx: number, bottom: number): FxStamp => ({
+  mask,
+  x: cx - (Math.max(...mask.map((r) => r.length)) >> 1),
+  y: bottom - mask.length + 1,
+});
 
 /** A round puff of radius r (light fur_snow, shaded lower right); `bite` removes px where (x·3 + y·5) % bite == 0. */
 function puff(r: number, bite = 0): Mask {
@@ -173,7 +185,8 @@ export const FX_MARKS: readonly FxMark[] = [
     fps: 8,
     loop: false,
     outline: ['eye', 0],
-    frames: [[at(EXCLAIM, 8, 10)], [at(EXCLAIM, 8, 7)], [at(EXCLAIM, 8, 8)]],
+    // Bottom rows as before the taller glyph (centre y 10 / 7 / 8 of the old 6-row mask: bottom 12 / 9 / 10).
+    frames: [[atBottom(EXCLAIM, 8, 12)], [atBottom(EXCLAIM, 8, 9)], [atBottom(EXCLAIM, 8, 10)]],
   },
   {
     name: 'smoke',
