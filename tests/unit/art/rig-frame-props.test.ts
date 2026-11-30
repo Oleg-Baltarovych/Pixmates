@@ -62,4 +62,52 @@ describe('Body.frameProps (M1-32)', () => {
       /unknown mask char "#"/,
     );
   });
+
+  it('fails validation for a mask on a frame that is not front, or on an unknown joint', () => {
+    const TURN = ANIMS.find((a) => a.name === 'turn');
+    if (!TURN) throw new Error('no turn');
+    expect(TURN.frames[1]?.view).toBe('q34');
+    const check = (frameProps: NonNullable<Body['frameProps']>): (() => void) => {
+      return () => {
+        validateBody({ ...DUMMY_B, frameProps }, ANIMS, 56);
+      };
+    };
+    expect(check({ turn: { joint: 'root', frames: [PLATE, null] } })).not.toThrow();
+    expect(check({ turn: { joint: 'root', frames: [null, PLATE] } })).toThrow(/frameProps\.turn\/1 is not front/);
+    const notAJoint: string = 'tail';
+    const joint = notAJoint as FrameProp['joint']; // deliberately not a rig joint: the validator must reject it
+    expect(check({ startle: { ...PROP, joint } })).toThrow(/frameProps\.startle names joint "tail", not a rig joint/);
+  });
+
+  it('fails validation when a placed mask px lands outside the frame', () => {
+    const r = createRigRenderer(DUMMY_B);
+    const w = 48;
+    const h = 56;
+    const check = (f: number, at: readonly [number, number]): (() => void) => {
+      const frames = startle.frames.map((_, i) => (i === f ? { mask: PLATE.mask, at } : null));
+      return () => {
+        validateBody({ ...DUMMY_B, frameProps: { startle: { joint: 'root', frames } } }, ANIMS, h);
+      };
+    };
+    const [rx, ry] = r.joints(startle, 1).root.map(Math.round) as [number, number];
+    // Flush with the frame's top-left and bottom-right corners: inside.
+    expect(check(1, [-rx, -ry])).not.toThrow();
+    expect(check(1, [w - 6 - rx, h - 4 - ry])).not.toThrow();
+    // One px past each edge.
+    for (const at of [
+      [-rx - 1, -ry],
+      [-rx, -ry - 1],
+      [w - 5 - rx, -ry],
+      [-rx, h - 3 - ry],
+    ] as const) {
+      expect(check(1, at), String(at)).toThrow(/frameProps\.startle\/1 has px outside the 48 × 56 frame/);
+    }
+    // Transparent `.` px may hang over the edge.
+    const dotted = startle.frames.map((_, i) =>
+      i === 1 ? { mask: ['.tt', '.tt'], at: [-rx - 1, -ry] as const } : null,
+    );
+    expect(() => {
+      validateBody({ ...DUMMY_B, frameProps: { startle: { joint: 'root', frames: dotted } } }, ANIMS, h);
+    }).not.toThrow();
+  });
 });

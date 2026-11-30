@@ -11,7 +11,7 @@ import { layoutOf } from './layout.ts';
 import { BREATH_GLOW, dressShadeOf, HEM_LIFT_MAX, hemLiftOf } from './chains.ts';
 import { EXPRESSIONS, Q34_EXPRESSIONS, validateFace, type ExpressionId, type ViewFaceLibrary } from './face.ts';
 import { FISTS, fistKindOf } from './passes.ts';
-import type { Body, BodyView, PlacedMask, RigAnim, View, Visor } from './types.ts';
+import { JOINTS, type Body, type BodyView, type PlacedMask, type RigAnim, type View, type Visor } from './types.ts';
 import { bodyViewOf, headViewOf, usesView } from './views.ts';
 
 /** Highest index of a six-tone ramp / swatch (shade opt-ins are 0..MAX_SHADE). */
@@ -237,7 +237,7 @@ export function validateBody(body: Body, anims: readonly RigAnim[], frameH: numb
   problems.push(...collarProblems(body, anims, frameH));
   problems.push(...mouthMaskProblems(body, usesQ34, faceAtOf));
   problems.push(...visorProblems(body, anims, usesQ34, faceAtOf));
-  problems.push(...framePropProblems(body, anims));
+  problems.push(...framePropProblems(body, anims, frameH));
   if (problems.length > 0) throw new Error(problems.join('\n'));
   if (body.variants.back === 'spade_tail' && !body.masks.spade) throw new Error(`${body.id}: spade_tail needs a spade`);
 }
@@ -540,15 +540,21 @@ const placedPx = (m: PlacedMask): Set<string> => {
 };
 
 /**
- * `Body.frameProps` (M1-32): each names an animation of the pack, has one entry per frame, and its masks sit on
- * front-view frames only (the masks are authored for the front figure).
+ * `Body.frameProps` (M1-32): each names an animation of the pack and a rig joint, has one entry per frame, its masks
+ * sit on front-view frames only (the masks are authored for the front figure), and every painted px of a placed mask
+ * lands inside the `rigW × frameH` frame (the stamp would silently drop it).
  */
-function framePropProblems(body: Body, anims: readonly RigAnim[]): string[] {
+function framePropProblems(body: Body, anims: readonly RigAnim[], frameH: number): string[] {
   const problems: string[] = [];
+  const rigW = layoutOf().w;
   for (const [name, fp] of Object.entries(body.frameProps ?? {})) {
     const a = anims.find((x) => x.name === name);
     if (!a) {
       problems.push(`${body.id}: frameProps names "${name}", not an animation of the pack`);
+      continue;
+    }
+    if (!(JOINTS as readonly string[]).includes(fp.joint)) {
+      problems.push(`${body.id}: frameProps.${name} names joint "${fp.joint}", not a rig joint`);
       continue;
     }
     if (fp.frames.length !== a.frames.length) {
@@ -557,7 +563,17 @@ function framePropProblems(body: Body, anims: readonly RigAnim[]): string[] {
       );
     }
     fp.frames.forEach((m, i) => {
-      if (m && bodyViewOf(a, i) !== 'front') problems.push(`${body.id}: frameProps.${name}/${String(i)} is not front`);
+      if (!m) return;
+      const tag = `${body.id}: frameProps.${name}/${String(i)}`;
+      if (bodyViewOf(a, i) !== 'front') problems.push(`${tag} is not front`);
+      const pose = a.frames[i];
+      if (!pose) return;
+      const j = resolveJoints(body, pose, frameH, bodyViewOf(a, i))[fp.joint];
+      const [x0, y0] = [Math.round(j[0] + m.at[0]), Math.round(j[1] + m.at[1])];
+      const out = m.mask.some((row, y) =>
+        row.split('').some((ch, x) => isPx(ch) && (x0 + x < 0 || x0 + x >= rigW || y0 + y < 0 || y0 + y >= frameH)),
+      );
+      if (out) problems.push(`${tag} has px outside the ${String(rigW)} × ${String(frameH)} frame`);
     });
   }
   return problems;

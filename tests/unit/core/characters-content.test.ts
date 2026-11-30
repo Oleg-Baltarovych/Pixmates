@@ -15,6 +15,7 @@ import {
   VAMPIRE_ACTIVITIES,
   WITCH_ACTIVITIES,
 } from '../../../src/content/characters/index.ts';
+import { CURSOR_REACTIONS } from '../../../src/content/behavior.ts';
 import { CURSOR_ANIMS, type CursorAnims } from '../../../src/content/cursor.ts';
 import { pickActivity, startActivity, type PickContext } from '../../../src/core/activities.ts';
 import { seedRng } from '../../../src/core/rng.ts';
@@ -22,8 +23,22 @@ import { advanceTravel } from '../../../src/core/travel.ts';
 import type { ActivityDef, CoreState, MoodBand, Surface } from '../../../src/core/types.ts';
 import en from '../../../src/i18n/locales/en.json';
 import uk from '../../../src/i18n/locales/uk.json';
+import { manifestSchema } from '../../../src/shared/pack.ts';
+import { buildOutput } from '../../../tools/lib/sprite-outputs.ts';
+import { loadMasterPalette, renderContext } from '../../../tools/lib/sprites.ts';
 import { ROSTER } from '../../fixtures/builtin-packs.ts';
 import { makeCoreState, makeWorld } from '../../fixtures/core-state.ts';
+
+/** Signature startle anims (M1-32); every other built-in plays the shared `startle`. */
+const STARTLE_ANIM: Readonly<Record<string, string>> = { 'pixmates.vampire': 'cloak_hide' };
+const startleAnimOf = (packId: string): string => STARTLE_ANIM[packId] ?? 'startle';
+const ctx = renderContext(loadMasterPalette());
+/** A file of a built-in pack exactly as `pnpm sprites` writes it (the outputs are git-ignored, so build in memory). */
+const packFile = (packId: string, path: string): string => {
+  const file = buildOutput(packId, ctx).files.find((f) => f.path === path);
+  if (file === undefined) throw new Error(`${packId} has no ${path}`);
+  return file.bytes.toString('utf8');
+};
 
 /** The 16 animations every built-in pack has. */
 const PACK_ANIMS = [
@@ -139,10 +154,24 @@ describe('per-character catalogues', () => {
     it('cursor anims: the persona poke (and signature startle) anim over the defaults, every one in the pack', () => {
       const anims = CURSOR_ANIMS[packId];
       if (anims === undefined) throw new Error('no cursor anims');
-      const startle = packId === 'pixmates.vampire' ? 'cloak_hide' : 'startle';
-      expect(anims).toEqual({ startle, petted: 'petted', poked: POKED[packId], pokeBurst: 'worried' });
+      expect(anims).toEqual({
+        startle: startleAnimOf(packId),
+        petted: 'petted',
+        poked: POKED[packId],
+        pokeBurst: 'worried',
+      });
       // Signature anims exist only in their own pack; builtin-integrity.test.ts checks every name against the pack.
       for (const name of [anims.petted, anims.poked, anims.pokeBurst]) expect(PACK_ANIMS, name).toContain(name);
+    });
+
+    it('the startle reaction holds at least as long as its anim plays (frames ÷ fps from the built pack manifest)', () => {
+      const manifest = manifestSchema.parse(JSON.parse(packFile(packId, 'manifest.json')));
+      const name = startleAnimOf(packId);
+      const anim = manifest.animations[name];
+      if (anim === undefined) throw new Error(`${packId} has no ${name}`);
+      expect(CURSOR_REACTIONS.startle.holdMs, `${packId} ${name}`).toBeGreaterThanOrEqual(
+        (anim.frames / anim.fps) * 1000,
+      );
     });
   });
 
