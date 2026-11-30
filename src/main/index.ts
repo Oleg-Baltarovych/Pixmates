@@ -24,6 +24,7 @@ import { createWin32Binding } from './sensors/desktop.win32.ts';
 import { TrayService } from './services/tray.ts';
 import { trayCharacter, type TrayState } from './services/tray-menu.ts';
 import { StageController, stageWindowOptions } from './stage/controller.ts';
+import { PERF_WALK_CHECK_MS, perfWalkArg, perfWalkStep } from './stage/perf-walk.ts';
 import { connectSensors, ownHandles, type SensingTarget } from './stage/sensing.ts';
 import { openDb } from './storage/db.ts';
 import { MoodBuffer } from './storage/moods.ts';
@@ -291,6 +292,12 @@ function main(): void {
       screen.on('display-metrics-changed', onDisplayChanged);
       screen.on('display-added', onDisplayChanged);
       screen.on('display-removed', onDisplayChanged);
+      // `pnpm perf --walk` (M1-34): keep the character crossing its surface so a walk can be measured; the core runs it.
+      const perfWalk = perfWalkArg(process.argv)
+        ? setInterval(() => {
+            stage.runCore(perfWalkStep);
+          }, PERF_WALK_CHECK_MS)
+        : undefined;
 
       tray = new TrayService(
         t,
@@ -411,6 +418,7 @@ function main(): void {
         screen.removeListener('display-metrics-changed', onDisplayChanged);
         screen.removeListener('display-added', onDisplayChanged);
         screen.removeListener('display-removed', onDisplayChanged);
+        clearInterval(perfWalk);
         // No sensor timer, hook or power listener and no wake timer outlive the quit (plan M1-22).
         sensors.dispose();
         menu.dispose();

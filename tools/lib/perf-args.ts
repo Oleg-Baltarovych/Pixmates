@@ -5,9 +5,11 @@ import { BUILTIN_PREFIX, toBuiltinId } from '../../src/shared/pack.ts';
 import { parseCli, UsageError, wantsHelp } from './cli.ts';
 
 export const PERF_USAGE =
-  'Usage: pnpm perf [-- --character=<id>] [--skip-build] [--warmup=<s>] [--duration=<s>]\n\n' +
+  'Usage: pnpm perf [-- --character=<id>] [--skip-build] [--compat-mode] [--walk] [--warmup=<s>] [--duration=<s>]\n\n' +
   '  --character=<id>  built-in to measure (maid or pixmates.maid); default = the app default character\n' +
   '  --skip-build      reuse release/win-unpacked (rebuild first if it predates your change)\n' +
+  '  --compat-mode     launch the app in compat mode (software rendering, ADR 007)\n' +
+  "  --walk            keep the character walking across its surface (the app's --perf-walk)\n" +
   '  --warmup=<s>      seconds before sampling (default 30)\n' +
   '  --duration=<s>    seconds sampled at 1 Hz (default 120)\n' +
   'Values use the = form only.';
@@ -15,6 +17,10 @@ export const PERF_USAGE =
 export interface PerfArgs {
   readonly help: boolean;
   readonly skipBuild: boolean;
+  /** App `--compat-mode`: software rendering. */
+  readonly compat: boolean;
+  /** App `--perf-walk`: the character keeps crossing its surface. */
+  readonly walk: boolean;
   readonly warmupS: number;
   readonly durationS: number;
   /** Built-in pack id; absent = the app's default character. */
@@ -27,7 +33,14 @@ const MAX_SECONDS = 3600;
 /** Longest piece of an argv value echoed into an error. */
 const ECHO_MAX = 64;
 const VALUE_FLAGS = ['character', 'warmup', 'duration'] as const;
-const KNOWN_FLAGS: ReadonlySet<string> = new Set([...VALUE_FLAGS.map((f) => `--${f}`), '--skip-build', '--help', '-h']);
+const KNOWN_FLAGS: ReadonlySet<string> = new Set([
+  ...VALUE_FLAGS.map((f) => `--${f}`),
+  '--skip-build',
+  '--compat-mode',
+  '--walk',
+  '--help',
+  '-h',
+]);
 
 const shown = (value: string): string => JSON.stringify(value.slice(0, ECHO_MAX));
 
@@ -58,6 +71,8 @@ export function parsePerfArgs(argv: readonly string[]): PerfArgs {
         warmup: { type: 'string', multiple: true },
         duration: { type: 'string', multiple: true },
         'skip-build': { type: 'boolean', multiple: true },
+        'compat-mode': { type: 'boolean', multiple: true },
+        walk: { type: 'boolean', multiple: true },
       },
     },
     args,
@@ -69,6 +84,8 @@ export function parsePerfArgs(argv: readonly string[]): PerfArgs {
   once('warmup', values.warmup);
   once('duration', values.duration);
   once('skip-build', values['skip-build']);
+  once('compat-mode', values['compat-mode']);
+  once('walk', values.walk);
   const [rawCharacter] = values.character ?? [];
   const character = rawCharacter === undefined ? undefined : toBuiltinId(rawCharacter);
   if (rawCharacter !== undefined && character === undefined) {
@@ -77,15 +94,29 @@ export function parsePerfArgs(argv: readonly string[]): PerfArgs {
   return {
     help: wantsHelp({ values }),
     skipBuild: values['skip-build']?.[0] === true,
+    compat: values['compat-mode']?.[0] === true,
+    walk: values.walk?.[0] === true,
     warmupS: seconds('warmup', values.warmup?.[0], DEFAULTS.warmupS),
     durationS: seconds('duration', values.duration?.[0], DEFAULTS.durationS),
     ...(character === undefined ? {} : { character }),
   };
 }
 
-/** Report file name: one per date and character (`2026-11-27-maid.md`), so same-day runs do not overwrite. */
-export function perfReportName(date: string, character: string | undefined): string {
-  return `${date}-${character === undefined ? 'default' : character.slice(BUILTIN_PREFIX.length)}.md`;
+export type PerfMode = Pick<PerfArgs, 'compat' | 'walk'>;
+
+/**
+ * Report file name: one per date, character and mode (`2026-11-27-maid.md`, `2026-11-30-maid-compat-walk.md`), so
+ * same-day runs of other characters or modes do not overwrite each other.
+ */
+export function perfReportName(date: string, character: string | undefined, mode?: PerfMode): string {
+  const name = character === undefined ? 'default' : character.slice(BUILTIN_PREFIX.length);
+  const suffix = `${mode?.compat === true ? '-compat' : ''}${mode?.walk === true ? '-walk' : ''}`;
+  return `${date}-${name}${suffix}.md`;
+}
+
+/** The app's own switches for a mode (fixed strings, nothing interpolated). */
+export function perfAppFlags({ compat, walk }: PerfMode): string[] {
+  return [...(compat ? ['--compat-mode'] : []), ...(walk ? ['--perf-walk'] : [])];
 }
 
 /** After the build: the measured pack must be one the unpacked app ships (`shipped` = its characters folders). */
