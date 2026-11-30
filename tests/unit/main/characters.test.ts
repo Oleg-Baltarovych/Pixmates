@@ -378,9 +378,48 @@ describe('links and junctions (security review L3)', () => {
     const real = await readContainedFile(root, join(root, 'pixmates.maid', 'sprites', 'atlas.png'), 1 << 20);
     expect(real?.subarray(1, 4).toString('latin1')).toBe('PNG');
   });
+  it.runIf(linkedSprites)('registry reasons name files relative to the pack root, never the absolute path', () => {
+    const { errors } = loadRegistry(root);
+    const sneaky = errors.find((e) => e.startsWith('pixmates.sneaky: '));
+    expect(sneaky).toBe('pixmates.sneaky: pixmates.sneaky/sprites/atlas.png resolves outside the pack root');
+    for (const e of errors) expect(e).not.toContain(base);
+  });
   it('the host refuses files over the size cap and missing files', async () => {
     expect(await readContainedFile(root, join(root, 'pixmates.maid', 'sprites', 'atlas.png'), 10)).toBeUndefined();
     expect(await readContainedFile(root, join(root, 'pixmates.maid', 'sprites', 'none.png'), 1 << 20)).toBeUndefined();
+  });
+});
+
+describe('registry reasons carry no absolute path (M1-29 security review)', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pixmates-reasons-'));
+  packDir(root, 'pixmates.maid', makeManifest({ id: 'pixmates.maid' }));
+  packDir(root, 'pixmates.big', makeManifest({ id: 'pixmates.big', name: 'x'.repeat(10) }));
+  writeFileSync(join(root, 'pixmates.big', 'manifest.json'), ' '.repeat(70 * 1024));
+  packDir(root, 'pixmates.badjson', makeManifest({ id: 'pixmates.badjson' }));
+  writeFileSync(join(root, 'pixmates.badjson', 'manifest.json'), '{"id": C:\secret');
+  mkdirSync(join(root, 'pixmates.noatlas'));
+  writeFileSync(
+    join(root, 'pixmates.noatlas', 'manifest.json'),
+    JSON.stringify(makeManifest({ id: 'pixmates.noatlas' })),
+  );
+
+  it('oversize manifest, bad JSON and a missing atlas → fixed or root-relative reasons', () => {
+    const { packs, errors } = loadRegistry(root);
+    expect([...packs.keys()]).toEqual(['pixmates.maid']);
+    expect(errors).toEqual([
+      'pixmates.badjson: invalid JSON',
+      'pixmates.big: pixmates.big/manifest.json is too large',
+      'pixmates.noatlas: unreadable (ENOENT)',
+    ]);
+    for (const e of errors) {
+      expect(e).not.toContain(root);
+      expect(e).not.toContain(tmpdir());
+    }
+  });
+
+  it('a missing characters folder names no path', () => {
+    const missing = join(root, 'nowhere');
+    expect(loadRegistry(missing).errors).toEqual(['no character folder']);
   });
 });
 

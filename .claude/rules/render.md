@@ -11,6 +11,7 @@ paths:
   - non-integer scaling only for deliberate squash/stretch.
 - Budget:
   - `ticker.maxFPS` follows the current action: ~12 in idle, 30–60 during physics or drag, ≤ 2 or paused in `sleep`/`hidden`;
+  - exception: a looping emotion mark plays at its own fps (Zzz 3 fps) while the body stays capped (ADR 007 notes, asleep 0.32 % CPU);
   - render only when a frame or position changes;
   - one atlas per character (≤ 2048²) + the shared FX atlas;
   - FX particles ≤ 30 on screen.

@@ -43,3 +43,6 @@ Measured on the owner's laptop (Ryzen 7730U iGPU, 125 %, 1536×816 DIP work area
   - `capturePage` alpha is not proof of desktop transparency;
   - the A overlay's GPU memory scales with work-area size.
 - `--compat-mode` stays a manual switch (M0-10 flag, M5 settings toggle).
+
+## Notes
+- 2026-11-30 (M1-29 review): render budget exception for looping emotion marks. In `sleep` the body stays capped at 2 fps (`STAGE_FPS.byAnim`), but a looping mark plays its own strip at its own fps (Zzz 3 fps, still ≤ `STAGE_FPS.max`) on the same frame timer, with no ticker. Measured asleep with the Zzz looping (maid, idle forced ≥ 1 h): 0.32 % CPU, 269.8 MB private, within budget.

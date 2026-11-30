@@ -1,7 +1,7 @@
 // Dev-only (unpackaged + `--capture-stage=<dir>`): captures the stage page, crops to the sprite and composites it
 // over a light and a dark backdrop, so agents can check the render without screenshotting the user's desktop.
 // `--capture-poses` (M1-27) instead pushes a fixed series of `stage:frame-state` snapshots (idle, walk right at two
-// moments, walk left, reversed turn, standing and sitting on a raised edge, sleep at three moments, hidden) with a seq
+// moments, walk left, reversed turn, standing and sitting on a raised edge, sleep at six moments, hidden) with a seq
 // above main's, so the core's own pushes are dropped as stale, and captures each one: the stage renderer is checked on
 // exactly the poses an art review needs. A shot on a raised edge records where the edge falls (device px) next to the
 // sprite's rows; `marker` draws it as a 1-device-px line in the composites. M1-29 adds FX marks: petted (heart),
@@ -156,12 +156,15 @@ const SHOTS: readonly Shot[] = [
   // Standing on a raised edge: the lowest opaque row must be the last one above it (nothing cut, nothing floating).
   { name: 'idle-raised', atMs: 500, raised: true, pose: (x, y) => still('idle_a', x, y) },
   { name: 'sit', atMs: 500, raised: true, marker: true, pose: (x, y) => still('sit_edge', x, y) },
-  // Sleep plays at the 2 fps cap (`STAGE_FPS`): one shot inside each of its first three frames.
-  // With its Zzz (M1-29), which plays its own 3 fps strip: 250 / 500 / 750 / 1250 ms = Zzz frames 0 / 1 / 2 / 3.
-  { name: 'sleep-a', atMs: 250, raised: true, pose: (x, y) => still('sleep', x, y), fx: ZZZ },
-  { name: 'sleep-zzz', atMs: 500, raised: true, pose: (x, y) => still('sleep', x, y), fx: ZZZ },
-  { name: 'sleep-b', atMs: 750, raised: true, pose: (x, y) => still('sleep', x, y), fx: ZZZ },
-  { name: 'sleep-c', atMs: 1250, raised: true, pose: (x, y) => still('sleep', x, y), fx: ZZZ },
+  // Sleep with its Zzz (M1-29), which plays its own 3 fps strip of 6 frames: one shot in the middle of each Zzz frame
+  // (167 + 333·k ms), i.e. over sleep frames 0 / 1 / 1 / 2 / 3 / 3 at the 2 fps cap.
+  ...[0, 1, 2, 3, 4, 5].map((k): Shot => ({
+    name: `sleep-zzz${String(k)}`,
+    atMs: Math.round(((k + 0.5) * 1_000) / 3),
+    raised: true,
+    pose: (x, y) => still('sleep', x, y),
+    fx: ZZZ,
+  })),
   // FX marks (M1-29) as the core emits them with their reactions.
   { name: 'petted-a', atMs: 200, pose: (x, y) => still('petted', x, y), fx: [{ mark: 'heart', forMs: 2_000 }] },
   { name: 'petted-b', atMs: 450, pose: (x, y) => still('petted', x, y), fx: [{ mark: 'heart', forMs: 2_000 }] },
@@ -195,7 +198,11 @@ function capturePoses(stage: () => BrowserWindow | undefined, dir: string, sourc
       const scaleFactor = screen.getDisplayMatching(bounds).scaleFactor;
       const stepDip = (WALK_TRAVEL.pxPerFrame * source.scale()) / scaleFactor;
       const y = shot.raised === true ? Math.round(bounds.height * (1 - RAISE)) : bounds.height;
-      push(win, character, SEQ_BASE + index, shot.pose(Math.round(bounds.width / 2), y, stepDip), shot.fx);
+      const pose = shot.pose(Math.round(bounds.width / 2), y, stepDip);
+      // The stage keeps a mark's clock while it stays listed (a re-shown sleeper's Zzz does not restart): first drop
+      // the marks, so every shot's marks start at its own push and `atMs` picks their frame.
+      push(win, character, SEQ_BASE + 2 * index, pose);
+      push(win, character, SEQ_BASE + 2 * index + 1, pose, shot.fx);
       await new Promise((resolve) => setTimeout(resolve, shot.atMs));
       const edge = shot.raised === true ? { y, scaleFactor, marker: shot.marker === true } : undefined;
       compose(await win.webContents.capturePage(), dir, `stage-${shot.name}`, edge);
@@ -206,7 +213,7 @@ function capturePoses(stage: () => BrowserWindow | undefined, dir: string, sourc
     const character = source.character();
     if (win && character !== undefined) {
       const bounds = win.getContentBounds();
-      push(win, character, SEQ_BASE + SHOTS.length, still('idle_a', Math.round(bounds.width / 2), bounds.height));
+      push(win, character, SEQ_BASE + 2 * SHOTS.length, still('idle_a', Math.round(bounds.width / 2), bounds.height));
     }
     console.log(`[dev] stage poses captured to ${dir}; restart the app to hand the stage back to the core`);
   };

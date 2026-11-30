@@ -7,6 +7,7 @@
 //   hide, which main enforces by not listing it again); the stage converts each end once, at receipt.
 // - Clock: every mark plays its own strip at its own fps from when it first appeared, so a Zzz over the 2 fps sleep
 //   never steps with the body.
+import { FX_MARK_OFFSET_ART } from '../../content/stage.ts';
 import type { FramePoint } from '../../shared/pack.ts';
 import { mirrorFxX } from './facing.ts';
 import { OPAQUE_ALPHA, type AlphaMask } from './hit-test.ts';
@@ -77,6 +78,13 @@ export function shownAnchor(
   if (!point) return undefined;
   return mirrored ? { x: mirrorFxX(point.x, frameW), y: point.y } : point;
 }
+
+/** Where `mark` sits from the FX anchor (`FX_MARK_OFFSET_ART`); a name the table lacks → undefined (not drawn). */
+export function markOffsetOf(mark: string): { readonly x: number; readonly y: number } | undefined {
+  return hasOffset(mark) ? FX_MARK_OFFSET_ART[mark] : undefined;
+}
+/** Atlas names are data: own keys only, so `toString` / `__proto__` never resolve. */
+const hasOffset = (mark: string): mark is keyof typeof FX_MARK_OFFSET_ART => Object.hasOwn(FX_MARK_OFFSET_ART, mark);
 
 export interface MarkPlacement {
   /** Top-left of the character's frame, overlay DIP (device-px snapped, `spriteTopLeft`). */

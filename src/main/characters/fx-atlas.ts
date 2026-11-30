@@ -6,19 +6,23 @@ import { join } from 'node:path';
 import { FX_ATLAS_URL, FX_PATH } from '../../shared/app-scheme.ts';
 import type { PayloadOf } from '../../shared/ipc.ts';
 import { FX_LIMITS, fxManifestSchema } from '../../shared/pack.ts';
-import { pngSize, readContainedSync } from './registry.ts';
+import {
+  loadFailure,
+  MANIFEST_MAX_BYTES,
+  parseJson,
+  PNG_HEADER_BYTES,
+  pngSize,
+  readContainedSync,
+} from './registry.ts';
 
 export type StageFxAtlas = NonNullable<PayloadOf<'stage:characters'>['fx']>;
-
-const MANIFEST_MAX_BYTES = 64 * 1024;
-const PNG_HEADER_BYTES = 24;
 
 export type FxAtlasResult =
   { readonly ok: true; readonly atlas: StageFxAtlas } | { readonly ok: false; readonly error: string };
 
 function load(root: string): StageFxAtlas {
   const raw = readContainedSync(root, join(root, 'manifest.json'), MANIFEST_MAX_BYTES).toString('utf8');
-  const parsed = fxManifestSchema.safeParse(JSON.parse(raw));
+  const parsed = fxManifestSchema.safeParse(parseJson(raw));
   if (!parsed.success) throw new Error(`invalid manifest: ${parsed.error.issues.map((i) => i.message).join('; ')}`);
   const { frameSize, marks, files } = parsed.data;
   const listed = Object.keys(files);
@@ -39,8 +43,8 @@ export function loadFxAtlas(root: string): FxAtlasResult {
   try {
     return { ok: true, atlas: load(root) };
   } catch (error) {
-    // Reason only (a message can name the folder; logs never carry more than the cause, rules/main.md).
-    const reason = error instanceof Error && !('code' in error) ? error.message : 'unreadable';
-    return { ok: false, error: reason };
+    // Our refusals name files relative to the root, bad JSON is a fixed reason and an fs error (whose message holds
+    // the absolute path) shows as its code only: no path reaches the `[fx]` log (rules/main.md).
+    return { ok: false, error: loadFailure(error) };
   }
 }

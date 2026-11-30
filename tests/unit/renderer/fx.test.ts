@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   frameAnchors,
+  markOffsetOf,
   markTopLeft,
   opaqueTopCentre,
   planMarks,
@@ -13,6 +14,7 @@ import {
   type LiveMark,
 } from '../../../src/renderer/stage/fx.ts';
 import type { AlphaMask } from '../../../src/renderer/stage/hit-test.ts';
+import { FX_MARK_OFFSET_ART } from '../../../src/content/stage.ts';
 
 /** An atlas mask `width` × `height` with opaque px at the given (x, y). */
 function mask(width: number, height: number, opaque: readonly (readonly [number, number])[]): AlphaMask {
@@ -82,6 +84,29 @@ describe('shownAnchor', () => {
   });
   it('an index past the list keeps the last anchor (never undefined)', () => {
     expect(shownAnchor(anchors, 5, 48, false)).toEqual({ x: 30, y: 10 });
+  });
+  it('a pack without fx: the bbox anchor of the shown frame, mirrored like an authored one', () => {
+    // Two 8 × 4 frames side by side; frame 1's opaque bbox spans x 1..4, top row 2 → anchor (2, 2).
+    const atlas = mask(16, 4, [
+      [3, 0],
+      [9, 2],
+      [12, 3],
+    ]);
+    const fallback = frameAnchors({ frames: 2, origin: { x: 0, y: 0 } }, { w: 8, h: 4 }, atlas);
+    expect(shownAnchor(fallback, 1, 8, false)).toEqual({ x: 2, y: 2 });
+    expect(shownAnchor(fallback, 1, 8, true)).toEqual({ x: 8 - 1 - 2, y: 2 });
+  });
+});
+
+describe('markOffsetOf', () => {
+  it('is the content offset of a known mark', () => {
+    expect(markOffsetOf('heart')).toEqual(FX_MARK_OFFSET_ART.heart);
+    expect(markOffsetOf('zzz')).toEqual(FX_MARK_OFFSET_ART.zzz);
+  });
+  it('a name the table lacks (atlas names are data) → undefined, inherited keys included', () => {
+    expect(markOffsetOf('vein')).toBeUndefined();
+    expect(markOffsetOf('toString')).toBeUndefined();
+    expect(markOffsetOf('__proto__')).toBeUndefined();
   });
 });
 
@@ -175,6 +200,25 @@ describe('planMarks (own clock, expiry, wake)', () => {
     expect(held.shown).toEqual([{ mark: 'exclaim', index: 2 }]);
     expect(held.wakeInMs).toBe(400);
     expect(planMarks(marks, STRIPS, 1_000, 12)).toEqual({ shown: [], wakeInMs: null });
+  });
+
+  it('two marks: each on its own clock, the wake is the sooner change; one ending leaves the other', () => {
+    // zzz from 0 (next frame at 333 ms), exclaim from 200 until 300 (frame 1 at 325 ms, but its end comes first).
+    const marks = [live('zzz', 0, null), live('exclaim', 200, 300)];
+    const both = planMarks(marks, STRIPS, 250, 12);
+    expect(both.shown).toEqual([
+      { mark: 'zzz', index: 0 },
+      { mark: 'exclaim', index: 0 },
+    ]);
+    expect(both.wakeInMs).toBe(50);
+    const after = planMarks(marks, STRIPS, 300, 12);
+    expect(after.shown).toEqual([{ mark: 'zzz', index: 0 }]);
+    expect(after.wakeInMs).toBeCloseTo(1_000 / 3 - 300, 5);
+  });
+
+  it('a one-shot with no end of its own holds its last frame and asks for no wake', () => {
+    const plan = planMarks([live('exclaim', 0, null)], STRIPS, 5_000, 12);
+    expect(plan).toEqual({ shown: [{ mark: 'exclaim', index: 2 }], wakeInMs: null });
   });
 
   it('caps a mark at the stage fps budget', () => {

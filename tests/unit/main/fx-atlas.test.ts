@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadFxAtlas } from '../../../src/main/characters/fx-atlas.ts';
 import { FX_ATLAS_URL } from '../../../src/shared/app-scheme.ts';
+import { FX_LIMITS } from '../../../src/shared/pack.ts';
 import { IPC } from '../../../src/shared/ipc.ts';
 import { encodePng } from '../../../tools/lib/png.ts';
 
@@ -71,5 +72,51 @@ describe('loadFxAtlas (M1-29)', () => {
       return; // no symlink privilege on this machine: containment is covered by readContainedSync's own tests
     }
     expect(loadFxAtlas(root).ok).toBe(false);
+  });
+
+  it('refuses an atlas whose PNG header is over FX_LIMITS.atlasMax (before any strip check)', () => {
+    const result = loadFxAtlas(fxRoot(manifest(), png(FX_LIMITS.atlasMax + 1, 32)));
+    expect(result).toEqual({ ok: false, error: 'sprites/fx.png is too large' });
+  });
+});
+
+/** Junctions need no admin rights on Windows (file symlinks may). */
+function tryJunction(target: string, path: string): boolean {
+  try {
+    symlinkSync(target, path, 'junction');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe('loadFxAtlas reasons carry no absolute path (M1-29 security review)', () => {
+  const noPath = (root: string, error: string): void => {
+    expect(error).not.toContain(root);
+    expect(error).not.toContain(tmpdir());
+    expect(error).not.toMatch(/[A-Za-z]:[\/]/);
+  };
+
+  it('a manifest over the byte cap → the file named relative to the root', () => {
+    const root = fxRoot(JSON.stringify(manifest()) + ' '.repeat(70 * 1024));
+    const result = loadFxAtlas(root);
+    if (result.ok) throw new Error('expected a refusal');
+    expect(result.error).toBe('manifest.json is too large');
+    noPath(root, result.error);
+  });
+
+  it('an atlas folder that is a junction out of the root → "resolves outside", relative', () => {
+    const outside = fxRoot(manifest());
+    const root = mkdtempSync(join(tmpdir(), 'pixmates-fx-junction-'));
+    writeFileSync(join(root, 'manifest.json'), JSON.stringify(manifest()));
+    if (!tryJunction(join(outside, 'sprites'), join(root, 'sprites'))) return;
+    const result = loadFxAtlas(root);
+    if (result.ok) throw new Error('expected a refusal');
+    expect(result.error).toBe('sprites/fx.png resolves outside the pack root');
+    noPath(root, result.error);
+  });
+
+  it('bad JSON → a fixed reason (never the parser text)', () => {
+    expect(loadFxAtlas(fxRoot('{"version": C:\secret'))).toEqual({ ok: false, error: 'invalid JSON' });
   });
 });

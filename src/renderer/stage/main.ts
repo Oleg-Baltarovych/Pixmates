@@ -12,7 +12,6 @@ import {
   DEV_ANIM_CYCLE,
   DRAG_FPS,
   DRAG_STALL_MS,
-  FX_MARK_OFFSET_ART,
   STAGE_FPS,
   STAGE_LAYOUT_DIP,
   WALK_TRAVEL,
@@ -26,7 +25,7 @@ import { createActor, destroyActor, type Actor, type Pose } from './actor.ts';
 import { snapDip, spriteTopLeft } from './anchor.ts';
 import { stepDrag, type DragEffect, type DragEvent, type DragState } from './drag.ts';
 import { planFrame, type FramePlan } from './frame-plan.ts';
-import { markTopLeft, planMarks, receiveMarks, shownAnchor } from './fx.ts';
+import { markOffsetOf, markTopLeft, planMarks, receiveMarks, shownAnchor } from './fx.ts';
 import { createFxAtlas, destroyFxAtlas, type FxAtlas } from './fx-atlas.ts';
 import { hitChange, isNear, leftNear, topHit } from './hit-test.ts';
 import { isNewer, toStageClock } from './motion.ts';
@@ -34,10 +33,6 @@ import { devStepMs, playFps } from './timing.ts';
 
 type Payload = PayloadOf<'stage:characters'>;
 type FrameState = PayloadOf<'stage:frame-state'>;
-
-/** Where a mark sits from the FX anchor (`content/stage.ts`); a mark the table lacks is not drawn. */
-const markOffset = (mark: string): { readonly x: number; readonly y: number } | undefined =>
-  Object.entries(FX_MARK_OFFSET_ART).find(([name]) => name === mark)?.[1];
 
 const bridge = stageWindowApi();
 const api = bridge.stage;
@@ -227,7 +222,7 @@ async function start(): Promise<void> {
       const dip = pixelDip(actor);
       for (const { mark, index } of marks.shown) {
         const texture = atlas.textures.get(mark)?.[index];
-        const offset = markOffset(mark);
+        const offset = markOffsetOf(mark);
         if (!texture || !anchor || !offset) continue;
         let sprite = actor.markSprites.get(mark);
         if (!sprite) {
