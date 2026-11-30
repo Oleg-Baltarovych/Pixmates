@@ -43,7 +43,10 @@ export async function createFxAtlas(entry: FxAtlasEntry): Promise<FxAtlas> {
       for (let f = 0; f < strip.frames; f++) {
         // Main checked every strip against the real PNG; a strip past this bitmap is skipped, never a GPU fault.
         const x = strip.origin.x + f * w;
-        if (x + w > bitmap.width || strip.origin.y + h > bitmap.height) break;
+        if (x + w > bitmap.width || strip.origin.y + h > bitmap.height) {
+          if (import.meta.env.DEV) console.warn(`[fx] ${name}: ${String(strip.frames - f)} frame(s) past the atlas`);
+          break;
+        }
         list.push(new Texture({ source, frame: new Rectangle(x, strip.origin.y, w, h) }));
       }
     }

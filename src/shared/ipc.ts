@@ -28,6 +28,17 @@ import type { WindowRole } from './windows.ts';
 
 export { CHANNEL };
 
+/** The FX marks M1 shows (plan check (h)): exactly the core's `FxMark` (type test in tests/unit/shared/ipc.test.ts). */
+export const FRAME_FX_MARKS = [
+  'zzz',
+  'heart',
+  'sweat',
+  'exclaim',
+  'question',
+  'smoke',
+  'poof',
+] as const satisfies readonly FxMark[];
+
 export const LIMITS = {
   /** `app:ping` nonce: an opaque correlation string chosen by the renderer. */
   pingNonceMax: 64,
@@ -42,8 +53,8 @@ export const LIMITS = {
   coordMax: COORD_MAX_DIP,
   /** Fling, flight, walk and time bounds, derived from content in `shared/limits.ts` (zod-free, for the stage). */
   ...MOTION_LIMITS,
-  /** Marks on the character at once: each M1 mark at most once. */
-  frameFxMax: 7,
+  /** Marks on the character at once: each mark at most once. */
+  frameFxMax: FRAME_FX_MARKS.length,
   /** Characters in the radial menu gallery (8 built-ins in v1; imports from M5). */
   menuCharactersMax: 32,
 } as const;
@@ -177,17 +188,6 @@ const motion = z.discriminatedUnion('kind', [
     .strict(),
   z.object({ kind: z.literal('path'), segments: z.array(pathSegment).min(1).max(LIMITS.pathSegmentsMax) }).strict(),
 ]) satisfies z.ZodType<Motion>;
-
-/** The FX marks M1 shows (plan check (h)): exactly the core's `FxMark` (type test in tests/unit/shared/ipc.test.ts). */
-export const FRAME_FX_MARKS = [
-  'zzz',
-  'heart',
-  'sweat',
-  'exclaim',
-  'question',
-  'smoke',
-  'poof',
-] as const satisfies readonly FxMark[];
 
 /** A mark on the character until `untilMs` (main's `Date.now()` clock); null = until the next snapshot or hide. */
 const frameFx = z

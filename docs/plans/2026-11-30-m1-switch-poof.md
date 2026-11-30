@@ -98,6 +98,11 @@ holes; f4 wisps fading (dither only as texture). Own outline pass (not `renderFx
    clears, `COVER_PLAY`), `.claude/rules/core.md` frame-level facts += `COVER_PLAY` (owner approves the rules edit);
    `pnpm perf` maid (criterion 7).
 
+## Risks
+- A stalled main or renderer (GC pause, a busy event loop) that delivers the commit push after cover frame 3 begins
+  shows the old character through the frame-3 holes for a moment before the swap. Cosmetic only (no state is wrong:
+  the core already committed); the dev swap log reports the cloud's elapsed ms at adopt, so a late swap is visible.
+
 ## Out of scope / follow-ups
 Cover for a walk-off half (stays a walk) · poof sound (M5) · a lead-in pose before the cloud (owner may ask) ·
 reuse of the cover for M3 hide/show or M5 pack import preview · removing `smoke` if still unused after M1b.
