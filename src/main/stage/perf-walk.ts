@@ -12,9 +12,13 @@ export const PERF_WALK_CHECK_MS = 500;
 /** `--perf-walk` (exact switch, no value) given to the app. */
 export const perfWalkArg = (argv: readonly string[]): boolean => argv.includes('--perf-walk');
 
-/** A resting character starts a travel to the farther end of its surface; any other state is left as it is. */
+/**
+ * A resting character starts a travel to the farther end of its surface; any other state, and any state while a
+ * switch is pending (its leave walk is the core's), is left as it is.
+ */
 export function perfWalkStep(state: CoreState, now: number): StepResult {
   const { kind } = state.behavior;
+  if (state.switching !== null) return { state, effects: [] };
   if (kind !== 'idle' && kind !== 'activity' && kind !== 'sit_edge') return { state, effects: [] };
   const span = surfaceSpan(state.pos.surface, state.world);
   const target = state.pos.x < (span.left + span.right) / 2 ? span.right : span.left;

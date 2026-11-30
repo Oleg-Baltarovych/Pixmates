@@ -48,4 +48,15 @@ describe('perfWalkStep: keeps the character crossing its surface', () => {
     expect(state).toBe(before);
     expect(effects).toEqual([]);
   });
+
+  it('waits out a pending switch so its leave walk is not raced', () => {
+    const idle: Behavior = { kind: 'idle', anim: 'idle_a', since: 0, until: null };
+    const before: CoreState = {
+      ...at(SPAN.left + 10, idle),
+      switching: { kind: 'loading', id: 'maid', mood: { mood: 50, affinity: 0, updatedAt: 0 }, requestedAt: NOW - 100 },
+    };
+    const { state, effects } = perfWalkStep(before, NOW);
+    expect(state).toBe(before);
+    expect(effects).toEqual([]);
+  });
 });

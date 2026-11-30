@@ -292,13 +292,6 @@ function main(): void {
       screen.on('display-metrics-changed', onDisplayChanged);
       screen.on('display-added', onDisplayChanged);
       screen.on('display-removed', onDisplayChanged);
-      // `pnpm perf --walk` (M1-34): keep the character crossing its surface so a walk can be measured; the core runs it.
-      const perfWalk = perfWalkArg(process.argv)
-        ? setInterval(() => {
-            stage.runCore(perfWalkStep);
-          }, PERF_WALK_CHECK_MS)
-        : undefined;
-
       tray = new TrayService(
         t,
         {
@@ -413,6 +406,14 @@ function main(): void {
           });
         }
       }
+
+      // `pnpm perf --walk` (M1-34): keep the character crossing its surface so a walk can be measured; the core runs it.
+      // Created last, right before the teardown that clears it, so no earlier throw can leave it unregistered.
+      const perfWalk = perfWalkArg(process.argv)
+        ? setInterval(() => {
+            stage.runCore(perfWalkStep);
+          }, PERF_WALK_CHECK_MS)
+        : undefined;
 
       return () => {
         screen.removeListener('display-metrics-changed', onDisplayChanged);
