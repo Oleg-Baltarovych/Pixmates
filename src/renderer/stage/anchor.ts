@@ -1,6 +1,8 @@
 // Where the frame goes for a foot point (M1-27, ADR 009/012): the frame-state gives the pivot in overlay DIP; the
 // animation's anchor (else the pack's) sits on it, a mirrored frame flips about the pivot column (ADR 010), and the
 // top-left lands on a whole device pixel so nearest filtering stays crisp at 125 % / 150 % (rules/render.md). Pure.
+import type { PayloadOf } from '../../shared/ipc.ts';
+import { OPAQUE_ALPHA, type AlphaMask } from './hit-test.ts';
 
 /** A DIP coordinate rounded to a whole device pixel. */
 export const snapDip = (dip: number, dpr: number): number => Math.round(dip * dpr) / dpr;
@@ -38,3 +40,34 @@ export function spriteTopLeft(p: Placement): { readonly x: number; readonly y: n
     y: snapDip(p.pivotY - rowsAbove(p.anchorY, p.frameH) * p.pixelDip, p.dpr),
   };
 }
+
+/**
+ * The deepest row (frame px, 0 = top) holding an opaque px in any frame of `anim`, so a pose resting on it never dips
+ * below the surface on a lower frame (D-32); undefined when every frame is empty. Same threshold as the hit-test.
+ */
+export function lowestOpaqueRow(
+  mask: AlphaMask,
+  anim: { readonly frames: number; readonly origin: { readonly x: number; readonly y: number } },
+  frameSize: { readonly w: number; readonly h: number },
+): number | undefined {
+  for (let y = frameSize.h - 1; y >= 0; y--) {
+    const ay = anim.origin.y + y;
+    if (ay < 0 || ay >= mask.height) continue;
+    for (let x = 0; x < anim.frames * frameSize.w; x++) {
+      const ax = anim.origin.x + x;
+      if (ax >= 0 && ax < mask.width && (mask.alpha[ay * mask.width + ax] ?? 0) >= OPAQUE_ALPHA) return y;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The anchor y (0…1 of `frameH`) to place by for main's `rest` (D-32): the authored one, or just below the lowest opaque
+ * row, so that row's bottom is the surface (`rowsAbove` = row + 1). An empty anim keeps the authored one.
+ */
+export const restAnchorY = (
+  rest: PayloadOf<'stage:frame-state'>['rest'],
+  anchorY: number,
+  lowestRow: number | undefined,
+  frameH: number,
+): number => (rest === 'lowest-row' && lowestRow !== undefined ? (lowestRow + 1) / frameH : anchorY);

@@ -27,11 +27,24 @@ export const ALL_ANIMS = [
 ];
 
 /** A manifest the `stage:characters` contract accepts: one 48 × 56 frame per animation. */
-export function stubPack(id: string, anims: readonly string[] = ALL_ANIMS, fallbacks: Record<string, string> = {}) {
+export function stubPack(
+  id: string,
+  anims: readonly string[] = ALL_ANIMS,
+  fallbacks: Record<string, string> = {},
+  /** Per-animation pivots (e.g. the seated `sleep` / `sit_edge` seat, 0…1 of the frame). */
+  anchors: Record<string, { x: number; y: number }> = {},
+) {
   const animations = Object.fromEntries(
     anims.map((name, i) => [
       name,
-      { file: 'sprites/atlas.png', frames: 1, fps: 6, loop: true, origin: { x: i * 48, y: 0 } },
+      {
+        file: 'sprites/atlas.png',
+        frames: 1,
+        fps: 6,
+        loop: true,
+        origin: { x: i * 48, y: 0 },
+        ...(anchors[name] ? { anchor: anchors[name] } : {}),
+      },
     ]),
   );
   const manifest = {

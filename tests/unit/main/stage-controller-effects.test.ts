@@ -6,7 +6,8 @@ import { SWITCH_LOAD_TIMEOUT_MS, USER_IDLE_SLEEP_MS } from '../../../src/content
 import { shownAt } from '../../../src/core/behavior/engine.ts';
 import { FX_ATLAS_URL } from '../../../src/shared/app-scheme.ts';
 import { IPC } from '../../../src/shared/ipc.ts';
-import { CURSOR_ON_BODY_DIP, memoryMoods, rig, run, stubPack } from '../../fixtures/stage-controller.ts';
+import { restOf } from '../../../src/main/stage/controller.ts';
+import { ALL_ANIMS, CURSOR_ON_BODY_DIP, memoryMoods, rig, run, stubPack } from '../../fixtures/stage-controller.ts';
 
 beforeEach(() => {
   vi.useFakeTimers({ now: 1_750_000_000_000 });
@@ -100,6 +101,58 @@ describe('Fx marks', () => {
     stage.onUserIdle(0);
     expect(stage.core?.behavior.kind).not.toBe('sleep');
     expect(window.lastFrame()?.fx).toEqual([]);
+  });
+});
+
+describe('floor sleep stands on its lowest opaque row (D-32)', () => {
+  /** The built-in seat pivot (row 46 of 56): placed by it on the floor, the legs would hang below the work area. */
+  const SEAT = { x: 0.5, y: 0.8214 };
+  const seatedPack = () => stubPack('pixmates.maid', [...ALL_ANIMS, 'sleep'], {}, { sleep: SEAT, sit_edge: SEAT });
+  const asleepOnFloor = (overrides: Parameters<typeof rig>[0] = {}) => {
+    const r = rig(overrides, [seatedPack()]);
+    r.stage.attach(r.window.win);
+    run(0);
+    r.stage.onUserIdle(USER_IDLE_SLEEP_MS);
+    run(20_000);
+    return r;
+  };
+
+  it('main states the rest: a seated pivot on the floor stands on its lowest row, anywhere else on its anchor', () => {
+    const seated = { anchor: SEAT };
+    expect(restOf('floor', seated)).toBe('lowest-row');
+    expect(restOf('window_top', seated)).toBe('anchor');
+    expect(restOf('floor', {})).toBe('anchor');
+    expect(restOf('floor', undefined)).toBe('anchor');
+  });
+
+  it('a floor sleeper is pushed with rest lowest-row; awake on the floor it stands on its feet anchor again', () => {
+    const { stage, window } = asleepOnFloor();
+    expect(stage.core?.pos.surface.kind).toBe('floor');
+    expect(window.lastFrame()).toMatchObject({ anim: 'sleep', rest: 'lowest-row' });
+    stage.onUserIdle(0);
+    expect(window.lastFrame()?.anim).not.toBe('sleep');
+    expect(window.lastFrame()?.rest).toBe('anchor');
+  });
+
+  it("main's right-click box follows: under a floor sleeper's feet is not on the character", () => {
+    const openMenu = vi.fn(() => true);
+    let dy = 5;
+    const r = asleepOnFloor({
+      openMenu,
+      cursor: () => {
+        const core = r.stage.core;
+        const pos = core ? shownAt(core, Date.now()) : { x: 0, y: 0 };
+        return { x: pos.x, y: pos.y + dy };
+      },
+    });
+    r.send('stage:hit', { overOpaque: true });
+    r.send('stage:input', { kind: 'context-menu' });
+    run(1_000);
+    expect(openMenu).not.toHaveBeenCalled();
+    dy = -CURSOR_ON_BODY_DIP;
+    r.send('stage:hit', { overOpaque: true });
+    r.send('stage:input', { kind: 'context-menu' });
+    expect(openMenu).toHaveBeenCalledTimes(1);
   });
 });
 

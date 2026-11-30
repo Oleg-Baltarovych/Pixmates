@@ -22,6 +22,7 @@ const snapshot = (motion: Motion) => ({
   sinceMs: 1_764_000_000_000,
   fx: [],
   visible: true,
+  rest: 'anchor',
 });
 
 /** The smallest and the largest DIP per art px the stage can show: scale 1 at 500 %, scale 32 at 100 %. */

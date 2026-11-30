@@ -24,7 +24,7 @@ import { RateGate } from '../../shared/rate-gate.ts';
 import { pingMain } from '../shared/ping.ts';
 import { stageWindowApi } from '../shared/window-api.ts';
 import { createActor, destroyActor, openAtlasCount, type Actor, type Entry, type Pose } from './actor.ts';
-import { snapDip, spriteTopLeft } from './anchor.ts';
+import { restAnchorY, snapDip, spriteTopLeft } from './anchor.ts';
 import { stepDrag, type DragEffect, type DragEvent, type DragState } from './drag.ts';
 import { planFrame, type FramePlan } from './frame-plan.ts';
 import { markOffsetOf, markTopLeft, planMarks, receiveMarks, shownAnchor } from './fx.ts';
@@ -181,13 +181,14 @@ async function start(): Promise<void> {
   const place = (actor: Actor, anim: string): void => {
     const anchor = actor.entry.animations[anim]?.anchor ?? actor.entry.anchor;
     const { w, h } = actor.entry.frameSize;
+    const rest = actor.pose?.rest ?? 'anchor';
     const dip = pixelDip(actor);
     actor.sprite.scale.set(dip);
     const at = spriteTopLeft({
       pivotX: actor.pivot.x,
       pivotY: actor.pivot.y,
       anchorX: anchor.x,
-      anchorY: anchor.y,
+      anchorY: restAnchorY(rest, anchor.y, actor.lowestRows.get(anim), h),
       frameW: w,
       frameH: h,
       pixelDip: dip,
@@ -312,7 +313,14 @@ async function start(): Promise<void> {
     const { state, start } = frame;
     const actor = actors.find((a) => a.id === state.key);
     if (!actor) return false; // not built yet (applied after the build or the switch adopt)
-    actor.pose = { anim: state.anim, facing: state.facing, playback: state.playback, motion: state.motion, start };
+    actor.pose = {
+      anim: state.anim,
+      facing: state.facing,
+      playback: state.playback,
+      motion: state.motion,
+      start,
+      rest: state.rest,
+    };
     // Listed again unchanged = keeps its clock; not listed = gone (a null-`untilMs` Zzz ends at the next Show / hide).
     actor.marks = receiveMarks(actor.marks, state.fx, frame.wallMs, frame.monoMs);
     actor.held = actor.held && dragging; // a drop holds the pivot until main's answer to it
@@ -335,6 +343,7 @@ async function start(): Promise<void> {
       playback: 'fwd',
       motion: { kind: 'still', x: actor.pivot.x, y: actor.pivot.y },
       start: clock(),
+      rest: 'anchor',
     };
     actor.pose = pose;
     refresh(actor);

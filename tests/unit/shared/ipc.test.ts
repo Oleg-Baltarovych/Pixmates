@@ -141,6 +141,7 @@ describe('stage:frame-state (main → stage snapshot)', () => {
     sinceMs: 1_764_000_000_000,
     fx: [],
     visible: true,
+    rest: 'anchor',
   };
 
   it('accepts still, walk and path motion with fx marks', () => {
@@ -163,6 +164,13 @@ describe('stage:frame-state (main → stage snapshot)', () => {
     expect(accepts(schema, { ...base, visible: undefined })).toBe(false);
     for (const bad of [0, 1, 'false', null])
       expect(accepts(schema, { ...base, visible: bad }), String(bad)).toBe(false);
+  });
+
+  it('says what stands on the surface (D-32): the anim anchor or its lowest opaque row, required', () => {
+    expectTypeOf<FrameState['rest']>().toEqualTypeOf<'anchor' | 'lowest-row'>();
+    expect(accepts(schema, { ...base, anim: 'sleep', rest: 'lowest-row' })).toBe(true);
+    for (const bad of [undefined, null, 'feet', 'seat', 0, true])
+      expect(accepts(schema, { ...base, rest: bad }), String(bad)).toBe(false);
   });
 
   it('admits exactly the core FX marks, each once', () => {

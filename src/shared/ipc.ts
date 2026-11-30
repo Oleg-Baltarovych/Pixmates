@@ -343,6 +343,12 @@ export const IPC = {
          * it is true again. The pose fields keep the last `Show` (the core emits none while hidden).
          */
         visible: z.boolean(),
+        /**
+         * What stands on the surface (D-32), stated by main: `anchor` = the anim's pivot (else the pack's), as
+         * authored; `lowest-row` = the anim's lowest opaque row over all its frames (a seated pivot on the floor, so
+         * the hanging legs rest on the work-area bottom instead of being cut off). The pivot's x stays the anchor's.
+         */
+        rest: z.enum(['anchor', 'lowest-row']),
       })
       .strict(),
     windows: ['stage'],

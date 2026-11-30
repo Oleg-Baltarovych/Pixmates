@@ -226,6 +226,7 @@ describe('sendEvent (main → renderer, M1-17 security review)', () => {
     sinceMs: 0,
     fx: [],
     visible: true,
+    rest: 'anchor',
   };
   const rig = () => {
     const sent: { role: WindowRole; channel: string; payload: unknown }[] = [];

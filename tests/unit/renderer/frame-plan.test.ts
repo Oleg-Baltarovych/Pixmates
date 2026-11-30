@@ -21,7 +21,7 @@ const NO_IDLE: PlanEntry = { ...ENTRY, animations: { walk: WALK } };
 const FLIGHT: PathSegment[] = [{ durationMs: 400, x0: 10, y0: 20, vx: 100, vy: 0, gravity: 1000 }];
 
 const pose = (anim: string, motion: Motion, start = 0) =>
-  ({ anim, facing: 'front', playback: 'fwd', motion, start }) as const;
+  ({ anim, facing: 'front', playback: 'fwd', motion, start, rest: 'anchor' }) as const;
 const plan = (entry: PlanEntry, p: ReturnType<typeof pose> | undefined, now: number, held = false) =>
   planFrame({ pose: p, visible: true, held, entry, now, caps: CAPS, walkFps: WALK_FPS });
 

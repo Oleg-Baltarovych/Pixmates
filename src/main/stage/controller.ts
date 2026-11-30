@@ -143,7 +143,20 @@ type CoreStep = (core: CoreState, now: number) => EngineStep;
 export type CoreTransition = (state: CoreState, now: number) => StepResult;
 type ShowEffect = Extract<Effect, { type: 'Show' }>;
 /** The last `Show` as the stage draws it: the anim resolved through the manifest fallbacks, stamped at its `now`. */
-type Shown = Omit<ShowEffect, 'type'> & { readonly sinceMs: number };
+type Shown = Omit<ShowEffect, 'type'> & { readonly sinceMs: number; readonly rest: FrameState['rest'] };
+
+/**
+ * What stands on the surface for a pose (D-32): an anim with its own pivot (the seated `sleep` / `sit_edge`, placed by
+ * the seat) keeps it on an edge, where the legs hang over; on the floor nothing hangs past the work-area bottom, so it
+ * stands on its lowest opaque row. Main states it from the core's surface and the manifest pivot; the stage finds
+ * that row in the frames it drew (the core has no pack geometry, main no pixels).
+ */
+export function restOf(
+  surface: CoreState['pos']['surface']['kind'],
+  anim: { readonly anchor?: unknown } | undefined,
+): FrameState['rest'] {
+  return surface === 'floor' && anim?.anchor !== undefined ? 'lowest-row' : 'anchor';
+}
 
 export class StageController {
   readonly #deps: StageControllerDeps;
@@ -330,7 +343,9 @@ export class StageController {
     const width = manifest.frameSize.w * dipPerPx;
     const height = manifest.frameSize.h * dipPerPx;
     const shown = this.#shownPose ? manifest.animations[this.#shownPose.anim] : undefined;
-    const anchor = shown?.anchor ?? manifest.anchor;
+    // Standing on its lowest row (D-32): the pack's feet anchor; the stage puts that row, not the frame bottom, on the
+    // surface, so this box sits the frame's empty bottom rows (1 art px on the built-ins) higher than drawn.
+    const anchor = this.#shownPose?.rest === 'anchor' ? (shown?.anchor ?? manifest.anchor) : manifest.anchor;
     const left = pivot.x - anchor.x * width;
     const top = pivot.y - anchor.y * height;
     return p.x >= left && p.x < left + width && p.y >= top && p.y < top + height;
@@ -718,6 +733,8 @@ export class StageController {
       playback,
       motion,
       sinceMs: now,
+      // `#core` is already the state this `Show` came from (`#step` sets it before interpreting).
+      rest: restOf(this.#core?.pos.surface.kind ?? 'floor', manifest?.animations[drawn ?? anim]),
     };
     this.#frameDirty = true;
   }
@@ -737,11 +754,11 @@ export class StageController {
     const now = this.#deps.now();
     for (const [mark, until] of this.#fx) if (until !== null && until <= now) this.#fx.delete(mark);
     this.#seq += 1;
-    const { motion, ...rest } = pose;
+    const { motion, ...fields } = pose;
     const frame: FrameState = {
       seq: this.#seq,
       key,
-      ...rest,
+      ...fields,
       // The contract's arrays are mutable; the core's are readonly (same data, copied once per snapshot).
       motion: motion.kind === 'path' ? { ...motion, segments: [...motion.segments] } : motion,
       fx: [...this.#fx].map(([mark, untilMs]) => ({ mark, untilMs })),

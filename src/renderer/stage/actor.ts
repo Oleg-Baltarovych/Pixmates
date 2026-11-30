@@ -14,6 +14,7 @@ import {
 import type { Motion } from '../../shared/motion.ts';
 import type { PayloadOf } from '../../shared/ipc.ts';
 import type { Facing, FramePoint } from '../../shared/pack.ts';
+import { lowestOpaqueRow } from './anchor.ts';
 import { frameAnchors, type LiveMark } from './fx.ts';
 import type { AlphaMask, FrameRect } from './hit-test.ts';
 import { labelGlyph } from './label.ts';
@@ -27,6 +28,8 @@ export interface Pose {
   readonly playback: 'fwd' | 'rev';
   readonly motion: Motion;
   readonly start: number;
+  /** What stands on the surface (main's frame-state `rest`, D-32); the dev cycle uses the anchor. */
+  readonly rest: PayloadOf<'stage:frame-state'>['rest'];
 }
 
 export interface Actor {
@@ -43,6 +46,8 @@ export interface Actor {
   readonly releaseAtlas: () => void;
   /** FX anchor per frame of each animation, authored facing: the manifest's `fx`, else the opaque-bbox top-centre. */
   readonly anchors: ReadonlyMap<string, readonly FramePoint[]>;
+  /** Lowest opaque row (frame px) of each animation with its own pivot: where it rests on the floor (D-32). */
+  readonly lowestRows: ReadonlyMap<string, number>;
   /** Above the body and label: one sprite per mark shown (textures from the shared FX atlas, never owned here). */
   readonly fxLayer: Container;
   readonly markSprites: Map<string, Sprite>;
@@ -147,6 +152,7 @@ export async function createActor(entry: Entry, load: AtlasLoader = loadAtlas): 
   const mirroredTextures = new Map<string, Texture[]>();
   const sources: TextureSource[] = [source];
   const anchors = new Map<string, readonly FramePoint[]>();
+  const lowestRows = new Map<string, number>();
   try {
     for (const [name, anim] of Object.entries(entry.animations)) {
       const sided = anim.facing !== undefined && anim.facing !== 'front';
@@ -168,6 +174,9 @@ export async function createActor(entry: Entry, load: AtlasLoader = loadAtlas): 
       }
       // Once per frame, from the mask the hit-test already keeps (only packs without `fx` scan it).
       anchors.set(name, frameAnchors(anim, entry.frameSize, mask));
+      // Only a pivot of its own (a seat) can rest on its lowest row (main's `restOf`); the others stand on the anchor.
+      const lowest = anim.anchor ? lowestOpaqueRow(mask, anim, entry.frameSize) : undefined;
+      if (lowest !== undefined) lowestRows.set(name, lowest);
     }
     let label: Sprite | undefined;
     if (entry.label !== undefined) {
@@ -197,6 +206,7 @@ export async function createActor(entry: Entry, load: AtlasLoader = loadAtlas): 
       sources,
       releaseAtlas: release,
       anchors,
+      lowestRows,
       fxLayer: new Container(),
       markSprites: new Map(),
       marks: [],

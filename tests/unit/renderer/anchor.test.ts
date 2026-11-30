@@ -1,7 +1,8 @@
 // M1-27: the frame-state gives the foot pivot (overlay DIP); the stage places the frame so the animation's anchor sits
 // on it, mirrored frames flip about the pivot (feet stay put), and the top-left lands on a whole device pixel.
 import { describe, expect, it } from 'vitest';
-import { snapDip, spriteTopLeft } from '../../../src/renderer/stage/anchor.ts';
+import { lowestOpaqueRow, restAnchorY, snapDip, spriteTopLeft } from '../../../src/renderer/stage/anchor.ts';
+import { OPAQUE_ALPHA, type AlphaMask } from '../../../src/renderer/stage/hit-test.ts';
 
 const base = { frameW: 48, frameH: 56, pixelDip: 3.2, dpr: 1.25 } as const;
 
@@ -72,5 +73,54 @@ describe('spriteTopLeft', () => {
       expect(Number.isInteger(Math.round(at.x * 1.25 * 1e6) / 1e6)).toBe(true);
       expect(Number.isInteger(Math.round(at.y * 1.25 * 1e6) / 1e6)).toBe(true);
     }
+  });
+});
+
+/** An atlas mask with the given (x, y, alpha) px set. */
+function mask(width: number, height: number, px: readonly (readonly [number, number, number?])[]): AlphaMask {
+  const alpha = new Uint8Array(width * height);
+  for (const [x, y, a = 255] of px) alpha[y * width + x] = a;
+  return { width, height, alpha };
+}
+
+describe('lowestOpaqueRow (D-32: a seated anim on the floor rests on it)', () => {
+  const frameSize = { w: 4, h: 6 };
+  it('is the deepest opaque row over every frame of the anim (frame px), so the pose never bobs below the surface', () => {
+    // Two 4 × 6 frames from (0, 6); frame 0 reaches row 3, frame 1 row 4; px outside the anim's frames never count.
+    const m = mask(12, 12, [
+      [1, 6 + 3],
+      [5, 6 + 4],
+      [9, 6 + 5], // a third frame the anim does not have
+      [0, 5], // the row above the anim
+      [2, 6 + 5, OPAQUE_ALPHA - 1], // faint: transparent, as for the hit-test
+    ]);
+    expect(lowestOpaqueRow(m, { frames: 2, origin: { x: 0, y: 6 } }, frameSize)).toBe(4);
+  });
+
+  it('an empty anim has none', () => {
+    expect(lowestOpaqueRow(mask(8, 6, []), { frames: 2, origin: { x: 0, y: 0 } }, frameSize)).toBeUndefined();
+  });
+});
+
+describe('restAnchorY', () => {
+  it('lowest-row puts the bottom of that row on the surface and nothing opaque below it', () => {
+    // The built-in seated frames: seat pivot row 46, lowest opaque row 54 of 56.
+    const y = restAnchorY('lowest-row', 0.8214, 54, 56);
+    const at = spriteTopLeft({
+      ...base,
+      dpr: 1,
+      pixelDip: 3,
+      pivotX: 400,
+      pivotY: 1032,
+      anchorX: 0.5,
+      anchorY: y,
+      mirrored: false,
+    });
+    expect(at.y + 55 * 3).toBe(1032);
+  });
+
+  it('anchor keeps the authored pivot; so does lowest-row on an empty anim', () => {
+    expect(restAnchorY('anchor', 0.8214, 54, 56)).toBe(0.8214);
+    expect(restAnchorY('lowest-row', 0.8214, undefined, 56)).toBe(0.8214);
   });
 });

@@ -122,7 +122,7 @@ export interface PoseSource {
   readonly scale: () => number;
 }
 
-type Pose = Pick<FrameState, 'anim' | 'facing' | 'playback' | 'motion' | 'visible'>;
+type Pose = Pick<FrameState, 'anim' | 'facing' | 'playback' | 'motion' | 'visible' | 'rest'>;
 
 /** One shot of the series: the snapshot pushed, captured `atMs` later. */
 interface Shot {
@@ -148,6 +148,8 @@ const still = (anim: string, x: number, y: number, extra: Partial<Pose> = {}): P
   playback: 'fwd',
   motion: { kind: 'still', x, y },
   visible: true,
+  // The seated shots sit on a raised edge (by the seat); the floor rest is the scenarios' (D-32).
+  rest: 'anchor',
   ...extra,
 });
 const walk = (dir: 'left' | 'right', x: number, y: number, stepDip: number): Pose => ({
@@ -156,6 +158,7 @@ const walk = (dir: 'left' | 'right', x: number, y: number, stepDip: number): Pos
   playback: 'fwd',
   motion: { kind: 'walk', x0: x, y, dir, steps: 40, stepDip },
   visible: true,
+  rest: 'anchor',
 });
 
 const ZZZ = [{ mark: 'zzz', forMs: null }] as const;
