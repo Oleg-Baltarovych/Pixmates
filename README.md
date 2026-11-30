@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/media/maid.gif" alt="Pixmates: Marta the maid, idle, walk and happy" width="112">
+<img src="docs/media/maid.gif" alt="Pixmates: Nyx the maid, idle, walk and happy" width="112">
 
 # Pixmates
 
