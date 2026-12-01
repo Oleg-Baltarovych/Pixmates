@@ -44,7 +44,7 @@ Threats that matter here:
   - exact versions; lockfile committed; `pnpm install --frozen-lockfile` in CI;
   - lifecycle scripts blocked except for an explicit allowlist of native modules (`electron`, the SQLite driver if native), each with a reason;
   - new dependency → one-line reason + maintainer, downloads, last release and install scripts checked;
-  - `pnpm security` (prod deps + the devDeps bundled into out/renderer, `tools/lib/audit.ts`) has no high/critical; keep `minimumReleaseAge`.
+  - `pnpm security` (everything that ships: `dependencies`, the renderer-bundled devDeps and `electron`, classified fail-safe by audit path or the shipped tree; every `src/` import must be in that set — `tools/lib/audit.ts`) has no high/critical; keep `minimumReleaseAge`.
 - **Packaging:**
   - Electron fuses: `RunAsNode` off, `EnableNodeOptionsEnvironmentVariable` off, `EnableNodeCliInspectArguments` off, `EnableEmbeddedAsarIntegrityValidation` on, `OnlyLoadAppFromAsar` on;
   - devtools disabled in production;
