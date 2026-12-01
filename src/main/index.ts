@@ -76,7 +76,7 @@ function main(): void {
     console.warn(message);
   };
   const settings = openSettings({ dir: userData, log });
-  const db = openDb({ dir: userData, log });
+  const db = openDb({ dir: userData, log, now: Date.now() });
   const moods = new MoodBuffer({ db, log });
   const unsaved = unsavedStores({ settings, db });
   // The value stays live in each store's `persistence()`: the tray reads it each time its menu opens (M1-23), settings in M5.

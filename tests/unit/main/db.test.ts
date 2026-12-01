@@ -8,8 +8,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NEW_CHARACTER_MOOD } from '../../../src/content/mood.ts';
 import { moodAt } from '../../../src/core/mood.ts';
 import type { MoodState } from '../../../src/core/types.ts';
-import { DB_BACKUP_FILE, DB_FILE, DB_VERSION, openDb } from '../../../src/main/storage/db.ts';
-import type { Db } from '../../../src/main/storage/db.ts';
+import { HISTORY_KEEP_DAYS, SAY_MAX, USER_MESSAGE_MAX } from '../../../src/content/ai.ts';
+import type { TaintSource } from '../../../src/core/tools/policy.ts';
+import {
+  DB_BACKUP_FILE,
+  DB_FILE,
+  DB_VERSION,
+  openDb,
+  QUICK_CHECK_FULL_MAX_BYTES,
+} from '../../../src/main/storage/db.ts';
+import type { Db, NewMessage } from '../../../src/main/storage/db.ts';
 import { MIGRATIONS } from '../../../src/main/storage/migrations/index.ts';
 import type { Migration } from '../../../src/main/storage/migrations/index.ts';
 
@@ -27,7 +35,10 @@ vi.mock('../../../src/main/storage/migrations/index.ts', async (importOriginal) 
 
 const FIXTURES = join(import.meta.dirname, '../../fixtures/db');
 /** Every committed fixture, oldest first; a new schema version adds one (/db-migration). */
-const FIXTURE_VERSIONS = [0, 1] as const;
+const FIXTURE_VERSIONS = [0, 1, 2] as const;
+/** The v2 fixture's "now" (2025-11-30T00:00:00Z): every fixture row is younger than `HISTORY_KEEP_DAYS` then. */
+const NOW = 1_764_460_800_000;
+const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
 
 let dir: string;
@@ -36,9 +47,9 @@ const file = (): string => join(dir, DB_FILE);
 const backup = (): string => join(dir, DB_BACKUP_FILE);
 const backupWal = (): string => `${backup()}-wal`;
 const newLog = () => vi.fn<(message: string) => void>();
-const open = () => {
+const open = (now = NOW) => {
   const log = newLog();
-  const db = openDb({ dir, log });
+  const db = openDb({ dir, log, now });
   opened.push(db);
   return { db, log };
 };
@@ -66,7 +77,10 @@ const fromFixture = (version: number): void => {
   });
 };
 const userVersion = (db: DatabaseSync): unknown => db.prepare('PRAGMA user_version').get()?.['user_version'];
-/** Columns (name, type, not null, pk) and strictness of each table: the shape a migration must produce. */
+/**
+ * Columns (name, type, not null, default, pk), foreign keys, indexes and strictness of each table, plus the CHECK
+ * constraints as written: the shape a migration must produce.
+ */
 const schemaOf = (db: DatabaseSync): unknown =>
   db
     .prepare(
@@ -78,7 +92,23 @@ const schemaOf = (db: DatabaseSync): unknown =>
       return {
         table: name,
         strict: table['strict'],
-        columns: db.prepare('SELECT name, type, "notnull", pk FROM pragma_table_info(?) ORDER BY cid').all(name),
+        columns: db
+          .prepare('SELECT name, type, "notnull", dflt_value, pk FROM pragma_table_info(?) ORDER BY cid')
+          .all(name),
+        foreignKeys: db
+          .prepare('SELECT "from", "table", "to", on_delete FROM pragma_foreign_key_list(?) ORDER BY id, seq')
+          .all(name),
+        indexes: db
+          .prepare(
+            `SELECT il.name, il."unique", (SELECT group_concat(ii.name) FROM pragma_index_info(il.name) AS ii) AS cols
+             FROM pragma_index_list(?) AS il ORDER BY il.name`,
+          )
+          .all(name),
+        checks: [
+          ...String(
+            db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name)?.['sql'] ?? '',
+          ).matchAll(/CHECK \(([^)]*\))\)/gu),
+        ].map((match) => match[1]),
       };
     });
 const hash = (path: string): string => createHash('sha256').update(readFileSync(path)).digest('hex');
@@ -574,5 +604,265 @@ describe('an unopenable database (not corrupt)', () => {
     }
     expect(hash(file())).toBe(before);
     expect(existsSync(backup())).toBe(false);
+  });
+});
+
+/** A clean user message (the builder of the history tests). */
+const user = (conversationId: number, text: string, createdAt = NOW): NewMessage => ({
+  conversationId,
+  role: 'user',
+  text,
+  emotion: null,
+  createdAt,
+  inputTokens: null,
+  outputTokens: null,
+  taint: [],
+});
+
+describe('chat history (migration 002)', () => {
+  it('v2 fixture: messages read back oldest first with their taint; an unreadable taint reads as external', () => {
+    fromFixture(2);
+    const { db, log } = open();
+    expect(db.loadMessages(1, 10)).toEqual([
+      { id: 1, ...user(1, 'What is slow?', 1764374400000) },
+      {
+        id: 2,
+        conversationId: 1,
+        role: 'assistant',
+        text: 'The browser uses most of the CPU.',
+        emotion: 'happy',
+        createdAt: 1764374405000,
+        inputTokens: 2100,
+        outputTokens: 180,
+        taint: [],
+      },
+    ]);
+    expect(db.loadMessages(2, 10).map((m) => m.taint)).toEqual([[{ kind: 'external' }], [{ kind: 'external' }]]);
+    expect(log).toHaveBeenCalledOnce();
+    expect(log.mock.calls[0]?.[0]).toContain('taint');
+    expectClean(log);
+  });
+
+  it('a taint of the wrong shape (valid JSON) reads as external, never as clean', () => {
+    const { db } = open();
+    const id = db.startConversation('pixmates.maid', NOW) ?? -1;
+    db.addMessage(user(id, 'hi'));
+    for (const bad of ['[{"kind":"weird"}]', '{}', 'null', '[{"kind":"history"}]', '"[]"']) {
+      raw((other) => {
+        other.prepare('UPDATE messages SET taint = ?').run(bad);
+      });
+      expect(db.loadMessages(id, 10)[0]?.taint).toEqual([{ kind: 'external' }]);
+    }
+  });
+
+  it('a row outside the schema is skipped and logged without its text; the rest still read', () => {
+    const { db, log } = open();
+    const id = db.startConversation('pixmates.maid', NOW) ?? -1;
+    db.addMessage(user(id, 'kept'));
+    raw((other) => {
+      other
+        .prepare('INSERT INTO messages (conversation_id, role, text, emotion, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run(id, 'assistant', SECRET, '', NOW);
+    });
+    expect(db.loadMessages(id, 10).map((m) => m.text)).toEqual(['kept']);
+    expect(log).toHaveBeenCalledOnce();
+    expectClean(log);
+  });
+
+  it('round trip: a conversation, a user text and an assistant say with its taint, emotion and tokens', () => {
+    const { db } = open();
+    const id = db.startConversation('pixmates.goth', NOW);
+    expect(id).toBeTypeOf('number');
+    const conversationId = id ?? -1;
+    const answer: NewMessage = {
+      conversationId,
+      role: 'assistant',
+      text: 'Close a few tabs.',
+      emotion: 'smug',
+      createdAt: NOW + 5,
+      inputTokens: 1234,
+      outputTokens: 56,
+      taint: [{ kind: 'external' }, { kind: 'history', serverId: '6f1c2a40-0000-4000-8000-000000000001' }],
+    };
+    const first = db.addMessage(user(conversationId, 'What is slow?', NOW + 1));
+    const second = db.addMessage(answer);
+    db.close();
+    const again = open().db;
+    expect(again.loadMessages(conversationId, 10)).toEqual([
+      { id: first, ...user(conversationId, 'What is slow?', NOW + 1) },
+      { id: second, ...answer },
+    ]);
+  });
+
+  it('loadMessages returns the newest `limit` messages of that conversation only, oldest first', () => {
+    const { db } = open();
+    const a = db.startConversation('pixmates.maid', NOW) ?? -1;
+    const b = db.startConversation('pixmates.maid', NOW) ?? -1;
+    for (const text of ['1', '2', '3', '4']) db.addMessage(user(a, text));
+    db.addMessage(user(b, 'other'));
+    expect(db.loadMessages(a, 2).map((m) => m.text)).toEqual(['3', '4']);
+    expect(db.loadMessages(b, 10).map((m) => m.text)).toEqual(['other']);
+    expect(db.loadMessages(a, 0)).toEqual([]);
+  });
+
+  it('rejects a message outside the schema (a caller bug) and writes nothing', () => {
+    const { db } = open();
+    const id = db.startConversation('pixmates.maid', NOW) ?? -1;
+    for (const bad of [
+      { ...user(id, 'x'), text: 'x'.repeat(USER_MESSAGE_MAX + 1) },
+      { ...user(id, 'x'), role: 'assistant' as const, text: 'x'.repeat(SAY_MAX + 1) },
+      { ...user(id, 'x'), role: 'tool' as unknown as 'user' },
+      { ...user(id, 'x'), taint: [{ kind: 'weird' }] as unknown as TaintSource[] },
+      { ...user(id, 'x'), createdAt: 1.5 },
+      { ...user(id, 'x'), inputTokens: -1 },
+    ]) {
+      expect(() => db.addMessage(bad)).toThrow(TypeError);
+    }
+    expect(() => db.startConversation('Not A Pack Id', NOW)).toThrow(TypeError);
+    expect(db.loadMessages(id, 10)).toEqual([]);
+  });
+
+  it('a read-only (newer) database stores nothing: start and add return undefined', () => {
+    fromFixture(2);
+    raw((other) => {
+      other.exec(`PRAGMA user_version = ${String(DB_VERSION + 1)}`);
+    });
+    const before = hash(file());
+    const { db } = open();
+    expect(db.persistence()).toBe('read-only');
+    expect(db.startConversation('pixmates.maid', NOW)).toBeUndefined();
+    expect(db.addMessage(user(1, 'hi'))).toBeUndefined();
+    expect(db.loadMessages(1, 10)).toHaveLength(2);
+    db.close();
+    expect(hash(file())).toBe(before);
+  });
+});
+
+describe('history pruning on open', () => {
+  const KEEP_MS = HISTORY_KEEP_DAYS * DAY_MS;
+  const counts = () =>
+    raw((db) => ({
+      conversations: db
+        .prepare('SELECT id FROM conversations ORDER BY id')
+        .all()
+        .map((r) => r['id']),
+      messages: db
+        .prepare('SELECT id FROM messages ORDER BY id')
+        .all()
+        .map((r) => r['id']),
+      facts: db.prepare('SELECT id, conversation_id AS c FROM memory_facts ORDER BY id').all(),
+      usage: db.prepare('SELECT count(*) AS n FROM usage_daily').get()?.['n'],
+    }));
+
+  it(`keeps messages of the last HISTORY_KEEP_DAYS (${String(HISTORY_KEEP_DAYS)}): a message exactly at the cutoff stays`, () => {
+    fromFixture(2);
+    open(1764374405000 + KEEP_MS).db.close();
+    expect(counts()).toEqual({
+      conversations: [1, 2],
+      messages: [2, 3, 4],
+      facts: [
+        { id: 1, c: 1 },
+        { id: 2, c: null },
+      ],
+      usage: 1,
+    });
+  });
+
+  it('older messages go; a conversation left empty goes; its facts stay with no conversation; usage stays', () => {
+    fromFixture(2);
+    const { db, log } = open(1764374405000 + KEEP_MS + 1);
+    expect(db.persistence()).toBe('persistent');
+    expect(db.loadMessages(1, 10)).toEqual([]);
+    db.close();
+    expect(counts()).toEqual({
+      conversations: [2],
+      messages: [3, 4],
+      facts: [
+        { id: 1, c: null },
+        { id: 2, c: null },
+      ],
+      usage: 1,
+    });
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it('a conversation started long ago keeps its recent messages', () => {
+    const { db } = open(NOW);
+    const id = db.startConversation('pixmates.maid', NOW - 2 * KEEP_MS) ?? -1;
+    db.addMessage(user(id, 'old', NOW - 2 * KEEP_MS));
+    db.addMessage(user(id, 'new', NOW - 1));
+    db.close();
+    expect(
+      open(NOW)
+        .db.loadMessages(id, 10)
+        .map((m) => m.text),
+    ).toEqual(['new']);
+  });
+
+  it('runs on every fixture version without a log', () => {
+    for (const version of FIXTURE_VERSIONS) {
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir);
+      fromFixture(version);
+      const { db, log } = open(NOW + 10 * KEEP_MS);
+      expect(db.persistence()).toBe('persistent');
+      db.close();
+      expect(log).not.toHaveBeenCalled();
+    }
+  });
+
+  it('never prunes a read-only (newer) database', () => {
+    fromFixture(2);
+    raw((other) => {
+      other.exec(`PRAGMA user_version = ${String(DB_VERSION + 1)}`);
+    });
+    const before = hash(file());
+    open(NOW + 10 * KEEP_MS).db.close();
+    expect(hash(file())).toBe(before);
+  });
+});
+
+describe('bounded quick_check at open', () => {
+  /** Grows the file past the full-check bound with overflow pages of a filler table created after the schema. */
+  const growPastBound = (): void => {
+    raw((db) => {
+      db.exec('PRAGMA journal_mode = DELETE; CREATE TABLE filler (x BLOB);');
+      const insert = db.prepare('INSERT INTO filler VALUES (zeroblob(?))');
+      const chunk = 1 << 20;
+      for (let i = 0; i <= QUICK_CHECK_FULL_MAX_BYTES / chunk; i += 1) insert.run(chunk);
+    });
+    expect(readFileSync(file()).length).toBeGreaterThan(QUICK_CHECK_FULL_MAX_BYTES);
+  };
+  /** Overwrites `length` bytes at the start of page `n` (1-based). */
+  const damagePage = (n: number, length = 3000): void => {
+    const bytes = readFileSync(file());
+    const page = bytes.readUInt16BE(16);
+    bytes.fill(0x41, page * (n - 1), page * (n - 1) + length);
+    writeFileSync(file(), bytes);
+  };
+
+  it('above the bound only the small tables are checked: damage in a large table is not a reason to replace', () => {
+    fromFixture(2);
+    growPastBound();
+    const pages = readFileSync(file()).length / readFileSync(file()).readUInt16BE(16);
+    damagePage(pages - 2);
+    const { db, log } = open();
+    expect(db.persistence()).toBe('persistent');
+    expect(db.loadMood('pixmates.maid')?.mood).toBe(61.833333333333336);
+    expect(existsSync(backup())).toBe(false);
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it('above the bound damage in a checked table (the mood index) still counts as corrupt', () => {
+    fromFixture(2);
+    growPastBound();
+    // Page 3 = character_state's primary-key index (the fixture creates it first).
+    damagePage(3);
+    const { db, log } = open();
+    expect(db.persistence()).toBe('persistent');
+    expect(existsSync(backup())).toBe(true);
+    expect(db.loadMood('pixmates.maid')).toBeUndefined();
+    expect(log).toHaveBeenCalledOnce();
+    expect(log.mock.calls[0]?.[0]).toContain('quick_check');
   });
 });

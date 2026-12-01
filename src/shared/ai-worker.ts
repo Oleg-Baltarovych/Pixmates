@@ -41,7 +41,8 @@ const tokens = z.number().int().min(0).max(LIMITS.tokensMax);
 /** Server ids are main's registry UUIDs; bounded like any id. */
 const serverId = id;
 
-const taintSource = z.discriminatedUnion('kind', [
+/** One policy taint source; also `messages.taint` on read (`storage/db.ts`). */
+export const taintSourceSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('external') }).strict(),
   z.object({ kind: z.literal('history'), serverId }).strict(),
   z.object({ kind: z.literal('mcp-result'), serverId }).strict(),
@@ -215,7 +216,7 @@ const turn = z
       .max(BUILTIN_TOOLS.length)
       .refine((tools) => new Set(tools).size === tools.length, { message: 'duplicate tool' }),
     /** The policy taint at turn start (`planTurn`); `prepareStep` adds `taintAfterStep` of completed steps (M2-16). */
-    taint: z.array(taintSource).max(LIMITS.taintMax),
+    taint: z.array(taintSourceSchema).max(LIMITS.taintMax),
     /** `planTurn` `maxSteps` (`stepCap`). */
     maxSteps: z
       .number()

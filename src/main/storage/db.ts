@@ -1,10 +1,15 @@
 // The SQLite database `pixmates.db` (ADR 008, plan M1-19, SPEC §4.5): the only module that imports `node:sqlite`.
-// M1 keeps per-character mood here (settings stay in electron-store); M2 adds history and memory through new
-// migrations. Values are stored exactly as the core emits them: mood and affinity unrounded, `updated_at` = the core's
+// M1 keeps per-character mood here (settings stay in electron-store); M2 (migration 002, plan M2-10) adds chat
+// history, memory facts and daily usage. History holds only the user's text and the assistant's `say`, each with the
+// JSON taint of its turn (D-43); a taint that does not parse as `TaintSource[]` reads as `[external]`, never as clean.
+// Messages older than `HISTORY_KEEP_DAYS` are pruned at open (a conversation left empty goes too; facts and usage
+// stay). Values are stored exactly as the core emits them: mood and affinity unrounded, `updated_at` = the core's
 // stamp of the last gain, never the time of the write (mood drift is computed from it, `core/mood.ts`).
 // Opening is never destructive by surprise. An existing file is first opened read-only to read its version: a file
 // from a newer app version stays read-only and is never checked, written, checkpointed or replaced. Only a file this
-// version knows is checked (`quick_check`) and reopened read-write. A file SQLite calls corrupt is copied (with its
+// version knows is checked (`quick_check`) and reopened read-write. The check reads every page of a file up to
+// `QUICK_CHECK_FULL_MAX_BYTES`; a larger file (a long history) has only its small tables checked, so the cost at open
+// stays bounded; damage in `messages` then shows as a failed read or write, never as a replaced file. A file SQLite calls corrupt is copied (with its
 // `-wal`) to the one backup slot and replaced; when the copy fails it is left alone. A file that cannot be opened for
 // another reason (permissions, a lock, a directory in its place) is left alone. In both cases mood is not saved this
 // session (`unavailable` is final in M1, see CONTEXT). Logs name the reason and SQLite's result code, never file
@@ -19,14 +24,18 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { StatementSync } from 'node:sqlite';
 import { z } from 'zod';
+import { HISTORY_KEEP_DAYS, SAY_MAX, USER_MESSAGE_MAX } from '../../content/ai.ts';
 import { MOOD_RANGE } from '../../content/mood.ts';
+import type { TaintSource } from '../../core/tools/policy.ts';
 import type { CharacterId, MoodState } from '../../core/types.ts';
+import { taintSourceSchema } from '../../shared/ai-worker.ts';
+import { AI_WORKER_LIMITS, ANIM_NAME_MAX } from '../../shared/limits.ts';
 import { PACK_ID } from '../../shared/pack.ts';
 import { MIGRATIONS } from './migrations/index.ts';
 import type { StoragePersistence } from './persistence.ts';
 
 /** `PRAGMA user_version` after the last migration; bump with a new migration and fixture (/db-migration). */
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
 export const DB_FILE = 'pixmates.db';
 /** The one backup slot: the last corrupt file, copied (overwriting the slot) before it is replaced. */
 export const DB_BACKUP_FILE = `${DB_FILE}.bak`;
@@ -35,8 +44,26 @@ const SIDECARS = ['-wal', '-shm'] as const;
 /** The sidecar that holds data (commits not yet checkpointed); backed up next to the main file as `.bak-wal`. */
 const WAL = '-wal';
 const BUSY_TIMEOUT_MS = 1_000;
-/** Every connection: no extension loading, defensive flag on (Node 24.22.3's `node:sqlite` supports both). */
-const CONNECTION = { timeout: BUSY_TIMEOUT_MS, allowExtension: false, defensive: true } as const;
+/**
+ * Largest main file whose every page `quick_check` reads at open (a few ms on an SSD). Above it only
+ * `BOUNDED_CHECK_TABLES` are checked: their size does not grow with the history.
+ */
+export const QUICK_CHECK_FULL_MAX_BYTES = 8 * 1024 * 1024;
+/** Tables checked above the bound (those present): mood, conversations, facts, usage — never `messages`. */
+const BOUNDED_CHECK_TABLES = ['character_state', 'conversations', 'memory_facts', 'usage_daily'] as const;
+const DAY_MS = 86_400_000;
+/** What an unreadable `messages.taint` reads as (D-43): treated as untrusted, never clean. */
+const UNREADABLE_TAINT: readonly TaintSource[] = [{ kind: 'external' }];
+/**
+ * Every connection: no extension loading, defensive flag on (Node 24.22.3's `node:sqlite` supports both), foreign keys
+ * enforced (Node's default, stated: pruning a conversation cascades to its messages and clears its facts' link).
+ */
+const CONNECTION = {
+  timeout: BUSY_TIMEOUT_MS,
+  allowExtension: false,
+  defensive: true,
+  enableForeignKeyConstraints: true,
+} as const;
 
 export interface Db {
   /**
@@ -49,6 +76,21 @@ export interface Db {
    * after `close`; a disk error is logged once and shows in `persistence()`.
    */
   saveMoods(entries: readonly (readonly [CharacterId, MoodState])[]): void;
+  /**
+   * A new conversation with the character; its id, or undefined when nothing is stored (read-only, unavailable or a
+   * failed write). Throws on an id outside the schema or after `close`.
+   */
+  startConversation(characterId: CharacterId, startedAt: number): number | undefined;
+  /**
+   * Appends a user text or an assistant `say` (never a tool result or the clipboard); its id, or undefined when
+   * nothing is stored. Throws on a message outside the schema (a caller bug) or after `close`.
+   */
+  addMessage(message: NewMessage): number | undefined;
+  /**
+   * The newest `limit` messages of a conversation, oldest first; empty when none can be read. An unreadable taint
+   * reads as `[external]` (logged once per call, without the value).
+   */
+  loadMessages(conversationId: number, limit: number): readonly StoredMessage[];
   /** `unavailable`: the file could not be opened or migrated, or a failed write could not be rolled back (final). */
   persistence(): StoragePersistence;
   /** Closes the file (checkpoints the WAL). Idempotent; call on quit after the last flush. */
@@ -59,12 +101,70 @@ export interface DbOptions {
   /** Directory of `pixmates.db`: `app.getPath('userData')`, a temp dir in tests. */
   readonly dir: string;
   readonly log: (message: string) => void;
+  /** Wall-clock ms at open: messages older than `HISTORY_KEEP_DAYS` before it are pruned. */
+  readonly now: number;
+}
+
+export type MessageRole = 'user' | 'assistant';
+
+/** A message as stored: the user's text or the assistant's `say`, with the taint of its turn (D-43). */
+export interface NewMessage {
+  readonly conversationId: number;
+  readonly role: MessageRole;
+  readonly text: string;
+  /** The reply's emotion (assistant); null for the user. */
+  readonly emotion: string | null;
+  readonly createdAt: number;
+  /** The turn's provider usage (assistant), null when unknown or for the user. */
+  readonly inputTokens: number | null;
+  readonly outputTokens: number | null;
+  readonly taint: readonly TaintSource[];
+}
+
+export interface StoredMessage extends NewMessage {
+  readonly id: number;
 }
 
 const moodValue = z.number().min(MOOD_RANGE.min).max(MOOD_RANGE.max);
 /** A mood as given to `saveMoods` and as read back (the SELECT aliases `updated_at`). */
 const moodSchema = z.object({ mood: moodValue, affinity: moodValue, updatedAt: z.int() });
 const idSchema = z.string().regex(PACK_ID);
+const rowId = z.int().min(1);
+const stamp = z.int().min(0);
+const tokenCount = z.int().min(0).max(AI_WORKER_LIMITS.tokensMax).nullable();
+const taintSchema = z.array(taintSourceSchema).max(AI_WORKER_LIMITS.taintMax);
+const messageFields = {
+  conversationId: rowId,
+  emotion: z.string().min(1).max(ANIM_NAME_MAX).nullable(),
+  createdAt: stamp,
+  inputTokens: tokenCount,
+  outputTokens: tokenCount,
+};
+/** A message to store: the text cap is the role's (`USER_MESSAGE_MAX` typed, `SAY_MAX` said). */
+const newMessageSchema = z.discriminatedUnion('role', [
+  z.object({ ...messageFields, role: z.literal('user'), text: z.string().max(USER_MESSAGE_MAX), taint: taintSchema }),
+  z.object({ ...messageFields, role: z.literal('assistant'), text: z.string().max(SAY_MAX), taint: taintSchema }),
+]);
+/** A stored row (the SELECT aliases the columns); `taint` is parsed separately so a bad one never hides the row. */
+const messageRowSchema = z.object({
+  ...messageFields,
+  id: rowId,
+  role: z.enum(['user', 'assistant']),
+  text: z.string(),
+  taint: z.string(),
+});
+
+/** `messages.taint` as stored → `TaintSource[]`; undefined when it is not JSON of that shape. */
+function parseTaint(stored: string): TaintSource[] | undefined {
+  let json: unknown;
+  try {
+    json = JSON.parse(stored);
+  } catch {
+    return undefined;
+  }
+  const parsed = taintSchema.safeParse(json);
+  return parsed.success ? parsed.data : undefined;
+}
 
 /** Primary SQLite result codes (https://sqlite.org/rescode.html) named in logs; the extended code's low byte. */
 const SQLITE_CODES = {
@@ -99,15 +199,45 @@ interface Connection {
 
 const UNAVAILABLE: Connection = { db: undefined, state: 'unavailable' };
 
-export function openDb({ dir, log }: DbOptions): Db {
+export function openDb({ dir, log, now }: DbOptions): Db {
   const report: Report = (why) => {
     log(`[db] ${DB_FILE} ${why}`);
   };
   const path = join(dir, DB_FILE);
-  let { db, state } = connect(path, report);
+  let { db, state } = connect(path, now, report);
   /** Prepared once per connection, on the first write. */
   let upsert: StatementSync | undefined;
   let closed = false;
+
+  /**
+   * Runs `fn` in one transaction on a writable connection; its result, or undefined when nothing was written
+   * (read-only, unavailable, or a failed write: logged once and shown in `persistence()`).
+   */
+  const write = <T>(fn: (writer: DatabaseSync) => T): T | undefined => {
+    if (db === undefined || state === 'read-only') return undefined;
+    const writer = db;
+    try {
+      let result: T | undefined;
+      transaction(writer, () => {
+        result = fn(writer);
+      });
+      if (state === 'write-failed') report('saved again');
+      state = 'persistent';
+      return result;
+    } catch (error) {
+      if (!writer.isOpen) {
+        // `transaction` closed a connection it could not roll back; no retry this session (see CONTEXT).
+        db = undefined;
+        upsert = undefined;
+        state = 'unavailable';
+        report(`not saved (${errorCode(error)}) and not rolled back: closed, nothing is saved this session`);
+        return undefined;
+      }
+      if (state !== 'write-failed') report(`not saved (${errorCode(error)})`);
+      state = 'write-failed';
+      return undefined;
+    }
+  };
 
   return {
     persistence: () => state,
@@ -141,31 +271,89 @@ export function openDb({ dir, log }: DbOptions): Db {
         if (!parsedId.success || !parsedMood.success) throw new TypeError('[db] a mood outside the schema');
         return [parsedId.data, parsedMood.data] as const;
       });
-      if (db === undefined || state === 'read-only') return;
-      const writer = db;
+      write((writer) => {
+        upsert ??= writer.prepare(
+          `INSERT INTO character_state (character_id, mood, affinity, updated_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT (character_id) DO UPDATE
+           SET mood = excluded.mood, affinity = excluded.affinity, updated_at = excluded.updated_at`,
+        );
+        for (const [id, { mood, affinity, updatedAt }] of rows) upsert.run(id, mood, affinity, updatedAt);
+      });
+    },
+    startConversation(characterId, startedAt) {
+      if (closed) throw new Error('[db] startConversation after close');
+      const parsedId = idSchema.safeParse(characterId);
+      const parsedAt = stamp.safeParse(startedAt);
+      if (!parsedId.success || !parsedAt.success) throw new TypeError('[db] a conversation outside the schema');
+      return write((writer) =>
+        rowId.parse(
+          writer
+            .prepare('INSERT INTO conversations (character_id, started_at) VALUES (?, ?) RETURNING id')
+            .get(parsedId.data, parsedAt.data)?.['id'],
+        ),
+      );
+    },
+    addMessage(message) {
+      if (closed) throw new Error('[db] addMessage after close');
+      const parsed = newMessageSchema.safeParse(message);
+      if (!parsed.success) throw new TypeError('[db] a message outside the schema');
+      const m = parsed.data;
+      return write((writer) =>
+        rowId.parse(
+          writer
+            .prepare(
+              `INSERT INTO messages
+               (conversation_id, role, text, emotion, created_at, input_tokens, output_tokens, taint)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+            )
+            .get(
+              m.conversationId,
+              m.role,
+              m.text,
+              m.emotion,
+              m.createdAt,
+              m.inputTokens,
+              m.outputTokens,
+              JSON.stringify(m.taint),
+            )?.['id'],
+        ),
+      );
+    },
+    loadMessages(conversationId, limit) {
+      if (closed) throw new Error('[db] loadMessages after close');
+      if (db === undefined) return [];
+      let rows: unknown[];
       try {
-        transaction(writer, () => {
-          upsert ??= writer.prepare(
-            `INSERT INTO character_state (character_id, mood, affinity, updated_at) VALUES (?, ?, ?, ?)
-             ON CONFLICT (character_id) DO UPDATE
-             SET mood = excluded.mood, affinity = excluded.affinity, updated_at = excluded.updated_at`,
-          );
-          for (const [id, { mood, affinity, updatedAt }] of rows) upsert.run(id, mood, affinity, updatedAt);
-        });
-        if (state === 'write-failed') report('saved again');
-        state = 'persistent';
+        rows = db
+          .prepare(
+            `SELECT * FROM (
+               SELECT id, conversation_id AS conversationId, role, text, emotion, created_at AS createdAt,
+                      input_tokens AS inputTokens, output_tokens AS outputTokens, taint
+               FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?
+             ) ORDER BY id`,
+          )
+          .all(conversationId, Math.max(0, Math.trunc(limit)));
       } catch (error) {
-        if (!writer.isOpen) {
-          // `transaction` closed a connection it could not roll back; no retry this session (see CONTEXT).
-          db = undefined;
-          upsert = undefined;
-          state = 'unavailable';
-          report(`not saved (${errorCode(error)}) and not rolled back: closed, mood is not saved this session`);
-          return;
-        }
-        if (state !== 'write-failed') report(`not saved (${errorCode(error)})`);
-        state = 'write-failed';
+        report(`history not read (${errorCode(error)})`);
+        return [];
       }
+      const seen = { invalidRow: false, unreadableTaint: false };
+      const messages = rows.flatMap((row): StoredMessage[] => {
+        const parsed = messageRowSchema.safeParse(row);
+        if (!parsed.success) {
+          seen.invalidRow = true;
+          return [];
+        }
+        let taint = parseTaint(parsed.data.taint);
+        if (taint === undefined) {
+          seen.unreadableTaint = true;
+          taint = [...UNREADABLE_TAINT];
+        }
+        return [{ ...parsed.data, taint }];
+      });
+      if (seen.invalidRow) report('has an invalid messages row: skipped');
+      if (seen.unreadableTaint) report('has an unreadable message taint: read as external');
+      return messages;
     },
     close() {
       closed = true;
@@ -176,12 +364,12 @@ export function openDb({ dir, log }: DbOptions): Db {
   };
 }
 
-function connect(path: string, report: Report): Connection {
+function connect(path: string, now: number, report: Report): Connection {
   let inspected: Inspected;
   try {
     inspected = inspect(path);
   } catch (error) {
-    report(`cannot be opened (${errorCode(error)}): left as it is, mood is not saved this session`);
+    report(`cannot be opened (${errorCode(error)}): left as it is, nothing is saved this session`);
     return UNAVAILABLE;
   }
   switch (inspected.kind) {
@@ -191,22 +379,29 @@ function connect(path: string, report: Report): Connection {
     case 'corrupt':
       report(`is corrupt (${inspected.why}): backing it up and starting a new database`);
       if (!backup(path, report) || !remove(path, ['', ...SIDECARS], report)) return UNAVAILABLE;
-      return prepare(path, 0, report);
+      return prepare(path, 0, now, report);
     case 'missing':
       // A `-wal` left without its main file belongs to no database: never let it meet the new one.
       if (!remove(path, SIDECARS, report)) return UNAVAILABLE;
-      return prepare(path, 0, report);
+      return prepare(path, 0, now, report);
     case 'known':
-      return prepare(path, inspected.version, report);
+      return prepare(path, inspected.version, now, report);
   }
 }
 
-/** Opens the file read-write (creating it when missing), migrates it from `from` and sets the journal pragmas. */
-function prepare(path: string, from: number, report: Report): Connection {
+/**
+ * Opens the file read-write (creating it when missing), migrates it from `from`, prunes old history and sets the
+ * journal pragmas.
+ */
+function prepare(path: string, from: number, now: number, report: Report): Connection {
   let db: DatabaseSync | undefined;
   try {
     db = openFile(path, false);
     migrate(db, from);
+    const pruneDb = db;
+    transaction(pruneDb, () => {
+      prune(pruneDb, now);
+    });
     const mode = db.prepare('PRAGMA journal_mode = WAL').get()?.['journal_mode'];
     if (mode !== 'wal') {
       const shown = typeof mode === 'string' && /^[a-z]{1,16}$/u.test(mode) ? mode : 'unknown';
@@ -216,7 +411,7 @@ function prepare(path: string, from: number, report: Report): Connection {
     return { db, state: 'persistent' };
   } catch (error) {
     if (db?.isOpen === true) db.close();
-    report(`cannot be prepared (${errorCode(error)}): left as it is, mood is not saved this session`);
+    report(`cannot be prepared (${errorCode(error)}): left as it is, nothing is saved this session`);
     return UNAVAILABLE;
   }
 }
@@ -234,10 +429,10 @@ function inspect(path: string): Inspected {
     const version = z.int().min(0).parse(db.prepare('PRAGMA user_version').get()?.['user_version']);
     // Never judged by this binary: a newer schema may be sound in ways this version cannot check.
     if (version > DB_VERSION) return { kind: 'newer', db, version };
-    // Reads every page of a small file; its messages may quote structure, so only the verdict is kept.
-    const check = db.prepare('PRAGMA quick_check(1)').all();
+    // Its messages may quote structure, so only the verdict is kept.
+    const sound = lstatSync(path).size <= QUICK_CHECK_FULL_MAX_BYTES ? checkAll(db) : checkSmallTables(db);
     db.close();
-    if (check.length !== 1 || check[0]?.['quick_check'] !== 'ok') return { kind: 'corrupt', why: 'quick_check failed' };
+    if (!sound) return { kind: 'corrupt', why: 'quick_check failed' };
     return { kind: 'known', version };
   } catch (error) {
     if (db?.isOpen === true) db.close();
@@ -245,6 +440,39 @@ function inspect(path: string): Inspected {
     if (primary !== undefined && CORRUPT_CODES.has(primary)) return { kind: 'corrupt', why: errorCode(error) };
     throw error;
   }
+}
+
+const checkPassed = (rows: readonly Record<string, unknown>[]): boolean =>
+  rows.length === 1 && rows[0]?.['quick_check'] === 'ok';
+
+/** Every page of the file (a small one). */
+const checkAll = (db: DatabaseSync): boolean => checkPassed(db.prepare('PRAGMA quick_check(1)').all());
+
+/** Only `BOUNDED_CHECK_TABLES` (with their indexes) that exist: bounded however long the history grows. */
+function checkSmallTables(db: DatabaseSync): boolean {
+  const present = new Set(
+    db
+      .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")
+      .all()
+      .map((row) => row['name']),
+  );
+  // The names are constants (a pragma cannot take a bound parameter).
+  return BOUNDED_CHECK_TABLES.filter((table) => present.has(table)).every((table) =>
+    checkPassed(db.prepare(`PRAGMA quick_check(${table})`).all()),
+  );
+}
+
+/**
+ * Deletes messages created more than `HISTORY_KEEP_DAYS` before `now`, then conversations left without messages that
+ * started before that cutoff (their facts keep the text, `conversation_id` → NULL). Facts and usage are never pruned.
+ */
+function prune(db: DatabaseSync, now: number): void {
+  const cutoff = now - HISTORY_KEEP_DAYS * DAY_MS;
+  db.prepare('DELETE FROM messages WHERE created_at < ?').run(cutoff);
+  db.prepare(
+    `DELETE FROM conversations WHERE started_at < ?
+     AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.conversation_id = conversations.id)`,
+  ).run(cutoff);
 }
 
 function openFile(path: string, readOnly: boolean): DatabaseSync {
@@ -268,7 +496,7 @@ function backup(path: string, report: Report): boolean {
     clearSlot(slot);
     copyFileSync(path, slot);
   } catch (error) {
-    report(`not backed up (${errorCode(error)}): left as it is, mood is not saved this session`);
+    report(`not backed up (${errorCode(error)}): left as it is, nothing is saved this session`);
     return false;
   }
   try {
@@ -296,7 +524,7 @@ function remove(path: string, suffixes: readonly string[], report: Report): bool
     for (const suffix of suffixes) rmSync(`${path}${suffix}`, { force: true });
     return true;
   } catch (error) {
-    report(`not removed (${errorCode(error)}): mood is not saved this session`);
+    report(`not removed (${errorCode(error)}): nothing is saved this session`);
     return false;
   }
 }
