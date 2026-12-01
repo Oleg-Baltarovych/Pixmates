@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { SAY_MAX, TURN_FAILURES } from '../../../src/content/ai.ts';
 import { AI_WORKER_LIMITS } from '../../../src/shared/limits.ts';
 import {
+  apiKeySchema,
   parseMainToWorker,
   parseWorkerToMain,
   TURN_END_CODES,
@@ -144,6 +145,69 @@ describe('parseWorkerToMain (worker messages are untrusted for main)', () => {
   ])('refuses %s → undefined', (_name, raw) => {
     expect(parseWorkerToMain(raw)).toBeUndefined();
   });
+
+  const call = (args: unknown): Record<string, unknown> => ({
+    type: 'tool-call',
+    id: ID,
+    callId: 'c',
+    step: 0,
+    name: 'get_top_processes',
+    args,
+  });
+
+  it('accepts tool args nested up to the depth bound', () => {
+    let args: Record<string, unknown> = { by: 'cpu' };
+    for (let i = 1; i < AI_WORKER_LIMITS.toolArgsDepthMax; i += 1) args = { a: args };
+    expect(parseWorkerToMain(call(args))).toEqual(call(args));
+  });
+
+  it.each([
+    ['nested one level too deep', AI_WORKER_LIMITS.toolArgsDepthMax + 1],
+    ['nested 100 000 levels deep', 100_000],
+  ])('refuses tool args %s, without throwing', (_name, depth) => {
+    let args: unknown = 1;
+    for (let i = 0; i < depth; i += 1) args = i % 2 === 0 ? [args] : { a: args };
+    if (Array.isArray(args)) args = { a: args };
+    expect(() => parseWorkerToMain(call(args))).not.toThrow();
+    expect(parseWorkerToMain(call(args))).toBeUndefined();
+  });
+
+  it.each([
+    [
+      'a cycle',
+      (() => {
+        const a: Record<string, unknown> = {};
+        a.self = a;
+        return a;
+      })(),
+    ],
+    ['a wide array beyond the size bound', { list: Array.from({ length: 100_000 }, () => 0) }],
+    ['a non-finite number', { limit: Number.NaN }],
+    ['undefined inside', { limit: undefined }],
+    ['a function', { limit: () => 1 }],
+    ['a class instance', { at: new Date(0) }],
+    ['a bigint', { limit: 1n }],
+  ])('refuses tool args with %s', (_name, args) => {
+    expect(parseWorkerToMain(call(args))).toBeUndefined();
+  });
+});
+
+describe('apiKeySchema (the port and the settings `ai:set-key` share it)', () => {
+  it('accepts printable ASCII up to the bound', () => {
+    expect(apiKeySchema.safeParse('sk-ant-api03-abc_DEF-123').success).toBe(true);
+    expect(apiKeySchema.safeParse('k'.repeat(AI_WORKER_LIMITS.keyMax)).success).toBe(true);
+  });
+
+  it.each([
+    ['empty', ''],
+    ['too long', 'k'.repeat(AI_WORKER_LIMITS.keyMax + 1)],
+    ['a space', 'sk ant'],
+    ['a CRLF', 'sk\r\nX-Evil: 1'],
+    ['non-ASCII', 'sk-ключ'],
+    ['a DEL', 'sk\x7f'],
+  ])('refuses %s', (_name, key) => {
+    expect(apiKeySchema.safeParse(key).success).toBe(false);
+  });
 });
 
 describe('parseMainToWorker (checked in the worker too)', () => {
@@ -165,6 +229,30 @@ describe('parseMainToWorker (checked in the worker too)', () => {
     expect(parseMainToWorker(custom)).toEqual(custom);
     delete custom.key;
     expect(parseMainToWorker(custom)).toEqual(custom);
+  });
+
+  it.each([
+    ['custom', 'openai-compatible', 'https://api.example.com/v1'],
+    ['custom', 'openai-compatible', 'http://127.0.0.1:1234/v1'],
+    ['custom', 'openai-compatible', 'http://localhost:1234/v1'],
+    ['custom', 'openai-compatible', 'http://[::1]:1234/v1'],
+    ['local', 'ollama', 'http://localhost:11434'],
+    ['local', 'ollama', 'http://[::1]:11434'],
+    ['local', 'ollama', 'https://127.0.0.1:11434'],
+  ])('accepts a %s base URL %s', (_kind, preset, baseUrl) => {
+    const t = turn({ preset, modelId: 'm', baseUrl });
+    if (preset === 'ollama') delete t.key;
+    expect(parseMainToWorker(t)).toEqual(t);
+  });
+
+  it('never throws: a hostile object becomes undefined', () => {
+    const hostile = {
+      get type(): string {
+        throw new Error('boom');
+      },
+    };
+    expect(parseMainToWorker(hostile)).toBeUndefined();
+    expect(parseWorkerToMain(hostile)).toBeUndefined();
   });
 
   it('accepts abort and tool-result', () => {
@@ -229,6 +317,14 @@ describe('parseMainToWorker (checked in the worker too)', () => {
     ['too many taint entries', turn({ taint: Array.from({ length: max.taintMax + 1 }, () => ({ kind: 'external' })) })],
     ['zero steps', turn({ maxSteps: 0 })],
     ['steps beyond the MCP cap', turn({ maxSteps: 7 })],
+    [
+      'a local preset on a remote https host',
+      turn({ preset: 'ollama', modelId: 'm', key: undefined, baseUrl: 'https://ollama.example.com' }),
+    ],
+    [
+      'a local preset on a LAN host',
+      turn({ preset: 'ollama', modelId: 'm', key: undefined, baseUrl: 'http://192.168.1.10:11434' }),
+    ],
     ['an abort without an id', { type: 'abort' }],
     [
       'an oversize tool result',
@@ -238,5 +334,19 @@ describe('parseMainToWorker (checked in the worker too)', () => {
     ['a bad call id', { type: 'tool-result', id: ID, callId: '', ok: true, text: 'x' }],
   ])('refuses %s → undefined', (_name, raw) => {
     expect(parseMainToWorker(raw)).toBeUndefined();
+  });
+
+  it.each([
+    ['a file: base URL', 'file:///C:/Windows/win.ini'],
+    ['a javascript: base URL', 'javascript:alert(1)'],
+    ['a data: base URL', 'data:text/plain,hi'],
+    ['an ftp: base URL', 'ftp://example.com/v1'],
+    ['credentials in the base URL', 'https://user:pass@api.example.com/v1'],
+    ['a username in the base URL', 'https://user@api.example.com/v1'],
+    ['plain http to a LAN host', 'http://192.168.1.10:8080/v1'],
+    ['plain http to a public host', 'http://api.example.com/v1'],
+    ['plain http to a loopback lookalike host', 'http://localhost.evil.example/v1'],
+  ])('refuses a custom turn with %s → undefined', (_name, baseUrl) => {
+    expect(parseMainToWorker(turn({ preset: 'openai-compatible', modelId: 'm', baseUrl }))).toBeUndefined();
   });
 });

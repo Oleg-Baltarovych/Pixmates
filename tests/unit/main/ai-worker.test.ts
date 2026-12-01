@@ -1,6 +1,7 @@
 // M2-02 (ADR 017 §2, ADR 003 addendum): the worker side of the spike. It says `ready` once loaded, builds the
 // provider model instances on `perf-load` with explicit dummy settings, and never touches the network for it.
 import { describe, expect, it, vi } from 'vitest';
+import { SAY_MAX } from '../../../src/content/ai.ts';
 import { buildPerfModels } from '../../../src/main/ai/perf-load.ts';
 import {
   createWorkerLoop,
@@ -290,6 +291,133 @@ describe('createWorkerLoop turns', () => {
     expect(runs).toHaveLength(1);
     expect(posted).toEqual([{ type: 'stopped', id: 't2', code: 'provider' }]);
     expect(at(0).run.signal.aborted).toBe(false);
+  });
+
+  it('a repeated turn with the running id is ignored silently', () => {
+    const { worker, posted, runs, at } = turnLoop();
+    worker.onMessage(turnMessage('t1'));
+    worker.onMessage(turnMessage('t1'));
+    expect(runs).toHaveLength(1);
+    expect(posted).toEqual([]);
+    expect(at(0).run.signal.aborted).toBe(false);
+  });
+
+  it('after an abort the slot stays busy until the runner settles: a runner ignoring the signal cannot overlap', async () => {
+    const { worker, posted, runs, at } = turnLoop();
+    worker.onMessage(turnMessage('t1'));
+    worker.onMessage({ type: 'abort', id: 't1' });
+    worker.onMessage(turnMessage('t2'));
+    expect(runs).toHaveLength(1);
+    expect(posted).toEqual([
+      { type: 'stopped', id: 't1', code: 'aborted' },
+      { type: 'stopped', id: 't2', code: 'provider' },
+    ]);
+    // The runner ignores the signal and keeps streaming: nothing reaches main.
+    at(0).run.emit({ type: 'delta', text: 'still going' });
+    expect(posted).toHaveLength(2);
+    at(0).resolve({ kind: 'done', reply: { emotion: 'happy', say: 'late' } });
+    await flush();
+    worker.onMessage(turnMessage('t3'));
+    expect(runs).toHaveLength(2);
+    expect(at(1).run.turn.id).toBe('t3');
+    expect(posted).toHaveLength(2);
+  });
+
+  it('an aborted turn that settled leaves the next turn alone (late emits, ends and tool results)', async () => {
+    const { worker, posted, at } = turnLoop();
+    worker.onMessage(turnMessage('a'));
+    worker.onMessage({ type: 'abort', id: 'a' });
+    at(0).reject(new Error('aborted'));
+    await flush();
+    worker.onMessage(turnMessage('b'));
+    worker.onMessage({ type: 'tool-result', id: 'a', callId: 'c1', ok: true, text: 'stale' });
+    at(0).run.emit({ type: 'delta', text: 'from a' });
+    at(1).run.emit({ type: 'delta', text: 'from b' });
+    at(1).resolve({ kind: 'done', reply: { emotion: 'happy', say: 'B!' } });
+    await flush();
+    expect(at(0).results).toEqual([]);
+    expect(at(1).results).toEqual([]);
+    expect(posted).toEqual([
+      { type: 'stopped', id: 'a', code: 'aborted' },
+      { type: 'delta', id: 'b', text: 'from b' },
+      { type: 'done', id: 'b', reply: { emotion: 'happy', say: 'B!' } },
+    ]);
+  });
+
+  it('a tool result after an abort is not routed', () => {
+    const { worker, at } = turnLoop();
+    worker.onMessage(turnMessage('t1'));
+    worker.onMessage({ type: 'abort', id: 't1' });
+    worker.onMessage({ type: 'tool-result', id: 't1', callId: 'c1', ok: true, text: 'late' });
+    expect(at(0).results).toEqual([]);
+  });
+
+  it.each([
+    ['an empty say', { kind: 'done', reply: { emotion: 'happy', say: '' } }],
+    ['an oversize say', { kind: 'done', reply: { emotion: 'happy', say: 'x'.repeat(SAY_MAX + 1) } }],
+    ['an unknown emotion', { kind: 'done', reply: { emotion: 'walk', say: 'hi' } }],
+    ['an extra reply field', { kind: 'done', reply: { emotion: 'happy', say: 'hi', key: SECRET } }],
+    ['an unknown failure code', { kind: 'stopped', code: 'teapot' }],
+    ['an unknown outcome kind', { kind: 'maybe' }],
+  ])('a runner outcome with %s ends the turn as provider', async (_name, outcome) => {
+    const { worker, posted, at } = turnLoop();
+    worker.onMessage(turnMessage('t1'));
+    // The runner is untyped at run time: whatever it resolves is checked before it crosses the port.
+    at(0).resolve(outcome as TurnOutcome);
+    await flush();
+    expect(posted).toEqual([{ type: 'stopped', id: 't1', code: 'provider' }]);
+    worker.onMessage(turnMessage('t2'));
+    expect(at(1).run.turn.id).toBe('t2');
+  });
+
+  it('an emit outside the contract is dropped and ends the turn as provider; the slot drains first', async () => {
+    const { worker, posted, runs, at } = turnLoop();
+    worker.onMessage(turnMessage('t1'));
+    at(0).run.emit({ type: 'delta', text: 'ok' });
+    at(0).run.emit({ type: 'delta', text: 'x'.repeat(SAY_MAX + 1) });
+    expect(at(0).run.signal.aborted).toBe(true);
+    at(0).run.emit({ type: 'delta', text: 'after' });
+    worker.onMessage(turnMessage('t2'));
+    expect(runs).toHaveLength(1);
+    expect(posted).toEqual([
+      { type: 'delta', id: 't1', text: 'ok' },
+      { type: 'stopped', id: 't1', code: 'provider' },
+      { type: 'stopped', id: 't2', code: 'provider' },
+    ]);
+    at(0).resolve({ kind: 'done', reply: { emotion: 'happy', say: 'late' } });
+    await flush();
+    worker.onMessage(turnMessage('t3'));
+    expect(runs).toHaveLength(2);
+  });
+
+  it('a post that throws breaks neither the loop nor the end chain', async () => {
+    let fail = true;
+    const posted: unknown[] = [];
+    let resolveRun: (outcome: TurnOutcome) => void = () => undefined;
+    const worker = createWorkerLoop({
+      post: (m) => {
+        if (fail) throw new Error('port closed');
+        posted.push(m);
+      },
+      now: () => 0,
+      build: () => [],
+      runTurn: () => ({
+        ended: new Promise<TurnOutcome>((resolve) => {
+          resolveRun = resolve;
+        }),
+        toolResult: () => undefined,
+      }),
+    });
+    expect(() => {
+      worker.onMessage(turnMessage('t1'));
+    }).not.toThrow();
+    resolveRun({ kind: 'done', reply: { emotion: 'happy', say: 'hi' } });
+    await flush();
+    fail = false;
+    worker.onMessage(turnMessage('t2'));
+    resolveRun({ kind: 'stopped', code: 'timeout' });
+    await flush();
+    expect(posted).toEqual([{ type: 'stopped', id: 't2', code: 'timeout' }]);
   });
 
   it('a turn outside the contract never reaches the runner', () => {

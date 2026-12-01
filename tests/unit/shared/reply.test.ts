@@ -11,7 +11,7 @@ import { capSay, parseTagReply, replySchema, safeReplySchema, toSafeReply } from
 function fenceOpen(text: string): boolean {
   let open: { char: string; len: number } | undefined;
   for (const line of text.split('\n')) {
-    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const m = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/.exec(line);
     if (m?.[1] === undefined) continue;
     const run = m[1];
     if (open === undefined) open = { char: run.charAt(0), len: run.length };
@@ -90,6 +90,21 @@ describe('toSafeReply (never throws, invalid → neutral)', () => {
     const reply = toSafeReply({ emotion: 'happy', say: 'a'.repeat(SAY_MAX * 3) });
     expect(reply?.say.length).toBeLessThanOrEqual(SAY_MAX);
     expect(reply?.say.endsWith('…')).toBe(true);
+  });
+
+  it('strips control and bidi characters from say, keeps newlines and tabs, trims leading whitespace', () => {
+    const rlo = String.fromCodePoint(0x202e);
+    const lri = String.fromCodePoint(0x2066);
+    const rlm = String.fromCodePoint(0x200f);
+    expect(toSafeReply({ emotion: 'happy', say: ` \n\t Hi\x07 ${rlo}there${lri}!\r\n\tok\x00` })).toEqual({
+      emotion: 'happy',
+      say: 'Hi there!\n\tok',
+    });
+    expect(parseTagReply(`[happy]${rlm}\x85 hey`)).toEqual({ emotion: 'happy', say: 'hey' });
+  });
+
+  it('a say of only control characters is nothing to show', () => {
+    expect(toSafeReply({ emotion: 'happy', say: `\x00${String.fromCodePoint(0x202e)}\x07` })).toBeUndefined();
   });
 
   it('always satisfies the port schema', () => {
@@ -192,6 +207,29 @@ describe('capSay', () => {
     const out = capSay(`\`\`\`not \`a fence\n${'x'.repeat(SAY_MAX * 2)}`);
     expect(out.length).toBeLessThanOrEqual(SAY_MAX);
     expect(out.endsWith('…')).toBe(true);
+  });
+
+  it('a cut right after a closing marker does not reopen the fence with the ellipsis', () => {
+    const head = '```sh\necho hi\n';
+    const prefix = `${head}${'x'.repeat(SAY_MAX - 1 - head.length - 4)}\n\`\`\``;
+    expect(prefix).toHaveLength(SAY_MAX - 1);
+    const out = capSay(`${prefix}\nmore text ${'y'.repeat(SAY_MAX)}`);
+    expect(out.length).toBeLessThanOrEqual(SAY_MAX);
+    expect(fenceOpen(out)).toBe(false);
+  });
+
+  it('a cut right after an opener does not leave it open', () => {
+    const prefix = `${'x'.repeat(SAY_MAX - 5)}\n\`\`\``;
+    expect(prefix).toHaveLength(SAY_MAX - 1);
+    const out = capSay(`${prefix}\ncode ${'y'.repeat(SAY_MAX)}`);
+    expect(out.length).toBeLessThanOrEqual(SAY_MAX);
+    expect(fenceOpen(out)).toBe(false);
+  });
+
+  it('finds fences in CRLF text', () => {
+    const out = capSay(`Steps:\r\n\`\`\`sh\r\n${'echo hi\r\n'.repeat(400)}\`\`\`\r\n`);
+    expect(out.length).toBeLessThanOrEqual(SAY_MAX);
+    expect(fenceOpen(out)).toBe(false);
   });
 
   it('a pathological fence marker longer than the cap still fits', () => {

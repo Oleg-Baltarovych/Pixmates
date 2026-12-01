@@ -35,8 +35,11 @@ const ELLIPSIS = '…';
 const emotionOf = (value: unknown): ChatEmotion => CHAT_EMOTIONS.find((e) => e === value) ?? NEUTRAL;
 const actionOf = (value: unknown): AiActionId | undefined => AI_ACTION_IDS.find((a) => a === value);
 
-/** A code fence line (CommonMark: ≤ 3 spaces of indent, a run of ≥ 3 backticks or tildes, then the rest). */
-const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+/**
+ * A code fence line (CommonMark: ≤ 3 spaces of indent, a run of ≥ 3 backticks or tildes, then the rest). The rest is
+ * `[^\n]*`, not `.*`, so a CRLF line still reads as a fence (its `\r` is whitespace in the rest).
+ */
+const FENCE = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/;
 
 /** The marker of the code fence still open at the end of `text`, or undefined (CommonMark fence rules). */
 function openFence(text: string): string | undefined {
@@ -64,24 +67,29 @@ function openFence(text: string): string | undefined {
 export function capSay(text: string, max: number = SAY_MAX): string {
   if (text.length <= max) return text;
   // Grow the reserve until the closer of the fence open at the cut fits in it (a shorter cut can drop or reopen a
-  // fence, so the fence is found again on each pass). The reserve only grows, so this ends.
+  // fence, so the fence is found again on each pass). The reserve only grows, so this ends. The fence is read on the
+  // final text, ellipsis included: a cut right after a closing marker turns that line into an opener (marker + `…`).
   let reserve = ELLIPSIS.length;
   for (;;) {
     if (reserve >= max) {
       // A fence marker as long as the cap: nothing of the text fits beside its closer.
       return ELLIPSIS;
     }
-    const cut = cutText(text, max - reserve);
+    const cut = `${cutText(text, max - reserve)}${ELLIPSIS}`;
     const fence = openFence(cut);
     const closer = fence === undefined ? '' : `\n${fence}`;
-    if (ELLIPSIS.length + closer.length <= reserve) return `${cut}${ELLIPSIS}${closer}`;
+    if (ELLIPSIS.length + closer.length <= reserve) return `${cut}${closer}`;
     reserve = ELLIPSIS.length + closer.length;
   }
 }
 
-/** A reply from its parts; undefined when there is nothing to show. */
-function build(emotion: ChatEmotion, say: string, action: AiActionId | undefined): Reply | undefined {
-  if (say.trim() === '') return undefined;
+/** Control characters but tab and LF (CR included: CRLF → LF), and bidi controls (they reorder what the user reads). */
+const HIDDEN = /(?![\t\n])[\p{Cc}\p{Bidi_Control}]/gu;
+
+/** A reply from its parts (`say` without hidden characters or leading whitespace); undefined when nothing is left. */
+function build(emotion: ChatEmotion, raw: string, action: AiActionId | undefined): Reply | undefined {
+  const say = raw.replace(HIDDEN, '').trimStart();
+  if (say === '') return undefined;
   const capped = capSay(say);
   return action === undefined ? { emotion, say: capped } : { emotion, say: capped, action };
 }

@@ -2,8 +2,11 @@
 // `inputTokens` as the whole prompt (uncached + cache reads + cache writes) and `outputTokens` as the whole output
 // (reasoning included), so each part is priced once at its own rate: the cached part is never added on top of the
 // full input, and reasoning is billed as output inside `outputTokens`. Prices are USD per 1M tokens, so one token
-// costs exactly `price` micro-USD.
+// costs exactly `price` micro-USD. Cache writes are priced at the 5-minute rate (`cacheWrite`): the app only uses the
+// default 5-minute cache, never 1-hour writes. Every count is clamped to `AI_WORKER_LIMITS.tokensMax`, so a usage
+// message built from it always passes the port contract.
 import type { PriceTable } from '../content/providers.ts';
+import { AI_WORKER_LIMITS } from './limits.ts';
 
 /** Token counts of one step, normalized (integers ≥ 0; cache reads + writes ≤ input; reasoning ≤ output). */
 export interface TokenUsage {
@@ -35,8 +38,17 @@ export interface SdkUsage {
   };
 }
 
-/** A provider count as a whole token count: missing, negative or non-finite → 0; a fraction rounds up. */
-const count = (n: number | undefined): number => (n !== undefined && Number.isFinite(n) && n > 0 ? Math.ceil(n) : 0);
+const TOKENS_MAX = AI_WORKER_LIMITS.tokensMax;
+
+/** A count within the port bound. */
+const clamp = (n: number): number => Math.min(n, TOKENS_MAX);
+
+/**
+ * A provider count as a whole token count: missing, negative or non-finite → 0; a fraction rounds up; beyond
+ * `tokensMax` → `tokensMax`.
+ */
+const count = (n: number | undefined): number =>
+  n !== undefined && Number.isFinite(n) && n > 0 ? clamp(Math.ceil(n)) : 0;
 
 /** AI SDK usage → `TokenUsage`. A missing total is rebuilt from its details; a detail is clamped to its total. */
 export function fromSdkUsage(usage: SdkUsage): TokenUsage {
@@ -47,10 +59,10 @@ export function fromSdkUsage(usage: SdkUsage): TokenUsage {
   const reasoning = count(outDetails?.reasoningTokens);
   const inputTokens =
     usage.inputTokens === undefined
-      ? count(inDetails?.noCacheTokens) + cacheRead + cacheWrite
+      ? clamp(count(inDetails?.noCacheTokens) + cacheRead + cacheWrite)
       : count(usage.inputTokens);
   const outputTokens =
-    usage.outputTokens === undefined ? count(outDetails?.textTokens) + reasoning : count(usage.outputTokens);
+    usage.outputTokens === undefined ? clamp(count(outDetails?.textTokens) + reasoning) : count(usage.outputTokens);
   const cacheReadTokens = Math.min(cacheRead, inputTokens);
   return {
     inputTokens,

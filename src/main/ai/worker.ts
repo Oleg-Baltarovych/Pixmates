@@ -3,8 +3,14 @@
 // run one at a time through an injected `TurnRunner` (M2-16 supplies the real one, `service.ts`).
 // Key handling (M2-02 security review m4): the `turn` message's key never enters the request the runner keeps; the
 // runner gets it once through `takeKey`, and the loop drops it when it is taken or the turn ends, whichever is first.
+// Best effort: a JS string cannot be wiped, the loop only drops its references.
+// Runner output is untrusted too (M2-08/09 review): every stream message and the final reply are checked against the
+// port contract before they are posted; a message outside it ends the turn as `provider`. After an abort (or such an
+// end) the slot stays busy (`draining`) until the runner's `ended` settles, so a runner that ignores its signal can
+// never overlap the next turn; a turn arriving meanwhile gets the busy reply (`stopped{provider}`).
 import {
   parseMainToWorker,
+  parseWorkerToMain,
   type MainToWorker,
   type TurnEndCode,
   type TurnMessage,
@@ -76,8 +82,19 @@ interface ActiveTurn {
   handle?: TurnHandle;
 }
 
-export function createWorkerLoop({ post, now, build, runTurn }: WorkerLoopDeps): WorkerLoop {
+export function createWorkerLoop({ post: postRaw, now, build, runTurn }: WorkerLoopDeps): WorkerLoop {
   let active: ActiveTurn | undefined;
+  /** A turn that ended early (abort, invalid output) whose runner has not settled yet: the slot stays busy. */
+  let draining: ActiveTurn | undefined;
+
+  /** Posts to main; a closed port (the worker is going away) is not the loop's failure. */
+  const post = (message: WorkerToMain): void => {
+    try {
+      postRaw(message);
+    } catch {
+      // Nothing to report to: the port is the only channel.
+    }
+  };
 
   const perfLoad = (): void => {
     const startedAt = now();
@@ -100,22 +117,34 @@ export function createWorkerLoop({ post, now, build, runTurn }: WorkerLoopDeps):
     post(message);
   };
 
-  const finish = (turn: ActiveTurn, outcome: TurnOutcome): void => {
-    end(
-      turn,
-      outcome.kind === 'done'
-        ? { type: 'done', id: turn.id, reply: outcome.reply }
-        : { type: 'stopped', id: turn.id, code: outcome.code },
-    );
-  };
-
   const stopped = (turn: ActiveTurn, code: TurnEndCode): void => {
     end(turn, { type: 'stopped', id: turn.id, code });
   };
 
+  /** Ends `turn` now and signals its runner; the slot drains until the runner settles. */
+  const abandon = (turn: ActiveTurn, code: TurnEndCode): void => {
+    if (active !== turn) return;
+    draining = turn;
+    turn.controller.abort();
+    stopped(turn, code);
+  };
+
+  /** The runner's outcome, checked against the port contract (the runner is untyped at run time): else `provider`. */
+  const finish = (turn: ActiveTurn, outcome: TurnOutcome): void => {
+    const message = parseWorkerToMain(
+      outcome.kind === 'done'
+        ? { type: 'done', id: turn.id, reply: outcome.reply }
+        : { type: 'stopped', id: turn.id, code: outcome.code },
+    );
+    if (message?.type === 'done' || message?.type === 'stopped') end(turn, message);
+    else stopped(turn, 'provider');
+  };
+
   const startTurn = (message: TurnMessage): void => {
-    if (active !== undefined) {
-      // One turn at a time (main serializes them); the running one is left alone.
+    // A repeated `turn` for the running id (a duplicate post) is not a new turn.
+    if (active?.id === message.id) return;
+    if (active !== undefined || draining !== undefined) {
+      // One turn at a time (main serializes them); the running or draining one is left alone.
       post({ type: 'stopped', id: message.id, code: 'provider' });
       return;
     }
@@ -138,23 +167,36 @@ export function createWorkerLoop({ post, now, build, runTurn }: WorkerLoopDeps):
       },
       signal: turn.controller.signal,
       emit: (event) => {
-        if (active === turn) post({ ...event, id: turn.id });
+        if (active !== turn) return;
+        const checked = parseWorkerToMain({ ...event, id: turn.id });
+        if (checked === undefined) abandon(turn, 'provider');
+        else post(checked);
       },
     };
+    let handle: TurnHandle;
     try {
-      turn.handle = runTurn(run);
+      handle = runTurn(run);
     } catch {
+      // Nothing will settle: free the slot even if an invalid emit during the call set it draining (the slot was
+      // free when this turn started, so only this turn can be draining here).
+      draining = undefined;
       stopped(turn, 'provider');
       return;
     }
-    turn.handle.ended.then(
-      (outcome) => {
-        finish(turn, outcome);
-      },
-      () => {
-        stopped(turn, 'provider');
-      },
-    );
+    turn.handle = handle;
+    void handle.ended
+      .then(
+        (outcome) => {
+          finish(turn, outcome);
+        },
+        () => {
+          stopped(turn, 'provider');
+        },
+      )
+      .catch(() => undefined)
+      .finally(() => {
+        if (draining === turn) draining = undefined;
+      });
   };
 
   return {
@@ -174,8 +216,8 @@ export function createWorkerLoop({ post, now, build, runTurn }: WorkerLoopDeps):
         case 'abort': {
           const turn = active;
           if (turn?.id !== message.id) return;
-          turn.controller.abort();
-          stopped(turn, 'aborted');
+          // `stopped aborted` goes out at once; the slot drains until the runner settles.
+          abandon(turn, 'aborted');
           return;
         }
         case 'tool-result': {

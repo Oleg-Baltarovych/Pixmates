@@ -3,7 +3,9 @@
 // the cached part is priced at its own rate, never on top of the full input, and reasoning is billed as output once.
 import { describe, expect, it } from 'vitest';
 import { PROVIDER_PRESETS, type PriceTable } from '../../../src/content/providers.ts';
+import { parseWorkerToMain } from '../../../src/shared/ai-worker.ts';
 import { costOf, fromSdkUsage, type TokenUsage } from '../../../src/shared/cost.ts';
+import { AI_WORKER_LIMITS } from '../../../src/shared/limits.ts';
 
 const HAIKU = PROVIDER_PRESETS.haiku.prices;
 const usage = (u: Partial<TokenUsage>): TokenUsage => ({
@@ -73,6 +75,23 @@ describe('fromSdkUsage (AI SDK 7 LanguageModelUsage → TokenUsage)', () => {
     });
     expect(u.cacheReadTokens + u.cacheWriteTokens).toBeLessThanOrEqual(u.inputTokens);
     expect(u.reasoningTokens).toBeLessThanOrEqual(u.outputTokens);
+  });
+
+  it('absurd counts are clamped to the port bound, so the usage message always passes the contract', () => {
+    const max = AI_WORKER_LIMITS.tokensMax;
+    const u = fromSdkUsage({
+      inputTokenDetails: { noCacheTokens: 1e12, cacheReadTokens: 1e12, cacheWriteTokens: 1e12 },
+      outputTokenDetails: { textTokens: 1e12, reasoningTokens: 1e12 },
+    });
+    expect(u.inputTokens).toBe(max);
+    expect(u.outputTokens).toBe(max);
+    expect(u.reasoningTokens).toBe(max);
+    expect(u.cacheReadTokens + u.cacheWriteTokens).toBeLessThanOrEqual(max);
+    expect(fromSdkUsage({ inputTokens: 1e15, outputTokens: 1e15 })).toMatchObject({
+      inputTokens: max,
+      outputTokens: max,
+    });
+    expect(parseWorkerToMain({ type: 'usage', id: 't', step: 0, usage: u })).toBeDefined();
   });
 });
 

@@ -60,10 +60,108 @@ const usage = z
     message: 'usage details exceed their totals',
   }) satisfies z.ZodType<TokenUsage>;
 
-/** Tool arguments: a JSON object whose serialized form is bounded. */
-const toolArgs = z
-  .record(z.string(), z.json())
-  .refine((args) => JSON.stringify(args).length <= LIMITS.toolArgsMax, { message: 'tool args too large' });
+export type JsonValue = null | boolean | number | string | readonly JsonValue[] | { readonly [key: string]: JsonValue };
+
+const isPlainObject = (value: object): boolean => {
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+
+/**
+ * Whether `value` is a plain JSON object nested at most `toolArgsDepthMax` containers deep and at most `toolArgsMax`
+ * characters as JSON. Walked with an explicit stack and a running size estimate (a lower bound of the JSON length), so
+ * deep nesting, a cycle or a huge array is refused early, without recursion; `JSON.stringify` runs only on a value
+ * that passed the walk, for the exact size.
+ */
+function isToolArgs(value: unknown): value is Readonly<Record<string, JsonValue>> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value) || !isPlainObject(value)) return false;
+  const stack: { readonly value: unknown; readonly depth: number }[] = [{ value, depth: 1 }];
+  let chars = 0;
+  for (let item = stack.pop(); item !== undefined; item = stack.pop()) {
+    const v = item.value;
+    if (v === null || typeof v === 'boolean') chars += 4;
+    else if (typeof v === 'number') {
+      if (!Number.isFinite(v)) return false;
+      chars += 1;
+    } else if (typeof v === 'string') chars += v.length + 2;
+    else if (typeof v === 'object') {
+      if (item.depth > LIMITS.toolArgsDepthMax) return false;
+      if (!Array.isArray(v) && !isPlainObject(v)) return false;
+      // Keys with their quotes and colon (an array's are not serialized), one comma or bracket per element.
+      const entries: readonly (readonly [string, unknown])[] = Array.isArray(v)
+        ? v.map((element): [string, unknown] => ['', element])
+        : Object.entries(v);
+      chars += 1 + entries.length;
+      if (chars > LIMITS.toolArgsMax) return false;
+      for (const [key, element] of entries) {
+        if (!Array.isArray(v)) chars += key.length + 3;
+        stack.push({ value: element, depth: item.depth + 1 });
+      }
+    } else return false;
+    if (chars > LIMITS.toolArgsMax) return false;
+  }
+  return JSON.stringify(value).length <= LIMITS.toolArgsMax;
+}
+
+/**
+ * Tool arguments: a bounded JSON object (`isToolArgs`). Generic on purpose: each built-in tool's own args schema
+ * (SPEC §6.4: `get_top_processes(by, limit ≤ 10)`, `remember_fact(text)`) lives with the tool in main (M2-13), which
+ * validates the args again before running it.
+ */
+const toolArgs = z.custom<Readonly<Record<string, JsonValue>>>(isToolArgs, { message: 'tool args out of bounds' });
+
+/**
+ * An API key: printable ASCII without spaces (it goes into an HTTP header), bounded. The one key schema: the port's
+ * `turn{key}` and the settings IPC `ai:set-key` (which trims the pasted key first, plan M2-17) both use it.
+ */
+export const apiKeySchema = z
+  .string()
+  .regex(/^[\x21-\x7e]+$/)
+  .max(LIMITS.keyMax);
+
+/**
+ * The slice of the WHATWG `URL` global used below. It exists in every runtime that loads shared (Node main and worker,
+ * Chromium renderers), but the core project typechecks shared with lib ES2023 and no DOM / Node types.
+ */
+declare const URL: new (input: string) => {
+  readonly protocol: string;
+  readonly hostname: string;
+  readonly username: string;
+  readonly password: string;
+};
+type URL = InstanceType<typeof URL>;
+
+/** Hosts plain `http:` may reach: loopback only (the WHATWG URL parser lowercases and normalizes them). */
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', '[::1]', 'localhost']);
+
+/** A parsed base URL, or undefined when it does not parse, is not http(s) or carries credentials. */
+function baseUrlOf(raw: string): URL | undefined {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return undefined;
+  }
+  if (url.username !== '' || url.password !== '') return undefined;
+  return url.protocol === 'https:' || url.protocol === 'http:' ? url : undefined;
+}
+
+const isLoopbackUrl = (raw: string): boolean => {
+  const url = baseUrlOf(raw);
+  return url !== undefined && LOOPBACK_HOSTS.has(url.hostname);
+};
+
+/** `https:` to any host, or `http:` to loopback only; never credentials in the URL. */
+const baseUrl = z
+  .string()
+  .max(LIMITS.baseUrlMax)
+  .refine(
+    (raw) => {
+      const url = baseUrlOf(raw);
+      return url !== undefined && (url.protocol === 'https:' || LOOPBACK_HOSTS.has(url.hostname));
+    },
+    { message: 'base URL must be https, or http to loopback, without credentials' },
+  );
 
 const workerToMain = z.discriminatedUnion('type', [
   /** The worker's modules are loaded; `uptimeMs` = its `performance.now()` (time since the process started). */
@@ -94,8 +192,8 @@ const presetKind = (preset: PresetId): 'cloud' | 'local' | 'custom' => PROVIDER_
 
 /**
  * One chat turn. The key goes only where it is needed: a cloud preset must have one and no base URL (the SDK's own
- * endpoint); a local preset has none and needs its base URL; a custom endpoint needs a base URL, its key is optional.
- * The https / loopback rule for base URLs is enforced where the provider is built (M2-14).
+ * endpoint); a local preset has none and needs a loopback base URL; a custom endpoint needs a base URL (`https:`, or
+ * `http:` to loopback), its key is optional. M2-14 checks the base URL again where the provider is built.
  */
 const turn = z
   .object({
@@ -103,13 +201,8 @@ const turn = z
     id,
     preset: z.enum(PRESET_IDS),
     modelId: z.string().min(1).max(LIMITS.modelIdMax),
-    baseUrl: z.url().max(LIMITS.baseUrlMax).optional(),
-    /** Printable ASCII only: a key goes into an HTTP header. */
-    key: z
-      .string()
-      .regex(/^[\x21-\x7e]+$/)
-      .max(LIMITS.keyMax)
-      .optional(),
+    baseUrl: baseUrl.optional(),
+    key: apiKeySchema.optional(),
     system: z.string().max(LIMITS.systemMax),
     messages: z
       .array(z.object({ role: z.enum(['user', 'assistant']), text: z.string().max(LIMITS.messageTextMax) }).strict())
@@ -137,7 +230,7 @@ const turn = z
         case 'cloud':
           return t.key !== undefined && t.baseUrl === undefined;
         case 'local':
-          return t.key === undefined && t.baseUrl !== undefined;
+          return t.key === undefined && t.baseUrl !== undefined && isLoopbackUrl(t.baseUrl);
         case 'custom':
           return t.baseUrl !== undefined;
       }
@@ -166,14 +259,22 @@ export type WorkerToMain = z.infer<typeof workerToMain>;
 export type MainToWorker = z.infer<typeof mainToWorker>;
 export type TurnMessage = z.infer<typeof turn>;
 
-/** A worker message, or undefined when it is outside the contract. */
-export function parseWorkerToMain(raw: unknown): WorkerToMain | undefined {
-  const parsed = workerToMain.safeParse(raw);
-  return parsed.success ? parsed.data : undefined;
+/** `schema`'s parse of `raw`, or undefined; never throws (a hostile getter or a stack overflow is a refusal). */
+function parseOrUndefined<T>(schema: z.ZodType<T>, raw: unknown): T | undefined {
+  try {
+    const parsed = schema.safeParse(raw);
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-/** A main message (checked in the worker), or undefined when it is outside the contract. */
+/** A worker message, or undefined when it is outside the contract. Never throws. */
+export function parseWorkerToMain(raw: unknown): WorkerToMain | undefined {
+  return parseOrUndefined(workerToMain, raw);
+}
+
+/** A main message (checked in the worker), or undefined when it is outside the contract. Never throws. */
 export function parseMainToWorker(raw: unknown): MainToWorker | undefined {
-  const parsed = mainToWorker.safeParse(raw);
-  return parsed.success ? parsed.data : undefined;
+  return parseOrUndefined(mainToWorker, raw);
 }
