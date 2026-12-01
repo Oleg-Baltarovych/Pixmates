@@ -55,6 +55,46 @@ describe('findDevLeaks', () => {
     ]);
   });
 
+  // ADR 017 §3: the AI worker is the second allowed entry; everything else still fails.
+  it('allows the ai-worker entry beside index.js, and scans it for dev markers too', () => {
+    const nl = '\n';
+    expect(findDevLeaks(outDir({ 'index.js': `main();${nl}`, 'ai-worker.js': `worker();${nl}` }))).toEqual([]);
+    expect(findDevLeaks(outDir({ 'index.js': `main();${nl}`, 'ai-worker.js': `x("dev-windows");${nl}` }))).toEqual([
+      'ai-worker.js: dev-windows',
+    ]);
+    expect(findDevLeaks(outDir({ 'chunks/ai-worker.js': `worker();${nl}` }))).toEqual([
+      'chunks/ai-worker.js: not in the main bundle',
+    ]);
+    // The port contract both entries import is the one named shared chunk (electron.vite.config.ts).
+    expect(findDevLeaks(outDir({ 'chunks/ai-contract.js': `export{p as t};${nl}` }))).toEqual([]);
+    expect(findDevLeaks(outDir({ 'chunks/ai-contract-a1b2.js': `export{p as t};${nl}` }))).toEqual([
+      'chunks/ai-contract-a1b2.js: not in the main bundle',
+    ]);
+  });
+
+  // D-41: the AI SDK must never load into main (it could not be unloaded); only the worker may import it.
+  it('fails an AI SDK import anywhere but ai-worker.js', () => {
+    const sdk = [
+      'import { streamText } from "ai";',
+      "import { createAnthropic } from '@ai-sdk/anthropic';",
+      'import{createOpenAICompatible}from"@ai-sdk/openai-compatible";',
+      'const m = await import("ai-sdk-ollama");',
+      'import "ai/test";',
+    ];
+    for (const line of sdk) {
+      expect(findDevLeaks(outDir({ 'index.js': line, 'ai-worker.js': line }))).toEqual([
+        'index.js: imports the AI SDK (only ai-worker.js may)',
+      ]);
+    }
+    const unrelated = [
+      'import { z } from "zod";',
+      'const ai = "ai";',
+      'import x from "./ai.js";',
+      'import y from "aight";',
+    ];
+    expect(findDevLeaks(outDir({ 'index.js': unrelated.join('\n') }))).toEqual([]);
+  });
+
   // The markers must be what the dev code really contains, or the check would pass on a real leak.
   it('matches the dev block in src/main/index.ts', () => {
     const index = readFileSync(join(root, 'src', 'main', 'index.ts'), 'utf8');

@@ -1,14 +1,27 @@
 // Production-build guard (M1-02 security review M1): dev-only main code (`src/main/dev/*`, dev switches) must be
 // tree-shaken out of `out/main` by the build-time gate (`src/main/app/dev-build.ts`). Two independent checks, so a
 // leak is caught even if a bundler default starts stripping comments or mangling names:
-// - shape: the production main bundle is one file; any other file (a chunk emitted for an ungated `import()`) fails;
+// - shape: the production main bundle is `index.js` + the AI worker entry `ai-worker.js` + their one named shared
+//   chunk (ADR 017 §3); any other file (a chunk emitted for an ungated `import()`) fails;
 // - text: rolldown keeps a `// src/main/<path>.ts` comment per bundled module, the dev switch names are string
 //   literals, and the dev modules' exported names survive in a chunk's export list.
+// Plus (D-41, ADR 017): only `ai-worker.js` may import the AI SDK packages; in `index.js` they could never be unloaded.
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 /** The only files a production `out/main` may contain (paths relative to it, `/`-separated). */
-export const MAIN_BUNDLE_FILES: readonly string[] = ['index.js'];
+export const MAIN_BUNDLE_FILES: readonly string[] = [
+  'index.js',
+  'ai-worker.js',
+  // The worker port contract (`src/shared/ai-worker.ts`), imported by both entries (named in electron.vite.config.ts).
+  'chunks/ai-contract.js',
+];
+
+/** The one main-build file allowed to import the AI SDK (ADR 017 §2). */
+const AI_WORKER_BUNDLE = 'ai-worker.js';
+
+/** A static or dynamic import of `ai` (or a subpath), `@ai-sdk/*` or `ai-sdk-ollama` in emitted ESM. */
+const AI_SDK_IMPORT = /(?:\bfrom|\bimport)\s*\(?\s*["'](?:ai(?:\/[^"']*)?|@ai-sdk\/[^"']+|ai-sdk-ollama)["']/;
 
 /** Text that only dev-only code puts into a main bundle. */
 export const DEV_MARKERS = [
@@ -43,7 +56,8 @@ export const DEV_MARKERS = [
 
 /**
  * Every problem under `dir` (recursively; paths relative to `dir`, `/`-separated): `<file>: not in the main bundle`
- * for a file outside {@link MAIN_BUNDLE_FILES}, `<file>: <marker>` for each dev marker it contains.
+ * for a file outside {@link MAIN_BUNDLE_FILES}, `<file>: <marker>` for each dev marker it contains, and
+ * `<file>: imports the AI SDK …` for an AI SDK import outside `ai-worker.js`.
  */
 export function findDevLeaks(dir: string): string[] {
   const hits: string[] = [];
@@ -54,6 +68,9 @@ export function findDevLeaks(dir: string): string[] {
     if (!MAIN_BUNDLE_FILES.includes(file)) hits.push(`${file}: not in the main bundle`);
     const text = readFileSync(path, 'utf8');
     for (const marker of DEV_MARKERS) if (text.includes(marker)) hits.push(`${file}: ${marker}`);
+    if (file !== AI_WORKER_BUNDLE && AI_SDK_IMPORT.test(text)) {
+      hits.push(`${file}: imports the AI SDK (only ${AI_WORKER_BUNDLE} may)`);
+    }
   }
   return hits;
 }

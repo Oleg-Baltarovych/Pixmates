@@ -15,6 +15,8 @@ import { checkShipped, parsePerfArgs, perfAppFlags, PERF_USAGE, perfReportName }
 const BUDGET = { cpuPercent: 2, memoryMb: 280 } as const; // ADR 007: private-bytes sum, avg
 /** Every child-process call is bounded (rules/security.md, tools/ exception). */
 const TIMEOUT_MS = { build: 10 * 60_000, short: 30_000 } as const;
+/** How much of the app's `[ai]` output a report keeps. */
+const AI_LOG_MAX = { lines: 10, chars: 300 } as const;
 const root = path.resolve(import.meta.dirname, '..');
 const exe = path.join(root, 'release', 'win-unpacked', 'Pixmates.exe');
 const shippedRoot = path.join(root, 'release', 'win-unpacked', 'resources', 'characters');
@@ -46,6 +48,7 @@ while ($true) {
     $g = Get-Process -Id $id
     if ($g) {
       $type = 'browser'; if ($cmd[$id] -match '--type=([\w-]+)') { $type = $Matches[1] }
+      if ($cmd[$id] -match '--utility-sub-type=([\w.-]+)') { $type = "$type ($($Matches[1]))" }
       [pscustomobject]@{ pid = [int]$id; type = $type; cpuMs = $g.TotalProcessorTime.TotalMilliseconds; ws = $g.WorkingSet64; priv = $g.PrivateMemorySize64 }
     }
   }
@@ -79,8 +82,8 @@ const avg = (values: readonly number[]): number => values.reduce((a, b) => a + b
 
 async function main(): Promise<void> {
   // Arguments first, so a usage error shows on any platform; then the Windows-only check.
-  const { help, skipBuild, compat, walk, warmupS, durationS, character } = parsePerfArgs(process.argv.slice(2));
-  const mode = { compat, walk };
+  const { help, skipBuild, compat, walk, aiLoad, warmupS, durationS, character } = parsePerfArgs(process.argv.slice(2));
+  const mode = { compat, walk, aiLoad };
   if (help) {
     console.log(PERF_USAGE);
     return;
@@ -104,6 +107,8 @@ async function main(): Promise<void> {
   const userData = mkdtempSync(path.join(os.tmpdir(), 'pixmates-perf-'));
   const extra = [...(character === undefined ? [] : [`--character=${character}`]), ...perfAppFlags(mode)];
   const samples: Sample[] = [];
+  /** The app's `[ai]` log lines (`--perf-ai-load` cold start), capped. */
+  const aiLog: string[] = [];
   const totalS = warmupS + durationS;
   let app: ReturnType<typeof spawn> | undefined;
   let sampler: ReturnType<typeof spawn> | undefined;
@@ -129,10 +134,14 @@ async function main(): Promise<void> {
     const started = spawn(exe, ['--perf-seed=1', `--user-data-dir=${userData}`, ...extra], {
       cwd: root,
       env,
-      stdio: 'ignore',
+      // stdout is read for the `[ai]` cold-start line of `--perf-ai-load` (M2-02); everything else is dropped.
+      stdio: ['ignore', 'pipe', 'ignore'],
     });
     app = started;
     if (started.pid === undefined) throw new Error(`could not start ${exe}`);
+    createInterface({ input: started.stdout }).on('line', (line) => {
+      if (line.startsWith('[ai] ') && aiLog.length < AI_LOG_MAX.lines) aiLog.push(line.slice(0, AI_LOG_MAX.chars));
+    });
     const sampling = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', SAMPLER], {
       env: { ...env, PERF_ROOT_PID: String(started.pid) },
       stdio: ['ignore', 'pipe', 'inherit'],
@@ -197,16 +206,26 @@ async function main(): Promise<void> {
   const cpuMax = Math.max(0, ...cpu);
   const ws = { avg: mb(avg(wsTotals)), p95: mb(percentile(wsTotals, 95)), max: mb(Math.max(0, ...wsTotals)) };
   const priv = { avg: mb(avg(privTotals)), p95: mb(percentile(privTotals, 95)), max: mb(Math.max(0, ...privTotals)) };
-  const verdict = cpuAvg < BUDGET.cpuPercent && priv.avg <= BUDGET.memoryMb ? 'within budget' : 'OVER BUDGET';
+  // AI loaded (D-41, ADR 017): the 280 MB budget is the idle one; the AI-loaded memory budget is set from these runs
+  // (M2-20, SPEC §1), so until then only CPU decides the verdict and the memory is reported.
+  const memoryOk = aiLoad || priv.avg <= BUDGET.memoryMb;
+  const verdict = cpuAvg < BUDGET.cpuPercent && memoryOk ? 'within budget' : 'OVER BUDGET';
   const date = new Date().toISOString().slice(0, 10);
   const report = [
-    `# Perf — ${date} — ${walk ? 'walking' : 'idle'} ${character ?? 'default character'}${compat ? ' — compat mode' : ''}`,
+    `# Perf — ${date} — ${walk ? 'walking' : 'idle'} ${character ?? 'default character'}${compat ? ' — compat mode' : ''}${aiLoad ? ' — AI loaded' : ''}`,
     '',
     `- Build: release/win-unpacked (electron-builder --dir, fuses on), \`${['--perf-seed=1', ...perfAppFlags(mode)].join(' ')}\``,
     `- Machine: ${os.cpus()[0]?.model ?? 'unknown CPU'}, ${String(cores)} logical cores, ${String(Math.round(mb(os.totalmem())))} MB RAM, Windows ${os.release()}`,
     `- Power: ${powerSource()}`,
     `- Warm-up ${String(warmupS)} s, measured ${String(durationS)} s at 1 Hz (${String(measured.length)} samples), ${String(processCount)} processes`,
-    `- Budget (SPEC §1): CPU < ${String(BUDGET.cpuPercent)} % (avg), memory ≤ ${String(BUDGET.memoryMb)} MB (sum of all processes)`,
+    aiLoad
+      ? `- Budget (SPEC §1, D-41): CPU < ${String(BUDGET.cpuPercent)} % (avg); AI-loaded memory has its own budget, set from these runs at M2-20 (idle: ≤ ${String(BUDGET.memoryMb)} MB)`
+      : `- Budget (SPEC §1): CPU < ${String(BUDGET.cpuPercent)} % (avg), memory ≤ ${String(BUDGET.memoryMb)} MB (sum of all processes)`,
+    ...(aiLoad
+      ? [
+          `- AI worker log: ${aiLog.length > 0 ? aiLog.map((l) => `\`${l}\``).join('; ') : 'none (the worker did not report)'}`,
+        ]
+      : []),
     '- Memory metric: the verdict uses the **private-bytes sum (avg)** for now; working set is shown alongside (it double-counts shared pages). The final metric is decided in ADR 007.',
     '',
     '| Metric | avg | p95 | max |',

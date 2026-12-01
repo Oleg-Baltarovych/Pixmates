@@ -22,6 +22,7 @@ describe('parsePerfArgs', () => {
       skipBuild: false,
       compat: false,
       walk: false,
+      aiLoad: false,
       warmupS: 30,
       durationS: 120,
     });
@@ -34,6 +35,7 @@ describe('parsePerfArgs', () => {
         '--skip-build',
         '--compat-mode',
         '--walk',
+        '--ai-load',
         '--warmup=10',
         '--duration=60',
       ]),
@@ -42,6 +44,7 @@ describe('parsePerfArgs', () => {
       skipBuild: true,
       compat: true,
       walk: true,
+      aiLoad: true,
       warmupS: 10,
       durationS: 60,
       character: 'pixmates.knight',
@@ -69,6 +72,8 @@ describe('parsePerfArgs', () => {
     expect(() => parsePerfArgs(['--character=maid', '--character=goth'])).toThrow(/once/);
     expect(() => parsePerfArgs(['--warmup=5', '--warmup=6'])).toThrow(/once/);
     expect(() => parsePerfArgs(['--walk', '--walk'])).toThrow(/once/);
+    expect(() => parsePerfArgs(['--ai-load', '--ai-load'])).toThrow(/once/);
+    expect(() => parsePerfArgs(['--ai-load=1'])).toThrow(UsageError);
     expect(() => parsePerfArgs(['--compat-mode', '--compat-mode'])).toThrow(/once/);
   });
   it('rejects anything that is not a built-in id, echoing at most 64 chars of it', () => {
@@ -102,6 +107,9 @@ describe('perfReportName', () => {
     );
     expect(perfReportName('2026-11-30', undefined, { compat: false, walk: true })).toBe('2026-11-30-default-walk.md');
     expect(perfReportName('2026-11-30', 'pixmates.maid', { compat: false, walk: false })).toBe('2026-11-30-maid.md');
+    expect(perfReportName('2026-12-01', 'pixmates.maid', { compat: false, walk: false, aiLoad: true })).toBe(
+      '2026-12-01-maid-ai.md',
+    );
   });
 });
 
@@ -110,6 +118,8 @@ describe('perfAppFlags', () => {
     expect(perfAppFlags({ compat: false, walk: false })).toEqual([]);
     expect(perfAppFlags({ compat: true, walk: false })).toEqual(['--compat-mode']);
     expect(perfAppFlags({ compat: true, walk: true })).toEqual(['--compat-mode', '--perf-walk']);
+    // M2-02 (ADR 017): the AI worker started and its providers built, for the AI-loaded measurement.
+    expect(perfAppFlags({ compat: false, walk: false, aiLoad: true })).toEqual(['--perf-ai-load']);
   });
 });
 

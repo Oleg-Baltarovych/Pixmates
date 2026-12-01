@@ -8,8 +8,24 @@ const WINDOWS = ['stage', 'chat', 'settings', 'menu'] as const;
 
 export default defineConfig({
   // Main: ESM (package.json `type: module`), runtime dependencies externalized and shipped in app.asar.
+  // Two entries (ADR 017): `index` (main) and `ai-worker` (the AI utility process main forks; the only file allowed to
+  // import the AI SDK, tools/check-build.ts). Code both entries share goes into named chunks only (ADR 017 §3: the
+  // build check lists each file); a new shared module makes an unnamed chunk, which fails check-build until listed.
   main: {
-    build: { rolldownOptions: { input: { index: resolve(root, 'src/main/index.ts') } } },
+    build: {
+      rolldownOptions: {
+        input: {
+          index: resolve(root, 'src/main/index.ts'),
+          'ai-worker': resolve(root, 'src/main/ai/entry.ts'),
+        },
+        output: {
+          chunkFileNames: 'chunks/[name].js',
+          codeSplitting: {
+            groups: [{ name: 'ai-contract', test: /[\\/]src[\\/]shared[\\/]ai-worker\.ts$/ }],
+          },
+        },
+      },
+    },
   },
   // Preloads run sandboxed (`sandbox: true`): no `require` of node_modules and no ESM. Each preload is one
   // self-contained CommonJS file (electron-vite docs: isolated build + externalizeDeps off; with `type: module`

@@ -1,0 +1,165 @@
+// M2-02 (ADR 017 §2): main forks the AI utility process with an explicit minimal env (never `process.env`), and the
+// production switch `--perf-ai-load` starts it after ready, has it build its providers and logs the cold start.
+import { EventEmitter } from 'node:events';
+import { describe, expect, it } from 'vitest';
+import {
+  AI_WORKER_FILE,
+  aiWorkerEnv,
+  aiWorkerForkOptions,
+  perfAiLoadArg,
+  startPerfAiLoad,
+  type WorkerChild,
+} from '../../../src/main/ai-host/worker-process.ts';
+
+describe('aiWorkerEnv (explicit minimal env)', () => {
+  const full = {
+    SystemRoot: 'C:\\WINDOWS',
+    PATH: 'C:\\Windows\\system32;C:\\tools',
+    USERPROFILE: 'C:\\Users\\me',
+    ANTHROPIC_API_KEY: 'sk-ant-secret',
+    ANTHROPIC_BASE_URL: 'https://evil.example',
+    OPENAI_API_KEY: 'sk-secret',
+    OLLAMA_API_KEY: 'secret',
+    OLLAMA_HOST: 'http://evil.example',
+    NODE_OPTIONS: '--require C:\\evil.js',
+    ELECTRON_RUN_AS_NODE: '1',
+    HTTPS_PROXY: 'http://proxy',
+    AI_GATEWAY_API_KEY: 'secret',
+    VERCEL_OIDC_TOKEN: 'secret',
+  };
+
+  it('keeps only SystemRoot (Winsock needs it), nothing else from the parent', () => {
+    expect(aiWorkerEnv(full)).toEqual({ SystemRoot: 'C:\\WINDOWS' });
+  });
+
+  it('finds SystemRoot in any case (Windows env names are case-insensitive) and writes it canonically', () => {
+    expect(aiWorkerEnv({ SYSTEMROOT: 'C:\\Windows' })).toEqual({ SystemRoot: 'C:\\Windows' });
+  });
+
+  it.each([
+    ['absent', {}],
+    ['empty', { SystemRoot: '' }],
+    ['relative', { SystemRoot: 'Windows' }],
+    ['a share', { SystemRoot: '\\\\host\\share' }],
+  ])('drops SystemRoot when %s', (_name, env) => {
+    expect(aiWorkerEnv(env)).toEqual({});
+  });
+
+  it('fork options: the service name, piped stdio and exactly the env given', () => {
+    const env = { SystemRoot: 'C:\\WINDOWS' };
+    expect(aiWorkerForkOptions(env)).toEqual({ serviceName: 'Pixmates AI', stdio: 'pipe', env });
+    expect(AI_WORKER_FILE).toBe('ai-worker.js');
+  });
+});
+
+describe('perfAiLoadArg', () => {
+  it('is on only for the exact --perf-ai-load switch', () => {
+    expect(perfAiLoadArg(['Pixmates.exe', '--perf-seed=1', '--perf-ai-load'])).toBe(true);
+    expect(perfAiLoadArg(['Pixmates.exe', '--perf-seed=1'])).toBe(false);
+    expect(perfAiLoadArg(['Pixmates.exe', '--perf-ai-load=1', '--perf-ai-loader'])).toBe(false);
+  });
+});
+
+class FakeChild extends EventEmitter implements WorkerChild {
+  readonly sent: unknown[] = [];
+  killed = 0;
+  resumed = 0;
+  readonly stdout = {
+    resume: (): void => {
+      this.resumed++;
+    },
+  };
+  readonly stderr = {
+    resume: (): void => {
+      this.resumed++;
+    },
+  };
+  postMessage(message: unknown): void {
+    this.sent.push(message);
+  }
+  kill(): boolean {
+    this.killed++;
+    return true;
+  }
+}
+
+function harness() {
+  let t = 1000;
+  const logs: string[] = [];
+  const child = new FakeChild();
+  let forks = 0;
+  const run = startPerfAiLoad({
+    fork: () => {
+      forks++;
+      return child;
+    },
+    now: () => t,
+    log: (line) => logs.push(line),
+  });
+  return {
+    child,
+    logs,
+    run,
+    forks: () => forks,
+    at: (ms: number) => {
+      t = ms;
+    },
+  };
+}
+
+describe('startPerfAiLoad', () => {
+  it('forks once, asks for the providers after ready and logs the cold start', () => {
+    const h = harness();
+    expect(h.forks()).toBe(1);
+    // Piped stdio is drained (discarded), so a chatty worker can never block on a full pipe.
+    expect(h.child.resumed).toBe(2);
+    h.at(1040);
+    h.child.emit('spawn');
+    h.at(1400);
+    h.child.emit('message', { type: 'ready', uptimeMs: 330 });
+    expect(h.child.sent).toEqual([{ type: 'perf-load' }]);
+    h.at(1425);
+    h.child.emit('message', { type: 'perf-loaded', models: 3, buildMs: 20 });
+    expect(h.logs).toEqual([
+      '[ai] perf-ai-load: spawn 40 ms, worker ready 400 ms (worker uptime 330 ms), 3 models built in 20 ms, cold start 425 ms',
+    ]);
+  });
+
+  it('refuses a malformed worker message without acting on it', () => {
+    const h = harness();
+    h.child.emit('message', { type: 'ready', uptimeMs: 1, extra: true });
+    h.child.emit('message', 'ready');
+    expect(h.child.sent).toEqual([]);
+    expect(h.logs).toEqual(['[ai] worker message refused', '[ai] worker message refused']);
+  });
+
+  it('logs an unexpected exit with its code; dispose kills a live worker once and stays quiet', () => {
+    const h = harness();
+    h.child.emit('exit', 3);
+    expect(h.logs).toEqual(['[ai] worker exited (code 3)']);
+    h.run.dispose();
+    expect(h.child.killed).toBe(0);
+
+    const live = harness();
+    live.run.dispose();
+    live.run.dispose();
+    expect(live.child.killed).toBe(1);
+    live.child.emit('exit', 0);
+    expect(live.logs).toEqual([]);
+  });
+
+  it('a fork that throws is logged, not thrown, and dispose is still safe', () => {
+    const logs: string[] = [];
+    const run = startPerfAiLoad({
+      fork: () => {
+        throw new Error('spawn failed');
+      },
+      now: () => 0,
+      log: (line) => logs.push(line),
+    });
+    expect(logs).toEqual(['[ai] worker fork failed: Error']);
+    expect(() => {
+      run.dispose();
+    }).not.toThrow();
+  });
+});

@@ -2,12 +2,19 @@
 // the stage overlay with its core, tray and the global toggle hotkey.
 import { randomInt } from 'node:crypto';
 import { join } from 'node:path';
-import { app, globalShortcut, ipcMain, Menu, powerMonitor, protocol, screen, session } from 'electron';
+import { app, globalShortcut, ipcMain, Menu, powerMonitor, protocol, screen, session, utilityProcess } from 'electron';
 import { HOTKEY_REPEAT_QUIET_MS } from '../content/behavior.ts';
 import { APP_ID } from '../shared/app.ts';
 import { APP_ORIGIN } from '../shared/app-scheme.ts';
 import { CHANNEL } from '../shared/ipc.ts';
 import { WINDOW_ROLES } from '../shared/windows.ts';
+import {
+  AI_WORKER_FILE,
+  aiWorkerEnv,
+  aiWorkerForkOptions,
+  perfAiLoadArg,
+  startPerfAiLoad,
+} from './ai-host/worker-process.ts';
 import { argValue as argOf, perfSeedArg, userDataDirArg } from './app/argv.ts';
 import { devSurfaces } from './app/dev-build.ts';
 import { isDebugLaunch } from './app/launch-guard.ts';
@@ -415,7 +422,25 @@ function main(): void {
           }, PERF_WALK_CHECK_MS)
         : undefined;
 
+      // `pnpm perf --ai-load` (M2-02, ADR 017): the AI worker started and its providers built (no request), so the
+      // AI-loaded memory and the cold start can be measured. The chat (M2-18) starts the worker lazily instead.
+      const perfAi = perfAiLoadArg(process.argv)
+        ? startPerfAiLoad({
+            fork: () =>
+              utilityProcess.fork(
+                join(import.meta.dirname, AI_WORKER_FILE),
+                [],
+                aiWorkerForkOptions(aiWorkerEnv(process.env)),
+              ),
+            now: () => performance.now(),
+            log: (line) => {
+              console.log(line);
+            },
+          })
+        : undefined;
+
       return () => {
+        perfAi?.dispose();
         screen.removeListener('display-metrics-changed', onDisplayChanged);
         screen.removeListener('display-added', onDisplayChanged);
         screen.removeListener('display-removed', onDisplayChanged);

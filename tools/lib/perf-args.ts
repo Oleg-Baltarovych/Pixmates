@@ -5,11 +5,12 @@ import { BUILTIN_PREFIX, toBuiltinId } from '../../src/shared/pack.ts';
 import { parseCli, UsageError, wantsHelp } from './cli.ts';
 
 export const PERF_USAGE =
-  'Usage: pnpm perf [-- --character=<id>] [--skip-build] [--compat-mode] [--walk] [--warmup=<s>] [--duration=<s>]\n\n' +
+  'Usage: pnpm perf [-- --character=<id>] [--skip-build] [--compat-mode] [--walk] [--ai-load] [--warmup=<s>] [--duration=<s>]\n\n' +
   '  --character=<id>  built-in to measure (maid or pixmates.maid); default = the app default character\n' +
   '  --skip-build      reuse release/win-unpacked (rebuild first if it predates your change)\n' +
   '  --compat-mode     launch the app in compat mode (software rendering, ADR 007)\n' +
   "  --walk            keep the character walking across its surface (the app's --perf-walk)\n" +
+  "  --ai-load         start the AI worker and build its providers, no network (the app's --perf-ai-load)\n" +
   '  --warmup=<s>      seconds before sampling (default 30)\n' +
   '  --duration=<s>    seconds sampled at 1 Hz (default 120)\n' +
   'Values use the = form only.';
@@ -21,6 +22,8 @@ export interface PerfArgs {
   readonly compat: boolean;
   /** App `--perf-walk`: the character keeps crossing its surface. */
   readonly walk: boolean;
+  /** App `--perf-ai-load`: the AI utility process is started and its providers built (ADR 017, M2-02). */
+  readonly aiLoad: boolean;
   readonly warmupS: number;
   readonly durationS: number;
   /** Built-in pack id; absent = the app's default character. */
@@ -38,6 +41,7 @@ const KNOWN_FLAGS: ReadonlySet<string> = new Set([
   '--skip-build',
   '--compat-mode',
   '--walk',
+  '--ai-load',
   '--help',
   '-h',
 ]);
@@ -73,6 +77,7 @@ export function parsePerfArgs(argv: readonly string[]): PerfArgs {
         'skip-build': { type: 'boolean', multiple: true },
         'compat-mode': { type: 'boolean', multiple: true },
         walk: { type: 'boolean', multiple: true },
+        'ai-load': { type: 'boolean', multiple: true },
       },
     },
     args,
@@ -86,6 +91,7 @@ export function parsePerfArgs(argv: readonly string[]): PerfArgs {
   once('skip-build', values['skip-build']);
   once('compat-mode', values['compat-mode']);
   once('walk', values.walk);
+  once('ai-load', values['ai-load']);
   const [rawCharacter] = values.character ?? [];
   const character = rawCharacter === undefined ? undefined : toBuiltinId(rawCharacter);
   if (rawCharacter !== undefined && character === undefined) {
@@ -96,27 +102,41 @@ export function parsePerfArgs(argv: readonly string[]): PerfArgs {
     skipBuild: values['skip-build']?.[0] === true,
     compat: values['compat-mode']?.[0] === true,
     walk: values.walk?.[0] === true,
+    aiLoad: values['ai-load']?.[0] === true,
     warmupS: seconds('warmup', values.warmup?.[0], DEFAULTS.warmupS),
     durationS: seconds('duration', values.duration?.[0], DEFAULTS.durationS),
     ...(character === undefined ? {} : { character }),
   };
 }
 
-export type PerfMode = Pick<PerfArgs, 'compat' | 'walk'>;
+/** The measured mode; `aiLoad` absent = off. */
+export interface PerfMode {
+  readonly compat: boolean;
+  readonly walk: boolean;
+  readonly aiLoad?: boolean;
+}
 
 /**
- * Report file name: one per date, character and mode (`2026-11-27-maid.md`, `2026-11-30-maid-compat-walk.md`), so
+ * Report file name: one per date, character and mode (`2026-11-27-maid.md`, `2026-11-30-maid-compat-walk.md`, `-ai`), so
  * same-day runs of other characters or modes do not overwrite each other.
  */
 export function perfReportName(date: string, character: string | undefined, mode?: PerfMode): string {
   const name = character === undefined ? 'default' : character.slice(BUILTIN_PREFIX.length);
-  const suffix = `${mode?.compat === true ? '-compat' : ''}${mode?.walk === true ? '-walk' : ''}`;
+  const suffix = [
+    mode?.compat === true ? '-compat' : '',
+    mode?.walk === true ? '-walk' : '',
+    mode?.aiLoad === true ? '-ai' : '',
+  ].join('');
   return `${date}-${name}${suffix}.md`;
 }
 
 /** The app's own switches for a mode (fixed strings, nothing interpolated). */
-export function perfAppFlags({ compat, walk }: PerfMode): string[] {
-  return [...(compat ? ['--compat-mode'] : []), ...(walk ? ['--perf-walk'] : [])];
+export function perfAppFlags({ compat, walk, aiLoad = false }: PerfMode): string[] {
+  return [
+    ...(compat ? ['--compat-mode'] : []),
+    ...(walk ? ['--perf-walk'] : []),
+    ...(aiLoad ? ['--perf-ai-load'] : []),
+  ];
 }
 
 /** After the build: the measured pack must be one the unpacked app ships (`shipped` = its characters folders). */
