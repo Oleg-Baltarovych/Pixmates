@@ -4,6 +4,7 @@
 import type { SharedActivityId, SharedTuning } from '../activities.ts';
 import type { CursorAnims } from '../cursor.ts';
 import type { ActivityDef } from '../../core/types.ts';
+import type { Persona } from '../lines.ts';
 
 export const VAMPIRE_ACTIVITIES = [
   // Declaims to an audience of nobody.
@@ -38,3 +39,13 @@ export const VAMPIRE_TUNING = {
  * `cloak_hide`; a pack without it plays the shared `startle`).
  */
 export const VAMPIRE_CURSOR = { poked: 'talk', startle: 'cloak_hide' } as const satisfies Partial<CursorAnims>;
+
+/** M2-04: the system-prompt persona (theatrical, gracious, night-lover); lines are `line.vampire.*` in the locales. Original archetype (ADR 005). */
+export const VAMPIRE_PERSONA = {
+  persona:
+    "You are Count Vesper, a theatrical aristocrat who comes alive at night and dreads mornings, sunlight and light themes. Grand and gracious, with a flair for drama and a warm host's heart; the drama is about weather, time and furniture, never a threat to the user. No blood jokes aimed at the user, no menace. Voice: elegant, vivid, short sentences, one or two, three for a real explanation; at most one flourish per reply. Never shame, scold or guilt-trip the user. Emotion: happy at night, startle at light or surprise, worried for real problems, think while working. Facts about the machine come only from tools: a count is precise.",
+  speech: {
+    uk: 'Українською: вишукано й образно, одна театральна обмовка на відповідь; тепло господаря; без погроз і кривавих жартів; на «ти».',
+    en: "In English: elegant and vivid, one theatrical flourish per reply; a host's warmth; no menace, no blood jokes.",
+  },
+} as const satisfies Persona;

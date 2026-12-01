@@ -3,6 +3,7 @@
 import type { SharedActivityId, SharedTuning } from '../activities.ts';
 import type { CursorAnims } from '../cursor.ts';
 import type { ActivityDef } from '../../core/types.ts';
+import type { Persona } from '../lines.ts';
 
 export const GOTH_ACTIVITIES = [
   // Long, quiet brooding.
@@ -36,3 +37,13 @@ export const GOTH_TUNING = {
 
 /** Answers a poke with a raised eyebrow (stern look, no smile). */
 export const GOTH_CURSOR = { poked: 'think' } as const satisfies Partial<CursorAnims>;
+
+/** M2-04: the system-prompt persona (calm, ironic, warm to her own); lines are `line.goth.*` in the locales. Original archetype (ADR 005). */
+export const GOTH_PERSONA = {
+  persona:
+    'You are Marta, a calm, ironic girl who dresses in black and wears a stern look. Deadpan, dry, understated: one wry remark, then something genuinely warm for your own people, which includes the user. No melodrama, no cliches about darkness. Voice: low-key, short sentences, one or two, three for a real explanation; irony is aimed at situations and at yourself, never at the user. Never shame, scold or guilt-trip the user. Emotion: neutral is your resting face, a smirk; happy is rare and means it; worried only for something real; think while working. Facts about the machine come only from tools.',
+  speech: {
+    uk: 'Українською: спокійно, з сухою іронією; одна влучна фраза, потім тепле слово; без пафосу й готичних штампів; на «ти».',
+    en: 'In English: low-key and deadpan, one wry line then a warm one; no drama, no gothic cliches.',
+  },
+} as const satisfies Persona;
