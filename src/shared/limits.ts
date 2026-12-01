@@ -1,5 +1,6 @@
 // Pack, name and motion bounds (SPEC §5.1, §3.2), zod-free so the pure core and the stage renderer can use them
 // without pulling zod in (`shared/pack.ts` and `shared/ipc.ts` build their schemas from these).
+import { MCP_LIMITS, STEP_CAP, TOOL_RESULT_MAX, UNTRUSTED_BLOCK_MAX, USER_MESSAGE_MAX } from '../content/ai.ts';
 import { PHYSICS } from '../content/physics.ts';
 import { WALK_TRAVEL } from '../content/stage.ts';
 import { MS_PER_S } from './motion.ts';
@@ -89,10 +90,41 @@ export function capFling(vx: number, vy: number): { readonly vx: number; readonl
   return { vx: clamp(vx), vy: clamp(vy) };
 }
 
+/**
+ * Characters a data block adds around its capped text (`main/ai/untrusted.ts` `dataBlock`: the open and close tags
+ * with the kind). A sanity reserve for the port bounds below; the M2-09 tests keep every block within cap + this.
+ */
+export const DATA_BLOCK_RESERVE = 256;
+
 /** AI worker port bounds (`shared/ai-worker.ts`, ADR 017 §2): worker messages are untrusted for main. */
 export const AI_WORKER_LIMITS = {
   /** Longest duration a worker may report, ms (a cold start or build beyond it is a broken worker, not a number). */
   msMax: 5 * 60_000,
   /** Most model instances `perf-load` builds (one per provider package, with room to grow). */
   perfModelsMax: 8,
+  /** A turn id (main's) or a tool call id (the provider's, e.g. `toolu_…`). */
+  idMax: 128,
+  /** An API key; the same bound as the settings IPC `ai:set-key`. */
+  keyMax: 512,
+  modelIdMax: 128,
+  baseUrlMax: 2_048,
+  /**
+   * The system prompt: base rules + persona (≤ `PACK_LIMITS.personaMax`) + state summary + the memory facts block
+   * (≤ `UNTRUSTED_BLOCK_MAX`); ≈ 5k tokens, far above the `STABLE_PREFIX_TOKENS_EST` it is budgeted at.
+   */
+  systemMax: 16_000,
+  /** History messages + the new one; history is trimmed by tokens long before this (`HISTORY_MAX_TOKENS`). */
+  messagesMax: 64,
+  /** One message: a typed message plus the clipboard attachment's data block (the largest; a reply is ≤ `SAY_MAX`). */
+  messageTextMax: USER_MESSAGE_MAX + UNTRUSTED_BLOCK_MAX + DATA_BLOCK_RESERVE,
+  /** One tool result main sends back: a data block of the larger of the built-in and MCP result caps. */
+  toolResultTextMax: Math.max(TOOL_RESULT_MAX, MCP_LIMITS.resultMax) + DATA_BLOCK_RESERVE,
+  /** A tool call's arguments as JSON, characters (built-in args are a few short fields; a fact ≤ 200 chars). */
+  toolArgsMax: 2_000,
+  /** Taint sources a turn carries (one `external` plus one per MCP server, with room). */
+  taintMax: 32,
+  /** A step index is below the largest step cap. */
+  stepMax: STEP_CAP.mcp - 1,
+  /** Tokens one step may report per counter: a sanity cap far above any context window. */
+  tokensMax: 10_000_000,
 } as const;

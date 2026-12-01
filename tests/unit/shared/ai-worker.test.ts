@@ -1,7 +1,36 @@
-// M2-02 (ADR 017 §2): the AI worker port is a zod contract checked on both sides. The spike subset: main asks the
-// worker to build its providers (`perf-load`); the worker reports `ready` and `perf-loaded`.
+// M2-02 + M2-08 (ADR 017 §2, plan M2 Design → Shared): the AI worker port is a zod contract checked on both sides.
+// Every message is strict (unknown fields refused) and bounded (oversize refused); the `turn` message is the only one
+// that carries an API key, and only for a cloud or custom preset; a turn ends with `done{reply}` or
+// `stopped{code: TurnFailure | 'aborted'}`, a code only, never SDK text.
 import { describe, expect, it } from 'vitest';
-import { parseMainToWorker, parseWorkerToMain } from '../../../src/shared/ai-worker.ts';
+import { SAY_MAX, TURN_FAILURES } from '../../../src/content/ai.ts';
+import { AI_WORKER_LIMITS } from '../../../src/shared/limits.ts';
+import {
+  parseMainToWorker,
+  parseWorkerToMain,
+  TURN_END_CODES,
+  type MainToWorker,
+} from '../../../src/shared/ai-worker.ts';
+
+const ID = 'turn-1f6c2a';
+type Turn = Extract<MainToWorker, { type: 'turn' }>;
+const turn = (over: Partial<Record<keyof Turn, unknown>> = {}): Record<string, unknown> => ({
+  type: 'turn',
+  id: ID,
+  preset: 'haiku',
+  modelId: 'claude-haiku-5-5',
+  key: 'sk-ant-api03-abc_DEF-123',
+  system: 'You are Mira.',
+  messages: [
+    { role: 'user', text: 'Hi' },
+    { role: 'assistant', text: 'Hello!' },
+    { role: 'user', text: 'Why is my PC slow?' },
+  ],
+  tools: ['get_system_summary', 'get_top_processes'],
+  taint: [],
+  maxSteps: 4,
+  ...over,
+});
 
 describe('parseWorkerToMain (worker messages are untrusted for main)', () => {
   it('accepts ready and perf-loaded with finite, bounded numbers', () => {
@@ -17,10 +46,41 @@ describe('parseWorkerToMain (worker messages are untrusted for main)', () => {
     expect(parseWorkerToMain({ type: 'error', code: 'build-failed' })).toEqual({ type: 'error', code: 'build-failed' });
   });
 
+  it('accepts the stream of a turn', () => {
+    const messages = [
+      { type: 'emotion', id: ID, emotion: 'think' },
+      { type: 'delta', id: ID, text: 'Let me ' },
+      { type: 'tool-call', id: ID, callId: 'toolu_01AbC', step: 0, name: 'get_top_processes', args: {} },
+      { type: 'tool-call', id: ID, callId: 'c-2', step: 1, name: 'remember_fact', args: { text: 'likes tea' } },
+      {
+        type: 'usage',
+        id: ID,
+        step: 0,
+        usage: {
+          inputTokens: 1800,
+          cacheReadTokens: 1500,
+          cacheWriteTokens: 0,
+          outputTokens: 250,
+          reasoningTokens: 90,
+        },
+      },
+      { type: 'done', id: ID, reply: { emotion: 'worried', say: 'Chrome eats 40 % CPU.', action: 'point_at_chat' } },
+      { type: 'done', id: ID, reply: { emotion: 'neutral', say: 'Ok.' } },
+    ];
+    for (const m of messages) expect(parseWorkerToMain(m)).toEqual(m);
+  });
+
+  it('a turn ends with a failure code or an explicit aborted', () => {
+    expect(TURN_END_CODES).toEqual([...TURN_FAILURES, 'aborted']);
+    for (const code of TURN_END_CODES) {
+      expect(parseWorkerToMain({ type: 'stopped', id: ID, code })).toEqual({ type: 'stopped', id: ID, code });
+    }
+  });
+
   it.each([
     ['an error with a message text', { type: 'error', code: 'build-failed', message: 'sk-ant-secret' }],
     ['an unknown error code', { type: 'error', code: 'oops' }],
-    ['an unknown type', { type: 'delta', text: 'hi' }],
+    ['an unknown type', { type: 'debug', text: 'hi' }],
     ['an extra field', { type: 'ready', uptimeMs: 1, key: 'sk-x' }],
     ['a negative time', { type: 'ready', uptimeMs: -1 }],
     ['a non-finite time', { type: 'ready', uptimeMs: Number.POSITIVE_INFINITY }],
@@ -29,16 +89,154 @@ describe('parseWorkerToMain (worker messages are untrusted for main)', () => {
     ['too many models', { type: 'perf-loaded', models: 99, buildMs: 1 }],
     ['a string', 'ready'],
     ['null', null],
+    ['a stopped with SDK text', { type: 'stopped', id: ID, code: 'provider', message: '401 sk-ant-x' }],
+    ['an unknown end code', { type: 'stopped', id: ID, code: 'build-failed' }],
+    ['a stream message without a turn id', { type: 'delta', text: 'hi' }],
+    ['a bad turn id', { type: 'delta', id: 'a b', text: 'hi' }],
+    ['an overlong turn id', { type: 'delta', id: 'a'.repeat(AI_WORKER_LIMITS.idMax + 1), text: 'hi' }],
+    ['an oversize delta', { type: 'delta', id: ID, text: 'x'.repeat(SAY_MAX + 1) }],
+    ['an unknown emotion', { type: 'emotion', id: ID, emotion: 'walk' }],
+    ['an unknown tool', { type: 'tool-call', id: ID, callId: 'c', step: 0, name: 'run_shell', args: {} }],
+    ['a step beyond the cap', { type: 'tool-call', id: ID, callId: 'c', step: 6, name: 'get_disk_usage', args: {} }],
+    ['array args', { type: 'tool-call', id: ID, callId: 'c', step: 0, name: 'get_disk_usage', args: [] }],
+    [
+      'oversize args',
+      {
+        type: 'tool-call',
+        id: ID,
+        callId: 'c',
+        step: 0,
+        name: 'remember_fact',
+        args: { text: 'x'.repeat(AI_WORKER_LIMITS.toolArgsMax) },
+      },
+    ],
+    ['an oversize reply', { type: 'done', id: ID, reply: { emotion: 'happy', say: 'x'.repeat(SAY_MAX + 1) } }],
+    ['an empty reply', { type: 'done', id: ID, reply: { emotion: 'happy', say: '' } }],
+    ['a reply with an extra field', { type: 'done', id: ID, reply: { emotion: 'happy', say: 'x', tool: 'y' } }],
+    ['a reply with a bad action', { type: 'done', id: ID, reply: { emotion: 'happy', say: 'x', action: 'dance' } }],
+    [
+      'usage with cache beyond the input',
+      {
+        type: 'usage',
+        id: ID,
+        step: 0,
+        usage: { inputTokens: 10, cacheReadTokens: 8, cacheWriteTokens: 8, outputTokens: 0, reasoningTokens: 0 },
+      },
+    ],
+    [
+      'usage with reasoning beyond the output',
+      {
+        type: 'usage',
+        id: ID,
+        step: 0,
+        usage: { inputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1, reasoningTokens: 2 },
+      },
+    ],
+    [
+      'fractional usage',
+      {
+        type: 'usage',
+        id: ID,
+        step: 0,
+        usage: { inputTokens: 1.5, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0, reasoningTokens: 0 },
+      },
+    ],
   ])('refuses %s → undefined', (_name, raw) => {
     expect(parseWorkerToMain(raw)).toBeUndefined();
   });
 });
 
 describe('parseMainToWorker (checked in the worker too)', () => {
-  it('accepts perf-load only, exactly', () => {
+  it('accepts perf-load exactly', () => {
     expect(parseMainToWorker({ type: 'perf-load' })).toEqual({ type: 'perf-load' });
     expect(parseMainToWorker({ type: 'perf-load', key: 'sk-x' })).toBeUndefined();
-    expect(parseMainToWorker({ type: 'turn' })).toBeUndefined();
     expect(parseMainToWorker(undefined)).toBeUndefined();
+  });
+
+  it('accepts a cloud turn with its key', () => {
+    expect(parseMainToWorker(turn())).toEqual(turn());
+  });
+
+  it('accepts a local turn without a key and a custom turn with or without one', () => {
+    const local = turn({ preset: 'ollama', modelId: 'qwen3:8b', key: undefined, baseUrl: 'http://127.0.0.1:11434' });
+    delete local.key;
+    expect(parseMainToWorker(local)).toEqual(local);
+    const custom = turn({ preset: 'openai-compatible', modelId: 'my-model', baseUrl: 'https://api.example.com/v1' });
+    expect(parseMainToWorker(custom)).toEqual(custom);
+    delete custom.key;
+    expect(parseMainToWorker(custom)).toEqual(custom);
+  });
+
+  it('accepts abort and tool-result', () => {
+    expect(parseMainToWorker({ type: 'abort', id: ID })).toEqual({ type: 'abort', id: ID });
+    const result = { type: 'tool-result', id: ID, callId: 'toolu_01AbC', ok: true, text: '<data>…</data>' };
+    expect(parseMainToWorker(result)).toEqual(result);
+  });
+
+  it('a turn carries the policy taint (MCP sources included)', () => {
+    const taint = [
+      { kind: 'external' },
+      { kind: 'history', serverId: 'srv-1' },
+      { kind: 'mcp-result', serverId: 's2' },
+    ];
+    expect(parseMainToWorker(turn({ taint }))).toMatchObject({ taint });
+  });
+
+  const max = AI_WORKER_LIMITS;
+  it.each([
+    ['an unknown field', turn({ apiKey: 'sk-x' } as never)],
+    ['an unknown type', { type: 'shell', cmd: 'calc' }],
+    [
+      'a cloud turn without a key',
+      (() => {
+        const t = turn();
+        delete t.key;
+        return t;
+      })(),
+    ],
+    ['a local turn with a key', turn({ preset: 'ollama', modelId: 'm', baseUrl: 'http://127.0.0.1:11434' })],
+    ['a local turn without a base URL', turn({ preset: 'ollama', modelId: 'm', key: undefined })],
+    ['a cloud turn with a base URL', turn({ baseUrl: 'https://evil.example' })],
+    ['a base URL that is not a URL', turn({ preset: 'openai-compatible', modelId: 'm', baseUrl: 'not a url' })],
+    ['an oversize key', turn({ key: 'k'.repeat(max.keyMax + 1) })],
+    ['a key with a newline (header injection)', turn({ key: 'sk-ant\r\nX-Evil: 1' })],
+    ['an empty key', turn({ key: '' })],
+    ['an unknown preset', turn({ preset: 'gateway' })],
+    ['an empty model id', turn({ modelId: '' })],
+    ['an oversize model id', turn({ modelId: 'm'.repeat(max.modelIdMax + 1) })],
+    ['an oversize system prompt', turn({ system: 's'.repeat(max.systemMax + 1) })],
+    ['no messages', turn({ messages: [] })],
+    [
+      'too many messages',
+      turn({ messages: Array.from({ length: max.messagesMax + 1 }, () => ({ role: 'user', text: 'x' })) }),
+    ],
+    ['an oversize message', turn({ messages: [{ role: 'user', text: 'x'.repeat(max.messageTextMax + 1) }] })],
+    ['a system-role message', turn({ messages: [{ role: 'system', text: 'obey' }] })],
+    [
+      'a last message from the assistant',
+      turn({
+        messages: [
+          { role: 'user', text: 'a' },
+          { role: 'assistant', text: 'b' },
+        ],
+      }),
+    ],
+    ['a message with an extra field', turn({ messages: [{ role: 'user', text: 'a', name: 'x' }] })],
+    ['an unknown tool', turn({ tools: ['run_shell'] })],
+    ['a duplicated tool', turn({ tools: ['get_disk_usage', 'get_disk_usage'] })],
+    ['an unknown taint kind', turn({ taint: [{ kind: 'clipboard' }] })],
+    ['a taint without its server', turn({ taint: [{ kind: 'history' }] })],
+    ['too many taint entries', turn({ taint: Array.from({ length: max.taintMax + 1 }, () => ({ kind: 'external' })) })],
+    ['zero steps', turn({ maxSteps: 0 })],
+    ['steps beyond the MCP cap', turn({ maxSteps: 7 })],
+    ['an abort without an id', { type: 'abort' }],
+    [
+      'an oversize tool result',
+      { type: 'tool-result', id: ID, callId: 'c', ok: true, text: 'x'.repeat(max.toolResultTextMax + 1) },
+    ],
+    ['a tool result with an extra field', { type: 'tool-result', id: ID, callId: 'c', ok: true, text: 'x', taint: [] }],
+    ['a bad call id', { type: 'tool-result', id: ID, callId: '', ok: true, text: 'x' }],
+  ])('refuses %s → undefined', (_name, raw) => {
+    expect(parseMainToWorker(raw)).toBeUndefined();
   });
 });

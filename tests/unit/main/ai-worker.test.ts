@@ -2,7 +2,13 @@
 // provider model instances on `perf-load` with explicit dummy settings, and never touches the network for it.
 import { describe, expect, it, vi } from 'vitest';
 import { buildPerfModels } from '../../../src/main/ai/perf-load.ts';
-import { createWorkerLoop } from '../../../src/main/ai/worker.ts';
+import {
+  createWorkerLoop,
+  refuseTurns,
+  type TurnOutcome,
+  type TurnRun,
+  type TurnRunner,
+} from '../../../src/main/ai/worker.ts';
 
 describe('buildPerfModels', () => {
   it('builds one model instance per provider package, explicitly configured, without a request', () => {
@@ -40,7 +46,7 @@ describe('createWorkerLoop', () => {
       t += 12;
       return [{}, {}, {}] as const;
     });
-    const worker = createWorkerLoop({ post: (m) => posted.push(m), now: () => t, build });
+    const worker = createWorkerLoop({ post: (m) => posted.push(m), now: () => t, build, runTurn: refuseTurns });
     return { worker, posted, build };
   }
 
@@ -66,6 +72,7 @@ describe('createWorkerLoop', () => {
       build: () => {
         throw new Error('bad key sk-ant-secret');
       },
+      runTurn: refuseTurns,
     });
     expect(() => {
       worker.onMessage({ type: 'perf-load' });
@@ -80,5 +87,228 @@ describe('createWorkerLoop', () => {
     worker.onMessage('perf-load');
     expect(build).not.toHaveBeenCalled();
     expect(posted).toEqual([]);
+  });
+});
+
+// M2-08 (M2-02 security review m4): the `turn` message carries the key for that turn only. The loop hands the runner
+// a keyless request and a one-shot `takeKey`; once read, or once the turn ends (done, failed, aborted, thrown), the
+// key is gone from the worker's state. The turn's end is a code or an explicit `aborted`, never SDK text.
+describe('createWorkerLoop turns', () => {
+  const SECRET = 'sk-ant-api03-SECRET_value-123';
+  const turnMessage = (id: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({
+    type: 'turn',
+    id,
+    preset: 'haiku',
+    modelId: 'claude-haiku-5-5',
+    key: SECRET,
+    system: 'You are Mira.',
+    messages: [{ role: 'user', text: 'Hi' }],
+    tools: ['get_top_processes'],
+    taint: [],
+    maxSteps: 4,
+    ...over,
+  });
+  const localTurn = (id: string): Record<string, unknown> =>
+    Object.fromEntries(
+      Object.entries(
+        turnMessage(id, { preset: 'ollama', modelId: 'qwen3:8b', baseUrl: 'http://127.0.0.1:11434' }),
+      ).filter(([name]) => name !== 'key'),
+    );
+
+  interface Pending {
+    readonly run: TurnRun;
+    readonly resolve: (outcome: TurnOutcome) => void;
+    readonly reject: (error: unknown) => void;
+    readonly results: unknown[];
+  }
+
+  function turnLoop() {
+    const posted: unknown[] = [];
+    const runs: Pending[] = [];
+    const runTurn: TurnRunner = (run) => {
+      const results: unknown[] = [];
+      const ended = new Promise<TurnOutcome>((resolve, reject) => {
+        runs.push({ run, resolve, reject, results });
+      });
+      return { ended, toolResult: (r) => results.push(r) };
+    };
+    const worker = createWorkerLoop({ post: (m) => posted.push(m), now: () => 0, build: () => [], runTurn });
+    const at = (i: number): Pending => {
+      const p = runs[i];
+      if (p === undefined) throw new Error(`no run #${String(i)}`);
+      return p;
+    };
+    return { worker, posted, runs, at };
+  }
+
+  const flush = () =>
+    new Promise<void>((r) => {
+      setTimeout(r, 0);
+    });
+
+  it('hands the runner a keyless request and the key once', () => {
+    const { worker, at } = turnLoop();
+    worker.onMessage(turnMessage('t1'));
+    const { run } = at(0);
+    expect(run.turn).not.toHaveProperty('key');
+    expect(JSON.stringify(run.turn)).not.toContain(SECRET);
+    expect(run.turn).toMatchObject({ id: 't1', preset: 'haiku', tools: ['get_top_processes'] });
+    expect(run.takeKey()).toBe(SECRET);
+    expect(run.takeKey()).toBeUndefined();
+  });
+
+  it.each([
+    [
+      'done',
+      (p: Pending) => {
+        p.resolve({ kind: 'done', reply: { emotion: 'happy', say: 'Hi!' } });
+      },
+    ],
+    [
+      'a failure',
+      (p: Pending) => {
+        p.resolve({ kind: 'stopped', code: 'auth' });
+      },
+    ],
+    [
+      'a throw',
+      (p: Pending) => {
+        p.reject(new Error(`401 ${SECRET}`));
+      },
+    ],
+  ])('holds no key after the turn ends with %s, even if the runner never read it', async (_name, end) => {
+    const { worker, posted, at } = turnLoop();
+    worker.onMessage(turnMessage('t1'));
+    const pending = at(0);
+    end(pending);
+    await flush();
+    expect(pending.run.takeKey()).toBeUndefined();
+    expect(JSON.stringify(posted)).not.toContain(SECRET);
+    expect(JSON.stringify(posted)).not.toContain('401');
+  });
+
+  it('holds no key after an abort', () => {
+    const { worker, at } = turnLoop();
+    worker.onMessage(turnMessage('t1'));
+    worker.onMessage({ type: 'abort', id: 't1' });
+    expect(at(0).run.takeKey()).toBeUndefined();
+  });
+
+  it('the next turn never sees the previous key', async () => {
+    const { worker, at } = turnLoop();
+    worker.onMessage(turnMessage('t1'));
+    at(0).resolve({ kind: 'stopped', code: 'timeout' });
+    await flush();
+    worker.onMessage(localTurn('t2'));
+    expect(at(1).run.turn).toMatchObject({ id: 't2', preset: 'ollama' });
+    expect(at(1).run.takeKey()).toBeUndefined();
+  });
+
+  it('posts done with the reply, or stopped with the failure code', async () => {
+    const { worker, posted, at } = turnLoop();
+    worker.onMessage(turnMessage('t1'));
+    at(0).resolve({ kind: 'done', reply: { emotion: 'happy', say: 'Hi!', action: 'wave' } });
+    await flush();
+    worker.onMessage(turnMessage('t2'));
+    at(1).resolve({ kind: 'stopped', code: 'offline' });
+    await flush();
+    worker.onMessage(turnMessage('t3'));
+    at(2).reject(new Error('boom'));
+    await flush();
+    expect(posted).toEqual([
+      { type: 'done', id: 't1', reply: { emotion: 'happy', say: 'Hi!', action: 'wave' } },
+      { type: 'stopped', id: 't2', code: 'offline' },
+      { type: 'stopped', id: 't3', code: 'provider' },
+    ]);
+  });
+
+  it('a runner that throws synchronously ends the turn as provider and frees the slot', () => {
+    const posted: unknown[] = [];
+    const worker = createWorkerLoop({
+      post: (m) => posted.push(m),
+      now: () => 0,
+      build: () => [],
+      runTurn: () => {
+        throw new Error(SECRET);
+      },
+    });
+    worker.onMessage(turnMessage('t1'));
+    worker.onMessage(turnMessage('t2'));
+    expect(posted).toEqual([
+      { type: 'stopped', id: 't1', code: 'provider' },
+      { type: 'stopped', id: 't2', code: 'provider' },
+    ]);
+  });
+
+  it('abort signals the runner, ends with an explicit aborted at once and drops what follows', async () => {
+    const { worker, posted, at } = turnLoop();
+    worker.onMessage(turnMessage('t1'));
+    const pending = at(0);
+    worker.onMessage({ type: 'abort', id: 't1' });
+    expect(pending.run.signal.aborted).toBe(true);
+    expect(posted).toEqual([{ type: 'stopped', id: 't1', code: 'aborted' }]);
+    pending.run.emit({ type: 'delta', text: 'late' });
+    pending.resolve({ kind: 'done', reply: { emotion: 'happy', say: 'late' } });
+    await flush();
+    expect(posted).toHaveLength(1);
+    // The slot is free: a new turn runs.
+    worker.onMessage(turnMessage('t2'));
+    expect(at(1).run.turn.id).toBe('t2');
+  });
+
+  it('an abort for another turn id changes nothing', () => {
+    const { worker, posted, at } = turnLoop();
+    worker.onMessage(turnMessage('t1'));
+    worker.onMessage({ type: 'abort', id: 'other' });
+    expect(at(0).run.signal.aborted).toBe(false);
+    expect(posted).toEqual([]);
+  });
+
+  it('stream messages carry the turn id', () => {
+    const { worker, posted, at } = turnLoop();
+    worker.onMessage(turnMessage('t1'));
+    at(0).run.emit({ type: 'emotion', emotion: 'think' });
+    at(0).run.emit({ type: 'delta', text: 'Hm' });
+    expect(posted).toEqual([
+      { type: 'emotion', id: 't1', emotion: 'think' },
+      { type: 'delta', id: 't1', text: 'Hm' },
+    ]);
+  });
+
+  it('routes tool results to the running turn only', () => {
+    const { worker, at } = turnLoop();
+    worker.onMessage(turnMessage('t1'));
+    worker.onMessage({ type: 'tool-result', id: 't1', callId: 'c1', ok: true, text: 'data' });
+    worker.onMessage({ type: 'tool-result', id: 'old', callId: 'c2', ok: true, text: 'stale' });
+    expect(at(0).results).toEqual([{ callId: 'c1', ok: true, text: 'data' }]);
+  });
+
+  it('one turn at a time: a second turn while one runs is refused, the first keeps running', () => {
+    const { worker, posted, runs, at } = turnLoop();
+    worker.onMessage(turnMessage('t1'));
+    worker.onMessage(turnMessage('t2'));
+    expect(runs).toHaveLength(1);
+    expect(posted).toEqual([{ type: 'stopped', id: 't2', code: 'provider' }]);
+    expect(at(0).run.signal.aborted).toBe(false);
+  });
+
+  it('a turn outside the contract never reaches the runner', () => {
+    const { worker, runs } = turnLoop();
+    worker.onMessage(turnMessage('t1', { extra: true }));
+    worker.onMessage(turnMessage('t1', { key: 'k'.repeat(10_000) }));
+    expect(runs).toHaveLength(0);
+  });
+
+  it('until M2-16, refuseTurns ends every turn as provider without reading the key', async () => {
+    const posted: unknown[] = [];
+    const worker = createWorkerLoop({
+      post: (m) => posted.push(m),
+      now: () => 0,
+      build: () => [],
+      runTurn: refuseTurns,
+    });
+    worker.onMessage(turnMessage('t1'));
+    await flush();
+    expect(posted).toEqual([{ type: 'stopped', id: 't1', code: 'provider' }]);
   });
 });

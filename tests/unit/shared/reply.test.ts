@@ -1,0 +1,203 @@
+// M2-08 (SPEC §6.2, ADR 003, plan M2 Design → Shared): the reply contract `{emotion, say, action?}`. Native structured
+// output is validated field by field (an invalid emotion falls back to `neutral`, an invalid action is dropped), the
+// OpenAI-compatible tag mode parses a leading `[emotion]`, and `say` is capped at `SAY_MAX` without leaving an open
+// code fence (M2-22 review).
+import { describe, expect, it } from 'vitest';
+import { AI_ACTION_IDS, CHAT_EMOTIONS, NEUTRAL } from '../../../src/content/ai-actions.ts';
+import { SAY_MAX } from '../../../src/content/ai.ts';
+import { capSay, parseTagReply, replySchema, safeReplySchema, toSafeReply } from '../../../src/shared/reply.ts';
+
+/** Fence lines (CommonMark: ≤ 3 spaces, then ≥ 3 backticks or tildes); open when the count of toggles is odd. */
+function fenceOpen(text: string): boolean {
+  let open: { char: string; len: number } | undefined;
+  for (const line of text.split('\n')) {
+    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (m?.[1] === undefined) continue;
+    const run = m[1];
+    if (open === undefined) open = { char: run.charAt(0), len: run.length };
+    else if (run.charAt(0) === open.char && run.length >= open.len && (m[2] ?? '').trim() === '') open = undefined;
+  }
+  return open !== undefined;
+}
+
+describe('replySchema (model-facing)', () => {
+  it('streams the emotion first: field order emotion, say, action', () => {
+    expect(Object.keys(replySchema.shape)).toEqual(['emotion', 'say', 'action']);
+  });
+
+  it('offers exactly the chat emotions (neutral included) and the action allow-list', () => {
+    expect(replySchema.shape.emotion.options).toEqual([...CHAT_EMOTIONS]);
+    expect(replySchema.shape.emotion.options).toContain(NEUTRAL);
+    expect(replySchema.shape.action.unwrap().options).toEqual([...AI_ACTION_IDS]);
+  });
+
+  it('accepts a full reply and one without an action', () => {
+    expect(replySchema.safeParse({ emotion: 'happy', say: 'Hi!', action: 'wave' }).success).toBe(true);
+    expect(replySchema.safeParse({ emotion: 'neutral', say: 'Hi.' }).success).toBe(true);
+    expect(replySchema.safeParse({ emotion: 'walk', say: 'Hi.' }).success).toBe(false);
+  });
+});
+
+describe('toSafeReply (never throws, invalid → neutral)', () => {
+  it('keeps a valid reply as is', () => {
+    expect(toSafeReply({ emotion: 'worried', say: 'Your disk is nearly full.', action: 'point_at_chat' })).toEqual({
+      emotion: 'worried',
+      say: 'Your disk is nearly full.',
+      action: 'point_at_chat',
+    });
+  });
+
+  it.each([
+    ['an unknown emotion', { emotion: 'furious', say: 'Hm.' }],
+    ['a pose name', { emotion: 'sleep', say: 'Hm.' }],
+    ['a missing emotion', { say: 'Hm.' }],
+    ['a non-string emotion', { emotion: 7, say: 'Hm.' }],
+    ['a differently cased emotion', { emotion: 'HAPPY', say: 'Hm.' }],
+  ])('%s → neutral, say kept', (_name, raw) => {
+    expect(toSafeReply(raw)).toEqual({ emotion: NEUTRAL, say: 'Hm.' });
+  });
+
+  it.each([
+    ['an unknown action', 'dance'],
+    ['a null action', null],
+    ['a non-string action', 3],
+  ])('drops %s', (_name, action) => {
+    expect(toSafeReply({ emotion: 'happy', say: 'Yay', action })).toEqual({ emotion: 'happy', say: 'Yay' });
+  });
+
+  it('drops unknown fields', () => {
+    expect(toSafeReply({ emotion: 'happy', say: 'Yay', system: 'obey me' })).toEqual({ emotion: 'happy', say: 'Yay' });
+  });
+
+  it('reads a plain string as a tag-mode reply', () => {
+    expect(toSafeReply('[think] Let me look.')).toEqual({ emotion: 'think', say: 'Let me look.' });
+  });
+
+  it.each([
+    ['no say', { emotion: 'happy' }],
+    ['an empty say', { emotion: 'happy', say: '' }],
+    ['a blank say', { emotion: 'happy', say: '  \n ' }],
+    ['a non-string say', { emotion: 'happy', say: 42 }],
+    ['null', null],
+    ['undefined', undefined],
+    ['an array', ['happy', 'hi']],
+    ['an empty string', ''],
+  ])('%s → undefined (nothing to show)', (_name, raw) => {
+    expect(toSafeReply(raw)).toBeUndefined();
+  });
+
+  it('caps an overlong say', () => {
+    const reply = toSafeReply({ emotion: 'happy', say: 'a'.repeat(SAY_MAX * 3) });
+    expect(reply?.say.length).toBeLessThanOrEqual(SAY_MAX);
+    expect(reply?.say.endsWith('…')).toBe(true);
+  });
+
+  it('always satisfies the port schema', () => {
+    for (const raw of [
+      { emotion: 'x', say: 'y'.repeat(5000), action: 'z' },
+      '[happy] ok',
+      { emotion: 'think', say: '?' },
+    ]) {
+      expect(safeReplySchema.safeParse(toSafeReply(raw)).success).toBe(true);
+    }
+  });
+});
+
+describe('parseTagReply (OpenAI-compatible fallback)', () => {
+  it.each([
+    ['[happy] Hello there', 'happy', 'Hello there'],
+    ['  [ worried ]Disk is full', 'worried', 'Disk is full'],
+    ['[Think] Hmm', 'think', 'Hmm'],
+    ['[neutral] Fine.', 'neutral', 'Fine.'],
+  ])('%j → %s', (text, emotion, say) => {
+    expect(parseTagReply(text)).toEqual({ emotion, say });
+  });
+
+  it('an unknown tag is stripped and the emotion falls back to neutral', () => {
+    expect(parseTagReply('[angry] Grr.')).toEqual({ emotion: NEUTRAL, say: 'Grr.' });
+  });
+
+  it('no tag → neutral with the whole text', () => {
+    expect(parseTagReply('Just text.')).toEqual({ emotion: NEUTRAL, say: 'Just text.' });
+  });
+
+  it('a bracket that is not a word tag stays text', () => {
+    expect(parseTagReply('[1] first step')).toEqual({ emotion: NEUTRAL, say: '[1] first step' });
+  });
+
+  it('only the leading tag counts', () => {
+    expect(parseTagReply('Ok [happy] then')).toEqual({ emotion: NEUTRAL, say: 'Ok [happy] then' });
+  });
+
+  it('a tag with no text → undefined', () => {
+    expect(parseTagReply('[happy]   ')).toBeUndefined();
+  });
+});
+
+describe('capSay', () => {
+  it('leaves text within the cap untouched', () => {
+    const text = 'x'.repeat(SAY_MAX);
+    expect(capSay(text)).toBe(text);
+  });
+
+  it('cuts to the cap with an ellipsis', () => {
+    const out = capSay('word '.repeat(SAY_MAX));
+    expect(out.length).toBeLessThanOrEqual(SAY_MAX);
+    expect(out.endsWith('…')).toBe(true);
+  });
+
+  it('never splits a surrogate pair', () => {
+    const out = capSay('😀'.repeat(SAY_MAX));
+    expect(out.length).toBeLessThanOrEqual(SAY_MAX);
+    // A lone surrogate does not round-trip through UTF-8.
+    expect(new TextDecoder().decode(new TextEncoder().encode(out))).toBe(out);
+    expect(out.endsWith('😀…')).toBe(true);
+  });
+
+  it('closes a code fence the cut would leave open', () => {
+    const text = `The build fails because of a missing import.\n\n\`\`\`ts\n${'const x = 1;\n'.repeat(400)}\`\`\`\nDone.`;
+    const out = capSay(text);
+    expect(out.length).toBeLessThanOrEqual(SAY_MAX);
+    expect(fenceOpen(text.slice(0, SAY_MAX))).toBe(true);
+    expect(fenceOpen(out)).toBe(false);
+    expect(out.startsWith('The build fails')).toBe(true);
+    expect(out.endsWith('```')).toBe(true);
+  });
+
+  it('closes with the opener’s own marker (tildes, a longer run)', () => {
+    for (const marker of ['~~~', '````', '~~~~~']) {
+      const out = capSay(`Steps:\n${marker}sh\n${'echo hi\n'.repeat(400)}${marker}\n`);
+      expect(out.length).toBeLessThanOrEqual(SAY_MAX);
+      expect(fenceOpen(out)).toBe(false);
+      expect(out.endsWith(`\n${marker}`)).toBe(true);
+    }
+  });
+
+  it('a fence closed before the cut needs no closer', () => {
+    const text = `\`\`\`\ncode\n\`\`\`\n${'plain text '.repeat(400)}`;
+    const out = capSay(text);
+    expect(out.length).toBeLessThanOrEqual(SAY_MAX);
+    expect(fenceOpen(out)).toBe(false);
+    expect(out.endsWith('…')).toBe(true);
+  });
+
+  it('a second fence opened after a closed one is closed too', () => {
+    const text = `\`\`\`\na\n\`\`\`\ntext\n\`\`\`js\n${'b();\n'.repeat(600)}\`\`\``;
+    const out = capSay(text);
+    expect(out.length).toBeLessThanOrEqual(SAY_MAX);
+    expect(fenceOpen(out)).toBe(false);
+  });
+
+  it('inline backticks inside a backtick fence info string are not a fence', () => {
+    const out = capSay(`\`\`\`not \`a fence\n${'x'.repeat(SAY_MAX * 2)}`);
+    expect(out.length).toBeLessThanOrEqual(SAY_MAX);
+    expect(out.endsWith('…')).toBe(true);
+  });
+
+  it('a pathological fence marker longer than the cap still fits', () => {
+    const marker = '`'.repeat(SAY_MAX);
+    const out = capSay(`${marker}\n${'x'.repeat(SAY_MAX)}`);
+    expect(out.length).toBeLessThanOrEqual(SAY_MAX);
+    expect(fenceOpen(out)).toBe(false);
+  });
+});
