@@ -14,6 +14,21 @@ export const UNTRUSTED_BLOCK_MAX = 4_000;
 /** One built-in tool result (the top-10 processes with names fit with room to spare). */
 export const TOOL_RESULT_MAX = 2_000;
 
+// --- Built-in tools ---
+/**
+ * The model-callable built-in tools of M2 (SPEC §6.4, plan F7), in the order they are offered. All are read-only except
+ * `remember_fact`, an in-app action that writes memory: it is never offered in a tainted turn (D-40, D-43,
+ * `core/ai/turn.ts`). The clipboard is an attachment, not a tool (`get_clipboard_text` is only its trace name, D-39).
+ */
+export const BUILTIN_TOOLS = [
+  'get_system_summary',
+  'get_top_processes',
+  'get_disk_usage',
+  'get_network_status',
+  'remember_fact',
+] as const;
+export type BuiltinToolId = (typeof BUILTIN_TOOLS)[number];
+
 // --- A turn ---
 /**
  * Whole-turn timeout, ms: generous for a local model's first token, short enough to end a hang. Built-in tool waits

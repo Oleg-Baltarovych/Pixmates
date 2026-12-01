@@ -1,6 +1,7 @@
 // Local time of day from `now` (UTC ms, as main gives it) and the world's `tzOffsetMin`. Pure; shared by the quiet
-// hours (core/behavior/throttle.ts) and the time-of-day conditions of activities (core/activities.ts), plus `runsAt`,
-// the clock-back-safe "since the last X" check behind every cooldown and gap.
+// hours (core/behavior/throttle.ts), the time-of-day conditions of activities (core/activities.ts) and the local day
+// of the token budget (core/ai/turn.ts), plus `runsAt`, the clock-back-safe "since the last X" check behind every
+// cooldown and gap.
 import type { DailyWindow } from './types.ts';
 
 const MS_PER_MINUTE = 60_000;
@@ -29,6 +30,10 @@ export function dailyWindowLeftMs(now: number, tzOffsetMin: number, daily: Daily
  * up. Every "since the last X" limit in the core goes through here.
  */
 export const runsAt = (now: number, at: number, ms: number): boolean => now >= at && now < at + ms;
+
+/** The local calendar day of `now` as whole days since 1970-01-01 local time (it changes at local midnight). */
+export const localDay = (now: number, tzOffsetMin: number): number =>
+  Math.floor((now + tzOffsetMin * MS_PER_MINUTE) / MS_PER_DAY);
 
 /** Is local time (`now` shifted by `tzOffsetMin`) inside the daily window? */
 export const inDailyWindow = (now: number, tzOffsetMin: number, daily: DailyWindow | null): boolean =>
