@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MCP_LIMITS } from '../../../src/content/ai.ts';
+import { BUILTIN_TOOLS, MCP_LIMITS, type BuiltinToolId } from '../../../src/content/ai.ts';
 import {
   decideToolCall,
   toolHints,
@@ -37,6 +37,7 @@ const recentCalls = (n: number): number[] => Array.from({ length: n }, (_, i) =>
 /** Values a corrupt settings file or a buggy caller could pass despite the types (built at runtime, not literals). */
 const corruptMode = (raw: string): ToolMode => raw as ToolMode; // string → its own literal subtype: a deliberate corrupt value
 const corruptTaint = (raw: { kind: string }): TaintSource => raw as TaintSource; // same: a kind outside the union
+const corruptTool = (raw: string): BuiltinToolId => raw as BuiltinToolId; // same: an id outside BUILTIN_TOOLS
 
 const RUN = { kind: 'run' } as const;
 const ask = (reason: string) => ({ kind: 'ask', reason });
@@ -44,7 +45,31 @@ const deny = (reason: string) => ({ kind: 'deny', reason });
 
 describe('decideToolCall — built-in tools', () => {
   it('runs a built-in tool without confirmation (built-ins are read-only or in-app actions)', () => {
-    expect(decideToolCall({ source: 'builtin' })).toEqual(RUN);
+    for (const tool of BUILTIN_TOOLS) expect(decideToolCall({ source: 'builtin', tool, taint: [] })).toEqual(RUN);
+  });
+
+  it('runs the read-only built-ins in a tainted step too', () => {
+    for (const tool of BUILTIN_TOOLS.filter((t) => t !== 'remember_fact')) {
+      expect(decideToolCall({ source: 'builtin', tool, taint: [{ kind: 'external' }] })).toEqual(RUN);
+    }
+  });
+
+  it('refuses remember_fact in a tainted step, whatever the source (run-time backstop of toolsAfter)', () => {
+    const sources: TaintSource[] = [
+      { kind: 'external' },
+      { kind: 'history', serverId: 'cal' },
+      { kind: 'mcp-result', serverId: 'cal' },
+      corruptTaint({ kind: 'window-title' }),
+    ];
+    for (const source of sources) {
+      expect(decideToolCall({ source: 'builtin', tool: 'remember_fact', taint: [source] })).toEqual(
+        deny('tainted-memory'),
+      );
+    }
+  });
+
+  it('denies an unknown built-in id as invalid', () => {
+    expect(decideToolCall({ source: 'builtin', tool: corruptTool('run_shell'), taint: [] })).toEqual(deny('invalid'));
   });
 });
 

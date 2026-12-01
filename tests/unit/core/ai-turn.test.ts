@@ -1,19 +1,35 @@
 import { describe, expect, it } from 'vitest';
-import { BUILTIN_TOOLS, DAILY_TOKEN_BUDGET, STEP_CAP } from '../../../src/content/ai.ts';
+import {
+  BUILTIN_TOOL_RESULT,
+  BUILTIN_TOOLS,
+  CHARS_PER_TOKEN_EST,
+  CLIPBOARD_MAX,
+  DAILY_TOKEN_BUDGET,
+  HISTORY_MAX_TOKENS,
+  STABLE_PREFIX_TOKENS_EST,
+  STEP_CAP,
+  STEP_OUTPUT_TOKENS_MAX,
+  STEP_TOOL_RESULTS_TOKENS_EST,
+  TURN_FAILURES,
+  USER_MESSAGE_MAX,
+  type BuiltinToolId,
+  type TurnFailure,
+} from '../../../src/content/ai.ts';
 import { INPUT_LIMITS } from '../../../src/content/behavior.ts';
 import {
   budgetVerdict,
   failureMoment,
   planTurn,
+  stepCap,
+  taintAfterStep,
   toolsAfter,
-  TURN_FAILURES,
+  turnEstimate,
   type BudgetInput,
   type BudgetVerdict,
   type ClipboardContent,
   type DisclosureState,
   type McpOffer,
   type ProviderState,
-  type TurnFailure,
   type TurnInput,
   type TurnPlan,
 } from '../../../src/core/ai/turn.ts';
@@ -61,7 +77,10 @@ const ALL_BUT_MEMORY = BUILTIN_TOOLS.filter((t) => t !== 'remember_fact');
 const EXTERNAL: TaintSource = { kind: 'external' };
 const HISTORY_CAL: TaintSource = { kind: 'history', serverId: 'cal' };
 
-/** Values a corrupt settings file or a buggy caller could pass despite the types (built at runtime, not literals). */
+/**
+ * Values a corrupt settings file or a buggy caller could pass despite the types (built at runtime, not literals).
+ * Every `raw(…) as X` below is a deliberate invalid value: the cast is the point of the fail-closed test.
+ */
 const raw = (text: string): string => text; // widened to `string`, so a cast below narrows it to a union it is not in
 
 describe('planTurn — provider and disclosure states', () => {
@@ -93,6 +112,14 @@ describe('planTurn — provider and disclosure states', () => {
 
   it('treats an unknown disclosure state as not acknowledged', () => {
     expect(planTurn(input({ disclosure: raw('later') as DisclosureState }))).toEqual({ kind: 'disclose' });
+  });
+
+  it('asks for the disclosure before attaching copied text (the clipboard is sent only after the ack)', () => {
+    expect(planTurn(input({ disclosure: 'needed', trigger: explain('text') }))).toEqual({ kind: 'disclose' });
+  });
+
+  it('reports an unreadable key before an empty clipboard (fix the key first)', () => {
+    expect(planTurn(input({ provider: 'no-secrets', trigger: explain('empty') }))).toEqual(template('noSecrets'));
   });
 
   it('reports a missing provider before the disclosure (nothing could be sent anyway)', () => {
@@ -218,6 +245,15 @@ describe('toolsAfter — the tool set for the next steps', () => {
     expect(toolsAfter([])).toEqual(BUILTIN_TOOLS);
   });
 
+  it('returns a fresh array, never the shared BUILTIN_TOOLS constant', () => {
+    expect(toolsAfter([])).not.toBe(BUILTIN_TOOLS);
+  });
+
+  it('equals the plan’s tools for the plan’s taint', () => {
+    const plan = llm(planTurn(input({ trigger: explain('text') })));
+    expect(plan.tools).toEqual(toolsAfter(plan.taint));
+  });
+
   it('drops remember_fact after a result carrying names (main adds external) and keeps the read tools', () => {
     expect(toolsAfter([EXTERNAL])).toEqual(ALL_BUT_MEMORY);
   });
@@ -225,6 +261,115 @@ describe('toolsAfter — the tool set for the next steps', () => {
   it('drops remember_fact for every taint source kind', () => {
     const sources: TaintSource[] = [EXTERNAL, HISTORY_CAL, { kind: 'mcp-result', serverId: 'gh' }];
     for (const source of sources) expect(toolsAfter([source])).not.toContain('remember_fact');
+  });
+});
+
+describe('taintAfterStep — built-in results that carry outside text taint the next steps', () => {
+  it('marks names from a process list as external: the next step loses remember_fact', () => {
+    const taint = taintAfterStep([], ['get_top_processes']);
+    expect(taint).toEqual([EXTERNAL]);
+    expect(toolsAfter(taint)).toEqual(ALL_BUT_MEMORY);
+  });
+
+  it('keeps a turn clean after a network-status result (no outside text)', () => {
+    const taint = taintAfterStep([], ['get_network_status']);
+    expect(taint).toEqual([]);
+    expect(toolsAfter(taint)).toEqual(BUILTIN_TOOLS);
+  });
+
+  it('keeps a turn clean after remember_fact (an in-app confirmation)', () => {
+    expect(taintAfterStep([], ['remember_fact'])).toEqual([]);
+  });
+
+  it('taints when any one of several parallel results is untrusted', () => {
+    expect(taintAfterStep([], ['get_network_status', 'get_disk_usage'])).toEqual([EXTERNAL]);
+  });
+
+  it('taints after every result the content marks untrusted', () => {
+    const untrusted = BUILTIN_TOOLS.filter((t) => BUILTIN_TOOL_RESULT[t] === 'untrusted');
+    expect(untrusted).toEqual(['get_system_summary', 'get_top_processes', 'get_disk_usage']);
+    for (const tool of untrusted) expect(taintAfterStep([], [tool])).not.toEqual([]);
+  });
+
+  it('never drops existing taint', () => {
+    expect(taintAfterStep([HISTORY_CAL], ['get_network_status'])).toEqual([HISTORY_CAL]);
+    expect(taintAfterStep([HISTORY_CAL], ['get_top_processes'])).toEqual([HISTORY_CAL, EXTERNAL]);
+  });
+
+  it('returns a fresh array (the caller’s taint is not mutated)', () => {
+    const before: TaintSource[] = [];
+    const after = taintAfterStep(before, ['get_top_processes']);
+    expect(before).toEqual([]);
+    expect(taintAfterStep(before, [])).not.toBe(before);
+    expect(after).not.toBe(before);
+  });
+
+  it('treats an unknown tool id as untrusted (fail closed)', () => {
+    expect(taintAfterStep([], [raw('read_inbox') as BuiltinToolId])).toEqual([EXTERNAL]);
+  });
+
+  it('chains with planTurn: a clean turn becomes tainted after a disk-usage step', () => {
+    const plan = llm(planTurn(input()));
+    expect(plan.tools).toContain('remember_fact');
+    expect(toolsAfter(taintAfterStep(plan.taint, ['get_disk_usage']))).not.toContain('remember_fact');
+  });
+});
+
+describe('stepCap — the turn’s step cap', () => {
+  it('is STEP_CAP.builtin without MCP, STEP_CAP.mcp with MCP, the smaller cap for an unknown value', () => {
+    expect(stepCap('none')).toBe(STEP_CAP.builtin);
+    expect(stepCap('offered')).toBe(STEP_CAP.mcp);
+    expect(stepCap(raw('some') as McpOffer)).toBe(STEP_CAP.builtin);
+  });
+});
+
+/** The token estimate of one turn's inputs; a 4-step built-in turn with nothing new by default. */
+const estimate = (over: Partial<Parameters<typeof turnEstimate>[0]> = {}): number =>
+  turnEstimate({ maxSteps: STEP_CAP.builtin, historyTokens: 0, messageChars: 0, attachmentChars: 0, ...over });
+
+describe('turnEstimate — the budget reserves the whole turn, not one call (D-41)', () => {
+  it('charges every step the stable prefix, the tool-result allowance and the output cap', () => {
+    expect(estimate({ maxSteps: 1 })).toBe(
+      STABLE_PREFIX_TOKENS_EST + STEP_TOOL_RESULTS_TOKENS_EST + STEP_OUTPUT_TOKENS_MAX,
+    );
+  });
+
+  it('re-sends history, the message and the attachment on every step', () => {
+    const oneStep = estimate({ maxSteps: 1, historyTokens: 1_000, messageChars: 300, attachmentChars: 600 });
+    const base = estimate({ maxSteps: 1 });
+    expect(oneStep - base).toBe(1_000 + 300 / CHARS_PER_TOKEN_EST + 600 / CHARS_PER_TOKEN_EST);
+    expect(estimate({ historyTokens: 1_000, messageChars: 300, attachmentChars: 600 })).toBe(
+      oneStep * STEP_CAP.builtin,
+    );
+  });
+
+  it('rounds characters up to whole tokens', () => {
+    expect(estimate({ maxSteps: 1, messageChars: 1 }) - estimate({ maxSteps: 1 })).toBe(1);
+  });
+
+  it('puts a 4-step worst-case turn over a budget that one step would still fit', () => {
+    const worst = { historyTokens: HISTORY_MAX_TOKENS, messageChars: USER_MESSAGE_MAX, attachmentChars: CLIPBOARD_MAX };
+    const turn = estimate(worst);
+    const oneStep = estimate({ ...worst, maxSteps: 1 });
+    const usage = { day: UTC_DAY, tokens: DAILY_TOKEN_BUDGET - 2 * oneStep };
+    expect(budgetVerdict(budget({ usage, estimate: oneStep })).kind).toBe('ok');
+    expect(budgetVerdict(budget({ usage, estimate: turn })).kind).toBe('over');
+    expect(
+      budgetVerdict(budget({ usage: { day: UTC_DAY, tokens: DAILY_TOKEN_BUDGET - turn }, estimate: turn })).kind,
+    ).toBe('ok');
+  });
+
+  it.each<[string, Partial<Parameters<typeof turnEstimate>[0]>]>([
+    ['zero steps', { maxSteps: 0 }],
+    ['fractional steps', { maxSteps: 2.5 }],
+    ['negative history', { historyTokens: -1 }],
+    ['non-finite history', { historyTokens: Number.NaN }],
+    ['negative message chars', { messageChars: -10 }],
+    ['infinite attachment chars', { attachmentChars: Number.POSITIVE_INFINITY }],
+  ])('is not a finite amount for %s, so budgetVerdict says invalid (fail closed)', (_, over) => {
+    const value = estimate(over);
+    expect(Number.isFinite(value)).toBe(false);
+    expect(budgetVerdict(budget({ estimate: value }))).toEqual({ kind: 'invalid' });
   });
 });
 
@@ -351,7 +496,7 @@ describe('failureMoment — worker error codes → template line moments (plan M
     expect(failureMoment(failure)).toBe(moment);
   });
 
-  it('covers every failure code', () => {
+  it('covers every failure code (TURN_FAILURES lives in content so shared can import it)', () => {
     expect([...TURN_FAILURES].sort()).toEqual(['auth', 'local-down', 'offline', 'provider', 'timeout']);
   });
 

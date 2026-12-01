@@ -1,9 +1,19 @@
 // Turn planner (plan M2 Design → Core `ai/turn.ts`, M2-06; ADR 013 §3 as amended by D-43; D-39, D-40, D-41). Pure:
 // main gathers the facts (provider and key state, disclosure, clipboard kind, the history window's taint, the budget
-// verdict) and runs the plan — a model call, a template line or the disclosure. The step caps and the budget come from
-// `content/ai.ts`, the line moments from `content/lines.ts`. Unknown values fail closed: nothing is sent, the smaller
-// cap applies, an unknown taint still taints.
-import { BUILTIN_TOOLS, STEP_CAP, type BuiltinToolId } from '../../content/ai.ts';
+// verdict) and runs the plan — a model call, a template line or the disclosure. The step caps, the budget numbers and
+// which tool results are untrusted come from `content/ai.ts`, the line moments from `content/lines.ts`. Unknown values
+// fail closed: nothing is sent, the smaller cap applies, an unknown taint or tool result still taints.
+import {
+  BUILTIN_TOOL_RESULT,
+  BUILTIN_TOOLS,
+  CHARS_PER_TOKEN_EST,
+  STABLE_PREFIX_TOKENS_EST,
+  STEP_CAP,
+  STEP_OUTPUT_TOKENS_MAX,
+  STEP_TOOL_RESULTS_TOKENS_EST,
+  type BuiltinToolId,
+  type TurnFailure,
+} from '../../content/ai.ts';
 import { INPUT_LIMITS } from '../../content/behavior.ts';
 import type { AiLineMoment } from '../../content/lines.ts';
 import { localDay } from '../clock.ts';
@@ -19,7 +29,12 @@ export type TurnTrigger =
 /** `none`: no provider configured; `no-secrets`: a key is saved but `safeStorage` cannot read it. */
 export type ProviderState = 'ready' | 'none' | 'no-secrets';
 
-/** The one-time «what goes to the provider» disclosure (SPEC §6.5). */
+/**
+ * The «what goes to the provider» disclosure (SPEC §6.5). Main keeps the acknowledgement per destination class and
+ * resets it when the class changes: local loopback ↔ cloud, or a new endpoint host. Ollama on loopback passes `acked`.
+ * After the user acknowledges, main runs `planTurn` again with a fresh clipboard read and a fresh `budgetVerdict` —
+ * it never replays the plan that asked for the disclosure.
+ */
 export type DisclosureState = 'acked' | 'needed';
 
 /** Whether the turn offers MCP tools (M-MCP; always `none` in M2). It sets the step cap. */
@@ -45,8 +60,9 @@ export type PlanMoment = Extract<AiLineMoment, 'noProvider' | 'noSecrets' | 'emp
 export type TurnPlan =
   | {
       readonly kind: 'llm';
-      /** Tools offered from step one; main recomputes them with `toolsAfter` as results add taint. */
+      /** The tools of step one: always `toolsAfter(taint)`. Later steps: `toolsAfter(taintAfterStep(…))`. */
       readonly tools: readonly BuiltinToolId[];
+      /** `stepCap(input.mcp)`. */
       readonly maxSteps: number;
       /** True only for «explain this» with text on the clipboard. */
       readonly attachClipboard: boolean;
@@ -55,30 +71,46 @@ export type TurnPlan =
     }
   /** Answer with `line.<id>.<moment>` (main builds the key with `aiLineKey`); no model call. */
   | { readonly kind: 'template'; readonly moment: PlanMoment }
-  /** Show the disclosure first; the turn runs after the user acknowledges it. */
+  /** Show the disclosure first; after the ack main plans the turn again (see `DisclosureState`). */
   | { readonly kind: 'disclose' };
 
 const EXTERNAL: TaintSource = { kind: 'external' };
 
 /**
  * The tools for the next step given the taint so far: every built-in while the prompt holds no untrusted text, all but
- * `remember_fact` once anything taints it (a clipboard attachment, tainted history, a result carrying names that main
- * records as `external`, an MCP result). One taint definition with the policy: tainted = `taint.length > 0`.
+ * `remember_fact` once anything taints it (a clipboard attachment, tainted history, an untrusted built-in result, an
+ * MCP result). For built-ins any source taints; MCP calls use `decideToolCall`'s per-server rule. One taint definition
+ * with the policy: tainted = `taint.length > 0`. Memory facts in the prompt are intentionally not taint: they are saved
+ * only in untainted turns and the user can see and edit them.
  */
 export const toolsAfter = (taint: readonly TaintSource[]): readonly BuiltinToolId[] =>
   taint.length > 0 ? BUILTIN_TOOLS.filter((t) => t !== 'remember_fact') : [...BUILTIN_TOOLS];
 
-const providerMoment = (provider: ProviderState): PlanMoment | null => {
-  switch (provider) {
-    case 'ready':
-      return null;
-    case 'no-secrets':
-      return 'noSecrets';
-    case 'none':
-    default:
-      return 'noProvider';
-  }
+/** Is this result outside text? An unknown id is (fail closed). */
+const untrustedResult = (tool: BuiltinToolId): boolean =>
+  !Object.hasOwn(BUILTIN_TOOL_RESULT, tool) || BUILTIN_TOOL_RESULT[tool] !== 'trusted';
+
+/**
+ * The taint after a completed step: `taint` plus `external` when any of the step's built-in results is untrusted
+ * (`BUILTIN_TOOL_RESULT`). Never drops a source. The worker's `prepareStep` offers `toolsAfter` of this (plan M2-16).
+ */
+export const taintAfterStep = (taint: readonly TaintSource[], completed: readonly BuiltinToolId[]): TaintSource[] => {
+  const adds = completed.some(untrustedResult) && !taint.some((t) => t.kind === 'external');
+  return adds ? [...taint, EXTERNAL] : [...taint];
 };
+
+/** The step cap of a turn: `STEP_CAP.mcp` once MCP tools are offered, else (and for an unknown value) the built-in cap. */
+export const stepCap = (mcp: McpOffer): number => (mcp === 'offered' ? STEP_CAP.mcp : STEP_CAP.builtin);
+
+const PROVIDER_MOMENT: Record<ProviderState, PlanMoment | null> = {
+  ready: null,
+  'no-secrets': 'noSecrets',
+  none: 'noProvider',
+};
+
+/** The template answer for a provider that cannot be called; an unknown state counts as no provider. */
+const providerMoment = (provider: ProviderState): PlanMoment | null =>
+  Object.hasOwn(PROVIDER_MOMENT, provider) ? PROVIDER_MOMENT[provider] : 'noProvider';
 
 /** Has «explain this» found no text to attach? An unknown clipboard kind has none. */
 const clipboardMissing = (trigger: TurnTrigger): boolean =>
@@ -92,52 +124,88 @@ export const planTurn = (input: TurnInput): TurnPlan => {
   const providerLine = providerMoment(input.provider);
   if (providerLine !== null) return { kind: 'template', moment: providerLine };
   if (clipboardMissing(input.trigger)) return { kind: 'template', moment: 'emptyClipboard' };
+  // `invalid` keeps the fail-closed budget line too.
   if (input.budget.kind !== 'ok') return { kind: 'template', moment: 'budget' };
   if (input.disclosure !== 'acked') return { kind: 'disclose' };
 
   const attachClipboard = input.trigger.kind === 'explain-clipboard';
   const taint = attachClipboard ? [...input.historyTaint, EXTERNAL] : [...input.historyTaint];
-  return {
-    kind: 'llm',
-    tools: toolsAfter(taint),
-    maxSteps: input.mcp === 'offered' ? STEP_CAP.mcp : STEP_CAP.builtin,
-    attachClipboard,
-    taint,
-  };
+  return { kind: 'llm', tools: toolsAfter(taint), maxSteps: stepCap(input.mcp), attachClipboard, taint };
 };
 
 // --- Budget (D-41) ---
 
+/** Tokens of `chars` characters of text, rounded up (`CHARS_PER_TOKEN_EST`). */
+const tokensOf = (chars: number): number => Math.ceil(chars / CHARS_PER_TOKEN_EST);
+
+export interface TurnEstimateInput {
+  /** The turn's step cap (`stepCap(mcp)`). */
+  readonly maxSteps: number;
+  /** Estimated tokens of the trimmed history window (≤ `HISTORY_MAX_TOKENS`). */
+  readonly historyTokens: number;
+  /** Characters of the turn's new prompt text: the user's message, memory facts and the state summary. */
+  readonly messageChars: number;
+  /** Characters of the clipboard attachment (0 without one). */
+  readonly attachmentChars: number;
+}
+
+/**
+ * The tokens a whole turn may use, reserved before it starts: every step re-sends the stable prefix, the history, the
+ * new text and the earlier tool results, and may produce up to `STEP_OUTPUT_TOKENS_MAX`:
+ * `maxSteps × (STABLE_PREFIX_TOKENS_EST + history + tokens(message + attachment) + STEP_TOOL_RESULTS_TOKENS_EST +
+ * STEP_OUTPUT_TOKENS_MAX)`. A corrupt input gives a non-finite result, which `budgetVerdict` reports as `invalid`.
+ */
+export const turnEstimate = (input: TurnEstimateInput): number => {
+  const amounts = [input.historyTokens, input.messageChars, input.attachmentChars];
+  if (!Number.isInteger(input.maxSteps) || input.maxSteps < 1 || !amounts.every(isAmount)) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const perStep =
+    STABLE_PREFIX_TOKENS_EST +
+    input.historyTokens +
+    tokensOf(input.messageChars) +
+    tokensOf(input.attachmentChars) +
+    STEP_TOOL_RESULTS_TOKENS_EST +
+    STEP_OUTPUT_TOKENS_MAX;
+  return input.maxSteps * perStep;
+};
+
 /** The stored token counter of one local day (`day` = `localDay`, whole days since 1970-01-01 local time). */
 export interface DailyUsage {
   readonly day: number;
-  /** Input + output (reasoning included) + cache-read tokens counted that day. */
+  /**
+   * `inputTokens` (total, cached included) + `outputTokens` (reasoning included); one counter = the sum over all
+   * providers for the local day (main sums today's `usage_daily` rows).
+   */
   readonly tokens: number;
 }
 
 export interface BudgetInput {
-  /** The latest stored counter, or null before the first counted call. */
+  /** Today's counter: the sum of every provider's `usage_daily` row for today's local day, or null before any. */
   readonly usage: DailyUsage | null;
   /** Tokens per local day (the user's setting, default `DAILY_TOKEN_BUDGET`); 0 = no model calls. */
   readonly limit: number;
-  /** Main's estimate of this call's tokens (≥ 0). */
+  /** The whole turn's reservation: `turnEstimate(…)` (≥ 0). */
   readonly estimate: number;
-  /** Wall-clock UTC ms. */
+  /** Wall-clock UTC ms, sampled together with `tzOffsetMin`. */
   readonly now: number;
-  /** Local − UTC in minutes (main passes `-getTimezoneOffset()` for `now`). */
+  /** Local − UTC in minutes for this `now` (main passes a fresh `-new Date(now).getTimezoneOffset()`, DST-aware). */
   readonly tzOffsetMin: number;
 }
 
 /**
- * `ok`: the call fits; `over`: the budget is used up or this call would cross it; `invalid`: a corrupt input (a
- * programming error in main), treated as `over` by `planTurn`. `day` is the local day to count the call under.
+ * `ok`: the turn fits; `over`: the budget is used up or this turn would cross it; `invalid`: a corrupt input — a
+ * programming error main must log; `planTurn` answers it with the fail-closed `budget` line. `day` is the local day to
+ * count the turn's tokens under.
  */
 export type BudgetVerdict =
   | { readonly kind: 'ok'; readonly day: number; readonly usedToday: number; readonly remaining: number }
   | { readonly kind: 'over'; readonly day: number; readonly usedToday: number }
   | { readonly kind: 'invalid' };
 
-const isAmount = (n: number): boolean => Number.isFinite(n) && n >= 0;
+function isAmount(n: number): boolean {
+  return Number.isFinite(n) && n >= 0;
+}
 
 const isInvalid = (input: BudgetInput): boolean =>
   !Number.isFinite(input.now) ||
@@ -148,8 +216,10 @@ const isInvalid = (input: BudgetInput): boolean =>
   (input.usage !== null && (!Number.isInteger(input.usage.day) || !isAmount(input.usage.tokens)));
 
 /**
- * Check the daily token budget before a call. The counter rolls over at local midnight: tokens stored under any other
- * day (yesterday, or a later day after the clock stepped back) do not count.
+ * Check the daily token budget before a turn. The counter rolls over at local midnight: tokens stored under any other
+ * day do not count — yesterday's, and also a later day's after the clock stepped back (accepted: the budget is the
+ * user's own cost limit, not a security boundary). Main reads today's row and counts the turn's tokens under
+ * `verdict.day`; it never recomputes the day.
  */
 export const budgetVerdict = (input: BudgetInput): BudgetVerdict => {
   if (isInvalid(input)) return { kind: 'invalid' };
@@ -159,31 +229,18 @@ export const budgetVerdict = (input: BudgetInput): BudgetVerdict => {
   return { kind: 'ok', day, usedToday, remaining: input.limit - usedToday };
 };
 
-// --- Failures (plan M2 Design → Shared, template line moments) ---
-
-/**
- * Why a turn ended without a model answer, as the worker reports it (M2-08 / M2-16 reuse these codes):
- * `provider` = a transient provider error; `auth` = key invalid / revoked, billing or spend limit; `local-down` = the
- * local server is not running or the model is not pulled; `offline` = no network; `timeout` = the answer was too slow.
- */
-export const TURN_FAILURES = ['provider', 'auth', 'local-down', 'offline', 'timeout'] as const;
-export type TurnFailure = (typeof TURN_FAILURES)[number];
+// --- Failures (plan M2 Design → Shared, template line moments; the codes are `TURN_FAILURES` in content) ---
 
 export type FailureMoment = Extract<AiLineMoment, 'error' | 'authError' | 'localDown' | 'offline' | 'timeout'>;
 
-/** The template line moment for a failed turn; an unknown code gets the generic `error` line. */
-export const failureMoment = (failure: TurnFailure): FailureMoment => {
-  switch (failure) {
-    case 'auth':
-      return 'authError';
-    case 'local-down':
-      return 'localDown';
-    case 'offline':
-      return 'offline';
-    case 'timeout':
-      return 'timeout';
-    case 'provider':
-    default:
-      return 'error';
-  }
+const FAILURE_MOMENT: Record<TurnFailure, FailureMoment> = {
+  provider: 'error',
+  auth: 'authError',
+  'local-down': 'localDown',
+  offline: 'offline',
+  timeout: 'timeout',
 };
+
+/** The template line moment for a failed turn; an unknown code gets the generic `error` line. */
+export const failureMoment = (failure: TurnFailure): FailureMoment =>
+  Object.hasOwn(FAILURE_MOMENT, failure) ? FAILURE_MOMENT[failure] : 'error';

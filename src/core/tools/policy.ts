@@ -1,7 +1,7 @@
 // Tool-call policy (ADR 013 §3, §5 as amended by D-43; plan M2 Design → Core, D-35). Pure: the AI SDK `toolApproval`
 // function in main only calls this; time enters as `now`, the limits come from `content/ai.ts`. A call to a
 // user-connected MCP tool is untrusted, its server's hints are read fail-closed, and nothing is auto-approved by default.
-import { MCP_LIMITS } from '../../content/ai.ts';
+import { BUILTIN_TOOLS, MCP_LIMITS, type BuiltinToolId } from '../../content/ai.ts';
 
 /** Per-tool mode the user sets (ADR 013 §3). A newly discovered tool is `off`; enabling it sets `ask`. */
 export type ToolMode = 'off' | 'ask' | 'auto';
@@ -42,11 +42,17 @@ export interface ToolHints {
 }
 
 /**
- * A built-in tool. It always runs: this relies on the CLAUDE.md rule that built-in tools are read-only or in-app
- * actions (no shell, process kill or file writes). Built-in turns are bounded by `STEP_CAP.builtin`, not per-call caps.
+ * A built-in tool call. Built-ins run without confirmation: this relies on the CLAUDE.md rule that they are read-only
+ * or in-app actions (no shell, process kill or file writes), and built-in turns are bounded by `STEP_CAP.builtin`, not
+ * per-call caps. The one exception is `remember_fact`, which writes memory: in a tainted step it is denied
+ * (`tainted-memory`), the run-time backstop for `toolsAfter` no longer offering it (D-40, D-43). For built-ins any
+ * taint source counts; there is no same-server exemption.
  */
 export interface BuiltinCall {
   readonly source: 'builtin';
+  readonly tool: BuiltinToolId;
+  /** The same step-start snapshot as `McpCall.taint` (`core/ai/turn.ts` `taintAfterStep` adds built-in results). */
+  readonly taint: readonly TaintSource[];
 }
 
 export interface McpCall {
@@ -76,7 +82,7 @@ export interface McpCall {
 export type ToolCallInput = BuiltinCall | McpCall;
 
 export type AskReason = 'mode-ask' | 'not-read-only' | 'destructive' | 'tainted';
-export type DenyReason = 'tool-off' | 'turn-cap' | 'server-rate' | 'invalid';
+export type DenyReason = 'tool-off' | 'turn-cap' | 'server-rate' | 'tainted-memory' | 'invalid';
 
 /**
  * `deny invalid` is a programming error in main: main logs it and the model gets the generic denied result. The UI's
@@ -110,6 +116,15 @@ export const toolHints = (annotations: ToolAnnotations): ToolHints => {
 
 const isCount = (n: number): boolean => Number.isInteger(n) && n >= 0;
 
+const BUILTIN_IDS: readonly string[] = BUILTIN_TOOLS;
+
+/** A built-in call: an unknown id is invalid; `remember_fact` is denied once anything taints the step. */
+const decideBuiltin = (input: BuiltinCall): ToolCallDecision => {
+  if (!BUILTIN_IDS.includes(input.tool)) return deny('invalid');
+  if (input.tool === 'remember_fact' && input.taint.length > 0) return deny('tainted-memory');
+  return RUN;
+};
+
 const isInvalid = (input: McpCall): boolean =>
   !Number.isFinite(input.now) ||
   !isCount(input.callsThisTurn) ||
@@ -139,11 +154,11 @@ const taints = (t: TaintSource, serverId: string, openWorld: boolean): boolean =
 
 /**
  * Decide one tool call: run it, ask the user (per-call confirmation) or deny it (returned to the model as denied).
- * Order: invalid → off → turn cap → server rate (caps deny before asking) → `ask` mode → destructive → not read-only
+ * Built-in: invalid id → `remember_fact` in a tainted step → run. MCP order: invalid → off → turn cap → server rate (caps deny before asking) → `ask` mode → destructive → not read-only
  * → tainted.
  */
 export const decideToolCall = (input: ToolCallInput): ToolCallDecision => {
-  if (input.source === 'builtin') return RUN;
+  if (input.source === 'builtin') return decideBuiltin(input);
 
   if (isInvalid(input)) return deny('invalid');
   if (input.mode === 'off') return deny('tool-off');

@@ -29,6 +29,28 @@ export const BUILTIN_TOOLS = [
 ] as const;
 export type BuiltinToolId = (typeof BUILTIN_TOOLS)[number];
 
+/**
+ * Whether a built-in tool's result puts outside text into the prompt (D-43 review). An `untrusted` result taints the
+ * rest of the turn (`core/ai/turn.ts` `taintAfterStep` adds `external`), so `remember_fact` is no longer offered and is
+ * refused if called. Any text the user or another program controls (process, volume, adapter or host names) is
+ * untrusted; when in doubt, mark it untrusted.
+ */
+export const BUILTIN_TOOL_RESULT: Record<BuiltinToolId, 'untrusted' | 'trusted'> = {
+  /** OS / CPU / GPU model strings and the foreground app come from the system and other programs. */
+  get_system_summary: 'untrusted',
+  /** Process names are chosen by whoever ships the program. */
+  get_top_processes: 'untrusted',
+  /** Volume labels are user-editable text. */
+  get_disk_usage: 'untrusted',
+  /**
+   * Trusted: the result is built by main from fixed values only (online flag, connection kind from a closed set,
+   * numbers) — no adapter name, SSID or host. M2-13 must keep it that way or flip this entry.
+   */
+  get_network_status: 'trusted',
+  /** Trusted: the result is main's fixed confirmation (saved / refused + fact id), never the fact text read back. */
+  remember_fact: 'trusted',
+};
+
 // --- A turn ---
 /**
  * Whole-turn timeout, ms: generous for a local model's first token, short enough to end a hang. Built-in tool waits
@@ -50,6 +72,23 @@ export const HISTORY_MAX_TOKENS = 3_000;
  * on every step. An estimate for the budget arithmetic only; M2-27 replaces it with the measured number.
  */
 export const STABLE_PREFIX_TOKENS_EST = 1_500;
+/**
+ * Characters per token for estimating untrusted text (message, clipboard, memory facts) before a call. Conservative:
+ * English runs ≈ 4 chars a token, Cyrillic ≈ 2.5–3; 3 matches the `CLIPBOARD_MAX` ≈ 1.3k-token note above.
+ */
+export const CHARS_PER_TOKEN_EST = 3;
+/**
+ * Tool results re-sent in one step's prompt, estimated tokens. A step re-sends every earlier result: by the last step
+ * of a built-in turn that is up to 3 results of `TOOL_RESULT_MAX` (≈ 667 tokens each); 2 000 covers that worst step and
+ * over-counts the earlier ones (the estimate is a reservation, the real usage is counted after the call).
+ */
+export const STEP_TOOL_RESULTS_TOKENS_EST = 2_000;
+/**
+ * Output tokens one step may produce (reasoning included); the worker passes it as the step's `maxOutputTokens`
+ * (M2-16), so the estimate is a real bound. `SAY_MAX` 1 200 chars ≈ 400 tokens + the JSON wrapper + low-effort
+ * reasoning (F9) fit with room.
+ */
+export const STEP_OUTPUT_TOKENS_MAX = 1_000;
 /** Stored conversations older than this many days are pruned on open (migration 002). */
 export const HISTORY_KEEP_DAYS = 30;
 /** Memory facts in a prompt: 3–7 (SPEC §6.5); `textMax` per fact (it is user-visible and editable text). */
@@ -57,13 +96,26 @@ export const MEMORY_FACTS = { min: 3, max: 7, textMax: 200 } as const;
 
 // --- Budget (D-41) ---
 /**
- * Tokens per local day, for every provider. Used up → template lines. The counter adds input + output tokens
- * (reasoning counted as output) and cache-read tokens at full weight: simple and conservative, a cached prefix still
- * counts in full. M2-27 measures the real numbers and the owner may relax this.
+ * Tokens per local day. Counting rule: `inputTokens` (total, cached included) + `outputTokens` (reasoning included);
+ * one counter = the sum over all providers for the local day. Simple and conservative: a cached prefix still counts in
+ * full. Used up → template lines. Before a call the whole turn is reserved (`core/ai/turn.ts` `turnEstimate`). M2-27
+ * measures the real numbers and the owner may relax this.
  */
 export const DAILY_TOKEN_BUDGET = 100_000;
 /** The measured cost per message replaces the preset hint once this many messages have been counted. */
 export const MEASURED_HINT_MIN_MESSAGES = 20;
+
+// --- Turn failures (plan M2 Design → Shared, template line moments) ---
+/**
+ * Why a turn ended without a model answer, as the worker reports it (`shared/ai-worker.ts` `error{code}` reuses these,
+ * so they live in content: shared must not import core values; `core/ai/turn.ts` `failureMoment` maps them to lines):
+ * `provider` = a transient provider error; `auth` = key invalid / revoked, billing or spend limit; `local-down` = the
+ * local server is not running or the model is not pulled; `offline` = no network; `timeout` = the answer was too slow.
+ * An abort is not a failure: the worker's end code is `TurnFailure | 'aborted'`, handled in its own branch (the
+ * `abort` line moment); a worker crash after the `AI_WORKER_RESTARTS` cap maps to `provider` → the `error` line.
+ */
+export const TURN_FAILURES = ['provider', 'auth', 'local-down', 'offline', 'timeout'] as const;
+export type TurnFailure = (typeof TURN_FAILURES)[number];
 
 // --- Lifecycle (ADR 017, D-41) ---
 /** The hidden chat window is destroyed after this: long enough for «one more question», short enough to free the page. */
