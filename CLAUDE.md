@@ -26,7 +26,7 @@ pure behavior core in `src/core` · Zustand (renderer view state) · zod (IPC, m
 - `pnpm sprites:lock` — rewrite the committed sprite fingerprint `assets-src/sprites.lock.json` after an intended pack change (`pnpm test` fails when a pack drifts from it)
 - `pnpm sprites:compare <id> [--base <git-ref>] [--frames anim[:frame],…]` — before/after review sheets of one pack (base default HEAD, built from a temp git export; working tree untouched) → `reports/sprites/<id>-compare-x1|x4|x10.png`, rows old/new on white then dark
 - `pnpm showcase` — `pnpm sprites`, then the README media from the packs (atlases must match the lock) → `docs/media/` (`cast.png`, `cast-dark.png` ×4, `cast.gif` ×2, `<id>.gif` ×4: idle → walk → happy, `<id>-walk.gif` ×4: turn → walk → mirrored walk back at the true travel speed; own GIF encoder `tools/lib/gif.ts`, deterministic). Rerun and commit after an intended pack change
-- `pnpm security` — `pnpm audit --prod --audit-level high`
+- `pnpm security` — `tools/security-audit.ts`: one `pnpm audit --json`, fails on high/critical advisories reachable from `dependencies` or the renderer-bundled packages (pixi.js, react, react-dom, fonts)
 
 ## Non-negotiable rules
 - If a task conflicts with the SPEC — stop and ask. Behaviour/architecture changes go into `docs/SPEC.md` + an ADR (`/adr`).
