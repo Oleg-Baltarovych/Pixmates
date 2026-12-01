@@ -24,7 +24,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check": "pnpm typecheck && pnpm test && pnpm lint && pnpm format:check",
-    "security": "pnpm audit --prod --audit-level high",
+    "security": "node tools/security-audit.ts",
     "sprites": "node tools/build-sprites.ts",
     "sprites:lock": "node tools/sprites-lock.ts",
     "sprites:compare": "node tools/sprites-compare.ts",
