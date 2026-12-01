@@ -1,42 +1,76 @@
-// Tool-call policy (ADR 013 §3, §5; plan M2 Design → Core, D-35). Pure: the AI SDK `toolApproval` function in main
-// only calls this; time enters as `now`, the limits come from `content/ai.ts`. Built-in tools are read-only or in-app
-// actions and run; a call to a user-connected MCP tool is untrusted, and nothing is auto-approved by default.
+// Tool-call policy (ADR 013 §3, §5 as amended by D-43; plan M2 Design → Core, D-35). Pure: the AI SDK `toolApproval`
+// function in main only calls this; time enters as `now`, the limits come from `content/ai.ts`. A call to a
+// user-connected MCP tool is untrusted, its server's hints are read fail-closed, and nothing is auto-approved by default.
 import { MCP_LIMITS } from '../../content/ai.ts';
 
 /** Per-tool mode the user sets (ADR 013 §3). A newly discovered tool is `off`; enabling it sets `ask`. */
 export type ToolMode = 'off' | 'ask' | 'auto';
 
-/**
- * Untrusted text that entered the current turn.
- * - `external`: clipboard, a window title, a hook payload, a built-in result carrying names — present before or
- *   outside any MCP call, so it is foreign to every server;
- * - `mcp-result`: a result of an MCP call, foreign to every server but its own.
- */
-export type TaintSource = { readonly kind: 'external' } | { readonly kind: 'mcp-result'; readonly serverId: string };
+const MODES: readonly string[] = ['off', 'ask', 'auto'] satisfies readonly ToolMode[];
 
-interface CallCommon {
-  readonly taint: readonly TaintSource[];
-  /** The call belongs to the turn's first step (its calls may run in parallel). */
-  readonly firstStep: boolean;
-  readonly now: number;
+/**
+ * Untrusted text in the prompt of the current step. Main takes this snapshot at step start: the turn's external text,
+ * the taint of the history window and the results of the turn's *completed* steps — never the current step's
+ * parallel siblings (the model chose their arguments before any of them returned).
+ * - `external`: clipboard, a window title, a hook payload, a built-in result carrying names — this turn or history;
+ *   foreign to every server;
+ * - `history`: an MCP result, or a reply built on one, in the history window (`messages.taint`);
+ * - `mcp-result`: a result of a completed earlier step of this turn.
+ *
+ * `serverId` is main's registry id (a UUID created when the server is added), never a tool name, namespace,
+ * the server's self-reported name or model output.
+ */
+export type TaintSource =
+  | { readonly kind: 'external' }
+  | { readonly kind: 'history'; readonly serverId: string }
+  | { readonly kind: 'mcp-result'; readonly serverId: string };
+
+/**
+ * The tool's MCP annotations exactly as the server sent them. Values are untrusted and unvalidated: `toolHints`
+ * reads them fail-closed.
+ */
+export interface ToolAnnotations {
+  readonly readOnlyHint?: unknown;
+  readonly destructiveHint?: unknown;
+  readonly openWorldHint?: unknown;
 }
 
-export interface BuiltinCall extends CallCommon {
+export interface ToolHints {
+  readonly readOnly: boolean;
+  readonly destructive: boolean;
+  readonly openWorld: boolean;
+}
+
+/**
+ * A built-in tool. It always runs: this relies on the CLAUDE.md rule that built-in tools are read-only or in-app
+ * actions (no shell, process kill or file writes). Built-in turns are bounded by `STEP_CAP.builtin`, not per-call caps.
+ */
+export interface BuiltinCall {
   readonly source: 'builtin';
 }
 
-export interface McpCall extends CallCommon {
+export interface McpCall {
   readonly source: 'mcp';
+  /** Main's registry id of the server (see `TaintSource`). */
   readonly serverId: string;
   readonly mode: ToolMode;
-  /** The server's `readOnlyHint` (its own claim, ADR 013 §3). */
-  readonly readOnly: boolean;
-  /** The server's `destructiveHint`. */
-  readonly destructive: boolean;
-  /** MCP calls already made in this turn, across all servers. */
+  readonly annotations: ToolAnnotations;
+  /** Snapshot taken at step start (see `TaintSource`). */
+  readonly taint: readonly TaintSource[];
+  /** AI SDK `stepNumber === 0`, derived by main, never from model output. */
+  readonly firstStep: boolean;
+  /**
+   * MCP calls ADMITTED in this turn across all servers: decided `run`, or `ask` and then approved, including parallel
+   * siblings still pending. A denied or expired call does not count.
+   */
   readonly callsThisTurn: number;
-  /** Start times of this server's earlier calls (main keeps at least the last minute). */
+  /**
+   * Start times of this server's admitted calls (same counting as `callsThisTurn`), in main's monotonic milliseconds
+   * (`performance.now()`), never wall time. Main prunes entries older than 60 s.
+   */
   readonly serverCallTimes: readonly number[];
+  /** Main's monotonic milliseconds, the same clock as `serverCallTimes` (not the behaviour engine's wall-clock `now`). */
+  readonly now: number;
 }
 
 export type ToolCallInput = BuiltinCall | McpCall;
@@ -44,6 +78,10 @@ export type ToolCallInput = BuiltinCall | McpCall;
 export type AskReason = 'mode-ask' | 'not-read-only' | 'destructive' | 'tainted';
 export type DenyReason = 'tool-off' | 'turn-cap' | 'server-rate' | 'invalid';
 
+/**
+ * `deny invalid` is a programming error in main: main logs it and the model gets the generic denied result. The UI's
+ * red "destructive / not read-only" tag derives from `toolHints`, not from the decision reason.
+ */
 export type ToolCallDecision =
   | { readonly kind: 'run' }
   | { readonly kind: 'ask'; readonly reason: AskReason }
@@ -56,24 +94,58 @@ const RUN: ToolCallDecision = { kind: 'run' };
 const ask = (reason: AskReason): ToolCallDecision => ({ kind: 'ask', reason });
 const deny = (reason: DenyReason): ToolCallDecision => ({ kind: 'deny', reason });
 
+/**
+ * The server's hints with the MCP defaults applied, fail-closed: only a real `true` claims read-only and only a real
+ * `false` claims closed-world; a writer is destructive unless it says `destructiveHint: false` (the spec default `true`
+ * matters only when the tool is not read-only). Also feeds the UI's red tag.
+ */
+export const toolHints = (annotations: ToolAnnotations): ToolHints => {
+  const readOnly = annotations.readOnlyHint === true;
+  return {
+    readOnly,
+    destructive: annotations.destructiveHint === true || (!readOnly && annotations.destructiveHint !== false),
+    openWorld: annotations.openWorldHint !== false,
+  };
+};
+
 const isCount = (n: number): boolean => Number.isInteger(n) && n >= 0;
 
-/** Calls to the server in `(now − 1 min, now]`; a timestamp after `now` is not a call in the window. */
+const isInvalid = (input: McpCall): boolean =>
+  !Number.isFinite(input.now) ||
+  !isCount(input.callsThisTurn) ||
+  !MODES.includes(input.mode) ||
+  input.serverId === '' ||
+  // No step-0 result can exist: main's snapshot never holds the current step's siblings.
+  (input.firstStep && input.taint.some((t) => t.kind === 'mcp-result'));
+
+/** Calls with `t > now − 1 min`, no upper bound; a non-finite time counts too (fail closed). */
 const callsInLastMinute = (times: readonly number[], now: number): number =>
-  times.filter((t) => t > now - MINUTE_MS && t <= now).length;
+  times.filter((t) => !Number.isFinite(t) || t > now - MINUTE_MS).length;
 
 /**
- * Untrusted text from somewhere other than `serverId` reached this call. In the first step only text that came in
- * with the turn counts: results of the step's parallel siblings do not (ADR 013 §3).
+ * Does this source taint an `auto` call to `serverId`? Only the server's own results (this turn's or history's)
+ * spare its closed-world tools; an open-world tool could carry them out. An unknown kind taints.
  */
-const taintedFor = (serverId: string, taint: readonly TaintSource[], firstStep: boolean): boolean =>
-  taint.some((t) => (t.kind === 'external' ? true : !firstStep && t.serverId !== serverId));
+const taints = (t: TaintSource, serverId: string, openWorld: boolean): boolean => {
+  switch (t.kind) {
+    case 'mcp-result':
+    case 'history':
+      return openWorld || t.serverId !== serverId;
+    case 'external':
+    default:
+      return true;
+  }
+};
 
-/** Decide one tool call: run it, ask the user (per-call confirmation) or deny it (returned to the model as denied). */
+/**
+ * Decide one tool call: run it, ask the user (per-call confirmation) or deny it (returned to the model as denied).
+ * Order: invalid → off → turn cap → server rate (caps deny before asking) → `ask` mode → destructive → not read-only
+ * → tainted.
+ */
 export const decideToolCall = (input: ToolCallInput): ToolCallDecision => {
   if (input.source === 'builtin') return RUN;
 
-  if (!Number.isFinite(input.now) || !isCount(input.callsThisTurn)) return deny('invalid');
+  if (isInvalid(input)) return deny('invalid');
   if (input.mode === 'off') return deny('tool-off');
   // Caps before confirmation: the user is never asked for a call that could not run.
   if (input.callsThisTurn >= MCP_LIMITS.callsPerTurn) return deny('turn-cap');
@@ -82,9 +154,10 @@ export const decideToolCall = (input: ToolCallInput): ToolCallDecision => {
   }
   if (input.mode === 'ask') return ask('mode-ask');
 
-  // `auto`: only a tool the server claims read-only and not destructive, in a turn no foreign text has tainted.
-  if (input.destructive) return ask('destructive');
-  if (!input.readOnly) return ask('not-read-only');
-  if (taintedFor(input.serverId, input.taint, input.firstStep)) return ask('tainted');
+  // `auto`: only a non-destructive tool the server claims read-only, in a step no foreign text has tainted.
+  const hints = toolHints(input.annotations);
+  if (hints.destructive) return ask('destructive');
+  if (!hints.readOnly) return ask('not-read-only');
+  if (input.taint.some((t) => taints(t, input.serverId, hints.openWorld))) return ask('tainted');
   return RUN;
 };
