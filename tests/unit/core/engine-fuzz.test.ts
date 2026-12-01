@@ -4,9 +4,11 @@
 // menus, chat open/close and turn phases (M2-07), idle/power/visibility reports, switches with good, failed and late loads, fractional times, the clock
 // stepping back) never break the engine's invariants after any step, nor those of its effect stream.
 import { describe, expect, it } from 'vitest';
+import { CHAT_EMOTIONS } from '../../../src/content/ai-actions.ts';
 import { USER_IDLE_SLEEP_MS } from '../../../src/content/behavior.ts';
 import { SPRITE_FRAME_HEIGHT_ART } from '../../../src/content/stage.ts';
 import { nextFloat } from '../../../src/core/rng.ts';
+import { ANIM_NAME_MAX } from '../../../src/shared/limits.ts';
 import { sensingOf, type Sensing } from '../../../src/core/sensing.ts';
 import type {
   Behavior,
@@ -53,6 +55,9 @@ class Draw {
 
 const IDS = ['pixmates.goth', 'pixmates.witch', 'pixmates.maid'] as const;
 const ANIMS = makeCharacter().anims;
+/** Emotion names a turn may carry: the chat emotions, pack poses that are none (some in the fuzz pack), any other. */
+const EMOTION_NAMES = [...CHAT_EMOTIONS, ...ANIMS, 'fall', 'land', 'drag', 'sleep', 'sit_edge', 'talk', 'sad'] as const;
+const LETTERS = Array.from('abcdefghijklmnopqrstuvwxyz_');
 const MOOD: MoodState = { mood: 60, affinity: 5, updatedAt: 0 };
 /** Aimed gestures: samples this far apart (inside the startle span), a swipe ±this far through the body, a circle. */
 const GESTURE_GAP_MS = 60;
@@ -183,13 +188,22 @@ class Stream {
     return { type: 'tick' };
   }
 
-  /** A turn phase with a random emotion / action (some the pack lacks, `neutral`, none). */
+  /** A turn phase with a random emotion / action (chat emotions, pack poses, random names, `neutral`, none). */
   #turn(): CoreEvent {
     const draw = this.#draw;
     const phase = draw.pick(['thinking', 'talking', 'done'] as const);
     if (phase === 'thinking') return { type: 'turn', phase };
-    if (phase === 'talking') return { type: 'turn', phase, emotion: draw.pick([null, 'neutral', 'happy', 'sad']) };
+    if (phase === 'talking') return { type: 'turn', phase, emotion: this.#emotion() };
     return { type: 'turn', phase, action: draw.pick([null, 'wave', 'jump', 'point_at_chat'] as const) };
+  }
+
+  #emotion(): string | null {
+    const draw = this.#draw;
+    const roll = draw.float();
+    if (roll < 0.1) return null;
+    if (roll < 0.8) return draw.pick(EMOTION_NAMES);
+    const length = draw.int(1, ANIM_NAME_MAX);
+    return Array.from({ length }, () => draw.pick(LETTERS)).join('');
   }
 }
 
@@ -223,6 +237,8 @@ const STILL: ReadonlySet<Behavior['kind']> = new Set([
   'sleep',
   'turn',
 ]);
+/** The only states an open chat lives in: its own, or a drag and its flight (it resumes after the landing). */
+const CHAT_HOLDERS: ReadonlySet<Behavior['kind']> = new Set(['chat', 'drag', 'fall', 'land']);
 const EPS = 1e-6;
 
 /** The step's `Show` against the state it ends in: the stage shows the character where the core has it. */
@@ -292,8 +308,10 @@ function broken({ now, event, result }: Entry): string | null {
     return `window top on the desktop layer: ${at}`;
   }
   if (behavior.kind === 'chat' && state.chat === null) return `chat without a session: ${at}`;
-  if (state.chat !== null && ['hidden', 'switch_out', 'switch_in'].includes(behavior.kind)) {
-    return `chat open while ${behavior.kind}: ${at}`;
+  if (state.chat !== null && !CHAT_HOLDERS.has(behavior.kind)) return `chat open while ${behavior.kind}: ${at}`;
+  if (state.chat !== null && state.presence.away !== null) return `chat open while away: ${at}`;
+  if (behavior.kind === 'chat' && behavior.phase === 'talking' && behavior.until !== null) {
+    if (!(CHAT_EMOTIONS as readonly string[]).includes(behavior.anim)) return `beat of ${behavior.anim}: ${at}`;
   }
   if (behavior.kind === 'chat' && state.wakeAt !== behavior.until) return `chat wakeAt ≠ its beat: ${at}`;
   const shown = shows(effects);

@@ -2,13 +2,21 @@
 // and `turn` events to. While the bubble is open the body attends toward it, thinks while the model works, shows the
 // reply's emotion then talks while `say` streams, and plays the reply's action once at the end. Priority 62
 // (`content/behavior.ts`): drag preempts it and the chat resumes after the landing (`resumeChat`); hidden and a switch
-// preempt and end it (`endChat` → `EndChat`); cursor reactions, the menu, activities and sleep wait until it closes.
+// preempt and end it (`endChat` → `EndChat`), and so does the user going away (lock / suspend: the chat ends, then it
+// sleeps); cursor reactions, the menu, activities and idle sleep wait until it closes.
 // Effects: `Show` only (plus `EndChat` when the core ends it). Anims from `content/ai-actions.ts`; a pack without
 // one shows its base idle, so an imported pack never breaks.
-import { AI_ACTIONS, CHAT_BODY, CHAT_EMOTION_HOLD_MS } from '../content/ai-actions.ts';
+import {
+  AI_ACTION_FALLBACK,
+  AI_ACTIONS,
+  CHAT_BODY,
+  CHAT_EMOTION_HOLD_MS,
+  CHAT_EMOTIONS,
+  NEUTRAL,
+} from '../content/ai-actions.ts';
 import type { AiActionId } from '../content/ai-actions.ts';
 import { arbitrate } from './behavior/priorities.ts';
-import { markPresent } from './sleep.ts';
+import { markPresent, settle } from './sleep.ts';
 import { NOTHING } from './state.ts';
 import { travelX } from './travel.ts';
 import type { AnimName, Behavior, ChatSession, ChatSide, CoreState, Effect, StepResult } from './types.ts';
@@ -16,9 +24,14 @@ import type { Facing } from '../shared/pack.ts';
 
 type Chatting = Extract<Behavior, { kind: 'chat' }>;
 type Body = ChatSession['phase'];
+type EndReason = Extract<Effect, { type: 'EndChat' }>['reason'];
 
-/** The emotion that means "no particular one" (the reply schema's resting value, plan M2 Design → Shared). */
-const NEUTRAL = 'neutral';
+/** A chat emotion other than `NEUTRAL` the pack can show: a beat; anything else (`walk`, `sleep`, …) is none. */
+const showsEmotion = (state: CoreState, emotion: string | null): emotion is AnimName =>
+  emotion !== null &&
+  emotion !== NEUTRAL &&
+  (CHAT_EMOTIONS as readonly string[]).includes(emotion) &&
+  has(state, emotion);
 
 const BODY: Readonly<Record<Body, AnimName>> = {
   listening: CHAT_BODY.attending,
@@ -80,7 +93,7 @@ export function resumeChat(state: CoreState, now: number): StepResult {
 }
 
 /** Why the core cannot hold a chat now (hidden or a switch on stage), or null. */
-function blockedBy({ behavior }: CoreState): 'hidden' | 'switch' | null {
+function blockedBy({ behavior }: CoreState): Exclude<EndReason, 'away'> | null {
   switch (behavior.kind) {
     case 'hidden':
       return 'hidden';
@@ -131,12 +144,12 @@ export function onThinking(state: CoreState, now: number): StepResult {
 }
 
 /**
- * `say` started: the reply's emotion first (a pack anim; `neutral`, none or one the pack lacks skip it) for
- * `CHAT_EMOTION_HOLD_MS`, then the talk body (`advanceChat`).
+ * `say` started: the reply's emotion first (one of `CHAT_EMOTIONS` the pack has; `neutral`, none, any other name or
+ * one the pack lacks skip it) for `CHAT_EMOTION_HOLD_MS`, then the talk body (`advanceChat`).
  */
 export function onTalking(state: CoreState, emotion: string | null, now: number): StepResult {
   return toPhase(state, 'talking', now, (session) => {
-    if (emotion === null || emotion === NEUTRAL || !has(state, emotion)) return body(state, session, now);
+    if (!showsEmotion(state, emotion)) return body(state, session, now);
     return pose(state, 'talking', emotion, session.side, now + CHAT_EMOTION_HOLD_MS, now);
   });
 }
@@ -144,12 +157,12 @@ export function onTalking(state: CoreState, emotion: string | null, now: number)
 /**
  * The reply ended: its action once (`AI_ACTIONS`, for its `holdMs`), then attending (`advanceChat`). An action whose
  * anim is the one already shown would be invisible (`point_at_chat` while talking, `jump` during a `happy` beat), so
- * it falls back to `wave` (plan M2-17 review); one the pack cannot show is skipped.
+ * it falls back to `AI_ACTION_FALLBACK` (plan M2-17 review); one the pack cannot show is skipped.
  */
 export function onDone(state: CoreState, action: AiActionId | null, now: number): StepResult {
   return toPhase(state, 'listening', now, (session) => {
     const shown = state.behavior.kind === 'chat' ? state.behavior.anim : null;
-    const candidates = action === null ? [] : [action, 'wave' as const];
+    const candidates = action === null ? [] : [action, AI_ACTION_FALLBACK];
     const id = candidates.find((candidate) => {
       const { anim } = AI_ACTIONS[candidate];
       return anim !== shown && has(state, anim);
@@ -190,12 +203,18 @@ export function advanceChat(state: CoreState, now: number): StepResult {
 }
 
 /**
- * The step's end: a chat still open while hidden or a switch is on stage is over (`EndChat`, main aborts the turn and
- * closes the bubble); the turn in flight is dropped.
+ * The step's end: a chat still open while hidden or a switch is on stage, or once the user went away (a lock or a
+ * suspend; opening the chat clears `away`, so it is set only by one that came while open), is over (`EndChat`, main
+ * aborts the turn and closes the bubble); the turn in flight is dropped. Away: the chat closes as a user close does and
+ * presence settles, so it falls asleep now (or after a drag / fall / landing ends).
  */
-export function endChat(state: CoreState): StepResult {
+export function endChat(state: CoreState, now: number): StepResult {
   if (state.chat === null) return { state, effects: NOTHING };
-  const reason = blockedBy(state);
+  const reason = blockedBy(state) ?? (state.presence.away === null ? null : 'away');
   if (reason === null) return { state, effects: NOTHING };
-  return { state: { ...state, chat: null }, effects: [{ type: 'EndChat', reason }] };
+  const end: Effect = { type: 'EndChat', reason };
+  if (reason !== 'away') return { state: { ...state, chat: null }, effects: [end] };
+  const closed = closeChat(state, now);
+  const slept = settle(closed.state, now);
+  return { state: slept.state, effects: [...closed.effects, ...slept.effects, end] };
 }

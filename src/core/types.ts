@@ -279,7 +279,8 @@ type SwitchIn =
   { readonly mode: 'poof' } | (SwitchWalk & { readonly mode: 'walk'; readonly x0: number; readonly x1: number });
 
 /** Which side of the character the chat bubble sits on (main places it, ADR 017); the chat body faces it. */
-export type ChatSide = Direction;
+export const CHAT_SIDES = ['left', 'right'] as const satisfies readonly Direction[];
+export type ChatSide = (typeof CHAT_SIDES)[number];
 
 /**
  * What the chat body shows (plan M2 Design → Core → Engine): attending, thinking (waiting, running tools), talking
@@ -483,10 +484,11 @@ export type Effect =
   | { readonly type: 'PersistActive'; readonly id: CharacterId }
   | { readonly type: 'SetSensing'; readonly desktop: SensingRate; readonly idle: Exclude<SensingRate, 'off'> }
   /**
-   * The core ended the open chat (M2-07): the stage was hidden, or a switch started (also: a chat opened while either
-   * is on). Main aborts the turn in flight and closes the bubble (M2-18). A user close needs none.
+   * The core ended the open chat (M2-07): the stage was hidden, a switch started (also: a chat opened while either is
+   * on), or the user went away (lock / suspend). Main aborts the turn in flight and closes the bubble (M2-18);
+   * idempotent there (a refused open while hidden re-emits it). A user close needs none.
    */
-  | { readonly type: 'EndChat'; readonly reason: 'hidden' | 'switch' }
+  | { readonly type: 'EndChat'; readonly reason: 'hidden' | 'switch' | 'away' }
   | { readonly type: 'Rejected'; readonly event: CoreEventType; readonly reason: RejectReason };
 
 export interface StepResult {

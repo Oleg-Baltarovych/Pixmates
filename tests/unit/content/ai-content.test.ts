@@ -4,7 +4,7 @@
 import { rmSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { turnEstimate } from '../../../src/core/ai/turn.ts';
-import { AI_ACTIONS, CHAT_BODY } from '../../../src/content/ai-actions.ts';
+import { AI_ACTION_FALLBACK, AI_ACTIONS, CHAT_BODY, CHAT_EMOTIONS, NEUTRAL } from '../../../src/content/ai-actions.ts';
 import {
   AI_UNLOAD_IDLE_MS,
   AI_WORKER_RESTARTS,
@@ -237,6 +237,12 @@ describe('content/ai-actions.ts (M2-03, plan Design → Content)', () => {
     for (const a of Object.values(AI_ACTIONS)) expect(positiveInt(a.holdMs)).toBe(true);
   });
 
+  it('the fallback action shows an anim no other action uses (so it is never the pose already shown)', () => {
+    const fallback = AI_ACTIONS[AI_ACTION_FALLBACK].anim;
+    const others = Object.entries(AI_ACTIONS).filter(([id]) => id !== AI_ACTION_FALLBACK);
+    for (const [id, action] of others) expect(action.anim, `${id} shares the fallback anim`).not.toBe(fallback);
+  });
+
   let packsDir = '';
   let registry: ReturnType<typeof loadRegistry>;
   beforeAll(() => {
@@ -258,6 +264,14 @@ describe('content/ai-actions.ts (M2-03, plan Design → Content)', () => {
       const m = manifestOf(id);
       const names = [...Object.values(AI_ACTIONS).map((a) => a.anim), ...Object.values(CHAT_BODY)];
       for (const anim of names) expect(Object.hasOwn(m.animations, anim), `${id} lacks ${anim}`).toBe(true);
+    });
+
+    it('every chat emotion but neutral is an emotion and an animation of the built pack', () => {
+      const m = manifestOf(id);
+      for (const emotion of CHAT_EMOTIONS.filter((name) => name !== NEUTRAL)) {
+        expect(m.emotions, `${id} emotions`).toContain(emotion);
+        expect(Object.hasOwn(m.animations, emotion), `${id} lacks ${emotion}`).toBe(true);
+      }
     });
   });
 });

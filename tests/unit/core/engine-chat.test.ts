@@ -80,8 +80,9 @@ describe('chat phases → Show', () => {
     expect(run.wakeAt).toBeNull();
   });
 
-  it('talking without an emotion, with `neutral` or with one the pack lacks goes straight to talk', () => {
-    for (const emotion of [null, 'neutral', 'cry']) {
+  it('talking without an emotion, with `neutral`, one the pack lacks or a pack pose that is no chat emotion goes straight to talk', () => {
+    // `walk`, `turn`, `drag`, `wave`, `sad` are anims of this pack but not in CHAT_EMOTIONS: never a chat beat.
+    for (const emotion of [null, 'neutral', 'cry', 'walk', 'turn', 'drag', 'wave', 'sad']) {
       const run = drive(calm(), [
         [1_000, open()],
         [2_000, talking(emotion)],
@@ -229,13 +230,48 @@ describe('chat and normal life', () => {
     expect(effectsOf(menu.effects, 'OpenMenu')).toEqual([]);
   });
 
-  it('sleep does not start while open (idle report or lock); it does once the chat closes', () => {
+  it('an idle report does not put it to sleep while open (typing in the bubble is not seen as input); it does once the chat closes', () => {
     const opened = step(calm(), open(), 1_000).state;
     const idle = step(opened, { type: 'user-idle', idleMs: USER_IDLE_SLEEP_MS + 1 }, 2_000);
     expect(idle.state.behavior.kind).toBe('chat');
-    const locked = step(idle.state, { type: 'power', state: 'lock' }, 3_000);
-    expect(locked.state.behavior.kind).toBe('chat');
-    expect(step(locked.state, close, 4_000).state.behavior.kind).toBe('sleep');
+    expect(effectsOf(idle.effects, 'EndChat')).toEqual([]);
+    expect(step(idle.state, close, 4_000).state.behavior.kind).toBe('sleep');
+  });
+
+  it.each(['lock', 'suspend'] as const)('%s ends the chat: EndChat{away}, then it sleeps where it stands', (power) => {
+    const run = drive(calm(), [
+      [1_000, open()],
+      [2_000, thinking],
+      [3_000, { type: 'power', state: power }],
+    ]);
+    const away = run.log.at(-1)?.result;
+    expect(effectsOf(away?.effects ?? [], 'EndChat')).toEqual([{ type: 'EndChat', reason: 'away' }]);
+    expect(away?.state.chat).toBeNull();
+    expect(away?.state.behavior.kind).toBe('sleep');
+    expect(shows(away?.effects ?? [])).toHaveLength(1);
+    // A turn still arriving after the end changes nothing.
+    const late = step(run.state, talking('happy'), 3_500);
+    expect(late.state).toEqual(run.state);
+    expect(late.effects).toEqual([]);
+  });
+
+  it('a lock during a drag ends the chat at once; it sleeps after the landing', () => {
+    const run = drive(
+      calm(),
+      [
+        [1_000, open()],
+        [2_000, input({ kind: 'drag-start' })],
+        [2_500, { type: 'power', state: 'lock' }],
+        [3_000, input({ kind: 'drag-end', x: 600, y: 300, vx: 0, vy: 0 })],
+      ],
+      20_000,
+    );
+    const locked = run.log.find((entry) => entry.event.type === 'power')?.result;
+    expect(locked?.state.behavior.kind).toBe('drag');
+    expect(effectsOf(locked?.effects ?? [], 'EndChat')).toEqual([{ type: 'EndChat', reason: 'away' }]);
+    expect(effectsOf(run.effects, 'EndChat')).toHaveLength(1);
+    expect(run.state.chat).toBeNull();
+    expect(run.state.behavior.kind).toBe('sleep');
   });
 
   it('opening the chat wakes a sleeper (the hotkey is input: the user is present)', () => {
@@ -366,6 +402,28 @@ describe('preemption', () => {
     expect(run.log.some((entry) => entry.result.state.behavior.kind === 'chat' && entry.now > 3_000)).toBe(false);
   });
 
+  it('hidden during a drag waits for the landing (drag 100 > hidden 95): the chat stays open until then', () => {
+    const run = drive(
+      calm(),
+      [
+        [1_000, open()],
+        [2_000, input({ kind: 'drag-start' })],
+        [2_500, { type: 'visibility', shown: false }],
+        [3_000, input({ kind: 'drag-end', x: 600, y: 200, vx: 0, vy: 0 })],
+      ],
+      20_000,
+    );
+    const hid = run.log.find((entry) => entry.event.type === 'visibility')?.result;
+    expect(hid?.state.behavior.kind).toBe('drag');
+    expect(hid?.state.chat).not.toBeNull();
+    expect(effectsOf(hid?.effects ?? [], 'EndChat')).toEqual([]);
+    const ended = run.log.find((entry) => effectsOf(entry.result.effects, 'EndChat').length > 0);
+    expect(ended?.now).toBeGreaterThan(3_000);
+    expect(ended?.result.state.behavior.kind).toBe('hidden');
+    expect(effectsOf(ended?.result.effects ?? [], 'EndChat')).toEqual([{ type: 'EndChat', reason: 'hidden' }]);
+    expect(run.state.chat).toBeNull();
+  });
+
   it('open while hidden is refused at once with EndChat{hidden}', () => {
     const hidden = step(calm(), { type: 'visibility', shown: false }, 1_000).state;
     const result = step(hidden, open(), 2_000);
@@ -440,20 +498,29 @@ describe('replay determinism', () => {
     expect(JSON.stringify(a.log)).toBe(JSON.stringify(run(7).log));
   });
 
-  it('a run stopped mid-chat, JSON round-tripped and carried on matches the whole run', () => {
-    const whole = run(3);
-    const cut = 34_000;
-    const first = drive(
-      calm({ wakeAt: 1_000 }, 3),
-      SCRIPT.filter(([t]) => t <= cut),
-      cut,
-    );
-    const copy = JSON.parse(JSON.stringify(first.state)) as CoreState;
-    const rest = driveFrom(
-      { ...first, state: copy },
-      SCRIPT.filter(([t]) => t > cut),
-      600_000,
-    );
-    expect(JSON.stringify([...first.log, ...rest.log])).toBe(JSON.stringify(whole.log));
-  });
+  // Stopped while talking after the drag (no beat), inside the `happy` emotion beat, inside the action's hold.
+  it.each([
+    [34_000, 'talking', null],
+    [9_500, 'talking', 9_000 + CHAT_EMOTION_HOLD_MS],
+    [12_500, 'acting', 12_000 + AI_ACTIONS.wave.holdMs],
+  ] as const)(
+    'a run stopped mid-chat at %i (%s), JSON round-tripped and carried on matches the whole run',
+    (cut, phase, until) => {
+      const whole = run(3);
+      const first = drive(
+        calm({ wakeAt: 1_000 }, 3),
+        SCRIPT.filter(([t]) => t <= cut),
+        cut,
+      );
+      const cutAt = chatOf(first.state.behavior);
+      expect([cutAt.phase, cutAt.until]).toEqual([phase, until]);
+      const copy = JSON.parse(JSON.stringify(first.state)) as CoreState;
+      const rest = driveFrom(
+        { ...first, state: copy },
+        SCRIPT.filter(([t]) => t > cut),
+        600_000,
+      );
+      expect(JSON.stringify([...first.log, ...rest.log])).toBe(JSON.stringify(whole.log));
+    },
+  );
 });

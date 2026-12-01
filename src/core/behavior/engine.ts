@@ -101,8 +101,8 @@ export function step(state: CoreState, event: CoreEvent, now: number): EngineSte
   const routed = then(caught, (from) => route(from, event, now));
   const woken = then(routed, (from) => afterWake(caught.state, from, now));
   const result = then(woken, (from) => advance(from, now));
-  // Hidden or a switch on stage ends an open chat (M2-07), whichever path entered it.
-  const ended = endChat(keepHoldHonest(result.state));
+  // Hidden, a switch on stage or the user going away ends an open chat (M2-07), whichever path entered it.
+  const ended = endChat(keepHoldHonest(result.state), now);
   const after = ended.state;
   // A poof left early (drag, hide, a fall) ends its cover cloud in this one place (D-33).
   const cut = coverCut(state, after, now);

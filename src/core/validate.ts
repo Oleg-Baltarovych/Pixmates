@@ -5,15 +5,16 @@ import { INPUT_LIMITS } from '../content/behavior.ts';
 import { MOOD_RANGE } from '../content/mood.ts';
 import { IDLE_NAMES } from '../shared/anim.ts';
 import { ANIM_NAME_MAX, PACK_LIMITS } from '../shared/limits.ts';
-import type {
-  AnimName,
-  CharacterId,
-  CharacterRef,
-  CoreEvent,
-  MoodState,
-  PointerInput,
-  RejectReason,
-  World,
+import {
+  CHAT_SIDES,
+  type AnimName,
+  type CharacterId,
+  type CharacterRef,
+  type CoreEvent,
+  type MoodState,
+  type PointerInput,
+  type RejectReason,
+  type World,
 } from './types.ts';
 
 type Check = RejectReason | undefined;
@@ -111,9 +112,10 @@ function checkInput(input: PointerInput): Check {
 const oneOf = (allowed: readonly string[], value: string): Check =>
   allowed.includes(value) ? undefined : 'out-of-range';
 
-const CHAT_SIDES: readonly string[] = ['left', 'right'];
-
-/** A `turn` event's payload: the emotion is an anim name (or `neutral`), the action one of `AI_ACTION_IDS`. */
+/**
+ * A `turn` event's payload: the emotion is any bounded name (one outside `CHAT_EMOTIONS` shows no beat, never a
+ * rejection), the action one of `AI_ACTION_IDS`.
+ */
 function checkTurn(event: Extract<CoreEvent, { type: 'turn' }>): Check {
   switch (event.phase) {
     case 'thinking':

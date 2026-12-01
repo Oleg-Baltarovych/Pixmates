@@ -718,8 +718,9 @@ export class StageController {
         this.#sensing?.({ desktop: effect.desktop, idle: effect.idle });
         return;
       case 'EndChat':
-        // The core ended the chat (hidden / switch). Nothing opens a chat yet: M2-18's chat controller aborts the turn
-        // and closes the bubble here.
+        // The core ended the chat (hidden / switch / away). Nothing opens a chat yet: M2-18's chat controller aborts the
+        // turn and closes the bubble here, idempotently (a refused open re-emits it) and whatever the order with the
+        // bubble's own open / close IPC.
         return;
       case 'Rejected':
         this.#logCounted(this.#rejected, `[core] rejected ${effect.event}`, effect.reason, console.warn);

@@ -22,6 +22,24 @@ export const AI_ACTIONS = {
   point_at_chat: { anim: 'talk', facing: 'chat', holdMs: 1_500 },
 } as const satisfies Record<AiActionId, AiActionDef>;
 
+/**
+ * The action played instead when the requested one's anim is the pose already shown (`point_at_chat` while talking,
+ * `jump` during a `happy` beat) and would be invisible (plan M2-17 review). Its anim must differ from every other
+ * action's, or the fallback could be invisible too (content test).
+ */
+export const AI_ACTION_FALLBACK: AiActionId = 'wave';
+
+/** The reply emotion that means "no particular one" (the reply schema's resting value, plan M2 Design → Shared). */
+export const NEUTRAL = 'neutral';
+
+/**
+ * The reply schema's `emotion` values (M2-15 builds the schema from these): the emotion anims every built-in pack has
+ * (`*_EMOTIONS` in `assets-src/characters/<id>/body.ts`, content test) plus `NEUTRAL`. The chat body shows only these;
+ * any other name (a pose such as `walk` or `sleep`) counts as no emotion.
+ */
+export const CHAT_EMOTIONS = ['happy', 'think', 'worried', 'startle', NEUTRAL] as const;
+export type ChatEmotion = (typeof CHAT_EMOTIONS)[number];
+
 /** The chat body between actions (SPEC §6.1): thinking while waiting / running tools, talking while `say` streams, attending otherwise. */
 export const CHAT_BODY = { thinking: 'think', talking: 'talk', attending: 'idle_a' } as const satisfies Record<
   'thinking' | 'talking' | 'attending',
