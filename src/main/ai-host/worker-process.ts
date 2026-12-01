@@ -1,9 +1,9 @@
-// The AI utility process from main's side (ADR 017 §2, plan M2-02). Main forks `out/main/ai-worker.js` with an explicit
-// minimal env (Electron's default is the full `process.env`: keys, proxies, `NODE_OPTIONS`, provider env fallbacks),
-// piped stdio it drains, and validates every message the worker sends. M2-02 uses it for the production measurement
-// switch `--perf-ai-load` only (worker started after ready, providers built, no request); the chat controller
-// (M2-18) takes over the lifecycle: lazy start, unload after `AI_UNLOAD_IDLE_MS`, restart cap.
-import { parseWorkerToMain } from '../../shared/ai-worker.ts';
+// The AI utility process from main's side (ADR 017 §2, plan M2-02): the fork inputs (an explicit minimal env —
+// Electron's default is the full `process.env`: keys, proxies, `NODE_OPTIONS`, provider env fallbacks — and piped
+// stdio) and the production measurement switch `--perf-ai-load` (worker started after ready, providers built, no
+// request), a thin consumer of the generic host `start-worker.ts`. The chat controller (M2-18) adds lazy start,
+// unload after `AI_UNLOAD_IDLE_MS` and the restart cap on that host.
+import { startWorker, type WorkerChild } from './start-worker.ts';
 
 /** The worker bundle next to `index.js` in out/main (electron-vite entry `ai-worker`). */
 export const AI_WORKER_FILE = 'ai-worker.js';
@@ -36,18 +36,6 @@ export function aiWorkerForkOptions(env: Record<string, string>): {
 /** `--perf-ai-load` (exact switch, no value): `pnpm perf --ai-load`. Nothing in the product sets it. */
 export const perfAiLoadArg = (argv: readonly string[]): boolean => argv.includes('--perf-ai-load');
 
-/** The slice of Electron's `UtilityProcess` used here (lets tests pass a fake). */
-// Separate overloads on purpose: `UtilityProcess.on` is overloaded per event.
-export interface WorkerChild {
-  on(event: 'spawn', listener: () => void): unknown;
-  on(event: 'message', listener: (message: unknown) => void): unknown;
-  on(event: 'exit', listener: (code: number) => void): unknown;
-  postMessage(message: unknown): void;
-  kill(): boolean;
-  readonly stdout: { resume(): unknown } | null;
-  readonly stderr: { resume(): unknown } | null;
-}
-
 export interface PerfAiLoadDeps {
   /** Forks the worker (`utilityProcess.fork(path, [], aiWorkerForkOptions(aiWorkerEnv(process.env)))`). */
   readonly fork: () => WorkerChild;
@@ -64,52 +52,49 @@ const fixed = (ms: number): string => ms.toFixed(0);
  */
 export function startPerfAiLoad({ fork, now, log }: PerfAiLoadDeps): { dispose: () => void } {
   const forkedAt = now();
-  let child: WorkerChild;
-  try {
-    child = fork();
-  } catch (error: unknown) {
-    log(`[ai] worker fork failed: ${error instanceof Error ? error.name : 'unknown'}`);
-    return { dispose: () => undefined };
-  }
-  let alive = true;
-  let disposed = false;
   let spawnedAt: number | undefined;
   let readyAt: number | undefined;
   let uptimeMs = 0;
-  // Discarded: the worker logs nothing a user needs, and an undrained pipe could block it.
-  child.stdout?.resume();
-  child.stderr?.resume();
-  child.on('spawn', () => {
-    spawnedAt = now();
-  });
-  child.on('message', (raw) => {
-    const message = parseWorkerToMain(raw);
-    if (message === undefined) {
-      log('[ai] worker message refused');
-      return;
-    }
-    if (message.type === 'ready') {
-      readyAt = now();
-      uptimeMs = message.uptimeMs;
-      child.postMessage({ type: 'perf-load' });
-      return;
-    }
-    const builtAt = now();
-    log(
-      `[ai] perf-ai-load: spawn ${fixed((spawnedAt ?? builtAt) - forkedAt)} ms, ` +
-        `worker ready ${fixed((readyAt ?? builtAt) - forkedAt)} ms (worker uptime ${fixed(uptimeMs)} ms), ` +
-        `${String(message.models)} models built in ${fixed(message.buildMs)} ms, cold start ${fixed(builtAt - forkedAt)} ms`,
-    );
-  });
-  child.on('exit', (code) => {
-    alive = false;
-    if (!disposed) log(`[ai] worker exited (code ${String(code)})`);
-  });
-  return {
-    dispose: () => {
-      if (disposed) return;
-      disposed = true;
-      if (alive) child.kill();
+  let errorLogged = false;
+  const worker = startWorker({
+    fork,
+    onSpawn: () => {
+      spawnedAt = now();
     },
-  };
+    onMessage: (message) => {
+      switch (message.type) {
+        case 'ready':
+          // `startWorker` hands on one `ready` only; the guard keeps this consumer correct on its own too.
+          if (readyAt !== undefined) return;
+          readyAt = now();
+          uptimeMs = message.uptimeMs;
+          worker.post({ type: 'perf-load' });
+          return;
+        case 'perf-loaded': {
+          const builtAt = now();
+          log(
+            `[ai] perf-ai-load: spawn ${fixed((spawnedAt ?? builtAt) - forkedAt)} ms, ` +
+              `worker ready ${fixed((readyAt ?? builtAt) - forkedAt)} ms (worker uptime ${fixed(uptimeMs)} ms), ` +
+              `${String(message.models)} models built in ${fixed(message.buildMs)} ms, cold start ${fixed(builtAt - forkedAt)} ms`,
+          );
+          return;
+        }
+        case 'error':
+          // Once: a looping worker must not flood the log. The code is from the contract enum, never worker text.
+          if (errorLogged) return;
+          errorLogged = true;
+          log(`[ai] worker error: ${message.code}`);
+          return;
+        default: {
+          // Exhaustive: a new worker→main message type fails the typecheck here until it is handled.
+          const unhandled: never = message;
+          return unhandled;
+        }
+      }
+    },
+    // `startWorker` already logged the exit; the perf run has nothing to restart.
+    onExit: () => undefined,
+    log,
+  });
+  return { dispose: worker.kill };
 }

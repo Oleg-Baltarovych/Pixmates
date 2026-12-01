@@ -8,13 +8,14 @@ describe('buildPerfModels', () => {
   it('builds one model instance per provider package, explicitly configured, without a request', () => {
     const fetch = vi.fn(() => Promise.reject(new Error('no network in perf-load')));
     const models = buildPerfModels(fetch);
-    expect(models.map((m) => [m.provider, m.modelId])).toEqual([
-      ['anthropic.messages', 'perf-load'],
-      ['perf-load.chat', 'perf-load'],
-      ['ollama', 'perf-load'],
-    ]);
-    // Instances, never string ids (a string resolves through the Vercel gateway: ADR 003 addendum).
-    for (const model of models) expect(typeof model).toBe('object');
+    // Instances, never string ids (a string resolves through the Vercel gateway: ADR 003 addendum). Shape and count
+    // only: each provider's own `provider` string is an SDK internal.
+    expect(models).toHaveLength(3);
+    for (const model of models) {
+      expect(model).toMatchObject({ modelId: 'perf-load' });
+      expect(typeof model.doGenerate).toBe('function');
+      expect(typeof model.doStream).toBe('function');
+    }
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -54,6 +55,22 @@ describe('createWorkerLoop', () => {
     worker.onMessage({ type: 'perf-load' });
     expect(build).toHaveBeenCalledOnce();
     expect(posted).toEqual([{ type: 'perf-loaded', models: 3, buildMs: 12 }]);
+  });
+
+  // No message text crosses the port: an SDK error can echo a key, a base URL or a header.
+  it('a build that throws posts a typed error code and nothing else', () => {
+    const posted: unknown[] = [];
+    const worker = createWorkerLoop({
+      post: (m) => posted.push(m),
+      now: () => 0,
+      build: () => {
+        throw new Error('bad key sk-ant-secret');
+      },
+    });
+    expect(() => {
+      worker.onMessage({ type: 'perf-load' });
+    }).not.toThrow();
+    expect(posted).toEqual([{ type: 'error', code: 'build-failed' }]);
   });
 
   it('ignores anything outside the contract', () => {

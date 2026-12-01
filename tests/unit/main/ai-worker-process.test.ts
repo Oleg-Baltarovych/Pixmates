@@ -1,6 +1,5 @@
 // M2-02 (ADR 017 §2): main forks the AI utility process with an explicit minimal env (never `process.env`), and the
 // production switch `--perf-ai-load` starts it after ready, has it build its providers and logs the cold start.
-import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import {
   AI_WORKER_FILE,
@@ -8,8 +7,8 @@ import {
   aiWorkerForkOptions,
   perfAiLoadArg,
   startPerfAiLoad,
-  type WorkerChild,
 } from '../../../src/main/ai-host/worker-process.ts';
+import { FakeChild } from '../../fixtures/worker-child.ts';
 
 describe('aiWorkerEnv (explicit minimal env)', () => {
   const full = {
@@ -60,29 +59,6 @@ describe('perfAiLoadArg', () => {
   });
 });
 
-class FakeChild extends EventEmitter implements WorkerChild {
-  readonly sent: unknown[] = [];
-  killed = 0;
-  resumed = 0;
-  readonly stdout = {
-    resume: (): void => {
-      this.resumed++;
-    },
-  };
-  readonly stderr = {
-    resume: (): void => {
-      this.resumed++;
-    },
-  };
-  postMessage(message: unknown): void {
-    this.sent.push(message);
-  }
-  kill(): boolean {
-    this.killed++;
-    return true;
-  }
-}
-
 function harness() {
   let t = 1000;
   const logs: string[] = [];
@@ -123,6 +99,22 @@ describe('startPerfAiLoad', () => {
     expect(h.logs).toEqual([
       '[ai] perf-ai-load: spawn 40 ms, worker ready 400 ms (worker uptime 330 ms), 3 models built in 20 ms, cold start 425 ms',
     ]);
+  });
+
+  it('a second ready does not start a second build', () => {
+    const h = harness();
+    h.child.emit('message', { type: 'ready', uptimeMs: 330 });
+    h.child.emit('message', { type: 'ready', uptimeMs: 331 });
+    expect(h.child.sent).toEqual([{ type: 'perf-load' }]);
+    expect(h.logs).toEqual(['[ai] worker said ready twice (ignored)']);
+  });
+
+  it('logs a worker error code once, with no text from the worker', () => {
+    const h = harness();
+    h.child.emit('message', { type: 'ready', uptimeMs: 330 });
+    h.child.emit('message', { type: 'error', code: 'build-failed' });
+    h.child.emit('message', { type: 'error', code: 'build-failed' });
+    expect(h.logs).toEqual(['[ai] worker error: build-failed']);
   });
 
   it('refuses a malformed worker message without acting on it', () => {

@@ -88,3 +88,11 @@ export function capFling(vx: number, vy: number): { readonly vx: number; readonl
   const clamp = (v: number): number => Math.min(max, Math.max(-max, (v / larger) * max));
   return { vx: clamp(vx), vy: clamp(vy) };
 }
+
+/** AI worker port bounds (`shared/ai-worker.ts`, ADR 017 §2): worker messages are untrusted for main. */
+export const AI_WORKER_LIMITS = {
+  /** Longest duration a worker may report, ms (a cold start or build beyond it is a broken worker, not a number). */
+  msMax: 5 * 60_000,
+  /** Most model instances `perf-load` builds (one per provider package, with room to grow). */
+  perfModelsMax: 8,
+} as const;

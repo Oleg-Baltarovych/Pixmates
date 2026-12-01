@@ -13,7 +13,13 @@ describe('parseWorkerToMain (worker messages are untrusted for main)', () => {
     });
   });
 
+  it('accepts an error with a known code only (never a message text)', () => {
+    expect(parseWorkerToMain({ type: 'error', code: 'build-failed' })).toEqual({ type: 'error', code: 'build-failed' });
+  });
+
   it.each([
+    ['an error with a message text', { type: 'error', code: 'build-failed', message: 'sk-ant-secret' }],
+    ['an unknown error code', { type: 'error', code: 'oops' }],
     ['an unknown type', { type: 'delta', text: 'hi' }],
     ['an extra field', { type: 'ready', uptimeMs: 1, key: 'sk-x' }],
     ['a negative time', { type: 'ready', uptimeMs: -1 }],

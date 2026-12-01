@@ -13,15 +13,17 @@ import { join, relative } from 'node:path';
 export const MAIN_BUNDLE_FILES: readonly string[] = [
   'index.js',
   'ai-worker.js',
-  // The worker port contract (`src/shared/ai-worker.ts`), imported by both entries (named in electron.vite.config.ts).
+  // The worker port contract (`src/shared/ai-worker.ts`), imported by both entries (named in electron.vite.config.ts),
+  // with the shared modules it imports (its bounds in `shared/limits.ts` and what that file imports).
   'chunks/ai-contract.js',
 ];
 
 /** The one main-build file allowed to import the AI SDK (ADR 017 §2). */
 const AI_WORKER_BUNDLE = 'ai-worker.js';
 
-/** A static or dynamic import of `ai` (or a subpath), `@ai-sdk/*` or `ai-sdk-ollama` in emitted ESM. */
-const AI_SDK_IMPORT = /(?:\bfrom|\bimport)\s*\(?\s*["'](?:ai(?:\/[^"']*)?|@ai-sdk\/[^"']+|ai-sdk-ollama)["']/;
+/** A static or dynamic import of `ai`, `@ai-sdk/*` or `ai-sdk-ollama` (each with any subpath) in emitted ESM. */
+const AI_SDK_IMPORT =
+  /(?:\bfrom|\bimport)\s*\(?\s*["'](?:ai(?:\/[^"']*)?|@ai-sdk\/[^"']+|ai-sdk-ollama(?:\/[^"']*)?)["']/;
 
 /** Text that only dev-only code puts into a main bundle. */
 export const DEV_MARKERS = [

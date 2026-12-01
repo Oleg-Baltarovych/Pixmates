@@ -79,6 +79,7 @@ describe('findDevLeaks', () => {
       "import { createAnthropic } from '@ai-sdk/anthropic';",
       'import{createOpenAICompatible}from"@ai-sdk/openai-compatible";',
       'const m = await import("ai-sdk-ollama");',
+      'import { x } from "ai-sdk-ollama/sub";',
       'import "ai/test";',
     ];
     for (const line of sdk) {
