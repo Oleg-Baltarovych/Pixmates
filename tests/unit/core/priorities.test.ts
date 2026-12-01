@@ -28,6 +28,7 @@ const B = {
   land: { ...timed, kind: 'land' },
   sleep: { ...open, kind: 'sleep' },
   menu: { ...open, kind: 'menu' },
+  chat: { ...open, kind: 'chat', phase: 'listening', anim: 'idle_a', facing: 'left' },
   switch_out: {
     ...timed,
     kind: 'switch_out',
@@ -64,6 +65,7 @@ describe('priorityOf (SPEC §4.1 table)', () => {
     ['land', 'drag'],
     ['sleep', 'sleep'],
     ['menu', 'menu'],
+    ['chat', 'chat'],
     ['switch_out', 'switch'],
     ['switch_in', 'switch'],
     ['hidden', 'hidden'],
@@ -71,8 +73,8 @@ describe('priorityOf (SPEC §4.1 table)', () => {
     expect(priorityOf(R[kind])).toBe(PRIORITY[row]);
   });
 
-  it('orders the rows drag > hidden > switch > menu > cursor > sleep > activity', () => {
-    const order: Interrupt[] = ['drag', 'hidden', 'switch', 'menu', 'cursor', 'sleep', 'activity'];
+  it('orders the rows drag > hidden > switch > chat > menu > cursor > sleep > activity', () => {
+    const order: Interrupt[] = ['drag', 'hidden', 'switch', 'chat', 'menu', 'cursor', 'sleep', 'activity'];
     const values = order.map((row) => PRIORITY[row]);
     expect([...values].sort((a, b) => b - a)).toEqual(values);
     expect(new Set(values).size).toBe(values.length);
@@ -89,6 +91,10 @@ describe('arbitrate: an event preempts only with a higher priority', () => {
     ['sleep', 'switch'],
     ['switch_out', 'hidden'],
     ['menu', 'hidden'],
+    ['menu', 'chat'],
+    ['sleep', 'chat'],
+    ['chat', 'switch'],
+    ['chat', 'hidden'],
   ] as const)('%s yields to %s', (kind, incoming) => {
     expect(arbitrate(B[kind], incoming)).toBe('preempt');
   });
@@ -104,6 +110,10 @@ describe('arbitrate: an event preempts only with a higher priority', () => {
 
   it.each([
     ['menu', 'cursor'],
+    ['chat', 'menu'],
+    ['chat', 'cursor'],
+    ['chat', 'sleep'],
+    ['fall', 'chat'],
     ['react', 'sleep'],
     ['switch_out', 'cursor'],
     ['fall', 'cursor'],

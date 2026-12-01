@@ -42,6 +42,8 @@ export function rowOf(behavior: Behavior): Interrupt {
       return 'sleep';
     case 'menu':
       return 'menu';
+    case 'chat':
+      return 'chat';
     case 'switch_out':
     case 'switch_in':
       return 'switch';

@@ -27,3 +27,9 @@ export const CHAT_BODY = { thinking: 'think', talking: 'talk', attending: 'idle_
   'thinking' | 'talking' | 'attending',
   AnimName
 >;
+
+/**
+ * How long the reply's emotion shows before the talk body takes over (SPEC §6.1: the emotion as soon as it arrives,
+ * then `talk` while `say` streams). ≈ one emotion loop; persona-designer / owner tune it with the M2-30 capture series.
+ */
+export const CHAT_EMOTION_HOLD_MS = 1_200;

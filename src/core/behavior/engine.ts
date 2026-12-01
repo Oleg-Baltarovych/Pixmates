@@ -20,6 +20,17 @@ import { WALK_TRAVEL } from '../../content/stage.ts';
 import { samplePath, walkX } from '../../shared/motion.ts';
 import { ownValue } from '../../shared/own.ts';
 import { startActivity } from '../activities.ts';
+import {
+  advanceChat,
+  chatShow,
+  closeChat,
+  endChat,
+  onDone,
+  onTalking,
+  onThinking,
+  openChat,
+  resumeChat,
+} from '../chat.ts';
 import { enterReaction, onPointer, onPointerLeave, type CursorContext } from '../cursor.ts';
 import { bandOf } from '../mood.ts';
 import { runsAt } from '../clock.ts';
@@ -90,10 +101,16 @@ export function step(state: CoreState, event: CoreEvent, now: number): EngineSte
   const routed = then(caught, (from) => route(from, event, now));
   const woken = then(routed, (from) => afterWake(caught.state, from, now));
   const result = then(woken, (from) => advance(from, now));
-  const after = keepHoldHonest(result.state);
+  // Hidden or a switch on stage ends an open chat (M2-07), whichever path entered it.
+  const ended = endChat(keepHoldHonest(result.state));
+  const after = ended.state;
   // A poof left early (drag, hide, a fall) ends its cover cloud in this one place (D-33).
   const cut = coverCut(state, after, now);
-  const effects = tidy(result.effects, state, after);
+  const effects = tidy(
+    ended.effects.length === 0 ? result.effects : [...result.effects, ...ended.effects],
+    state,
+    after,
+  );
   return {
     state: after,
     effects: cut.length === 0 ? effects : [...effects, ...cut],
@@ -148,6 +165,17 @@ function route(state: CoreState, event: CoreEvent, now: number): StepResult {
       return onCharacterLoaded(state, event, now);
     case 'menu-closed':
       return closeMenu(state, now);
+    case 'chat':
+      return event.op === 'open' ? openChat(state, event.side, now) : closeChat(state, now);
+    case 'turn':
+      switch (event.phase) {
+        case 'thinking':
+          return onThinking(state, now);
+        case 'talking':
+          return onTalking(state, event.emotion, now);
+        case 'done':
+          return onDone(state, event.action, now);
+      }
   }
 }
 
@@ -330,6 +358,8 @@ function dueOnce(state: CoreState, now: number): StepResult {
       return advanceSwitch(state, now);
     case 'react':
       return endReaction(state, now);
+    case 'chat':
+      return advanceChat(state, now);
     case 'idle':
     case 'sit_edge':
     case 'activity':
@@ -366,6 +396,8 @@ function endReaction(state: CoreState, now: number): StepResult {
  * (shown when it just began).
  */
 function afterRest(state: CoreState, now: number, entered: boolean): StepResult {
+  // An open chat a drag / fall / landing interrupted comes back first; hidden or a waiting switch may still preempt it.
+  if (state.chat !== null) return then(resumeChat(state, now), (chatting) => settle(chatting, now));
   const settled = settle(state, now);
   if (settled.state.behavior !== state.behavior) return settled;
   return then(settled, (from) => {
@@ -453,7 +485,8 @@ function restand(state: CoreState, prevY: number, now: number): StepResult {
     case 'react':
     case 'land':
     case 'sleep':
-    case 'menu': {
+    case 'menu':
+    case 'chat': {
       const supported = checkSupport(state, now);
       if (supported.effects.length === 0) return reclamp(supported.state, prevY, now);
       // A walk cut short turns back at its live x, which a narrower work area may have left behind.
@@ -512,6 +545,8 @@ function reshow(state: CoreState, now: number): StepResult {
       return shown(still(behavior.kind, pos.x, pos.y));
     case 'menu':
       return shown(still(state.character.idle, pos.x, pos.y));
+    case 'chat':
+      return shown(chatShow(state, behavior));
     case 'sleep':
       return { state, effects: sleepShow(state) };
     case 'turn':

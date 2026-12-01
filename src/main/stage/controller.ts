@@ -717,6 +717,10 @@ export class StageController {
       case 'SetSensing':
         this.#sensing?.({ desktop: effect.desktop, idle: effect.idle });
         return;
+      case 'EndChat':
+        // The core ended the chat (hidden / switch). Nothing opens a chat yet: M2-18's chat controller aborts the turn
+        // and closes the bubble here.
+        return;
       case 'Rejected':
         this.#logCounted(this.#rejected, `[core] rejected ${effect.event}`, effect.reason, console.warn);
         return;

@@ -1,7 +1,7 @@
 // Engine replay and fuzz (plan M1-14, acceptance 1): a seeded 1 h script replays byte-identically, a run split in two
 // through a JSON copy of the state replays like the whole, and long seeded random event streams (windows appearing,
 // moving and closing, work-area and scale changes, pointer gestures — some aimed at the character — drags and flings,
-// menus, idle/power/visibility reports, switches with good, failed and late loads, fractional times, the clock
+// menus, chat open/close and turn phases (M2-07), idle/power/visibility reports, switches with good, failed and late loads, fractional times, the clock
 // stepping back) never break the engine's invariants after any step, nor those of its effect stream.
 import { describe, expect, it } from 'vitest';
 import { USER_IDLE_SLEEP_MS } from '../../../src/content/behavior.ts';
@@ -177,7 +177,19 @@ class Stream {
         ? { type: 'character-loaded', id: requested, ok: true, anims: draw.chance(0.8) ? ANIMS : ['idle_a'] }
         : { type: 'character-loaded', id: requested, ok: false };
     }
+    if (roll < 0.955) return { type: 'chat', op: 'open', side: draw.pick(['left', 'right'] as const) };
+    if (roll < 0.97) return { type: 'chat', op: 'close' };
+    if (roll < 0.99) return this.#turn();
     return { type: 'tick' };
+  }
+
+  /** A turn phase with a random emotion / action (some the pack lacks, `neutral`, none). */
+  #turn(): CoreEvent {
+    const draw = this.#draw;
+    const phase = draw.pick(['thinking', 'talking', 'done'] as const);
+    if (phase === 'thinking') return { type: 'turn', phase };
+    if (phase === 'talking') return { type: 'turn', phase, emotion: draw.pick([null, 'neutral', 'happy', 'sad']) };
+    return { type: 'turn', phase, action: draw.pick([null, 'wave', 'jump', 'point_at_chat'] as const) };
   }
 }
 
@@ -207,6 +219,7 @@ const STILL: ReadonlySet<Behavior['kind']> = new Set([
   'react',
   'land',
   'menu',
+  'chat',
   'sleep',
   'turn',
 ]);
@@ -278,6 +291,11 @@ function broken({ now, event, result }: Entry): string | null {
   if (world.layer === 'desktop' && surface.kind !== 'floor' && behavior.kind !== 'hidden' && behavior.kind !== 'drag') {
     return `window top on the desktop layer: ${at}`;
   }
+  if (behavior.kind === 'chat' && state.chat === null) return `chat without a session: ${at}`;
+  if (state.chat !== null && ['hidden', 'switch_out', 'switch_in'].includes(behavior.kind)) {
+    return `chat open while ${behavior.kind}: ${at}`;
+  }
+  if (behavior.kind === 'chat' && state.wakeAt !== behavior.until) return `chat wakeAt ≠ its beat: ${at}`;
   const shown = shows(effects);
   if (shown.length > 1) return `${String(shown.length)} Shows: ${at}`;
   if (effects.some((effect) => effect.type === 'Rejected')) return `rejected: ${at}`;
@@ -314,6 +332,7 @@ function sensingTracker(start: CoreState): (entry: Entry) => string | null {
 const REQUIRED_KINDS: readonly Behavior['kind'][] = [
   'drag',
   'menu',
+  'chat',
   'switch_in',
   'switch_out',
   'sleep',
