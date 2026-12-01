@@ -8,7 +8,7 @@ paths:
 
 - Providers come only through Vercel AI SDK 7 (`ai`, `@ai-sdk/anthropic`, `@ai-sdk/openai-compatible`, `ai-sdk-ollama`) behind `AIService`. Read `node_modules/ai/docs` (ai-sdk skill) before writing SDK code; never guess the API.
 - Model ids and endpoints come from settings/config, never hard-coded in logic. Keys come from `safeStorage`, are passed to the provider at call time, and never appear in prompts, logs or renderer state.
-- Output contract: `{ say, emotion, action? }` via structured output, validated with zod against the active character's `emotions` and the action allow-list. Fallback: a validated `[emotion]` tag. On invalid output, show `say` with the `idle` emotion; never crash.
+- Output contract: `{ say, emotion, action? }` via structured output, validated with zod against the active character's `emotions` and the action allow-list. Fallback: a validated `[emotion]` tag. The schema also accepts `neutral` (resting emotion, body `idle_a`). On invalid output, show `say` with emotion `neutral`; never crash. Personas are voice only: the base prompt lists emotion values and owns the reply-format and fact rules.
 - Tools: only read-only or in-app actions; each tool is a file in `tools/` with bounded zod args (`/ai-tool`). Privacy settings are enforced inside the tool. At most 4 steps per turn and an overall timeout; abort cleans up the stream.
 - Untrusted text is wrapped by the data-block helper, with a length limit, and is never concatenated into instructions:
   - window titles, process and file names, clipboard;

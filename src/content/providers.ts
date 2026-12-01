@@ -3,6 +3,7 @@
 // addendum). Prices are USD per 1M tokens, verified against platform.claude.com on 2026-12-01 (plan M2-00 result);
 // re-check before a release and bump `asOf`. Nothing is pre-selected (`DEFAULT_PRESET` null); «recommended» marks
 // Haiku (cloud) and Ollama (free / private).
+import { DAILY_TOKEN_BUDGET } from './ai.ts';
 
 export const PRESET_IDS = ['ollama', 'haiku', 'opus', 'openai-compatible'] as const;
 export type PresetId = (typeof PRESET_IDS)[number];
@@ -44,9 +45,10 @@ interface PresetCommon {
   readonly advanced: boolean;
   /** `native` = structured output via the SDK; `tag` = the `[emotion]` prefix fallback (SPEC §6.2). */
   readonly structured: 'native' | 'tag';
-  /** Fixed endpoint of the preset, or `null` (user-entered, https or loopback only). */
-  readonly defaultBaseUrl: string | null;
 }
+
+/** A preset with no provider options. */
+type NoOptions = Readonly<Record<string, never>>;
 
 export interface CloudPreset extends PresetCommon {
   readonly kind: 'cloud';
@@ -60,30 +62,52 @@ export interface LocalPreset extends PresetCommon {
   readonly kind: 'local';
   /** `null`: picked from the models the server lists. */
   readonly modelId: string | null;
-  readonly options: Readonly<Record<string, never>>;
+  /** The server's own endpoint (loopback); the user may change it. Cloud and custom presets have none. */
+  readonly defaultBaseUrl: string;
+  readonly options: NoOptions;
 }
 
-/** An estimate shown on the card until the measured cost per message replaces it (`MEASURED_HINT_MIN_MESSAGES`). */
+/**
+ * An estimate shown on the card until the measured cost per message replaces it (`MEASURED_HINT_MIN_MESSAGES`).
+ * - `usd`: `perMessageUsd` is a per-message estimate; `monthlyMaxUsd` is an upper bound at the default daily token
+ *   limit (the whole budget billed as output for 30 days), shown as «≤ $X a month at the default limit»;
+ * - `relative`: how many times dearer than Haiku (output price), for a preset that is only compared.
+ */
 export type CostHint =
-  | { readonly perMessageUsd: number; readonly monthlyUsd: { readonly min: number; readonly max: number } }
-  | { readonly timesHaiku: number };
+  | { readonly kind: 'usd'; readonly perMessageUsd: number; readonly monthlyMaxUsd: number }
+  | { readonly kind: 'relative'; readonly timesHaiku: number };
+
+/** Worst-case USD a month: every token of `dailyTokens` billed at the output price (USD per 1M tokens) for 30 days. */
+export const monthlyCeilingUsd = (dailyTokens: number, outPerMTok: number): number =>
+  ((dailyTokens * 30) / 1_000_000) * outPerMTok;
 
 export interface OpenAiCompatiblePreset extends PresetCommon {
   readonly kind: 'custom';
   readonly modelId: null;
-  readonly options: Readonly<Record<string, never>>;
+  readonly options: NoOptions;
+  /** i18n key of the «billed service, check your provider's prices» hint (no price is known). */
+  readonly hintKey: 'preset.openaiCompatible.priceHint';
 }
 
 export type ProviderPreset = CloudPreset | LocalPreset | OpenAiCompatiblePreset;
+
+/** The tier every normal prompt falls in (history is trimmed far below 100k). */
+const HAIKU_TIER_1: PriceTier = { upToPromptTokens: 100_000, in: 0.1, out: 0.5, cacheRead: 0.01, cacheWrite: 0.125 };
+const HAIKU_PRICES: PriceTable = {
+  asOf: '2026-12-01',
+  tiers: [HAIKU_TIER_1, { upToPromptTokens: null, in: 0.5, out: 2.5, cacheRead: 0.05, cacheWrite: 0.625 }],
+};
 
 export const PROVIDER_PRESETS = {
   ollama: {
     kind: 'local',
     recommended: true,
     advanced: false,
+    // Native structured output first; if a model fails to parse it, M2-14 decides the tag fallback (after the first
+    // native parse failure, or a per-model override), backed by an eval.
     structured: 'native',
-    defaultBaseUrl: 'http://127.0.0.1:11434',
     modelId: null,
+    defaultBaseUrl: 'http://127.0.0.1:11434',
     options: {},
   },
   haiku: {
@@ -91,25 +115,23 @@ export const PROVIDER_PRESETS = {
     recommended: true,
     advanced: false,
     structured: 'native',
-    defaultBaseUrl: null,
     modelId: 'claude-haiku-5-5',
-    prices: {
-      asOf: '2026-12-01',
-      tiers: [
-        { upToPromptTokens: 100_000, in: 0.1, out: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
-        { upToPromptTokens: null, in: 0.5, out: 2.5, cacheRead: 0.05, cacheWrite: 0.625 },
-      ],
-    },
+    prices: HAIKU_PRICES,
     options: { effort: 'low', cache: true },
-    // SPEC §6.3 estimate; the live eval (M2-27) replaces it with the measured number.
-    hint: { perMessageUsd: 0.0005, monthlyUsd: { min: 1.5, max: 5 } },
+    // Per message: an estimate (≈ 1.5k cached prefix + history in, a few hundred out). Monthly: derived from the
+    // default budget, 100k tokens a day × 30 days at the tier-1 output price = $1.50, an upper bound. The live eval
+    // (M2-27) replaces both with the measured number.
+    hint: {
+      kind: 'usd',
+      perMessageUsd: 0.0005,
+      monthlyMaxUsd: monthlyCeilingUsd(DAILY_TOKEN_BUDGET, HAIKU_TIER_1.out),
+    },
   },
   opus: {
     kind: 'cloud',
     recommended: false,
     advanced: false,
     structured: 'native',
-    defaultBaseUrl: null,
     modelId: 'claude-opus-5-5',
     prices: {
       asOf: '2026-12-01',
@@ -117,7 +139,8 @@ export const PROVIDER_PRESETS = {
     },
     // Thinking cannot be turned off on Opus 5.5; effort `low` keeps the output (and the bill) small.
     options: { effort: 'low', cache: true },
-    hint: { timesHaiku: 40 },
+    // Output price ratio, 20 / 0.5 (a test keeps it within 10 % of the price tables).
+    hint: { kind: 'relative', timesHaiku: 40 },
   },
   'openai-compatible': {
     kind: 'custom',
@@ -125,8 +148,8 @@ export const PROVIDER_PRESETS = {
     advanced: true,
     // A generic endpoint's structured-output support varies, so the validated tag fallback is the safe default.
     structured: 'tag',
-    defaultBaseUrl: null,
     modelId: null,
     options: {},
+    hintKey: 'preset.openaiCompatible.priceHint',
   },
 } as const satisfies Record<PresetId, ProviderPreset>;

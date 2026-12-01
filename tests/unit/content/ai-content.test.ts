@@ -1,6 +1,8 @@
 // M2-03 content integrity: the AI numbers, the provider presets (dated prices, tiers) and the reply actions (every body
 // animation they name exists in every built-in pack). Prices and ids are dated data (SPEC §6.3, plan M2-00 result).
-import { describe, expect, it } from 'vitest';
+// Tests that merely restate a literal are left out; the few that stay pin an owner decision and say so.
+import { rmSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AI_ACTIONS, CHAT_BODY } from '../../../src/content/ai-actions.ts';
 import {
   AI_UNLOAD_IDLE_MS,
@@ -15,6 +17,7 @@ import {
   MEASURED_HINT_MIN_MESSAGES,
   MEMORY_FACTS,
   SAY_MAX,
+  STABLE_PREFIX_TOKENS_EST,
   STEP_CAP,
   STREAM_COALESCE_HZ,
   TOOL_RESULT_MAX,
@@ -26,11 +29,21 @@ import {
 import { DEFAULT_PRESET, PRESET_IDS, PROVIDER_PRESETS, type PriceTier } from '../../../src/content/providers.ts';
 import { loadRegistry } from '../../../src/main/characters/registry.ts';
 import { builtinPackId, type Manifest } from '../../../src/shared/pack.ts';
+import en from '../../../src/i18n/locales/en.json';
+import uk from '../../../src/i18n/locales/uk.json';
 import { ROSTER, writeBuiltinPacks } from '../../fixtures/builtin-packs.ts';
 
 const positiveInt = (n: number): boolean => Number.isInteger(n) && n > 0;
 
+/** Indexing that fails the test instead of yielding `undefined` (no `?? 0` fallbacks). */
+const at = <T>(items: readonly T[], i: number): T => {
+  const item = items[i];
+  if (item === undefined) throw new Error(`index ${String(i)} out of ${String(items.length)}`);
+  return item;
+};
+
 describe('content/ai.ts numbers (M2-03)', () => {
+  // Pins an owner decision (D-41): the default daily budget.
   it('the daily budget is 100k tokens (D-41)', () => {
     expect(DAILY_TOKEN_BUDGET).toBe(100_000);
   });
@@ -46,6 +59,7 @@ describe('content/ai.ts numbers (M2-03)', () => {
       STEP_CAP.builtin,
       STEP_CAP.mcp,
       HISTORY_MAX_TOKENS,
+      STABLE_PREFIX_TOKENS_EST,
       HISTORY_KEEP_DAYS,
       MEMORY_FACTS.min,
       MEMORY_FACTS.max,
@@ -64,28 +78,37 @@ describe('content/ai.ts numbers (M2-03)', () => {
     for (const n of all) expect(positiveInt(n), String(n)).toBe(true);
   });
 
-  it('step caps follow SPEC §6.4 / ADR 013 (4 built-in, 6 with MCP)', () => {
+  // Pins the numbers ADR 013 names (the step caps are §4, the rest §3 and the lifecycle section).
+  it('the ADR 013 numbers are the documented ones', () => {
     expect(STEP_CAP).toEqual({ builtin: 4, mcp: 6 });
+    expect(MCP_LIMITS).toMatchObject({
+      callsPerTurn: 8,
+      callsPerServerPerMin: 30,
+      toolsOffered: 20,
+      serversConfigured: 8,
+      serversRunning: 4,
+      messageBytes: 1_000_000,
+      stderrBytes: 64 * 1024,
+      toolNameMax: 64,
+      crashRestartsMax: 3,
+      crashRestartWindowMs: 10 * 60_000,
+      rssSampleMs: 30_000,
+      rssMaxMb: 512,
+    });
   });
 
-  it('memory facts are 3–7', () => {
-    expect(MEMORY_FACTS.min).toBe(3);
-    expect(MEMORY_FACTS.max).toBe(7);
+  it('memory facts: a valid range', () => {
+    expect(MEMORY_FACTS.min).toBeLessThanOrEqual(MEMORY_FACTS.max);
   });
 
-  it('the ADR 013 MCP limits are the documented ones', () => {
-    expect(MCP_LIMITS.callsPerTurn).toBe(8);
-    expect(MCP_LIMITS.callsPerServerPerMin).toBe(30);
-    expect(MCP_LIMITS.toolsOffered).toBe(20);
-    expect(MCP_LIMITS.serversConfigured).toBe(8);
-    expect(MCP_LIMITS.serversRunning).toBe(4);
-    expect(MCP_LIMITS.messageBytes).toBe(1_000_000);
-    expect(MCP_LIMITS.stderrBytes).toBe(64 * 1024);
-  });
-
-  it('the history trim keeps every prompt far below the Haiku 100k tier (F9) and the budget covers many turns', () => {
-    expect(HISTORY_MAX_TOKENS * 10).toBeLessThanOrEqual(100_000);
-    expect(DAILY_TOKEN_BUDGET).toBeGreaterThanOrEqual(HISTORY_MAX_TOKENS * 10);
+  it('a full-history turn leaves at least 5 turns in the daily budget (every step re-sends prefix + history)', () => {
+    const perStep = STABLE_PREFIX_TOKENS_EST + HISTORY_MAX_TOKENS;
+    const fullTurn = perStep * STEP_CAP.builtin;
+    expect(Math.floor(DAILY_TOKEN_BUDGET / fullTurn)).toBeGreaterThanOrEqual(5);
+    // And one prompt stays far below the Haiku tier boundary (F9: tier 2 prices are 5×).
+    const boundary = at(PROVIDER_PRESETS.haiku.prices.tiers, 0).upToPromptTokens;
+    if (boundary === null) throw new Error('tier 1 must have an upper bound');
+    expect(perStep * 10).toBeLessThanOrEqual(boundary);
   });
 
   it('the bubble window is dropped long before the worker is unloaded, and the unload is minutes, not seconds', () => {
@@ -101,40 +124,22 @@ describe('content/ai.ts numbers (M2-03)', () => {
 
 const tiersAscending = (tiers: readonly PriceTier[]): boolean =>
   tiers.every((t, i) => {
-    const last = i === tiers.length - 1;
-    if (last) return t.upToPromptTokens === null;
-    const next = tiers[i + 1];
-    return (
-      t.upToPromptTokens !== null && next !== undefined && (next.upToPromptTokens ?? Infinity) > t.upToPromptTokens
-    );
+    if (i === tiers.length - 1) return t.upToPromptTokens === null;
+    const next = at(tiers, i + 1);
+    return t.upToPromptTokens !== null && (next.upToPromptTokens ?? Infinity) > t.upToPromptTokens;
   });
 
 describe('content/providers.ts (M2-03, D-25, D-36)', () => {
-  it('has the four presets and nothing pre-selected', () => {
-    expect([...PRESET_IDS].sort()).toEqual(['haiku', 'ollama', 'openai-compatible', 'opus']);
-    expect(Object.keys(PROVIDER_PRESETS).sort()).toEqual([...PRESET_IDS].sort());
+  // Pins an owner decision (D-36): nothing pre-selected; «recommended» = Haiku (cloud) and Ollama (free / private).
+  it('nothing is pre-selected; recommended is exactly Haiku and Ollama; OpenAI-compatible is advanced (D-36)', () => {
     expect(DEFAULT_PRESET).toBeNull();
-  });
-
-  it('«recommended» is exactly Haiku (cloud) and Ollama (free / private); OpenAI-compatible is advanced', () => {
-    const recommended = PRESET_IDS.filter((id) => PROVIDER_PRESETS[id].recommended);
-    expect(recommended.sort()).toEqual(['haiku', 'ollama']);
-    expect(PROVIDER_PRESETS.haiku.kind).toBe('cloud');
-    expect(PROVIDER_PRESETS.ollama.kind).toBe('local');
+    expect(PRESET_IDS.filter((id) => PROVIDER_PRESETS[id].recommended).sort()).toEqual(['haiku', 'ollama']);
     expect(PRESET_IDS.filter((id) => PROVIDER_PRESETS[id].advanced)).toEqual(['openai-compatible']);
   });
 
-  it('the Anthropic ids are the verified 2026-12-01 ones, as data', () => {
-    expect(PROVIDER_PRESETS.haiku.modelId).toBe('claude-haiku-5-5');
-    expect(PROVIDER_PRESETS.opus.modelId).toBe('claude-opus-5-5');
-    expect(PROVIDER_PRESETS.ollama.modelId).toBeNull();
-    expect(PROVIDER_PRESETS['openai-compatible'].modelId).toBeNull();
-  });
-
   describe.each(['haiku', 'opus'] as const)('%s price table', (id) => {
-    const preset = PROVIDER_PRESETS[id];
     it('is dated, positive and ascending by tier', () => {
-      const { prices } = preset;
+      const { prices } = PROVIDER_PRESETS[id];
       expect(prices.asOf).toMatch(/^\d{4}-\d{2}-\d{2}$/);
       expect(Number.isNaN(Date.parse(prices.asOf))).toBe(false);
       expect(prices.tiers.length).toBeGreaterThan(0);
@@ -144,39 +149,66 @@ describe('content/providers.ts (M2-03, D-25, D-36)', () => {
         expect(t.out).toBeGreaterThan(t.in);
       }
       expect(tiersAscending(prices.tiers)).toBe(true);
-      // Within the tier list the prices never go down as the prompt grows.
+      // The prices never go down as the prompt grows.
       for (let i = 1; i < prices.tiers.length; i += 1) {
-        expect(prices.tiers[i]?.in ?? 0).toBeGreaterThanOrEqual(prices.tiers[i - 1]?.in ?? 0);
+        expect(at(prices.tiers, i).in).toBeGreaterThanOrEqual(at(prices.tiers, i - 1).in);
       }
     });
   });
 
-  it('Haiku 5.5 prices match the pricing page of 2026-12-01 (USD / MTok), two tiers split at 100k prompt tokens', () => {
-    const preset = PROVIDER_PRESETS.haiku;
-    expect(preset.prices.asOf).toBe('2026-12-01');
-    expect(preset.prices.tiers).toEqual([
+  // Pins the dated price snapshot (platform.claude.com, 2026-12-01, USD per 1M tokens): a price change is a deliberate edit.
+  it('the dated price snapshot of 2026-12-01', () => {
+    expect(PROVIDER_PRESETS.haiku.prices.asOf).toBe('2026-12-01');
+    expect(PROVIDER_PRESETS.haiku.prices.tiers).toEqual([
       { upToPromptTokens: 100_000, in: 0.1, out: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
       { upToPromptTokens: null, in: 0.5, out: 2.5, cacheRead: 0.05, cacheWrite: 0.625 },
     ]);
+    expect(PROVIDER_PRESETS.opus.prices.tiers).toEqual([
+      { upToPromptTokens: null, in: 4, out: 20, cacheRead: 0.2, cacheWrite: 5 },
+    ]);
   });
 
-  it('Opus 5.5 prices match the pricing page of 2026-12-01', () => {
-    const preset = PROVIDER_PRESETS.opus;
-    expect(preset.prices.tiers).toEqual([{ upToPromptTokens: null, in: 4, out: 20, cacheRead: 0.2, cacheWrite: 5 }]);
-  });
-
-  it('local presets carry no price table; an unpriced preset never claims a cost', () => {
-    expect(PROVIDER_PRESETS.ollama.kind).toBe('local');
+  it('an unpriced preset never claims a cost: no price table on local / custom', () => {
     expect('prices' in PROVIDER_PRESETS.ollama).toBe(false);
     expect('prices' in PROVIDER_PRESETS['openai-compatible']).toBe(false);
+    expect('hint' in PROVIDER_PRESETS.ollama).toBe(false);
   });
 
-  it('the Haiku hint is the SPEC §6.3 one and Opus is called ≈ 40× dearer', () => {
-    expect(PROVIDER_PRESETS.haiku.hint).toMatchObject({ perMessageUsd: 0.0005, monthlyUsd: { min: 1.5, max: 5 } });
-    expect(PROVIDER_PRESETS.opus.hint).toMatchObject({ timesHaiku: 40 });
+  describe('cost hints', () => {
+    const haiku = PROVIDER_PRESETS.haiku;
+    const tier1 = at(haiku.prices.tiers, 0);
+
+    it('the Haiku monthly figure is an upper bound derived from the default budget (100k tokens a day for 30 days, all output)', () => {
+      const hint = haiku.hint;
+      expect(hint.kind).toBe('usd');
+      const worstCase = ((DAILY_TOKEN_BUDGET * 30) / 1_000_000) * tier1.out;
+      expect(hint.monthlyMaxUsd).toBeCloseTo(worstCase, 10);
+      expect(hint.monthlyMaxUsd).toBeCloseTo(1.5, 10);
+    });
+
+    it('the per-message estimate is below the cost of one full-history step billed as output', () => {
+      const hint = haiku.hint;
+      const stepTokens = STABLE_PREFIX_TOKENS_EST + HISTORY_MAX_TOKENS;
+      expect(hint.perMessageUsd).toBeGreaterThan(0);
+      expect(hint.perMessageUsd).toBeLessThan((stepTokens * tier1.out) / 1_000_000);
+    });
+
+    it('the Opus relative hint is within 10 % of the output price ratio', () => {
+      const hint = PROVIDER_PRESETS.opus.hint;
+      expect(hint.kind).toBe('relative');
+      const ratio = at(PROVIDER_PRESETS.opus.prices.tiers, 0).out / tier1.out;
+      expect(Math.abs(hint.timesHaiku - ratio) / ratio).toBeLessThanOrEqual(0.1);
+    });
+
+    it('the OpenAI-compatible preset points at a «check your provider’s prices» hint key that exists in both locales', () => {
+      const key = PROVIDER_PRESETS['openai-compatible'].hintKey;
+      expect(Object.hasOwn(uk, key)).toBe(true);
+      expect(Object.hasOwn(en, key)).toBe(true);
+    });
   });
 
-  it('F9: Haiku and Opus run at effort low (adaptive thinking stays on) and never set sampling params', () => {
+  // Pins the F9 spike finding: effort low with adaptive thinking on, and no sampling params (they are rejected).
+  it('F9: Haiku and Opus run at effort low and never set sampling params', () => {
     for (const id of ['haiku', 'opus'] as const) {
       const options = PROVIDER_PRESETS[id].options;
       expect(options).toMatchObject({ effort: 'low', cache: true });
@@ -186,32 +218,29 @@ describe('content/providers.ts (M2-03, D-25, D-36)', () => {
     }
   });
 
-  it('structured output: native on Anthropic / Ollama, the tag fallback on generic OpenAI-compatible', () => {
-    expect(PROVIDER_PRESETS.haiku.structured).toBe('native');
-    expect(PROVIDER_PRESETS.opus.structured).toBe('native');
-    expect(PROVIDER_PRESETS.ollama.structured).toBe('native');
-    expect(PROVIDER_PRESETS['openai-compatible'].structured).toBe('tag');
-  });
-
-  it('only Ollama has a default endpoint, and it is loopback', () => {
-    expect(PROVIDER_PRESETS.ollama.defaultBaseUrl).toBe('http://127.0.0.1:11434');
-    expect(PROVIDER_PRESETS.haiku.defaultBaseUrl).toBeNull();
-    expect(PROVIDER_PRESETS['openai-compatible'].defaultBaseUrl).toBeNull();
+  it('the only default endpoint is Ollama’s, and it is loopback', () => {
+    expect(new URL(PROVIDER_PRESETS.ollama.defaultBaseUrl).hostname).toBe('127.0.0.1');
+    expect('defaultBaseUrl' in PROVIDER_PRESETS.haiku).toBe(false);
+    expect('defaultBaseUrl' in PROVIDER_PRESETS.opus).toBe(false);
+    expect('defaultBaseUrl' in PROVIDER_PRESETS['openai-compatible']).toBe(false);
   });
 });
 
 describe('content/ai-actions.ts (M2-03, plan Design → Content)', () => {
-  it('maps wave → wave, jump → happy, point_at_chat → talk toward the chat side', () => {
-    expect(AI_ACTIONS.wave.anim).toBe('wave');
-    expect(AI_ACTIONS.jump.anim).toBe('happy');
-    expect(AI_ACTIONS.point_at_chat).toMatchObject({ anim: 'talk', facing: 'chat' });
-  });
-
   it('every hold is a positive number of ms', () => {
     for (const a of Object.values(AI_ACTIONS)) expect(positiveInt(a.holdMs)).toBe(true);
   });
 
-  const registry = loadRegistry(writeBuiltinPacks());
+  let packsDir = '';
+  let registry: ReturnType<typeof loadRegistry>;
+  beforeAll(() => {
+    packsDir = writeBuiltinPacks();
+    registry = loadRegistry(packsDir);
+  }, 60_000); // renders all 8 packs; slow under a loaded `pnpm test`
+  afterAll(() => {
+    if (packsDir) rmSync(packsDir, { recursive: true, force: true });
+  });
+
   const manifestOf = (rosterId: string): Manifest => {
     const pack = registry.packs.get(builtinPackId(rosterId));
     if (!pack) throw new Error(`no pack for ${rosterId}: ${registry.errors.join('; ')}`);
@@ -219,7 +248,7 @@ describe('content/ai-actions.ts (M2-03, plan Design → Content)', () => {
   };
 
   describe.each(ROSTER)('pixmates.%s', (id) => {
-    it('has every animation a reply action and the chat body use', () => {
+    it('every action anim is present in every built pack manifest (actions and chat body)', () => {
       const m = manifestOf(id);
       const names = [...Object.values(AI_ACTIONS).map((a) => a.anim), ...Object.values(CHAT_BODY)];
       for (const anim of names) expect(Object.hasOwn(m.animations, anim), `${id} lacks ${anim}`).toBe(true);

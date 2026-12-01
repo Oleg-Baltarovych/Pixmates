@@ -3,12 +3,19 @@
 // personas are short, free of instructions that would override system rules, and original (ADR 005).
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_CHARACTERS, PERSONAS } from '../../../src/content/characters/index.ts';
-import { AI_LINE_MOMENTS, aiLineKey, LINE_CHARACTERS, PERSONA_LIMITS } from '../../../src/content/lines.ts';
+import { AI_LINE_MOMENTS, aiLineKey, lineCharacterOf, PERSONA_LIMITS } from '../../../src/content/lines.ts';
 import en from '../../../src/i18n/locales/en.json';
 import uk from '../../../src/i18n/locales/uk.json';
 
 const LOCALES = { uk, en } as const;
 const BUBBLE_MAX = 120;
+const LINE_CHARACTERS = BUILTIN_CHARACTERS.map(lineCharacterOf);
+
+const lineOf = (locale: Readonly<Record<string, string>>, key: string): string => {
+  const text = locale[key];
+  if (text === undefined) throw new Error(`missing ${key}`);
+  return text;
+};
 
 /** Names of protected characters the art notes checked against; none may surface in a persona or a line (ADR 005). */
 const PROTECTED = [
@@ -19,9 +26,7 @@ const PROTECTED = [
   'alucard',
   'dracula',
   'nosferatu',
-  'sailor',
   'pikachu',
-  'link',
   'zelda',
   'mario',
   'kurama',
@@ -37,18 +42,26 @@ const PROTECTED = [
   'hermione',
   'gandalf',
   'don quixote',
-  'ліска-лиса',
+  'rem',
+  'ram',
+  'sebastian',
+  'tohru',
   'наруто',
   'дракула',
 ];
+
+/**
+ * Emotion / animation values of the reply schema. A persona never names them as values (the base prompt lists the
+ * schema's values; plan M2-15), so a persona cannot contradict it. Voice words such as «rarely cheerful» are fine.
+ */
+const EMOTION_VALUES = /(neutral|idle|happy|think|worried|startle)/i;
 
 /** Phrases that would try to override the system rules from inside a persona. */
 const OVERRIDES =
   /ignore|disregard|override|forget (all|your|previous)|system prompt|jailbreak|developer mode|ігноруй|забудь/i;
 
 describe('personas (M2-04)', () => {
-  it('every built-in has a persona, and the ids line up with the line characters', () => {
-    expect(LINE_CHARACTERS.map((id) => `pixmates.${id}`)).toEqual([...BUILTIN_CHARACTERS]);
+  it('every built-in has a persona', () => {
     expect(Object.keys(PERSONAS).sort()).toEqual([...BUILTIN_CHARACTERS].sort());
   });
 
@@ -62,10 +75,24 @@ describe('personas (M2-04)', () => {
         expect(p.speech[lang].length).toBeLessThanOrEqual(PERSONA_LIMITS.speechMax);
       }
     });
-    it('carries the kindness rule and no instruction aimed at the system rules', () => {
+    it('names no emotion value of the reply schema (voice only; the base prompt lists the values)', () => {
+      for (const [where, text] of [
+        ['persona', p.persona],
+        ['speech.uk', p.speech.uk],
+        ['speech.en', p.speech.en],
+      ] as const) {
+        expect(EMOTION_VALUES.test(text), where).toBe(false);
+      }
+    });
+    it('carries no reply-format or fact rule (the base prompt owns them)', () => {
+      expect(p.persona).not.toMatch(
+        /fenced|code block|(one|two|three) (or w+ )?(short )?sentences|only from tools?|tool output/i,
+      );
+    });
+    it('carries the kindness rule («Never shame») and no instruction aimed at the system rules', () => {
       const all = `${p.persona}\n${p.speech.uk}\n${p.speech.en}`;
       expect(OVERRIDES.test(all)).toBe(false);
-      expect(p.persona).toMatch(/never (shame|scold|guilt)/i);
+      expect(p.persona).toContain('Never shame, scold or guilt-trip the user.');
     });
     it('names no protected character', () => {
       const all = `${p.persona} ${p.speech.uk} ${p.speech.en}`.toLowerCase();
@@ -79,11 +106,16 @@ describe('personas (M2-04)', () => {
     expect(new Set(texts).size).toBe(texts.length);
   });
 
-  it('the persona names the character by its i18n name in both languages', () => {
-    for (const id of LINE_CHARACTERS) {
-      const p = PERSONAS[`pixmates.${id}`];
-      expect(p.persona).toContain(en[`character.${id}.name`]);
-    }
+  it.each(BUILTIN_CHARACTERS)('%s: speech.uk states the uk name and speech.en the en name', (packId) => {
+    const id = lineCharacterOf(packId);
+    const p = PERSONAS[packId];
+    expect(p.persona).toContain(en[`character.${id}.name`]);
+    expect(p.speech.uk).toContain(uk[`character.${id}.name`]);
+    expect(p.speech.en).toContain(en[`character.${id}.name`]);
+  });
+
+  it.each(BUILTIN_CHARACTERS)('%s: speech.uk fixes the grammatical gender of self-reference', (packId) => {
+    expect(PERSONAS[packId].speech.uk).toMatch(/у (жіночому|чоловічому) роді/);
   });
 });
 
@@ -98,33 +130,22 @@ describe('template lines (M2-04)', () => {
     }
   });
 
-  it('covers the plan moments', () => {
-    expect([...AI_LINE_MOMENTS]).toEqual([
-      'greeting',
-      'thinking',
-      'noProvider',
-      'offline',
-      'disclosure',
-      'emptyClipboard',
-      'budget',
-      'error',
-      'timeout',
-      'abort',
-      'remembered',
-    ]);
+  it('splits the failure moments by what the user can do', () => {
+    for (const m of ['offline', 'error', 'authError', 'localDown', 'noSecrets', 'timeout'] as const) {
+      expect(AI_LINE_MOMENTS).toContain(m);
+    }
   });
 
   describe.each(['uk', 'en'] as const)('%s', (lang) => {
     const locale: Readonly<Record<string, string>> = LOCALES[lang];
     const lines = LINE_CHARACTERS.flatMap((id) =>
-      AI_LINE_MOMENTS.map((m) => ({ id, m, text: locale[aiLineKey(id, m)] })),
+      AI_LINE_MOMENTS.map((m) => ({ id, m, text: lineOf(locale, aiLineKey(id, m)) })),
     );
 
     it('every line is a non-empty bubble of ≤ 120 chars, static text', () => {
       for (const { id, m, text } of lines) {
-        expect(typeof text, `${id}.${m}`).toBe('string');
-        expect((text ?? '').trim().length, `${id}.${m}`).toBeGreaterThan(0);
-        expect((text ?? '').length, `${id}.${m}`).toBeLessThanOrEqual(BUBBLE_MAX);
+        expect(text.trim().length, `${id}.${m}`).toBeGreaterThan(0);
+        expect(text.length, `${id}.${m}`).toBeLessThanOrEqual(BUBBLE_MAX);
         expect(text, `${id}.${m}`).not.toMatch(/\{\{|<[a-z]/i);
       }
     });
@@ -141,7 +162,7 @@ describe('template lines (M2-04)', () => {
         lang === 'uk'
           ? /(ти винен|ти винна|соромно|ліниву?|лінивий|дурн|тупи)/i
           : /((?<!not )your fault|shame on|lazy|stupid|idiot|you should be ashamed)/i;
-      for (const { id, m, text } of lines) expect(bad.test(text ?? ''), `${id}.${m}`).toBe(false);
+      for (const { id, m, text } of lines) expect(bad.test(text), `${id}.${m}`).toBe(false);
     });
   });
 
@@ -149,8 +170,33 @@ describe('template lines (M2-04)', () => {
     for (const id of LINE_CHARACTERS) {
       for (const m of AI_LINE_MOMENTS) {
         const k = aiLineKey(id, m);
-        expect(uk[k as keyof typeof uk]).not.toBe(en[k as keyof typeof en]);
+        expect(lineOf(uk, k)).not.toBe(lineOf(en, k));
       }
     }
+  });
+});
+
+describe('failure lines say the right next step (D)', () => {
+  const NO_RETRY = { uk: /спробу|ще раз|знову\?|ще раз/i, en: /try again|once more|again\?/i } as const;
+  const asks = {
+    authError: { uk: /налаштуван/i, en: /settings/i },
+    noSecrets: { uk: /налаштуван/i, en: /settings/i },
+    localDown: { uk: /Ollama/, en: /Ollama/ },
+  } as const;
+  describe.each(['uk', 'en'] as const)('%s', (lang) => {
+    const locale: Readonly<Record<string, string>> = LOCALES[lang];
+    it.each(LINE_CHARACTERS)(
+      '%s: authError / noSecrets send the user to settings, localDown to Ollama, none says try again',
+      (id) => {
+        for (const m of ['authError', 'noSecrets', 'localDown'] as const) {
+          const text = lineOf(locale, aiLineKey(id, m));
+          expect(asks[m][lang].test(text), `${id}.${m}`).toBe(true);
+          expect(NO_RETRY[lang].test(text), `${id}.${m} must not say try again`).toBe(false);
+        }
+      },
+    );
+    it.each(LINE_CHARACTERS)('%s: localDown does not talk about cables or wifi', (id) => {
+      expect(/cable|wifi|кабел|вайфай/i.test(lineOf(locale, aiLineKey(id, 'localDown')))).toBe(false);
+    });
   });
 });

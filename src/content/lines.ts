@@ -7,15 +7,27 @@
 // copies a catchphrase, a name, a signature phrase or a trait set of a protected character (anime, cartoons, games);
 // aphorisms and jokes are made up for the character, not quoted. The art notes' lookalike checks (docs/art/<id>.md)
 // stay in force: a new line or persona is checked against them.
+import type { BUILTIN_CHARACTERS } from './characters/index.ts';
 
-/** The built-in roster as short ids (the keys' `<id>`; pack ids are `pixmates.<id>`), in roster order. */
-export const LINE_CHARACTERS = ['maid', 'kitsune', 'witch', 'goth', 'ronin', 'coder', 'knight', 'vampire'] as const;
-export type LineCharacter = (typeof LINE_CHARACTERS)[number];
+/** `pixmates.<id>` → `<id>` (the keys' `<id>`), so the roster lives in one place: `BUILTIN_CHARACTERS`. */
+type ShortId<T extends string> = T extends `pixmates.${infer Id}` ? Id : never;
+export type LineCharacter = ShortId<(typeof BUILTIN_CHARACTERS)[number]>;
+
+/** The line id of a built-in pack id. */
+export const lineCharacterOf = (packId: (typeof BUILTIN_CHARACTERS)[number]): LineCharacter =>
+  // The template-literal type above is exactly `packId` without its `pixmates.` prefix.
+  packId.slice('pixmates.'.length) as LineCharacter;
 
 /**
- * The non-AI moments every character has a line for: the chat opening, waiting, and the ways a turn can end without a
- * model answer (no provider / no network / first-use notice / nothing to explain / budget used / provider error /
- * timeout / user stop), plus the «remembered» trace of `remember_fact`.
+ * The non-AI moments every character has a line for: the chat opening, waiting, and the ways a turn ends without a
+ * model answer, plus the «remembered» trace of `remember_fact`. The failure moments are split by what the user can do:
+ * - `offline`: the network is really gone (check the connection);
+ * - `error`: a transient provider failure (trying again is sensible);
+ * - `authError`: the key is invalid / revoked, or billing / the spend limit blocks it (check settings; no «try again»);
+ * - `localDown`: a local server is not running or its model is not pulled (start Ollama / pull the model; no cable talk);
+ * - `noSecrets`: a key is saved but cannot be read (re-enter it in settings);
+ * - `timeout`: the model or provider was slow (nothing the user did wrong).
+ * The planner maps its outcomes and the worker's error codes onto these (plan M2-06 / M2-16).
  */
 export const AI_LINE_MOMENTS = [
   'greeting',
@@ -26,6 +38,9 @@ export const AI_LINE_MOMENTS = [
   'emptyClipboard',
   'budget',
   'error',
+  'authError',
+  'localDown',
+  'noSecrets',
   'timeout',
   'abort',
   'remembered',
@@ -39,9 +54,16 @@ export const aiLineKey = (id: LineCharacter, moment: AiLineMoment): AiLineKey =>
 
 /** A character's persona (assembled into the system prompt by `main/ai/prompt.ts`, M2-15). */
 export interface Persona {
-  /** English system-prompt fragment: who, voice, do / don't, emotion use. Never instructions about system rules. */
+  /**
+   * English system-prompt fragment: who, voice, do / don't. Voice only: no schema values (the base prompt lists the
+   * reply schema's emotions and actions), no reply format, no fact rules (the base prompt owns those, plan M2-15), no
+   * instructions about system rules.
+   */
   readonly persona: string;
-  /** Per interface language: how this voice sounds in that language (written in it, not translated). */
+  /**
+   * Per interface language, written in it (not translated): the character's name there, how the voice sounds and, in
+   * Ukrainian, the grammatical gender of self-reference.
+   */
   readonly speech: { readonly uk: string; readonly en: string };
 }
 

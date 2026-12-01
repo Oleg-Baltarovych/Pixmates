@@ -15,22 +15,37 @@ export const UNTRUSTED_BLOCK_MAX = 4_000;
 export const TOOL_RESULT_MAX = 2_000;
 
 // --- A turn ---
-/** Whole-turn timeout, ms, tool waits included: generous for a local model's first token, short enough to end a hang. */
+/**
+ * Whole-turn timeout, ms: generous for a local model's first token, short enough to end a hang. Built-in tool waits
+ * count; time spent waiting for the user's approval of an MCP call does not (ADR 013: the clock pauses while a
+ * confirmation is pending, the approval has its own expiry).
+ */
 export const TURN_TIMEOUT_MS = 60_000;
 /** Tool-loop step cap (SPEC §6.4, ADR 013): 4 with built-in tools only, 6 once MCP tools are offered. */
 export const STEP_CAP = { builtin: 4, mcp: 6 } as const;
 /**
  * Conversation history kept in a prompt, in estimated tokens. Far below the Haiku 100k prompt tier (F9: tier 2 prices
- * are 5×), and a full history costs ≈ 0.6 % of `DAILY_TOKEN_BUDGET` a turn.
+ * are 5×). Every step of a turn re-sends the prefix and the history, so a full-history turn costs about
+ * `(STABLE_PREFIX_TOKENS_EST + HISTORY_MAX_TOKENS) × steps`: 4 500 a step, 18 000 for a 4-step built-in turn, which
+ * leaves ≥ 5 such turns in `DAILY_TOKEN_BUDGET` (a test models exactly this).
  */
-export const HISTORY_MAX_TOKENS = 6_000;
+export const HISTORY_MAX_TOKENS = 3_000;
+/**
+ * Estimated tokens of the stable prompt prefix (base rules + persona ≤ 225 + tool declarations + reply schema), re-sent
+ * on every step. An estimate for the budget arithmetic only; M2-27 replaces it with the measured number.
+ */
+export const STABLE_PREFIX_TOKENS_EST = 1_500;
 /** Stored conversations older than this many days are pruned on open (migration 002). */
 export const HISTORY_KEEP_DAYS = 30;
 /** Memory facts in a prompt: 3–7 (SPEC §6.5); `textMax` per fact (it is user-visible and editable text). */
 export const MEMORY_FACTS = { min: 3, max: 7, textMax: 200 } as const;
 
 // --- Budget (D-41) ---
-/** Tokens per local day, input + output (reasoning counted as output), for every provider. Used up → template lines. */
+/**
+ * Tokens per local day, for every provider. Used up → template lines. The counter adds input + output tokens
+ * (reasoning counted as output) and cache-read tokens at full weight: simple and conservative, a cached prefix still
+ * counts in full. M2-27 measures the real numbers and the owner may relax this.
+ */
 export const DAILY_TOKEN_BUDGET = 100_000;
 /** The measured cost per message replaces the preset hint once this many messages have been counted. */
 export const MEASURED_HINT_MIN_MESSAGES = 20;
@@ -51,13 +66,20 @@ export const CHAT_SEND_RATE = { burst: 3, perMinute: 12 } as const;
 /** Streamed `emotion` / `delta` are coalesced to this many pushes a second (≈ 67 ms; the page batches per frame too). */
 export const STREAM_COALESCE_HZ = 15;
 
-// --- MCP limits (ADR 013 §3): only the policy tests read them in M2; the client lands in M-MCP ---
+// --- MCP limits (ADR 013 §3): only the policy tests read them in M2; the kill grace, approval TTL and MCP turn timeout have no number in the ADR yet (M-MCP); the client lands in M-MCP ---
 export const MCP_LIMITS = {
   callsPerTurn: 8,
   callsPerServerPerMin: 30,
   toolsOffered: 20,
   serversConfigured: 8,
   serversRunning: 4,
+  /** `mcp_<server>_<tool>` names are capped at this many characters. */
+  toolNameMax: 64,
+  /** A crashed server restarts with backoff at most `crashRestartsMax` times per `crashRestartWindowMs`, then stays off. */
+  crashRestartsMax: 3,
+  crashRestartWindowMs: 10 * 60_000,
+  /** RSS is sampled this often while a server runs, ms. */
+  rssSampleMs: 30_000,
   /** JSON-RPC message cap, bytes (larger → disconnect). */
   messageBytes: 1_000_000,
   /** stderr ring buffer, bytes. */
