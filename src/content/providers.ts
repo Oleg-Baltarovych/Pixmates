@@ -119,7 +119,7 @@ export const PROVIDER_PRESETS = {
     prices: HAIKU_PRICES,
     options: { effort: 'low', cache: true },
     // Per message: an estimate (≈ 1.5k cached prefix + history in, a few hundred out). Monthly: derived from the
-    // default budget, 100k tokens a day × 30 days at the tier-1 output price = $1.50, an upper bound. The live eval
+    // default budget, 500k tokens a day × 30 days at the tier-1 output price = $7.50 (D-44), an upper bound. The live eval
     // (M2-27) replaces both with the measured number.
     hint: {
       kind: 'usd',

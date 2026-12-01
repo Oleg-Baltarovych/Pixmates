@@ -3,6 +3,7 @@
 // Tests that merely restate a literal are left out; the few that stay pin an owner decision and say so.
 import { rmSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { turnEstimate } from '../../../src/core/ai/turn.ts';
 import { AI_ACTIONS, CHAT_BODY } from '../../../src/content/ai-actions.ts';
 import {
   AI_UNLOAD_IDLE_MS,
@@ -43,9 +44,9 @@ const at = <T>(items: readonly T[], i: number): T => {
 };
 
 describe('content/ai.ts numbers (M2-03)', () => {
-  // Pins an owner decision (D-41): the default daily budget.
-  it('the daily budget is 100k tokens (D-41)', () => {
-    expect(DAILY_TOKEN_BUDGET).toBe(100_000);
+  // Pins an owner decision (D-44, was 100k in D-41): the default daily budget.
+  it('the daily budget is 500k tokens (D-44)', () => {
+    expect(DAILY_TOKEN_BUDGET).toBe(500_000);
   });
 
   it('every limit is a positive integer', () => {
@@ -101,10 +102,15 @@ describe('content/ai.ts numbers (M2-03)', () => {
     expect(MEMORY_FACTS.min).toBeLessThanOrEqual(MEMORY_FACTS.max);
   });
 
-  it('a full-history turn leaves at least 5 turns in the daily budget (every step re-sends prefix + history)', () => {
+  it('the default budget admits at least 10 worst-case built-in turns (core turnEstimate, content limits)', () => {
+    const worstTurn = turnEstimate({
+      historyTokens: HISTORY_MAX_TOKENS,
+      messageChars: USER_MESSAGE_MAX + MEMORY_FACTS.max * MEMORY_FACTS.textMax,
+      attachmentChars: CLIPBOARD_MAX,
+      maxSteps: STEP_CAP.builtin,
+    });
+    expect(Math.floor(DAILY_TOKEN_BUDGET / worstTurn)).toBeGreaterThanOrEqual(10);
     const perStep = STABLE_PREFIX_TOKENS_EST + HISTORY_MAX_TOKENS;
-    const fullTurn = perStep * STEP_CAP.builtin;
-    expect(Math.floor(DAILY_TOKEN_BUDGET / fullTurn)).toBeGreaterThanOrEqual(5);
     // And one prompt stays far below the Haiku tier boundary (F9: tier 2 prices are 5×).
     const boundary = at(PROVIDER_PRESETS.haiku.prices.tiers, 0).upToPromptTokens;
     if (boundary === null) throw new Error('tier 1 must have an upper bound');
@@ -178,12 +184,12 @@ describe('content/providers.ts (M2-03, D-25, D-36)', () => {
     const haiku = PROVIDER_PRESETS.haiku;
     const tier1 = at(haiku.prices.tiers, 0);
 
-    it('the Haiku monthly figure is an upper bound derived from the default budget (100k tokens a day for 30 days, all output)', () => {
+    it('the Haiku monthly figure is an upper bound derived from the default budget (500k tokens a day for 30 days, all output)', () => {
       const hint = haiku.hint;
       expect(hint.kind).toBe('usd');
       const worstCase = ((DAILY_TOKEN_BUDGET * 30) / 1_000_000) * tier1.out;
       expect(hint.monthlyMaxUsd).toBeCloseTo(worstCase, 10);
-      expect(hint.monthlyMaxUsd).toBeCloseTo(1.5, 10);
+      expect(hint.monthlyMaxUsd).toBeCloseTo(7.5, 10);
     });
 
     it('the per-message estimate is below the cost of one full-history step billed as output', () => {

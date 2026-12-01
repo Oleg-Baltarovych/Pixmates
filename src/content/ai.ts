@@ -63,8 +63,8 @@ export const STEP_CAP = { builtin: 4, mcp: 6 } as const;
 /**
  * Conversation history kept in a prompt, in estimated tokens. Far below the Haiku 100k prompt tier (F9: tier 2 prices
  * are 5×). Every step of a turn re-sends the prefix and the history, so a full-history turn costs about
- * `(STABLE_PREFIX_TOKENS_EST + HISTORY_MAX_TOKENS) × steps`: 4 500 a step, 18 000 for a 4-step built-in turn, which
- * leaves ≥ 5 such turns in `DAILY_TOKEN_BUDGET` (a test models exactly this).
+ * `(STABLE_PREFIX_TOKENS_EST + HISTORY_MAX_TOKENS) × steps`: 4 500 a step, 18 000 for a 4-step built-in turn; the
+ * reserved worst case (`turnEstimate`, ≈ 38k) still leaves ≥ 10 turns in `DAILY_TOKEN_BUDGET` (a test models this).
  */
 export const HISTORY_MAX_TOKENS = 3_000;
 /**
@@ -100,8 +100,10 @@ export const MEMORY_FACTS = { min: 3, max: 7, textMax: 200 } as const;
  * one counter = the sum over all providers for the local day. Simple and conservative: a cached prefix still counts in
  * full. Used up → template lines. Before a call the whole turn is reserved (`core/ai/turn.ts` `turnEstimate`). M2-27
  * measures the real numbers and the owner may relax this.
+ * 500 000 (D-44, was 100 000 in D-41): the whole-turn reservation is ≈ 25k typical / ≈ 38k worst case, so 100k allowed
+ * only 6–12 turns a day; at Haiku prices 500k is ≤ $0.25 a day. The counting rule is unchanged.
  */
-export const DAILY_TOKEN_BUDGET = 100_000;
+export const DAILY_TOKEN_BUDGET = 500_000;
 /** The measured cost per message replaces the preset hint once this many messages have been counted. */
 export const MEASURED_HINT_MIN_MESSAGES = 20;
 
