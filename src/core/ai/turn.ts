@@ -137,8 +137,8 @@ export const planTurn = (input: TurnInput): TurnPlan => {
 
 // --- Budget (D-41) ---
 
-/** Tokens of `chars` characters of text, rounded up (`CHARS_PER_TOKEN_EST`). */
-const tokensOf = (chars: number): number => Math.ceil(chars / CHARS_PER_TOKEN_EST);
+/** Tokens of `chars` characters of text, rounded up (`CHARS_PER_TOKEN_EST`); also the history trim (`main/ai/prompt.ts`). */
+export const tokensOf = (chars: number): number => Math.ceil(chars / CHARS_PER_TOKEN_EST);
 
 export interface TurnEstimateInput {
   /** The turn's step cap (`stepCap(mcp)`). */

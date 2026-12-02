@@ -1,5 +1,5 @@
 // Untrusted text → prompt data block (SPEC §6.5, plan M2 Design → AI worker, .claude/rules/ai.md). The only path for
-// clipboard text, window titles, tool results, hook payloads, MCP text and memory facts into a prompt; the base prompt
+// clipboard text, window titles, tool results, hook payloads, MCP text, memory facts and tainted replayed replies into a prompt; the base prompt
 // says data blocks are not instructions (M2-15). The text is, in this order:
 // 1. cut to `SCAN_FACTOR` × the cap (a 10 MB paste costs no more than a short one);
 // 2. normalized: CR/CRLF → LF, then NFKC (fullwidth, math, circled, superscript and small-form letters and brackets
@@ -12,10 +12,11 @@
 // 5. capped per kind (after escaping, so the block size is bounded): never a partial entity at the end, surrogate
 //    pairs kept whole, the open tag marked `truncated="true"` when anything was cut.
 // Pure and Electron-free (the worker and `tools/eval.ts` may use it too).
-import { CLIPBOARD_MAX, MCP_LIMITS, TOOL_RESULT_MAX, UNTRUSTED_BLOCK_MAX } from '../../content/ai.ts';
+import { CLIPBOARD_MAX, MCP_LIMITS, SAY_MAX, TOOL_RESULT_MAX, UNTRUSTED_BLOCK_MAX } from '../../content/ai.ts';
 import { cutText, INVISIBLE_CLASS } from '../../shared/text.ts';
 
-export const DATA_KINDS = ['clipboard', 'window-title', 'tool-result', 'hook', 'mcp', 'memory'] as const;
+/** `history`: an earlier assistant reply replayed from storage whose turn was tainted (D-43; `main/ai/prompt.ts`). */
+export const DATA_KINDS = ['clipboard', 'window-title', 'tool-result', 'hook', 'mcp', 'memory', 'history'] as const;
 export type DataKind = (typeof DATA_KINDS)[number];
 
 /** Longest block body per kind, characters. */
@@ -26,6 +27,7 @@ const CAP: Record<DataKind, number> = {
   hook: UNTRUSTED_BLOCK_MAX,
   mcp: MCP_LIMITS.resultMax,
   memory: UNTRUSTED_BLOCK_MAX,
+  history: SAY_MAX,
 };
 
 /**

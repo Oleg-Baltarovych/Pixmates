@@ -134,6 +134,19 @@ export const HISTORY_KEEP_DAYS = 30;
  */
 export const MEMORY_FACTS = { min: 3, max: 7, textMax: 200, storedMax: 50 } as const;
 
+/**
+ * The day part named in a prompt's state summary (SPEC §6.5 «час доби»), by the local hour it starts at, ascending from
+ * 0 (the last one runs to midnight). Model-facing words; the summary is in the latest user message, so tuning these
+ * never breaks the cached prefix.
+ */
+export const DAY_PARTS = [
+  { fromHour: 0, part: 'night' },
+  { fromHour: 5, part: 'morning' },
+  { fromHour: 12, part: 'afternoon' },
+  { fromHour: 18, part: 'evening' },
+  { fromHour: 22, part: 'night' },
+] as const;
+
 // --- Budget (D-41) ---
 /**
  * Tokens per local day. Counting rule: `inputTokens` (total, cached included) + `outputTokens` (reasoning included);

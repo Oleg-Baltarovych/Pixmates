@@ -3,7 +3,7 @@
 // stripped, `&` and EVERY `<` (or `<` lookalike bracket) are escaped unconditionally (lossy on purpose: no tag can
 // survive, whatever letters follow), and the length is capped per kind (surrogate pairs and entities kept whole).
 import { describe, expect, it } from 'vitest';
-import { CLIPBOARD_MAX, MCP_LIMITS, TOOL_RESULT_MAX, UNTRUSTED_BLOCK_MAX } from '../../../src/content/ai.ts';
+import { CLIPBOARD_MAX, MCP_LIMITS, SAY_MAX, TOOL_RESULT_MAX, UNTRUSTED_BLOCK_MAX } from '../../../src/content/ai.ts';
 import { DATA_KINDS, dataBlock, type DataKind } from '../../../src/main/ai/untrusted.ts';
 import { DATA_BLOCK_RESERVE } from '../../../src/shared/limits.ts';
 
@@ -156,6 +156,7 @@ describe('dataBlock caps the length per kind', () => {
     hook: UNTRUSTED_BLOCK_MAX,
     mcp: MCP_LIMITS.resultMax,
     memory: UNTRUSTED_BLOCK_MAX,
+    history: SAY_MAX,
   };
 
   it.each(DATA_KINDS.map((k) => [k, caps[k]] as const))('%s → body ≤ %i, marked truncated', (kind, cap) => {
