@@ -42,5 +42,14 @@ first tool call. Nothing runs at idle. It uses:
 - Negative: own code for each call (≈ 10 bindings) and a Windows-only implementation (the interface keeps other
   platforms possible, ADR 001). Some protected processes are invisible without elevation (acceptable, stated in the
   tool result).
+- Residual risk (M2-12 review): the koffi calls are synchronous FFI on the main thread. A native fault inside one
+  cannot be contained (same as ADR 014's desktop sensing), and a process scan blocks main while it runs (measured on
+  the dev box: ≈ 13–19 ms of native work for ≈ 340 processes over both passes). Mitigations: concurrent
+  `get_top_processes` calls share one sample; the scan yields to the event loop every `PROCESS_YIELD_EVERY` (64) pids;
+  the sampling wait is an unref'd timer cancelled by `dispose()` at quit; M2-13 adds a per-tool cooldown for
+  `get_top_processes`. If perf or timing shows jank, the reader moves into a `utilityProcess` behind the same
+  interface.
+- Memory figures are private bytes (commit charge), the measure ADR 007 budgets; they can differ from Task Manager's
+  default "Memory" column (private working set), and the tool description says so (M2-13).
 - Follow-ups: M3 `SystemMonitor` reactions reuse this reader on their own cadence (2–5 s, SPEC §3), with a perf check.
   `get_active_window` (M3) adds the foreground pid → exe name through the same `OpenProcess` path.

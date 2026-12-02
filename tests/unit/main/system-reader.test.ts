@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   PROCESS_NAME_MAX,
   PROCESS_SCAN_MAX,
+  PROCESS_YIELD_EVERY,
   SYSTEM_TEXT_MAX,
   TOP_PROCESSES_MAX,
   TOP_SAMPLE_MS,
@@ -40,8 +41,9 @@ const proc = (pid: number, name: string, cpuBefore: number, cpuAfter: number, pr
 
 /**
  * A fake binding with two phases: everything read before `wait` returns the `before` values, after it the `after` ones
- * (the reader's wait is the only thing that moves the phase). System times: 10 000 000 ticks (1 s on one core × 10)
- * pass between the phases, 25 % of them idle.
+ * (the reader's wait is the only thing that moves the phase). System times: 16 CPUs × 1 s = 160 000 000 ticks pass
+ * between the phases, 25 % of them idle; so 1 s of one core (10 000 000 process ticks) reads 6.25 % ≈ 6.3 %.
+ * `processes` ignores `max` (the reader must cut the list itself).
  */
 function fakeBinding(processes: readonly FakeProcess[] = []) {
   const state = {
@@ -49,7 +51,7 @@ function fakeBinding(processes: readonly FakeProcess[] = []) {
     memory: { totalBytes: 16 * GIB, availBytes: 4 * GIB } as unknown,
     times: [
       { idle: 1_000, kernel: 2_000, user: 1_000 },
-      { idle: 1_000 + 2_500_000, kernel: 2_000 + 6_000_000, user: 1_000 + 4_000_000 },
+      { idle: 1_000 + 40_000_000, kernel: 2_000 + 96_000_000, user: 1_000 + 64_000_000 },
     ] as unknown[],
     power: { acLine: 0, batteryFlag: 1, batteryPercent: 76 } as unknown,
     drives: ['C', 'D'] as unknown,
@@ -62,6 +64,7 @@ function fakeBinding(processes: readonly FakeProcess[] = []) {
     usageCalls: 0,
     throws: new Set<keyof SystemBinding>(),
   };
+  const byPid = new Map(processes.map((p) => [p.pid, p]));
   const guard = (kind: keyof SystemBinding): void => {
     if (state.throws.has(kind)) throw new Error(`${kind} failed`);
   };
@@ -73,12 +76,12 @@ function fakeBinding(processes: readonly FakeProcess[] = []) {
     processes: (max) => {
       guard('processes');
       state.listMax.push(max);
-      return state.processes.map(({ pid, name }) => ({ pid, name })).slice(0, max);
+      return state.processes.map(({ pid, name }) => ({ pid, name }));
     },
     processUsage: (pid) => {
       guard('processUsage');
       state.usageCalls++;
-      const found = state.processes.find((p) => p.pid === pid);
+      const found = byPid.get(pid);
       return found ? (state.phase === 0 ? found.before : found.after) : null;
     },
     fixedDrives: () => (guard('fixedDrives'), state.drives as readonly string[]),
@@ -158,8 +161,21 @@ describe('system reader: lazy, on demand (ADR 016)', () => {
     const loadBinding = vi.fn((): SystemBinding => {
       throw new Error('koffi missing at C:\\Users\\someone');
     });
-    const { reader, warn } = makeReader([], { loadBinding });
-    expect(await reader.summary()).toEqual({ ok: false, code: 'unavailable' });
+    const { reader, warn, waits } = makeReader([], { loadBinding });
+    // Only the binding parts degrade (ADR 016): the Node-derived summary fields stay, with no sampling wait.
+    expect(await reader.summary()).toEqual({
+      ok: true,
+      value: {
+        os: 'Windows 11 Pro',
+        cpuModel: 'Some CPU 8-Core',
+        cpuCount: 16,
+        cpuLoadPercent: null,
+        memory: null,
+        uptimeMinutes: 182,
+        battery: null,
+      },
+    });
+    expect(waits).toEqual([]);
     expect(await reader.topProcesses('ram', 3)).toEqual({ ok: false, code: 'unavailable' });
     expect(reader.diskUsage()).toEqual({ ok: false, code: 'unavailable' });
     expect(reader.networkStatus()).toEqual({ ok: true, value: { online: true } });
@@ -181,7 +197,7 @@ describe('system reader: summary', () => {
         os: 'Windows 11 Pro',
         cpuModel: 'Some CPU 8-Core',
         cpuCount: 16,
-        // 2.5 M idle of 10 M busy + idle ticks.
+        // 40 M idle of 160 M busy + idle ticks.
         cpuLoadPercent: 75,
         memory: { totalMb: 16 * 1024, usedMb: 12 * 1024, usedPercent: 75 },
         uptimeMinutes: 182,
@@ -233,6 +249,17 @@ describe('system reader: summary', () => {
     expect(await infinite.reader.summary()).toMatchObject({ ok: true, value: { cpuLoadPercent: null } });
   });
 
+  it('system times beyond the safe-integer range (long uptime × many cores) still give the load', async () => {
+    const { reader, fake } = makeReader();
+    // 2^60 is exact as a double, and the deltas are multiples of its spacing (2^9 at the 2^61 sum).
+    const base = 2 ** 60;
+    fake.state.times = [
+      { idle: base, kernel: base, user: base },
+      { idle: base + 40_000_000, kernel: base + 96_000_000, user: base + 64_000_000 },
+    ];
+    expect(await reader.summary()).toMatchObject({ ok: true, value: { cpuLoadPercent: 75 } });
+  });
+
   it('a throwing call degrades only its field and warns once per kind', async () => {
     const { reader, fake, warn } = makeReader();
     fake.state.throws.add('power');
@@ -248,7 +275,7 @@ describe('system reader: summary', () => {
     const { reader } = makeReader([], {
       host: {
         osVersion: () => `Win\u202edows\u0000 1\u200b1 ${'x'.repeat(500)}`,
-        cpuModel: () => 'Cafe\u0301\nCPU',
+        cpuModel: () => 'Cafe\u0301\nCPU\ufe0f\u115f',
         cpuCount: () => Number.NaN,
         uptimeS: () => -5,
       },
@@ -261,14 +288,19 @@ describe('system reader: summary', () => {
     expect(result.value.cpuCount).toBeNull();
     expect(result.value.uptimeMinutes).toBeNull();
   });
+
+  it('a CPU count beyond any real machine → null', async () => {
+    const { reader } = makeReader([], { host: { ...host, cpuCount: () => 1_000_000 } });
+    expect(await reader.summary()).toMatchObject({ ok: true, value: { cpuCount: null } });
+  });
 });
 
 describe('system reader: top processes', () => {
-  // 10 M system ticks pass between the snapshots: 1 M process ticks = 10 %.
+  // 160 M system ticks (16 CPUs × 1 s) pass between the snapshots: 16 M process ticks = 10 %.
   const set = [
-    proc(4, 'System', 0, 100_000, 1 * MIB),
-    proc(100, 'game.exe', 0, 4_000_000, 900 * MIB),
-    proc(200, 'editor.exe', 50, 1_000_050, 2_000 * MIB),
+    proc(4, 'System', 0, 1_600_000, 1 * MIB),
+    proc(100, 'game.exe', 0, 40_000_000, 900 * MIB),
+    proc(200, 'editor.exe', 50, 16_000_050, 2_000 * MIB),
     proc(300, 'idle.exe', 7, 7, 10 * MIB),
   ];
 
@@ -281,14 +313,99 @@ describe('system reader: top processes', () => {
       value: {
         by: 'cpu',
         rows: [
-          { name: 'game.exe', cpuPercent: 40, privateMb: 900 },
+          { name: 'game.exe', cpuPercent: 25, privateMb: 900 },
           { name: 'editor.exe', cpuPercent: 10, privateMb: 2_000 },
           { name: 'System', cpuPercent: 1, privateMb: 1 },
         ],
         seen: 4,
         skipped: 0,
+        truncated: false,
       },
     });
+  });
+
+  it('the system window matches the per-process window, however long each process call takes', async () => {
+    // A clocked binding: wall time (100-ns ticks) advances on every process call and by TOP_SAMPLE_MS on the wait.
+    // busy.exe keeps one of 16 cores busy the whole time, so it reads 1/16 = 6.25 % ≈ 6.3 % whatever the stall.
+    const cpus = 16;
+    const perCall = 5_000_000; // an exaggerated 0.5 s per call
+    let clock = 0;
+    const pids = Array.from({ length: 20 }, (_, i) => i + 1);
+    const binding: SystemBinding = {
+      ...fakeBinding().binding,
+      cpuTimes: () => ({ idle: clock * (cpus - 1), kernel: clock * (cpus - 1), user: clock }),
+      processes: () => pids.map((pid) => ({ pid, name: pid === 1 ? 'busy.exe' : `p${String(pid)}.exe` })),
+      processUsage: (pid) => {
+        clock += perCall;
+        return { started: 1, cpuTime: pid === 1 ? clock : 0, privateBytes: MIB };
+      },
+    };
+    const { reader } = makeReader([], {
+      loadBinding: () => binding,
+      wait: (ms) => {
+        clock += ms * 10_000;
+        return Promise.resolve();
+      },
+    });
+    const result = await reader.topProcesses('cpu', 1);
+    expect(result).toMatchObject({ ok: true, value: { rows: [{ name: 'busy.exe', cpuPercent: 6.3 }] } });
+  });
+
+  it('ties are ordered by name code units (deterministic, locale-free)', async () => {
+    const { reader } = makeReader([
+      proc(1, 'b.exe', 0, 0, MIB),
+      proc(2, 'a.exe', 0, 0, MIB),
+      proc(3, 'B.exe', 0, 0, MIB),
+    ]);
+    const result = await reader.topProcesses('ram', 3);
+    if (!result.ok) throw new Error('expected rows');
+    expect(result.value.rows.map((row) => row.name)).toEqual(['B.exe', 'a.exe', 'b.exe']);
+  });
+
+  it('concurrent calls share one sample; each gets its own order and limit', async () => {
+    const { reader, fake, waits } = makeReader(set);
+    const [cpu, ram] = await Promise.all([reader.topProcesses('cpu', 1), reader.topProcesses('ram', 2)]);
+    expect(fake.state.listMax).toHaveLength(1);
+    expect(waits).toHaveLength(1);
+    expect(cpu).toMatchObject({ ok: true, value: { by: 'cpu', rows: [{ name: 'game.exe' }] } });
+    expect(ram).toMatchObject({ ok: true, value: { by: 'ram', rows: [{ name: 'editor.exe' }, { name: 'game.exe' }] } });
+    fake.state.phase = 0;
+    await reader.topProcesses('cpu', 1);
+    expect(fake.state.listMax).toHaveLength(2);
+  });
+
+  it('yields to the event loop every PROCESS_YIELD_EVERY processes (no long main-thread stall)', async () => {
+    const many = Array.from({ length: PROCESS_YIELD_EVERY * 3 }, (_, i) => proc(i + 1, `p${String(i)}.exe`, 0, i, MIB));
+    const { reader, fake } = makeReader(many);
+    let callsWhenOtherWorkRan = -1;
+    // Queued first: without a yield the whole sample (the fake wait resolves at once) runs before it.
+    setImmediate(() => {
+      callsWhenOtherWorkRan = fake.state.usageCalls;
+    });
+    await reader.topProcesses('cpu', 1);
+    expect(callsWhenOtherWorkRan).toBe(PROCESS_YIELD_EVERY);
+    expect(fake.state.usageCalls).toBe(many.length * 2);
+  });
+
+  it('dispose cancels a pending sample (its timer cleared) and later calls are unavailable', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const fake = fakeBinding(set);
+      const reader = createSystemReader({ loadBinding: () => fake.binding, isOnline: () => true, host });
+      const pending = reader.topProcesses('cpu', 3);
+      const summary = reader.summary();
+      await vi.waitFor(() => {
+        expect(vi.getTimerCount()).toBe(2);
+      });
+      reader.dispose();
+      expect(await pending).toEqual({ ok: false, code: 'unavailable' });
+      expect(await summary).toMatchObject({ ok: true, value: { cpuLoadPercent: null } });
+      expect(vi.getTimerCount()).toBe(0);
+      expect(await reader.topProcesses('cpu', 3)).toEqual({ ok: false, code: 'unavailable' });
+      expect(reader.diskUsage()).toEqual({ ok: false, code: 'unavailable' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('sorts by private memory for `ram`', async () => {
@@ -309,19 +426,31 @@ describe('system reader: top processes', () => {
     const result = await reader.topProcesses('cpu', 10);
     expect(result).toEqual({
       ok: true,
-      value: { by: 'cpu', rows: [{ name: 'ok.exe', cpuPercent: 0, privateMb: 1 }], seen: 4, skipped: 3 },
+      value: {
+        by: 'cpu',
+        rows: [{ name: 'ok.exe', cpuPercent: 0, privateMb: 1 }],
+        seen: 4,
+        skipped: 3,
+        truncated: false,
+      },
     });
   });
 
   it('accepts real FILETIME start stamps (beyond the safe-integer range) and compares them', async () => {
     const stamp = 134_000_000_000_000_000; // ≈ 2025 in 100-ns ticks since 1601
     const { reader } = makeReader([
-      { pid: 30, name: 'real.exe', before: usage(0, MIB, stamp), after: usage(1_000_000, MIB, stamp) },
+      { pid: 30, name: 'real.exe', before: usage(0, MIB, stamp), after: usage(16_000_000, MIB, stamp) },
       { pid: 31, name: 'reused.exe', before: usage(0, MIB, stamp), after: usage(0, MIB, stamp + 1e6) },
     ]);
     expect(await reader.topProcesses('cpu', 10)).toEqual({
       ok: true,
-      value: { by: 'cpu', rows: [{ name: 'real.exe', cpuPercent: 10, privateMb: 1 }], seen: 2, skipped: 1 },
+      value: {
+        by: 'cpu',
+        rows: [{ name: 'real.exe', cpuPercent: 10, privateMb: 1 }],
+        seen: 2,
+        skipped: 1,
+        truncated: false,
+      },
     });
   });
 
@@ -335,19 +464,24 @@ describe('system reader: top processes', () => {
       { pid: 22, name: 'nan.exe', before: usage(Number.NaN, MIB), after: usage(1, MIB) },
       { pid: 23, name: 'back.exe', before: usage(50, MIB), after: usage(10, MIB) },
       { pid: 24, name: 'mem.exe', before: usage(0, -1), after: usage(0, -1) },
+      // Only default-ignorable characters (Mongolian vowel separator, variation selector, Hangul filler, ZWJ): empty.
+      proc(25, '\u180e\ufe0f\u115f\u200d', 0, 0, MIB),
+      // A lone surrogate becomes U+FFFD (well-formed text only).
+      proc(26, 'lone\ud800.exe', 0, 0, 0),
     ]);
     const result = await reader.topProcesses('cpu', 10);
     if (!result.ok) throw new Error('expected rows');
-    expect(result.value.seen).toBe(8);
-    expect(result.value.rows).toHaveLength(1);
-    const [row] = result.value.rows;
+    expect(result.value.seen).toBe(10);
+    expect(result.value.rows).toHaveLength(2);
+    const [row, lone] = result.value.rows;
     expect(row?.name.startsWith('evilgnp.exeaaa')).toBe(true);
     expect(row?.name).toHaveLength(PROCESS_NAME_MAX);
-    expect(result.value.skipped).toBe(7);
+    expect(lone?.name).toBe('lone\ufffd.exe');
+    expect(result.value.skipped).toBe(8);
   });
 
   it('CPU % is clamped to 0…100', async () => {
-    const { reader } = makeReader([proc(5, 'hog.exe', 0, 50_000_000, MIB)]);
+    const { reader } = makeReader([proc(5, 'hog.exe', 0, 500_000_000, MIB)]);
     expect(await reader.topProcesses('cpu', 1)).toMatchObject({
       ok: true,
       value: { rows: [{ name: 'hog.exe', cpuPercent: 100 }] },
@@ -369,7 +503,16 @@ describe('system reader: top processes', () => {
       if (!result.ok) throw new Error('expected rows');
       expect(result.value.rows).toHaveLength(rows);
     }
-    expect(new Set(fake.state.listMax)).toEqual(new Set([PROCESS_SCAN_MAX]));
+  });
+
+  it('reads at most PROCESS_SCAN_MAX snapshot entries and flags a longer list as truncated', async () => {
+    const many = Array.from({ length: PROCESS_SCAN_MAX + 5 }, (_, i) => proc(i + 1, `p${String(i)}.exe`, 0, 0, MIB));
+    const { reader, fake } = makeReader(many);
+    const result = await reader.topProcesses('cpu', 1);
+    expect(result).toMatchObject({ ok: true, value: { seen: PROCESS_SCAN_MAX, skipped: 0, truncated: true } });
+    // One more than the cap is asked for: that is how a longer list is told from one of exactly the cap.
+    expect(fake.state.listMax).toEqual([PROCESS_SCAN_MAX + 1]);
+    expect(fake.state.usageCalls).toBe(PROCESS_SCAN_MAX * 2);
   });
 
   it('a binding whose list fails, throws or whose system times fail → unavailable', async () => {
@@ -390,7 +533,7 @@ describe('system reader: top processes', () => {
     fake.state.throws.add('processUsage');
     expect(await reader.topProcesses('cpu', 3)).toEqual({
       ok: true,
-      value: { by: 'cpu', rows: [], seen: 4, skipped: 4 },
+      value: { by: 'cpu', rows: [], seen: 4, skipped: 4, truncated: false },
     });
   });
 });

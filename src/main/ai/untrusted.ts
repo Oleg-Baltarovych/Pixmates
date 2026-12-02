@@ -13,7 +13,7 @@
 //    pairs kept whole, the open tag marked `truncated="true"` when anything was cut.
 // Pure and Electron-free (the worker and `tools/eval.ts` may use it too).
 import { CLIPBOARD_MAX, MCP_LIMITS, TOOL_RESULT_MAX, UNTRUSTED_BLOCK_MAX } from '../../content/ai.ts';
-import { cutText } from '../../shared/text.ts';
+import { cutText, INVISIBLE_CLASS } from '../../shared/text.ts';
 
 export const DATA_KINDS = ['clipboard', 'window-title', 'tool-result', 'hook', 'mcp', 'memory'] as const;
 export type DataKind = (typeof DATA_KINDS)[number];
@@ -35,7 +35,7 @@ const CAP: Record<DataKind, number> = {
 const SCAN_FACTOR = 8;
 
 /** Control, format and default-ignorable characters but tab and LF, and the line / paragraph separators. */
-const INVISIBLE = /(?![\t\n])[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}]/gu;
+const INVISIBLE = new RegExp(`(?![\\t\\n])[${INVISIBLE_CLASS}]`, 'gu');
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 /**
  * `<` and the brackets that read as one and survive NFKC: angle quotation, math / CJK angle and double angle brackets,

@@ -13,6 +13,9 @@ import {
 
 const SIZES = { memoryStatus: 64, processEntry: 568, memoryCounters: 80 } as const;
 const INVALID_HANDLE_VALUE = -1;
+/** Win32 `BOOL` results: any non-zero is success. */
+const FALSE = 0;
+const TRUE = 1;
 
 interface FakeProc {
   readonly pid: number;
@@ -22,6 +25,8 @@ interface FakeProc {
   readonly timesFail?: boolean;
   readonly timesThrow?: boolean;
   readonly memoryFail?: boolean;
+  /** OpenProcess hands this handle back as a BigInt (koffi does for an `intptr` beyond 2^53). */
+  readonly bigHandle?: boolean;
 }
 
 /** A fake kernel32 that tracks every handle it hands out, so a test can see which ones are still open. */
@@ -34,9 +39,13 @@ function fakeKernel(procs: readonly FakeProc[]) {
     snapshotFails: false,
     nextThrowsAt: -1,
     nextCalls: 0,
+    idleTicks: 1 as number | bigint,
+    /** CloseHandle on something never handed out (0, INVALID_HANDLE_VALUE, a closed handle). */
+    closedUnknown: 0,
   };
-  const handle = (): Handle => {
-    const h = state.next++;
+  const handle = (big = false): Handle => {
+    const n = state.next++;
+    const h = big ? BigInt(n) : n;
     state.open.add(h);
     return h;
   };
@@ -47,17 +56,18 @@ function fakeKernel(procs: readonly FakeProc[]) {
   };
   const calls: Kernel32Calls = {
     GlobalMemoryStatusEx: (s) => {
-      if (s.dwLength !== SIZES.memoryStatus) return false;
+      if (s.dwLength !== SIZES.memoryStatus) return FALSE;
       s.ullTotalPhys = 17_179_869_184;
       s.ullAvailPhys = 2n ** 60n; // beyond the safe range → NaN
-      return true;
+      return TRUE;
     },
-    GetSystemTimes: (idle, kernel, user) => (set(idle, 1), set(kernel, 2), set(user, 3), true),
+    GetSystemTimes: (idle, kernel, user) => (set(idle, state.idleTicks), set(kernel, 2), set(user, 3), TRUE),
+    // A BOOL success that is not 1 (only its low byte is 0: a C `bool` return would read it as false).
     GetSystemPowerStatus: (s) => {
       s.ACLineStatus = 1;
       s.BatteryFlag = 128;
       s.BatteryLifePercent = 255;
-      return true;
+      return 0x100;
     },
     CreateToolhelp32Snapshot: (flags) => {
       state.snapshotFlags.push(flags);
@@ -67,57 +77,61 @@ function fakeKernel(procs: readonly FakeProc[]) {
       return h;
     },
     Process32FirstW: (snap, entry) => {
-      if (entry.dwSize !== SIZES.processEntry) return false;
+      if (entry.dwSize !== SIZES.processEntry) return FALSE;
       cursor.set(snap, 0);
       const p = procs[0];
-      if (!p) return false;
+      if (!p) return FALSE;
       entry.th32ProcessID = p.pid;
       entry.szExeFile = p.name;
-      return true;
+      return TRUE;
     },
     Process32NextW: (snap, entry) => {
       if (state.nextCalls++ === state.nextThrowsAt) throw new Error('native fault');
       const i = (cursor.get(snap) ?? 0) + 1;
       cursor.set(snap, i);
       const p = procs[i];
-      if (!p) return false;
+      if (!p) return FALSE;
       entry.th32ProcessID = p.pid;
       entry.szExeFile = p.name;
-      return true;
+      return TRUE;
     },
     OpenProcess: (access, _inherit, pid) => {
       state.accessAsked.push(access);
       const p = procs.find((x) => x.pid === pid);
-      if (!p || p.denied) return 0;
-      const h = handle();
+      if (!p || p.denied) return p?.bigHandle ? 0n : 0;
+      const h = handle(p.bigHandle);
       byHandle.set(h, p);
       return h;
     },
     GetProcessTimes: (h, creation, _exit, kernel, user) => {
       const p = byHandle.get(h);
       if (p?.timesThrow) throw new Error('native fault');
-      if (!p || p.timesFail) return false;
+      if (!p || p.timesFail) return FALSE;
       set(creation, 134_000_000_000_000_000n);
       set(kernel, p.pid * 10);
       set(user, 5n);
-      return true;
+      return TRUE;
     },
     K32GetProcessMemoryInfo: (h, counters, size) => {
       const p = byHandle.get(h);
-      if (!p || p.memoryFail || size !== SIZES.memoryCounters || counters.cb !== size) return false;
+      if (!p || p.memoryFail || size !== SIZES.memoryCounters || counters.cb !== size) return FALSE;
       counters.PrivateUsage = p.pid * 1024;
-      return true;
+      return TRUE;
     },
-    CloseHandle: (h) => state.open.delete(h),
+    CloseHandle: (h) => {
+      if (state.open.delete(h)) return TRUE;
+      state.closedUnknown++;
+      return FALSE;
+    },
     // A, C, D, E, Z present.
     GetLogicalDrives: () => 0b10_0000_0000_0000_0000_0001_1101,
     GetDriveTypeW: (root) => ({ 'C:\\': 3, 'D:\\': 3, 'E:\\': 2, 'Z:\\': 4 })[root] ?? 1,
     GetDiskFreeSpaceExW: (root, freeToCaller, total, totalFree) => {
-      if (root !== 'C:\\') return false;
+      if (root !== 'C:\\') return FALSE;
       set(freeToCaller, 100);
       set(total, 1000);
       set(totalFree, 200);
-      return true;
+      return TRUE;
     },
   };
   return { state, calls };
@@ -131,6 +145,8 @@ describe('bindKernel32: handle discipline and conversions (ADR 016)', () => {
     { pid: 16, name: 'b.exe', memoryFail: true },
     { pid: 20, name: 'c.exe', timesThrow: true },
     { pid: 24, name: 'd.exe' },
+    { pid: 28, name: 'e.exe', bigHandle: true },
+    { pid: 32, name: 'f.exe', denied: true, bigHandle: true },
   ];
 
   it('opens processes with PROCESS_QUERY_LIMITED_INFORMATION only and closes every handle on every path', () => {
@@ -142,6 +158,9 @@ describe('bindKernel32: handle discipline and conversions (ADR 016)', () => {
     expect(binding.processUsage(16)).toBeNull();
     expect(() => binding.processUsage(20)).toThrow('native fault');
     expect(binding.processUsage(999)).toBeNull();
+    expect(binding.processUsage(28)).toEqual({ started: 134_000_000_000_000_000, cpuTime: 285, privateBytes: 28_672 });
+    expect(binding.processUsage(32)).toBeNull(); // a BigInt 0 is a failed open too
+    expect(state.closedUnknown).toBe(0);
     expect(state.open.size).toBe(0);
     expect(new Set(state.accessAsked)).toEqual(new Set([PROCESS_QUERY_LIMITED_INFORMATION]));
   });
@@ -170,8 +189,15 @@ describe('bindKernel32: handle discipline and conversions (ADR 016)', () => {
     expect(memory?.totalBytes).toBe(17_179_869_184);
     expect(memory?.availBytes).toBeNaN();
     expect(binding.cpuTimes()).toEqual({ idle: 1, kernel: 2, user: 3 });
+    // Any non-zero BOOL is success (here 0x100).
     expect(binding.power()).toEqual({ acLine: 1, batteryFlag: 128, batteryPercent: 255 });
     expect(bindKernel32(fakeKernel([]).calls, { ...SIZES, memoryStatus: 1 }).memory()).toBeNull();
+  });
+
+  it('system times beyond the safe-integer range (long uptime × many cores) stay numbers, not NaN', () => {
+    const kernel = fakeKernel([]);
+    kernel.state.idleTicks = 2n ** 60n + 7n;
+    expect(bindKernel32(kernel.calls, SIZES).cpuTimes()).toEqual({ idle: 2 ** 60, kernel: 2, user: 3 });
   });
 
   it('fixed drives only (no removable, network or other), space = free to the caller and total', () => {

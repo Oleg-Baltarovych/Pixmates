@@ -152,6 +152,11 @@ export const TOP_SAMPLE_MS = 1_000;
 export const TOP_PROCESSES_MAX = 10;
 /** Entries one process snapshot reads at most (a desktop runs ≈ 200–500); the rest is not looked at. */
 export const PROCESS_SCAN_MAX = 2_048;
+/**
+ * The process sample yields to the event loop (`setImmediate`) after this many per-pid native calls, so a 300–2 000
+ * process scan never blocks main for long in one piece (ADR 016 consequences; measured in plan M2-12).
+ */
+export const PROCESS_YIELD_EVERY = 64;
 /** A process exe name in a tool result, characters (untrusted text; Windows allows 260). */
 export const PROCESS_NAME_MAX = 64;
 /** The OS and CPU model strings in `get_system_summary`, characters (system text, untrusted). */

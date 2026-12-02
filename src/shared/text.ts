@@ -1,6 +1,13 @@
 // Text helpers shared by the reply contract (`reply.ts`) and the untrusted data blocks (`main/ai/untrusted.ts`).
 // Pure and zod-free.
 
+/**
+ * Characters that must never reach a prompt or a UI label unseen: control (Cc), format (Cf: zero-width, bidi, tags),
+ * default-ignorable (variation selectors, CGJ, Hangul fillers, …) and the line / paragraph separators. A regex class
+ * body for the `u` flag, shared by `main/ai/untrusted.ts` (keeps tab and LF) and `main/sensors/system.ts` (keeps none).
+ */
+export const INVISIBLE_CLASS = '\\p{Cc}\\p{Cf}\\p{Default_Ignorable_Code_Point}\\p{Zl}\\p{Zp}';
+
 const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff;
 
 /**
