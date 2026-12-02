@@ -97,8 +97,12 @@ export const STEP_OUTPUT_TOKENS_MAX = 1_000;
 export const HISTORY_ROWS_MAX = 63;
 /** Stored conversations older than this many days are pruned on open (migration 002). */
 export const HISTORY_KEEP_DAYS = 30;
-/** Memory facts in a prompt: 3–7 (SPEC §6.5); `textMax` per fact (it is user-visible and editable text). */
-export const MEMORY_FACTS = { min: 3, max: 7, textMax: 200 } as const;
+/**
+ * Memory facts in a prompt: 3–7 (SPEC §6.5); `textMax` per fact (it is user-visible and editable text), checked on
+ * write and on read (`storage/db.ts`). `storedMax`: facts kept at most; a full memory refuses `remember_fact` (the
+ * user deletes facts in settings), so a model cannot grow the table without bound.
+ */
+export const MEMORY_FACTS = { min: 3, max: 7, textMax: 200, storedMax: 50 } as const;
 
 // --- Budget (D-41) ---
 /**
@@ -150,6 +154,12 @@ export const AI_WORKER_RESTARTS = { max: 3, windowMs: 10 * 60_000 } as const;
 export const TOP_SAMPLE_MS = 1_000;
 /** Rows `get_top_processes` returns at most (SPEC §6.4 `limit ≤ 10`, ADR 016). */
 export const TOP_PROCESSES_MAX = 10;
+/**
+ * `get_top_processes` runs a native process scan (ADR 016); a call starting sooner than this after the previous one
+ * finished is refused with a fixed result (a parallel sibling joining the running sample is not: it costs nothing
+ * more). Long enough to stop a model looping on it, short enough for «CPU, then RAM» in consecutive steps. ms.
+ */
+export const TOP_PROCESSES_COOLDOWN_MS = 2_000;
 /** Entries one process snapshot reads at most (a desktop runs ≈ 200–500); the rest is not looked at. */
 export const PROCESS_SCAN_MAX = 2_048;
 /**

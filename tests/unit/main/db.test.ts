@@ -8,7 +8,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NEW_CHARACTER_MOOD } from '../../../src/content/mood.ts';
 import { moodAt } from '../../../src/core/mood.ts';
 import type { MoodState } from '../../../src/core/types.ts';
-import { HISTORY_KEEP_DAYS, HISTORY_ROWS_MAX, SAY_MAX, USER_MESSAGE_MAX } from '../../../src/content/ai.ts';
+import {
+  HISTORY_KEEP_DAYS,
+  HISTORY_ROWS_MAX,
+  MEMORY_FACTS,
+  SAY_MAX,
+  USER_MESSAGE_MAX,
+} from '../../../src/content/ai.ts';
 import type { TaintSource } from '../../../src/core/tools/policy.ts';
 import {
   DB_BACKUP_FILE,
@@ -17,7 +23,7 @@ import {
   openDb,
   QUICK_CHECK_FULL_MAX_BYTES,
 } from '../../../src/main/storage/db.ts';
-import type { Db, NewMessage } from '../../../src/main/storage/db.ts';
+import type { Db, NewFact, NewMessage } from '../../../src/main/storage/db.ts';
 import { MIGRATIONS } from '../../../src/main/storage/migrations/index.ts';
 import type { Migration } from '../../../src/main/storage/migrations/index.ts';
 
@@ -793,6 +799,123 @@ describe('chat history (migration 002)', () => {
     expect(db.loadMessages(1, 10)).toHaveLength(2);
     db.close();
     expect(hash(file())).toBe(before);
+  });
+});
+
+/** A model fact from a conversation (the builder of the memory tests). */
+const fact = (text: string, conversationId: number | null, createdAt = NOW): NewFact => ({
+  text,
+  source: 'model',
+  conversationId,
+  createdAt,
+});
+
+describe('memory facts (migration 002)', () => {
+  it('v2 fixture: facts read back newest first with their source and conversation', () => {
+    fromFixture(2);
+    const { db } = open();
+    expect(db.loadMemoryFacts(10)).toEqual([
+      {
+        id: 2,
+        text: 'Works in TypeScript.',
+        source: 'user',
+        conversationId: null,
+        createdAt: 1764300000000,
+        updatedAt: 1764300000000,
+      },
+      {
+        id: 1,
+        text: 'Prefers short answers.',
+        source: 'model',
+        conversationId: 1,
+        createdAt: 1764374405000,
+        updatedAt: 1764374405000,
+      },
+    ]);
+  });
+
+  it('round trip: a model fact keeps its conversation; delete removes it once', () => {
+    const { db } = open();
+    const conversationId = db.startConversation('pixmates.maid', NOW) ?? -1;
+    const saved = db.addMemoryFact(fact('Likes green tea.', conversationId));
+    if (!saved.ok) throw new Error('the fact must be stored');
+    db.close();
+    const again = open().db;
+    expect(again.loadMemoryFacts(10)).toEqual([
+      { id: saved.id, text: 'Likes green tea.', source: 'model', conversationId, createdAt: NOW, updatedAt: NOW },
+    ]);
+    expect(again.deleteMemoryFact(saved.id)).toBe(true);
+    expect(again.deleteMemoryFact(saved.id)).toBe(false);
+    expect(again.loadMemoryFacts(10)).toEqual([]);
+  });
+
+  it('a fact may have no conversation (typed in settings); an unknown conversation → no-conversation', () => {
+    const { db, log } = open();
+    expect(db.addMemoryFact({ ...fact('Typed by hand.', null), source: 'user' }).ok).toBe(true);
+    expect(db.addMemoryFact(fact('Lost.', 99))).toEqual({ ok: false, code: 'no-conversation' });
+    expect(db.loadMemoryFacts(10).map((f) => f.text)).toEqual(['Typed by hand.']);
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it('loadMemoryFacts returns the newest `limit` facts', () => {
+    const { db } = open();
+    for (const text of ['1', '2', '3']) db.addMemoryFact(fact(text, null));
+    expect(db.loadMemoryFacts(2).map((f) => f.text)).toEqual(['3', '2']);
+    expect(db.loadMemoryFacts(0)).toEqual([]);
+  });
+
+  it(`a full memory (MEMORY_FACTS.storedMax) refuses another fact until one is deleted`, () => {
+    const { db } = open();
+    const ids: number[] = [];
+    for (let i = 0; i < MEMORY_FACTS.storedMax; i += 1) {
+      const saved = db.addMemoryFact(fact(`fact ${String(i)}`, null));
+      if (saved.ok) ids.push(saved.id);
+    }
+    expect(ids).toHaveLength(MEMORY_FACTS.storedMax);
+    expect(db.addMemoryFact(fact('one more', null))).toEqual({ ok: false, code: 'full' });
+    db.deleteMemoryFact(ids[0] ?? -1);
+    expect(db.addMemoryFact(fact('one more', null)).ok).toBe(true);
+  });
+
+  it('the text cap applies on write (a caller bug) and on read (an over-cap row is skipped and logged without text)', () => {
+    const { db, log } = open();
+    for (const bad of [
+      fact('x'.repeat(MEMORY_FACTS.textMax + 1), null),
+      fact('', null),
+      { ...fact('x', null), source: 'tool' as unknown as 'model' },
+      { ...fact('x', null), createdAt: 1.5 },
+      { ...fact('x', null), conversationId: 0 },
+    ]) {
+      expect(() => db.addMemoryFact(bad)).toThrow(TypeError);
+    }
+    expect(db.addMemoryFact(fact('x'.repeat(MEMORY_FACTS.textMax), null)).ok).toBe(true);
+    raw((other) => {
+      other
+        .prepare('INSERT INTO memory_facts (text, created_at, updated_at, source) VALUES (?, ?, ?, ?)')
+        .run(SECRET.padEnd(MEMORY_FACTS.textMax + 1, 'f'), NOW, NOW, 'model');
+    });
+    expect(db.loadMemoryFacts(10).map((f) => f.text.length)).toEqual([MEMORY_FACTS.textMax]);
+    expect(log).toHaveBeenCalledOnce();
+    expectClean(log);
+  });
+
+  it('loadMemoryFacts / deleteMemoryFact: a limit or id outside the schema is a caller bug', () => {
+    const { db } = open();
+    for (const limit of [-1, 1.5, MEMORY_FACTS.storedMax + 1, Number.NaN]) {
+      expect(() => db.loadMemoryFacts(limit)).toThrow(TypeError);
+    }
+    for (const id of [0, -1, 1.5]) expect(() => db.deleteMemoryFact(id)).toThrow(TypeError);
+  });
+
+  it('a read-only (newer) database stores and deletes nothing', () => {
+    fromFixture(2);
+    raw((other) => {
+      other.exec(`PRAGMA user_version = ${String(DB_VERSION + 1)}`);
+    });
+    const { db } = open();
+    expect(db.addMemoryFact(fact('x', null))).toEqual({ ok: false, code: 'not-stored' });
+    expect(db.deleteMemoryFact(1)).toBe(false);
+    expect(db.loadMemoryFacts(10)).toHaveLength(2);
   });
 });
 

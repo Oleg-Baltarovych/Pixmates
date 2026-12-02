@@ -6,17 +6,18 @@
 //   `perf-load` — the measurement path of `pnpm perf --ai-load` (M2-20), sent only under the production switch
 //   `--perf-ai-load` that nothing in the product sets (`ai-host/worker-process.ts`).
 // - worker → main: `ready`, `perf-loaded`, `error{code}` (the worker itself failed), and per turn `emotion`, `delta`,
-//   `tool-call{step}` (AI SDK step index, D-43), `usage`, then exactly one end: `done{reply}` or
+//   `tool-call{step, name, args}` (AI SDK step index, D-43; args per tool, `tools.ts`), `usage`, then exactly one end: `done{reply}` or
 //   `stopped{code: TurnFailure | 'aborted'}`. Codes only, never SDK text (it can echo a key, a base URL or a header).
 // Shared must not import core values: the taint schema mirrors `core/tools/policy.ts` `TaintSource` (checked by type).
 import { z } from 'zod';
 import { CHAT_EMOTIONS } from '../content/ai-actions.ts';
-import { BUILTIN_TOOLS, SAY_MAX, TURN_FAILURES } from '../content/ai.ts';
+import { BUILTIN_TOOLS, SAY_MAX, TURN_FAILURES, type BuiltinToolId } from '../content/ai.ts';
 import { PRESET_IDS, PROVIDER_PRESETS, type PresetId } from '../content/providers.ts';
 import type { TaintSource } from '../core/tools/policy.ts';
 import type { TokenUsage } from './cost.ts';
 import { AI_WORKER_LIMITS as LIMITS } from './limits.ts';
 import { safeReplySchema } from './reply.ts';
+import { BUILTIN_TOOL_ARGS } from './tools.ts';
 
 const ms = z.number().min(0).max(LIMITS.msMax);
 
@@ -60,56 +61,6 @@ const usage = z
   .refine((u) => u.cacheReadTokens + u.cacheWriteTokens <= u.inputTokens && u.reasoningTokens <= u.outputTokens, {
     message: 'usage details exceed their totals',
   }) satisfies z.ZodType<TokenUsage>;
-
-export type JsonValue = null | boolean | number | string | readonly JsonValue[] | { readonly [key: string]: JsonValue };
-
-const isPlainObject = (value: object): boolean => {
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-};
-
-/**
- * Whether `value` is a plain JSON object nested at most `toolArgsDepthMax` containers deep and at most `toolArgsMax`
- * characters as JSON. Walked with an explicit stack and a running size estimate (a lower bound of the JSON length), so
- * deep nesting, a cycle or a huge array is refused early, without recursion; `JSON.stringify` runs only on a value
- * that passed the walk, for the exact size.
- */
-function isToolArgs(value: unknown): value is Readonly<Record<string, JsonValue>> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value) || !isPlainObject(value)) return false;
-  const stack: { readonly value: unknown; readonly depth: number }[] = [{ value, depth: 1 }];
-  let chars = 0;
-  for (let item = stack.pop(); item !== undefined; item = stack.pop()) {
-    const v = item.value;
-    if (v === null || typeof v === 'boolean') chars += 4;
-    else if (typeof v === 'number') {
-      if (!Number.isFinite(v)) return false;
-      chars += 1;
-    } else if (typeof v === 'string') chars += v.length + 2;
-    else if (typeof v === 'object') {
-      if (item.depth > LIMITS.toolArgsDepthMax) return false;
-      if (!Array.isArray(v) && !isPlainObject(v)) return false;
-      // Keys with their quotes and colon (an array's are not serialized), one comma or bracket per element.
-      const entries: readonly (readonly [string, unknown])[] = Array.isArray(v)
-        ? v.map((element): [string, unknown] => ['', element])
-        : Object.entries(v);
-      chars += 1 + entries.length;
-      if (chars > LIMITS.toolArgsMax) return false;
-      for (const [key, element] of entries) {
-        if (!Array.isArray(v)) chars += key.length + 3;
-        stack.push({ value: element, depth: item.depth + 1 });
-      }
-    } else return false;
-    if (chars > LIMITS.toolArgsMax) return false;
-  }
-  return JSON.stringify(value).length <= LIMITS.toolArgsMax;
-}
-
-/**
- * Tool arguments: a bounded JSON object (`isToolArgs`). Generic on purpose: each built-in tool's own args schema
- * (SPEC §6.4: `get_top_processes(by, limit ≤ 10)`, `remember_fact(text)`) lives with the tool in main (M2-13), which
- * validates the args again before running it.
- */
-const toolArgs = z.custom<Readonly<Record<string, JsonValue>>>(isToolArgs, { message: 'tool args out of bounds' });
 
 /**
  * An API key: printable ASCII without spaces (it goes into an HTTP header), bounded. The one key schema: the port's
@@ -184,6 +135,19 @@ export const baseUrlSchema = z
     { message: 'base URL must be https, or http to loopback, without credentials' },
   );
 
+/** One tool's `tool-call` message: its name and its own args schema (`BUILTIN_TOOL_ARGS`). */
+const toolCall = <T extends BuiltinToolId>(name: T) =>
+  z
+    .object({
+      type: z.literal('tool-call'),
+      id,
+      callId: id,
+      step,
+      name: z.literal(name),
+      args: BUILTIN_TOOL_ARGS[name],
+    })
+    .strict();
+
 const workerToMain = z.discriminatedUnion('type', [
   /** The worker's modules are loaded; `uptimeMs` = its `performance.now()` (time since the process started). */
   z.object({ type: z.literal('ready'), uptimeMs: ms }).strict(),
@@ -199,10 +163,17 @@ const workerToMain = z.discriminatedUnion('type', [
   z.object({ type: z.literal('emotion'), id, emotion: z.enum(CHAT_EMOTIONS) }).strict(),
   /** The next piece of `say`. */
   z.object({ type: z.literal('delta'), id, text: z.string().min(1).max(SAY_MAX) }).strict(),
-  /** A built-in tool call to run in main; main answers with `tool-result{callId}`. */
-  z
-    .object({ type: z.literal('tool-call'), id, callId: id, step, name: z.enum(BUILTIN_TOOLS), args: toolArgs })
-    .strict(),
+  /**
+   * A built-in tool call to run in main; main answers with `tool-result{callId}`. `args` must match the tool's own
+   * schema (`BUILTIN_TOOL_ARGS`, strict and bounded); main parses them again before running the tool.
+   */
+  z.discriminatedUnion('name', [
+    toolCall('get_system_summary'),
+    toolCall('get_top_processes'),
+    toolCall('get_disk_usage'),
+    toolCall('get_network_status'),
+    toolCall('remember_fact'),
+  ]),
   /** One step's tokens (main counts the budget and the cost from these). */
   z.object({ type: z.literal('usage'), id, step, usage }).strict(),
   z.object({ type: z.literal('done'), id, reply: safeReplySchema }).strict(),

@@ -119,10 +119,6 @@ export const AI_WORKER_LIMITS = {
   messageTextMax: USER_MESSAGE_MAX + UNTRUSTED_BLOCK_MAX + DATA_BLOCK_RESERVE,
   /** One tool result main sends back: a data block of the larger of the built-in and MCP result caps. */
   toolResultTextMax: Math.max(TOOL_RESULT_MAX, MCP_LIMITS.resultMax) + DATA_BLOCK_RESERVE,
-  /** A tool call's arguments as JSON, characters (built-in args are a few short fields; a fact ≤ 200 chars). */
-  toolArgsMax: 2_000,
-  /** Nesting of a tool call's arguments, containers counted (built-in args are flat; checked without recursion). */
-  toolArgsDepthMax: 8,
   /** Taint sources a turn carries (one `external` plus one per MCP server, with room). */
   taintMax: 32,
   /** A step index is below the largest step cap. */

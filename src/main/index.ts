@@ -2,7 +2,18 @@
 // the stage overlay with its core, tray and the global toggle hotkey.
 import { randomInt } from 'node:crypto';
 import { join } from 'node:path';
-import { app, globalShortcut, ipcMain, Menu, powerMonitor, protocol, screen, session, utilityProcess } from 'electron';
+import {
+  app,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  net,
+  powerMonitor,
+  protocol,
+  screen,
+  session,
+  utilityProcess,
+} from 'electron';
 import { HOTKEY_REPEAT_QUIET_MS } from '../content/behavior.ts';
 import { APP_ID } from '../shared/app.ts';
 import { APP_ORIGIN } from '../shared/app-scheme.ts';
@@ -15,6 +26,7 @@ import {
   perfAiLoadArg,
   startPerfAiLoad,
 } from './ai-host/worker-process.ts';
+import { createToolHost } from './ai-host/tools.ts';
 import { argValue as argOf, perfSeedArg, userDataDirArg } from './app/argv.ts';
 import { devSurfaces } from './app/dev-build.ts';
 import { isDebugLaunch } from './app/launch-guard.ts';
@@ -28,6 +40,8 @@ import { menuState } from './menu/state.ts';
 import { IpcRouter } from './ipc/handle.ts';
 import { HOTKEYS, HotkeyService, onePerHold } from './services/hotkeys.ts';
 import { createWin32Binding } from './sensors/desktop.win32.ts';
+import { createSystemReader } from './sensors/system.ts';
+import { createWin32SystemBinding } from './sensors/system.win32.ts';
 import { TrayService } from './services/tray.ts';
 import { trayCharacter, type TrayState } from './services/tray-menu.ts';
 import { StageController, stageWindowOptions } from './stage/controller.ts';
@@ -439,7 +453,19 @@ function main(): void {
           })
         : undefined;
 
+      // Built-in AI tools (M2-13): nothing runs at idle — the system reader loads its native binding and starts a timer
+      // only inside a tool call. The chat controller (M2-18) hands it the worker's tool calls; the teardown disposes it
+      // (a pending process sample ends as unavailable).
+      const aiTools = createToolHost({
+        reader: createSystemReader({ loadBinding: createWin32SystemBinding, isOnline: () => net.isOnline() }),
+        memory: db,
+        monotonicNow: () => performance.now(),
+        wallNow: () => Date.now(),
+        log,
+      });
+
       return () => {
+        aiTools.dispose();
         perfAi?.dispose();
         screen.removeListener('display-metrics-changed', onDisplayChanged);
         screen.removeListener('display-added', onDisplayChanged);

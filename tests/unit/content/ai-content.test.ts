@@ -20,6 +20,7 @@ import {
   MCP_LIMITS,
   MEASURED_HINT_MIN_MESSAGES,
   MEMORY_FACTS,
+  TOP_PROCESSES_COOLDOWN_MS,
   SAY_MAX,
   STABLE_PREFIX_TOKENS_EST,
   STEP_CAP,
@@ -68,6 +69,8 @@ describe('content/ai.ts numbers (M2-03)', () => {
       MEMORY_FACTS.min,
       MEMORY_FACTS.max,
       MEMORY_FACTS.textMax,
+      MEMORY_FACTS.storedMax,
+      TOP_PROCESSES_COOLDOWN_MS,
       CHAT_KEEP_HIDDEN_MS,
       AI_UNLOAD_IDLE_MS,
       AI_WORKER_RESTARTS.max,
@@ -103,6 +106,7 @@ describe('content/ai.ts numbers (M2-03)', () => {
 
   it('memory facts: a valid range', () => {
     expect(MEMORY_FACTS.min).toBeLessThanOrEqual(MEMORY_FACTS.max);
+    expect(MEMORY_FACTS.max).toBeLessThanOrEqual(MEMORY_FACTS.storedMax);
   });
 
   it('the default budget admits at least 10 worst-case built-in turns (core turnEstimate, content limits)', () => {

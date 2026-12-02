@@ -3,7 +3,7 @@
 // that carries an API key, and only for a cloud or custom preset; a turn ends with `done{reply}` or
 // `stopped{code: TurnFailure | 'aborted'}`, a code only, never SDK text.
 import { describe, expect, it } from 'vitest';
-import { SAY_MAX, TURN_FAILURES } from '../../../src/content/ai.ts';
+import { MEMORY_FACTS, SAY_MAX, TOP_PROCESSES_MAX, TURN_FAILURES } from '../../../src/content/ai.ts';
 import { AI_WORKER_LIMITS } from '../../../src/shared/limits.ts';
 import {
   apiKeySchema,
@@ -53,7 +53,15 @@ describe('parseWorkerToMain (worker messages are untrusted for main)', () => {
     const messages = [
       { type: 'emotion', id: ID, emotion: 'think' },
       { type: 'delta', id: ID, text: 'Let me ' },
-      { type: 'tool-call', id: ID, callId: 'toolu_01AbC', step: 0, name: 'get_top_processes', args: {} },
+      {
+        type: 'tool-call',
+        id: ID,
+        callId: 'toolu_01AbC',
+        step: 0,
+        name: 'get_top_processes',
+        args: { by: 'cpu', limit: 5 },
+      },
+      { type: 'tool-call', id: ID, callId: 'c-3', step: 0, name: 'get_disk_usage', args: {} },
       { type: 'tool-call', id: ID, callId: 'c-2', step: 1, name: 'remember_fact', args: { text: 'likes tea' } },
       {
         type: 'usage',
@@ -103,14 +111,14 @@ describe('parseWorkerToMain (worker messages are untrusted for main)', () => {
     ['a step beyond the cap', { type: 'tool-call', id: ID, callId: 'c', step: 6, name: 'get_disk_usage', args: {} }],
     ['array args', { type: 'tool-call', id: ID, callId: 'c', step: 0, name: 'get_disk_usage', args: [] }],
     [
-      'oversize args',
+      'a fact over the text cap',
       {
         type: 'tool-call',
         id: ID,
         callId: 'c',
         step: 0,
         name: 'remember_fact',
-        args: { text: 'x'.repeat(AI_WORKER_LIMITS.toolArgsMax) },
+        args: { text: 'x'.repeat(MEMORY_FACTS.textMax + 1) },
       },
     ],
     ['an oversize reply', { type: 'done', id: ID, reply: { emotion: 'happy', say: 'x'.repeat(SAY_MAX + 1) } }],
@@ -148,49 +156,56 @@ describe('parseWorkerToMain (worker messages are untrusted for main)', () => {
     expect(parseWorkerToMain(raw)).toBeUndefined();
   });
 
-  const call = (args: unknown): Record<string, unknown> => ({
+  const call = (name: string, args: unknown): Record<string, unknown> => ({
     type: 'tool-call',
     id: ID,
     callId: 'c',
     step: 0,
-    name: 'get_top_processes',
+    name,
     args,
   });
 
-  it('accepts tool args nested up to the depth bound', () => {
-    let args: Record<string, unknown> = { by: 'cpu' };
-    for (let i = 1; i < AI_WORKER_LIMITS.toolArgsDepthMax; i += 1) args = { a: args };
-    expect(parseWorkerToMain(call(args))).toEqual(call(args));
+  it('checks each tool call against the tool’s own args schema (BUILTIN_TOOL_ARGS)', () => {
+    expect(parseWorkerToMain(call('get_top_processes', { by: 'ram', limit: TOP_PROCESSES_MAX }))).toBeDefined();
+    for (const name of ['get_system_summary', 'get_disk_usage', 'get_network_status']) {
+      expect(parseWorkerToMain(call(name, {}))).toBeDefined();
+    }
+    expect(parseWorkerToMain(call('remember_fact', { text: 'Likes tea.' }))).toBeDefined();
   });
 
   it.each([
-    ['nested one level too deep', AI_WORKER_LIMITS.toolArgsDepthMax + 1],
-    ['nested 100 000 levels deep', 100_000],
-  ])('refuses tool args %s, without throwing', (_name, depth) => {
-    let args: unknown = 1;
-    for (let i = 0; i < depth; i += 1) args = i % 2 === 0 ? [args] : { a: args };
-    if (Array.isArray(args)) args = { a: args };
-    expect(() => parseWorkerToMain(call(args))).not.toThrow();
-    expect(parseWorkerToMain(call(args))).toBeUndefined();
-  });
-
-  it.each([
+    ['another tool’s args', 'get_disk_usage', { by: 'cpu', limit: 1 }],
+    ['a missing field', 'get_top_processes', { by: 'cpu' }],
+    ['an unknown order', 'get_top_processes', { by: 'disk', limit: 3 }],
+    ['a limit over the cap', 'get_top_processes', { by: 'cpu', limit: TOP_PROCESSES_MAX + 1 }],
+    ['a zero limit', 'get_top_processes', { by: 'cpu', limit: 0 }],
+    ['a fractional limit', 'get_top_processes', { by: 'cpu', limit: 2.5 }],
+    ['an extra field', 'get_network_status', { verbose: true }],
+    ['an empty fact', 'remember_fact', { text: '   ' }],
+    ['a non-string fact', 'remember_fact', { text: 42 }],
+    ['array args', 'get_disk_usage', []],
+    [
+      'deep nesting',
+      'remember_fact',
+      (() => {
+        let a: unknown = 1;
+        for (let i = 0; i < 100_000; i += 1) a = { a };
+        return a;
+      })(),
+    ],
     [
       'a cycle',
+      'remember_fact',
       (() => {
-        const a: Record<string, unknown> = {};
+        const a: Record<string, unknown> = { text: 'x' };
         a.self = a;
         return a;
       })(),
     ],
-    ['a wide array beyond the size bound', { list: Array.from({ length: 100_000 }, () => 0) }],
-    ['a non-finite number', { limit: Number.NaN }],
-    ['undefined inside', { limit: undefined }],
-    ['a function', { limit: () => 1 }],
-    ['a class instance', { at: new Date(0) }],
-    ['a bigint', { limit: 1n }],
-  ])('refuses tool args with %s', (_name, args) => {
-    expect(parseWorkerToMain(call(args))).toBeUndefined();
+    ['a wide array', 'get_disk_usage', { list: Array.from({ length: 100_000 }, () => 0) }],
+  ])('refuses %s, without throwing', (_name, name, args) => {
+    expect(() => parseWorkerToMain(call(name, args))).not.toThrow();
+    expect(parseWorkerToMain(call(name, args))).toBeUndefined();
   });
 });
 

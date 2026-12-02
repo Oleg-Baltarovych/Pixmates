@@ -28,7 +28,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { StatementSync } from 'node:sqlite';
 import { z } from 'zod';
-import { HISTORY_KEEP_DAYS, HISTORY_ROWS_MAX, SAY_MAX, USER_MESSAGE_MAX } from '../../content/ai.ts';
+import { HISTORY_KEEP_DAYS, HISTORY_ROWS_MAX, MEMORY_FACTS, SAY_MAX, USER_MESSAGE_MAX } from '../../content/ai.ts';
 import { MOOD_RANGE } from '../../content/mood.ts';
 import type { TaintSource } from '../../core/tools/policy.ts';
 import type { CharacterId, MoodState } from '../../core/types.ts';
@@ -97,6 +97,20 @@ export interface Db {
    * `[external]` (each logged once per call, without the value). Throws on a limit or id outside the schema.
    */
   loadMessages(conversationId: number, limit: number): readonly StoredMessage[];
+  /**
+   * Saves a memory fact (text ≤ `MEMORY_FACTS.textMax`). `full`: `MEMORY_FACTS.storedMax` facts are stored already;
+   * `no-conversation`: its conversation does not exist; `not-stored`: read-only, unavailable or a failed write. Throws
+   * on a fact outside the schema (a caller bug) or after `close`.
+   */
+  addMemoryFact(fact: NewFact): AddFactResult;
+  /**
+   * The newest `limit` (≤ `MEMORY_FACTS.storedMax`) facts, newest first; empty when none can be read. A row outside the
+   * schema (its text over `MEMORY_FACTS.textMax` included) is skipped and logged once per call, without its text.
+   * Throws on a limit outside the schema or after `close`.
+   */
+  loadMemoryFacts(limit: number): readonly StoredFact[];
+  /** Removes one fact; true when it existed and was removed. Throws on an id outside the schema or after `close`. */
+  deleteMemoryFact(id: number): boolean;
   /** `unavailable`: the file could not be opened or migrated, or a failed write could not be rolled back (final). */
   persistence(): StoragePersistence;
   /** Closes the file (checkpoints the WAL). Idempotent; call on quit after the last flush. */
@@ -133,6 +147,26 @@ export interface NewMessage {
 export interface StoredMessage extends NewMessage {
   readonly id: number;
 }
+
+/** Who saved a memory fact: the user in settings, or the model through `remember_fact` (D-40). */
+export type FactSource = 'user' | 'model';
+
+export interface NewFact {
+  readonly text: string;
+  readonly source: FactSource;
+  /** The conversation it came from; null when typed in settings (or once that conversation is pruned). */
+  readonly conversationId: number | null;
+  readonly createdAt: number;
+}
+
+export interface StoredFact extends NewFact {
+  readonly id: number;
+  readonly updatedAt: number;
+}
+
+export type AddFactResult =
+  | { readonly ok: true; readonly id: number }
+  | { readonly ok: false; readonly code: 'full' | 'no-conversation' | 'not-stored' };
 
 const moodValue = z.number().min(MOOD_RANGE.min).max(MOOD_RANGE.max);
 /** A mood as given to `saveMoods` and as read back (the SELECT aliases `updated_at`). */
@@ -175,6 +209,17 @@ const messageRowSchema = z.discriminatedUnion('role', [
   }),
 ]);
 const historyLimit = z.int().min(0).max(HISTORY_ROWS_MAX);
+const factText = z.string().min(1).max(MEMORY_FACTS.textMax);
+const factFields = {
+  text: factText,
+  source: z.enum(['user', 'model']),
+  conversationId: rowId.nullable(),
+  createdAt: stamp,
+};
+const newFactSchema = z.object(factFields);
+/** A stored fact (the SELECT aliases the columns), its text capped as on write. */
+const factRowSchema = z.object({ ...factFields, id: rowId, updatedAt: stamp });
+const factLimit = z.int().min(0).max(MEMORY_FACTS.storedMax);
 
 /** `messages.taint` as stored → `TaintSource[]`; undefined when it is not JSON of that shape. */
 function parseTaint(stored: string): TaintSource[] | undefined {
@@ -386,6 +431,69 @@ export function openDb({ dir, log, now }: DbOptions): Db {
       if (seen.invalidRow) report('has an invalid messages row: skipped');
       if (seen.unreadableTaint) report('has an unreadable message taint: read as external');
       return messages;
+    },
+    addMemoryFact(fact) {
+      if (closed) throw new Error('[db] addMemoryFact after close');
+      const parsed = newFactSchema.safeParse(fact);
+      if (!parsed.success) throw new TypeError('[db] a memory fact outside the schema');
+      const f = parsed.data;
+      const result = write((writer): AddFactResult => {
+        const count = z.int().parse(writer.prepare('SELECT count(*) AS n FROM memory_facts').get()?.['n']);
+        if (count >= MEMORY_FACTS.storedMax) return { ok: false, code: 'full' };
+        if (
+          f.conversationId !== null &&
+          writer.prepare('SELECT 1 FROM conversations WHERE id = ?').get(f.conversationId) === undefined
+        ) {
+          return { ok: false, code: 'no-conversation' };
+        }
+        const id = rowId.parse(
+          writer
+            .prepare(
+              `INSERT INTO memory_facts (text, created_at, updated_at, source, conversation_id)
+               VALUES (?, ?, ?, ?, ?) RETURNING id`,
+            )
+            .get(f.text, f.createdAt, f.createdAt, f.source, f.conversationId)?.['id'],
+        );
+        return { ok: true, id };
+      });
+      return result ?? { ok: false, code: 'not-stored' };
+    },
+    loadMemoryFacts(limit) {
+      if (closed) throw new Error('[db] loadMemoryFacts after close');
+      const parsedLimit = factLimit.safeParse(limit);
+      if (!parsedLimit.success) throw new TypeError('[db] a memory read outside the schema');
+      if (db === undefined) return [];
+      let rows: unknown[];
+      try {
+        rows = db
+          .prepare(
+            `SELECT id, text, source, conversation_id AS conversationId, created_at AS createdAt,
+                    updated_at AS updatedAt
+             FROM memory_facts ORDER BY id DESC LIMIT ?`,
+          )
+          .all(parsedLimit.data);
+      } catch (error) {
+        report(`memory not read (${errorCode(error)})`);
+        return [];
+      }
+      const seen = { invalidRow: false };
+      const facts = rows.flatMap((row): StoredFact[] => {
+        const parsed = factRowSchema.safeParse(row);
+        if (parsed.success) return [parsed.data];
+        seen.invalidRow = true;
+        return [];
+      });
+      if (seen.invalidRow) report('has an invalid memory_facts row: skipped');
+      return facts;
+    },
+    deleteMemoryFact(id) {
+      if (closed) throw new Error('[db] deleteMemoryFact after close');
+      const parsedId = rowId.safeParse(id);
+      if (!parsedId.success) throw new TypeError('[db] a memory fact id outside the schema');
+      const removed = write(
+        (writer) => writer.prepare('DELETE FROM memory_facts WHERE id = ?').run(parsedId.data).changes,
+      );
+      return removed !== undefined && Number(removed) > 0;
     },
     close() {
       closed = true;
