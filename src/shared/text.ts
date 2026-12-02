@@ -20,3 +20,14 @@ export function cutText(text: string, max: number): string {
   const end = isHighSurrogate(text.charCodeAt(max - 1)) ? max - 1 : max;
   return text.slice(0, end);
 }
+
+const INVISIBLE_ALL = new RegExp(`[${INVISIBLE_CLASS}]`, 'gu');
+
+/**
+ * A memory fact's text as it is stored (M2-13 review): NFC, every whitespace run (tab and line breaks included) → one
+ * space, invisible characters (`INVISIBLE_CLASS`) removed, trimmed. The `remember_fact` args schema
+ * (`shared/tools.ts`) and the DB write (`main/storage/db.ts`) both apply it, so no hidden text reaches memory.
+ */
+export function cleanFactText(text: string): string {
+  return text.normalize('NFC').replace(/\s+/gu, ' ').replace(INVISIBLE_ALL, '').replace(/ {2,}/gu, ' ').trim();
+}

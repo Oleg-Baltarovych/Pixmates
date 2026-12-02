@@ -3,20 +3,29 @@
 // `tool-result`. Main trusts nothing the worker says beyond the port's shape: for each call it checks
 //   1. the turn: the id of the turn main began (another id → ignored, nothing is answered);
 //   2. a call id not seen this turn (a repeat → ignored, never run twice);
-//   3. `step < maxSteps`, and steps never go back (a late call for an earlier step → denied);
+//   3. `step < maxSteps`, steps never go back, and a step the worker already reported done (`usage{step}` →
+//      `stepFinished`) takes no more calls;
 //   4. the tool was offered this turn (`turn.tools`; an un-offered tool → denied);
 //   5. the args, parsed again with the tool's own strict schema (`shared/tools.ts`);
-//   6. core `decideToolCall({source: 'builtin', tool, taint})` on main's OWN step-start snapshot: the turn's taint plus
-//      `taintAfterStep` over the tools admitted in earlier steps (never the current step's siblings, never the worker's
-//      view) — so `remember_fact` is denied once an untrusted result came back (`tainted-memory`).
-// A denial answers one generic result (the model is told not to retry, M2-15). Tools are read-only, except
-// `remember_fact`, an in-app action that writes one memory fact (source `model`, the turn's conversation) and answers a
-// fixed confirmation that never echoes the fact; the user can undo it. Every system result goes back whole as JSON
-// inside `dataBlock('tool-result', …)` (names, the OS and CPU strings are untrusted text; capped at `TOOL_RESULT_MAX`).
-// `get_top_processes` has a cooldown (`TOP_PROCESSES_COOLDOWN_MS`) after a finished scan. The host owns the system
-// reader's lifetime (`dispose` at quit); the reader stays lazy (nothing native loads before the first call). Nothing
-// here reads or writes settings or secrets.
-import { BUILTIN_TOOL_RESULT, TOP_PROCESSES_COOLDOWN_MS, type BuiltinToolId } from '../../content/ai.ts';
+//   6. core `decideToolCall({source: 'builtin', tool, taint})` on main's OWN snapshot: the turn's start taint plus
+//      `taintAfterStep` over EVERY tool whose result main has already answered in this turn, whatever step the worker
+//      put on it (only still-pending siblings are left out: their results have not reached the model). The taint never
+//      comes from the worker, and its step labels never clean it — so `remember_fact` is denied once an untrusted
+//      result came back (`tainted-memory`);
+//   7. the per-turn caps (`BUILTIN_TOOL_TURN_CAPS`: built-in calls, `remember_fact` calls).
+// A denial answers one generic result (the model is told not to retry). `endTurn` returns the turn's FINAL taint (the
+// same rule over every answered result), which the chat stores on the turn's messages (M2-18). Tools are read-only,
+// except `remember_fact`, an in-app action that writes one memory fact (source `model`, the turn's conversation; a
+// secret-like text, a duplicate or a full memory is refused with a fixed text) and answers a fixed confirmation that
+// never echoes the fact; the user can undo it (only while the row is still that unedited model fact). A fact written
+// by a turn that ended meanwhile is deleted again (no fact without its trace and undo). Every system result goes back
+// as valid JSON inside `dataBlock('tool-result', …)` (names and the OS / CPU strings are untrusted text): strings are
+// NFKC-folded before `JSON.stringify` (so the block's own NFKC cannot fold a fullwidth quote into a raw `"`), and
+// whole trailing process rows are dropped (`rowsOmitted`) until the block fits `TOOL_RESULT_MAX` unmarked.
+// `get_top_processes` scans each order (cpu, ram) at most once per turn; a repeat gets the same result. The host owns
+// the system reader's lifetime (`dispose` at quit); the reader stays lazy (nothing native loads before the first
+// call). Nothing here reads or writes settings or secrets.
+import { BUILTIN_TOOL_RESULT, BUILTIN_TOOL_TURN_CAPS, type BuiltinToolId } from '../../content/ai.ts';
 import { taintAfterStep } from '../../core/ai/turn.ts';
 import { decideToolCall, type TaintSource } from '../../core/tools/policy.ts';
 import type { MainToWorker, WorkerToMain } from '../../shared/ai-worker.ts';
@@ -27,7 +36,7 @@ import {
   type BuiltinToolCall,
 } from '../../shared/tools.ts';
 import { dataBlock } from '../ai/untrusted.ts';
-import type { SystemRead, SystemReader } from '../sensors/system.ts';
+import type { SystemRead, SystemReader, TopBy, TopProcesses } from '../sensors/system.ts';
 import type { Db } from '../storage/db.ts';
 
 /** One registry entry (ADR 013 §5: `source` tells built-ins from M-MCP tools). */
@@ -75,7 +84,8 @@ export interface TurnTools {
 }
 
 /** What the trace line in the chat shows (M2-21); `factId` carries the undo. */
-export type ToolTraceStatus = 'ok' | 'denied' | 'unavailable' | 'cooldown' | 'full' | 'not-stored';
+/** `full` and `duplicate` need a visible line in the chat trace (M2-21) and the memory editor (M2-23). */
+export type ToolTraceStatus = 'ok' | 'denied' | 'unavailable' | 'duplicate' | 'secret' | 'full' | 'not-stored';
 export interface ToolTrace {
   readonly tool: BuiltinToolId;
   readonly status: ToolTraceStatus;
@@ -90,8 +100,6 @@ export type ToolHandled =
 export interface ToolHostDeps {
   readonly reader: SystemReader;
   readonly memory: Pick<Db, 'addMemoryFact' | 'deleteMemoryFact'>;
-  /** Monotonic ms (`performance.now()`): the cooldown clock. */
-  readonly monotonicNow: () => number;
   /** Wall-clock ms (`Date.now()`): a fact's `created_at`. */
   readonly wallNow: () => number;
   /** One line per programming error, without arguments or results. */
@@ -101,8 +109,14 @@ export interface ToolHostDeps {
 export interface ToolHost {
   /** The turn whose calls are answered from now on (replaces any earlier one). */
   beginTurn(turn: TurnTools): void;
-  /** No more calls of this turn are answered (a no-op for another id). */
-  endTurn(id: string): void;
+  /**
+   * No more calls of this turn are answered. Returns the turn's final taint: the start taint plus `taintAfterStep`
+   * over every result answered in it (M2-18 stores it on the turn's user and assistant messages); undefined for
+   * another id.
+   */
+  endTurn(id: string): TaintSource[] | undefined;
+  /** The worker reported `usage{step}` for this turn: calls labelled with that step or an earlier one are denied. */
+  stepFinished(id: string, step: number): void;
   handle(message: ToolCallMessage): Promise<ToolHandled>;
   /** Removes a fact `remember_fact` saved in this session; false for any other id or a second undo. */
   undoFact(factId: number): boolean;
@@ -112,13 +126,32 @@ export interface ToolHost {
 
 /** Fixed, model-facing texts: no data, so nothing in them is untrusted. */
 const TEXT = {
-  denied: 'denied: this tool call is not allowed now; do not retry it',
+  denied: 'denied: this tool call is not allowed now; do not retry it; answer without it',
   unavailable: 'unavailable: the system data could not be read; say so, do not guess numbers',
-  cooldown: 'refused: called again too soon; use the earlier result',
   saved: 'saved: the fact is in memory; the user can see and undo it',
+  duplicate: 'already saved: this fact is in memory already',
+  secret: 'not saved: looks like a secret',
   full: 'not saved: memory is full; the user can delete facts in settings',
   notStored: 'not saved: memory could not be written',
 } as const;
+
+/**
+ * Text that looks like a credential: provider key prefixes (OpenAI / Anthropic `sk-`, GitHub `ghp_` /
+ * `github_pat_`, AWS `AKIA`, Slack `xoxb-` / `xoxp-`), a hex run of ≥ 32, or a base64-like run of ≥ 32 with letters
+ * and digits. A false positive costs one unsaved fact; a false negative stores a secret for a month of prompts.
+ */
+const SECRET_PATTERNS = [
+  /\bsk-(?:ant-)?[A-Za-z0-9_-]{8,}/u,
+  /\bghp_[A-Za-z0-9]{16,}/u,
+  /\bgithub_pat_[A-Za-z0-9_]{10,}/u,
+  /\bAKIA[0-9A-Z]{16}\b/u,
+  /\bxox[bp]-[A-Za-z0-9-]{6,}/u,
+  /\b[0-9a-fA-F]{32,}\b/u,
+] as const;
+const LONG_RUN = /[A-Za-z0-9+/=_-]{32,}/gu;
+export const looksLikeSecret = (text: string): boolean =>
+  SECRET_PATTERNS.some((pattern) => pattern.test(text)) ||
+  [...text.matchAll(LONG_RUN)].some(([run]) => /[0-9]/u.test(run) && /[A-Za-z]/u.test(run));
 
 type RunResult = {
   readonly ok: boolean;
@@ -127,73 +160,136 @@ type RunResult = {
   readonly factId?: number;
 };
 
+const UNAVAILABLE: RunResult = { ok: false, text: TEXT.unavailable, status: 'unavailable' };
+
+/** Every string NFKC-folded (what `dataBlock` will read), so `JSON.stringify` escapes what folds into `"` or `\`. */
+const folded = (value: unknown): unknown => {
+  if (typeof value === 'string') return value.normalize('NFKC');
+  if (Array.isArray(value)) return value.map(folded);
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, folded(v)]));
+  }
+  return value;
+};
+const blockOf = (value: unknown): string => dataBlock('tool-result', JSON.stringify(folded(value)));
+/** A block `dataBlock` did not cut (its open tag has no `truncated` mark), so the JSON inside is whole. */
+const whole = (block: string): boolean => block.startsWith('<data kind="tool-result">\n');
+
 /** A system read → the whole value as JSON in a tool-result data block, or the fixed unavailable text. */
 const systemResult = <T>(read: SystemRead<T>): RunResult =>
-  read.ok
-    ? { ok: true, text: dataBlock('tool-result', JSON.stringify(read.value)), status: 'ok' }
-    : { ok: false, text: TEXT.unavailable, status: 'unavailable' };
+  read.ok ? { ok: true, text: blockOf(read.value), status: 'ok' } : UNAVAILABLE;
+
+/**
+ * A process list as JSON that fits the block uncut: whole trailing rows dropped (`rowsOmitted`) until it does,
+ * measured on the block itself (after NFKC and escaping). The reader's `truncated` is `scanTruncated` here.
+ */
+const topResult = (read: SystemRead<TopProcesses>): RunResult => {
+  if (!read.ok) return UNAVAILABLE;
+  const { by, rows, seen, skipped, truncated } = read.value;
+  const shaped = (kept: number) => ({
+    by,
+    rows: rows.slice(0, kept),
+    seen,
+    skipped,
+    scanTruncated: truncated,
+    ...(kept < rows.length ? { rowsOmitted: rows.length - kept } : {}),
+  });
+  for (let kept = rows.length; kept > 0; kept -= 1) {
+    const block = blockOf(shaped(kept));
+    if (whole(block)) return { ok: true, text: block, status: 'ok' };
+  }
+  return { ok: true, text: blockOf(shaped(0)), status: 'ok' };
+};
+
+interface Admitted {
+  readonly tool: BuiltinToolId;
+  /** Main has its result: from now on it is in the turn's taint snapshot. */
+  answered: boolean;
+}
 
 interface TurnState {
   readonly turn: TurnTools;
   readonly seen: Set<string>;
-  /** Tools admitted (run) per step: the source of main's step-start snapshot. */
-  readonly admitted: Map<number, BuiltinToolId[]>;
+  /** Every call admitted (run) this turn, in order: the source of the taint snapshot and the call cap. */
+  readonly admitted: Admitted[];
+  /** Each order's result this turn (a repeat gets it, no new scan). */
+  readonly top: Map<TopBy, Promise<RunResult>>;
   lastStep: number;
+  /** The highest step the worker reported done (`usage`); -1 before any. */
+  doneStep: number;
+  remembered: number;
 }
 
 export function createToolHost(deps: ToolHostDeps): ToolHost {
   let current: TurnState | undefined;
-  const savedFacts = new Set<number>();
-  const top = { running: 0, finishedAt: Number.NEGATIVE_INFINITY };
+  /** Facts `remember_fact` saved this session → their `created_at` (the undo guard). */
+  const savedFacts = new Map<number, number>();
 
-  /** The taint at the start of `step`: the turn's own plus the results of every earlier (completed) step. */
-  const snapshot = (state: TurnState, step: number): TaintSource[] => {
-    const earlier = [...state.admitted].filter(([s]) => s < step).flatMap(([, tools]) => tools);
-    return taintAfterStep(state.turn.taint, earlier);
+  /** The taint now: the turn's own plus every result main has answered (pending siblings excluded). */
+  const snapshot = (state: TurnState): TaintSource[] =>
+    taintAfterStep(
+      state.turn.taint,
+      state.admitted.filter((a) => a.answered).map((a) => a.tool),
+    );
+
+  const removeFact = (factId: number): boolean => {
+    const createdAt = savedFacts.get(factId);
+    if (createdAt === undefined) return false;
+    savedFacts.delete(factId);
+    return deps.memory.deleteMemoryFact(factId, { source: 'model', createdAt });
   };
 
-  const runTopProcesses = async (args: BuiltinToolArgs<'get_top_processes'>): Promise<RunResult> => {
-    // A sibling joining a running scan shares its sample (the reader coalesces); only a fresh scan waits out the cooldown.
-    if (top.running === 0 && deps.monotonicNow() - top.finishedAt < TOP_PROCESSES_COOLDOWN_MS) {
-      return { ok: false, text: TEXT.cooldown, status: 'cooldown' };
-    }
-    top.running += 1;
-    try {
-      return systemResult(await deps.reader.topProcesses(args.by, args.limit));
-    } finally {
-      top.running -= 1;
-      top.finishedAt = deps.monotonicNow();
-    }
+  const runTopProcesses = (args: BuiltinToolArgs<'get_top_processes'>, state: TurnState): Promise<RunResult> => {
+    const cached = state.top.get(args.by);
+    if (cached !== undefined) return cached;
+    // Parallel cpu + ram siblings share one sample (the reader coalesces); each order runs once per turn.
+    const result = deps.reader.topProcesses(args.by, args.limit).then(topResult);
+    state.top.set(args.by, result);
+    return result;
   };
 
   const rememberFact = (args: BuiltinToolArgs<'remember_fact'>, turn: TurnTools): RunResult => {
-    const saved = deps.memory.addMemoryFact({
-      text: args.text,
-      source: 'model',
-      conversationId: turn.conversationId,
-      createdAt: deps.wallNow(),
-    });
+    if (looksLikeSecret(args.text)) return { ok: false, text: TEXT.secret, status: 'secret' };
+    const createdAt = deps.wallNow();
+    let saved;
+    try {
+      saved = deps.memory.addMemoryFact({
+        text: args.text,
+        source: 'model',
+        conversationId: turn.conversationId,
+        createdAt,
+      });
+    } catch (error) {
+      // The error text may quote the fact; its name is enough.
+      deps.log(`[tools] remember_fact not stored (${error instanceof Error ? error.name : 'unknown'})`);
+      return { ok: false, text: TEXT.notStored, status: 'not-stored' };
+    }
     if (saved.ok) {
-      savedFacts.add(saved.id);
+      savedFacts.set(saved.id, createdAt);
       return { ok: true, text: TEXT.saved, status: 'ok', factId: saved.id };
     }
-    return saved.code === 'full'
-      ? { ok: false, text: TEXT.full, status: 'full' }
-      : { ok: false, text: TEXT.notStored, status: 'not-stored' };
+    switch (saved.code) {
+      case 'duplicate':
+        return { ok: false, text: TEXT.duplicate, status: 'duplicate' };
+      case 'full':
+        return { ok: false, text: TEXT.full, status: 'full' };
+      default:
+        return { ok: false, text: TEXT.notStored, status: 'not-stored' };
+    }
   };
 
-  const run = async (call: BuiltinToolCall, turn: TurnTools): Promise<RunResult> => {
+  const run = async (call: BuiltinToolCall, state: TurnState): Promise<RunResult> => {
     switch (call.name) {
       case 'get_system_summary':
         return systemResult(await deps.reader.summary());
       case 'get_top_processes':
-        return runTopProcesses(call.args);
+        return runTopProcesses(call.args, state);
       case 'get_disk_usage':
         return systemResult(deps.reader.diskUsage());
       case 'get_network_status':
         return systemResult(deps.reader.networkStatus());
       case 'remember_fact':
-        return rememberFact(call.args, turn);
+        return rememberFact(call.args, state.turn);
     }
   };
 
@@ -203,6 +299,11 @@ export function createToolHost(deps: ToolHostDeps): ToolHost {
     // The schema of `message.name` produced these args, so the pair is one `BuiltinToolCall` variant.
     return parsed.success ? ({ name: message.name, args: parsed.data } as BuiltinToolCall) : undefined;
   };
+
+  /** Over a per-turn cap (`BUILTIN_TOOL_TURN_CAPS`)? */
+  const overCap = (state: TurnState, tool: BuiltinToolId): boolean =>
+    state.admitted.length >= BUILTIN_TOOL_TURN_CAPS.calls ||
+    (tool === 'remember_fact' && state.remembered >= BUILTIN_TOOL_TURN_CAPS.remember);
 
   const answer = (message: ToolCallMessage, result: RunResult): ToolHandled => ({
     kind: 'answered',
@@ -217,10 +318,16 @@ export function createToolHost(deps: ToolHostDeps): ToolHost {
 
   return {
     beginTurn(turn) {
-      current = { turn, seen: new Set(), admitted: new Map(), lastStep: 0 };
+      current = { turn, seen: new Set(), admitted: [], top: new Map(), lastStep: 0, doneStep: -1, remembered: 0 };
     },
     endTurn(id) {
-      if (current?.turn.id === id) current = undefined;
+      if (current?.turn.id !== id) return undefined;
+      const final = snapshot(current);
+      current = undefined;
+      return final;
+    },
+    stepFinished(id, step) {
+      if (current?.turn.id === id) current.doneStep = Math.max(current.doneStep, step);
     },
     async handle(message) {
       const state = current;
@@ -229,29 +336,39 @@ export function createToolHost(deps: ToolHostDeps): ToolHost {
       state.seen.add(message.callId);
 
       const { turn } = state;
-      if (message.step >= turn.maxSteps || message.step < state.lastStep || !turn.tools.includes(message.name)) {
+      if (
+        message.step >= turn.maxSteps ||
+        message.step < state.lastStep ||
+        message.step <= state.doneStep ||
+        !turn.tools.includes(message.name)
+      ) {
         return deny(message);
       }
       state.lastStep = message.step;
       const call = parseCall(message);
       if (call === undefined) return deny(message);
-      const decision = decideToolCall({ source: 'builtin', tool: call.name, taint: snapshot(state, message.step) });
+      const decision = decideToolCall({ source: 'builtin', tool: call.name, taint: snapshot(state) });
       if (decision.kind !== 'run') {
         if (decision.kind === 'deny' && decision.reason === 'invalid') deps.log(`[tools] invalid built-in call`);
         return deny(message);
       }
-      const admitted = state.admitted.get(message.step) ?? [];
-      admitted.push(call.name);
-      state.admitted.set(message.step, admitted);
+      if (overCap(state, call.name)) return deny(message);
+      const admitted: Admitted = { tool: call.name, answered: false };
+      state.admitted.push(admitted);
+      if (call.name === 'remember_fact') state.remembered += 1;
 
-      const result = await run(call, turn);
-      // The turn ended (or a new one began) while the tool ran: its result goes nowhere.
-      if (current !== state) return { kind: 'ignored', why: 'stale-turn' };
+      const result = await run(call, state);
+      // The turn ended (or a new one began) while the tool ran: its result goes nowhere, and a fact it wrote would
+      // have no trace or undo in the chat, so it is removed again.
+      if (current !== state) {
+        if (result.factId !== undefined) removeFact(result.factId);
+        return { kind: 'ignored', why: 'stale-turn' };
+      }
+      admitted.answered = true;
       return answer(message, result);
     },
     undoFact(factId) {
-      if (!savedFacts.delete(factId)) return false;
-      return deps.memory.deleteMemoryFact(factId);
+      return removeFact(factId);
     },
     dispose() {
       current = undefined;

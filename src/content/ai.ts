@@ -36,11 +36,14 @@ export type BuiltinToolId = (typeof BUILTIN_TOOLS)[number];
  * untrusted; when in doubt, mark it untrusted.
  */
 export const BUILTIN_TOOL_RESULT: Record<BuiltinToolId, 'untrusted' | 'trusted'> = {
-  /** OS / CPU / GPU model strings and the foreground app come from the system and other programs. */
+  /** The OS and CPU model strings come from the system (and the vendor's registry text). */
   get_system_summary: 'untrusted',
   /** Process names are chosen by whoever ships the program. */
   get_top_processes: 'untrusted',
-  /** Volume labels are user-editable text. */
+  /**
+   * Drive letters and sizes only today (no volume labels, M2-12), so nothing in it is outside text; kept untrusted
+   * fail-safe, so a later field (a label, a path) cannot slip in clean.
+   */
   get_disk_usage: 'untrusted',
   /**
    * Trusted: the result is built by main from fixed values only (online flag, connection kind from a closed set,
@@ -50,6 +53,13 @@ export const BUILTIN_TOOL_RESULT: Record<BuiltinToolId, 'untrusted' | 'trusted'>
   /** Trusted: the result is main's fixed confirmation (saved / refused + fact id), never the fact text read back. */
   remember_fact: 'trusted',
 };
+
+/**
+ * Per-turn caps main enforces on built-in calls (`main/ai-host/tools.ts`, M2-13 review), answered with the generic
+ * denial: `calls` built-in calls run per turn (2 per step at the 4-step cap: «CPU and RAM» plus a summary fit), of
+ * them at most `remember` `remember_fact` calls (one answer rarely holds more than two lasting facts).
+ */
+export const BUILTIN_TOOL_TURN_CAPS = { calls: 8, remember: 2 } as const;
 
 // --- A turn ---
 /**
@@ -154,12 +164,6 @@ export const AI_WORKER_RESTARTS = { max: 3, windowMs: 10 * 60_000 } as const;
 export const TOP_SAMPLE_MS = 1_000;
 /** Rows `get_top_processes` returns at most (SPEC §6.4 `limit ≤ 10`, ADR 016). */
 export const TOP_PROCESSES_MAX = 10;
-/**
- * `get_top_processes` runs a native process scan (ADR 016); a call starting sooner than this after the previous one
- * finished is refused with a fixed result (a parallel sibling joining the running sample is not: it costs nothing
- * more). Long enough to stop a model looping on it, short enough for «CPU, then RAM» in consecutive steps. ms.
- */
-export const TOP_PROCESSES_COOLDOWN_MS = 2_000;
 /** Entries one process snapshot reads at most (a desktop runs ≈ 200–500); the rest is not looked at. */
 export const PROCESS_SCAN_MAX = 2_048;
 /**

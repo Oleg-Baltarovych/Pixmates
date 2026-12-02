@@ -187,6 +187,15 @@ describe('system reader: lazy, on demand (ADR 016)', () => {
 });
 
 describe('system reader: summary', () => {
+  it('concurrent calls share one in-flight sample (one wait); a later call samples again', async () => {
+    const { reader, waits } = makeReader();
+    const [a, b] = await Promise.all([reader.summary(), reader.summary()]);
+    expect(waits).toHaveLength(1);
+    expect(b).toEqual(a);
+    await reader.summary();
+    expect(waits).toHaveLength(2);
+  });
+
   it('reports memory, CPU load from two system-time samples TOP_SAMPLE_MS apart, uptime and battery', async () => {
     const { reader, waits } = makeReader();
     const result = await reader.summary();

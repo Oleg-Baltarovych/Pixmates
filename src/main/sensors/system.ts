@@ -169,7 +169,7 @@ export type SystemRead<T> =
   { readonly ok: true; readonly value: T } | { readonly ok: false; readonly code: 'unavailable' };
 
 export interface SystemReader {
-  /** Waits `TOP_SAMPLE_MS` (CPU load). */
+  /** Waits `TOP_SAMPLE_MS` (CPU load); concurrent calls share one sample. */
   summary(): Promise<SystemRead<SystemSummary>>;
   /** Waits `TOP_SAMPLE_MS` (CPU %). `limit` is bounded to 1…`TOP_PROCESSES_MAX`. */
   topProcesses(by: TopBy, limit: number): Promise<SystemRead<TopProcesses>>;
@@ -361,6 +361,7 @@ export function createSystemReader(deps: SystemReaderDeps): SystemReader {
   const lifetime = new AbortController();
   let binding: SystemBinding | 'failed' | undefined;
   let sampling: Promise<SystemRead<ProcessSample>> | undefined;
+  let summarizing: Promise<SystemRead<SystemSummary>> | undefined;
 
   const native = (): SystemBinding | null => {
     if (lifetime.signal.aborted) return null;
@@ -455,39 +456,48 @@ export function createSystemReader(deps: SystemReaderDeps): SystemReader {
     };
   };
 
+  /** One summary: two system-time reads `TOP_SAMPLE_MS` apart plus the instant values. */
+  const sampleSummary = async (): Promise<SystemRead<SystemSummary>> => {
+    const b = native();
+    let before: CpuTimes | null = null;
+    let after: CpuTimes | null = null;
+    if (b) {
+      before = attempt('cpu times', () => b.cpuTimes(), null);
+      if (await pause()) after = attempt('cpu times', () => b.cpuTimes(), null);
+    }
+    const uptime = amount(hostValue('uptime', () => host.uptimeS()));
+    const cpuCount = amount(
+      hostValue('cpu count', () => host.cpuCount()),
+      CPU_COUNT_MAX,
+    );
+    // Only the binding parts degrade (ADR 016): the Node-derived fields stay when the binding is unavailable.
+    return {
+      ok: true,
+      value: {
+        os: cleanName(
+          hostValue('os version', () => host.osVersion()),
+          SYSTEM_TEXT_MAX,
+        ),
+        cpuModel: cleanName(
+          hostValue('cpu model', () => host.cpuModel()),
+          SYSTEM_TEXT_MAX,
+        ),
+        cpuCount: cpuCount !== null && Number.isInteger(cpuCount) && cpuCount > 0 ? cpuCount : null,
+        cpuLoadPercent: loadOf(before, after),
+        memory: b ? memoryOf(attempt('memory', () => b.memory(), null)) : null,
+        uptimeMinutes: uptime === null ? null : Math.floor(uptime / S_PER_MIN),
+        battery: b ? batteryOf(attempt('power', () => b.power(), null)) : null,
+      },
+    };
+  };
+
   return {
-    async summary() {
-      const b = native();
-      let before: CpuTimes | null = null;
-      let after: CpuTimes | null = null;
-      if (b) {
-        before = attempt('cpu times', () => b.cpuTimes(), null);
-        if (await pause()) after = attempt('cpu times', () => b.cpuTimes(), null);
-      }
-      const uptime = amount(hostValue('uptime', () => host.uptimeS()));
-      const cpuCount = amount(
-        hostValue('cpu count', () => host.cpuCount()),
-        CPU_COUNT_MAX,
-      );
-      // Only the binding parts degrade (ADR 016): the Node-derived fields stay when the binding is unavailable.
-      return {
-        ok: true,
-        value: {
-          os: cleanName(
-            hostValue('os version', () => host.osVersion()),
-            SYSTEM_TEXT_MAX,
-          ),
-          cpuModel: cleanName(
-            hostValue('cpu model', () => host.cpuModel()),
-            SYSTEM_TEXT_MAX,
-          ),
-          cpuCount: cpuCount !== null && Number.isInteger(cpuCount) && cpuCount > 0 ? cpuCount : null,
-          cpuLoadPercent: loadOf(before, after),
-          memory: b ? memoryOf(attempt('memory', () => b.memory(), null)) : null,
-          uptimeMinutes: uptime === null ? null : Math.floor(uptime / S_PER_MIN),
-          battery: b ? batteryOf(attempt('power', () => b.power(), null)) : null,
-        },
-      };
+    summary() {
+      // Concurrent calls share the run in flight (one wait), like `topProcesses`.
+      summarizing ??= sampleSummary().finally(() => {
+        summarizing = undefined;
+      });
+      return summarizing;
     },
 
     async topProcesses(by, limit) {

@@ -35,6 +35,7 @@ import type { CharacterId, MoodState } from '../../core/types.ts';
 import { taintSourceSchema } from '../../shared/ai-worker.ts';
 import { AI_WORKER_LIMITS, ANIM_NAME_MAX } from '../../shared/limits.ts';
 import { PACK_ID } from '../../shared/pack.ts';
+import { cleanFactText } from '../../shared/text.ts';
 import { MIGRATIONS } from './migrations/index.ts';
 import type { StoragePersistence } from './persistence.ts';
 
@@ -98,9 +99,11 @@ export interface Db {
    */
   loadMessages(conversationId: number, limit: number): readonly StoredMessage[];
   /**
-   * Saves a memory fact (text ≤ `MEMORY_FACTS.textMax`). `full`: `MEMORY_FACTS.storedMax` facts are stored already;
-   * `no-conversation`: its conversation does not exist; `not-stored`: read-only, unavailable or a failed write. Throws
-   * on a fact outside the schema (a caller bug) or after `close`.
+   * Saves a memory fact, its text cleaned first (`cleanFactText`: NFC, invisible characters stripped), then ≤
+   * `MEMORY_FACTS.textMax`. `duplicate`: a stored fact has the same text up to case, spacing and outer whitespace;
+   * `full`: `MEMORY_FACTS.storedMax` facts are stored already (a refusal, never an eviction); `no-conversation`: its
+   * conversation does not exist; `not-stored`: read-only, unavailable or a failed write. Throws on a fact outside the
+   * schema (empty once cleaned included: a caller bug) or after `close`.
    */
   addMemoryFact(fact: NewFact): AddFactResult;
   /**
@@ -109,8 +112,12 @@ export interface Db {
    * Throws on a limit outside the schema or after `close`.
    */
   loadMemoryFacts(limit: number): readonly StoredFact[];
-  /** Removes one fact; true when it existed and was removed. Throws on an id outside the schema or after `close`. */
-  deleteMemoryFact(id: number): boolean;
+  /**
+   * Removes one fact; true when it existed and was removed. With `guard` (the undo of `remember_fact`) only when the
+   * row is still that fact: `source` and `created_at` match and it was never edited (`updated_at = created_at`), so a
+   * reused id or a fact the user changed is left alone. Throws on an id outside the schema or after `close`.
+   */
+  deleteMemoryFact(id: number, guard?: FactGuard): boolean;
   /** `unavailable`: the file could not be opened or migrated, or a failed write could not be rolled back (final). */
   persistence(): StoragePersistence;
   /** Closes the file (checkpoints the WAL). Idempotent; call on quit after the last flush. */
@@ -166,7 +173,16 @@ export interface StoredFact extends NewFact {
 
 export type AddFactResult =
   | { readonly ok: true; readonly id: number }
-  | { readonly ok: false; readonly code: 'full' | 'no-conversation' | 'not-stored' };
+  | { readonly ok: false; readonly code: 'duplicate' | 'full' | 'no-conversation' | 'not-stored' };
+
+/** What a guarded `deleteMemoryFact` requires the row to still be. */
+export interface FactGuard {
+  readonly source: FactSource;
+  readonly createdAt: number;
+}
+
+/** A fact's text compared for duplicates: trimmed, case-folded (locale-free), whitespace runs → one space. */
+const factKey = (text: string): string => text.trim().toLowerCase().replace(/\s+/gu, ' ');
 
 const moodValue = z.number().min(MOOD_RANGE.min).max(MOOD_RANGE.max);
 /** A mood as given to `saveMoods` and as read back (the SELECT aliases `updated_at`). */
@@ -216,7 +232,9 @@ const factFields = {
   conversationId: rowId.nullable(),
   createdAt: stamp,
 };
-const newFactSchema = z.object(factFields);
+/** On write the text is cleaned before its bounds are checked (on read it is only bounded). */
+const newFactSchema = z.object({ ...factFields, text: z.string().overwrite(cleanFactText).pipe(factText) });
+const factGuardSchema = z.object({ source: factFields.source, createdAt: stamp }).strict();
 /** A stored fact (the SELECT aliases the columns), its text capped as on write. */
 const factRowSchema = z.object({ ...factFields, id: rowId, updatedAt: stamp });
 const factLimit = z.int().min(0).max(MEMORY_FACTS.storedMax);
@@ -438,8 +456,12 @@ export function openDb({ dir, log, now }: DbOptions): Db {
       if (!parsed.success) throw new TypeError('[db] a memory fact outside the schema');
       const f = parsed.data;
       const result = write((writer): AddFactResult => {
-        const count = z.int().parse(writer.prepare('SELECT count(*) AS n FROM memory_facts').get()?.['n']);
-        if (count >= MEMORY_FACTS.storedMax) return { ok: false, code: 'full' };
+        const stored = writer.prepare('SELECT text FROM memory_facts').all();
+        const key = factKey(f.text);
+        if (stored.some((row) => typeof row['text'] === 'string' && factKey(row['text']) === key)) {
+          return { ok: false, code: 'duplicate' };
+        }
+        if (stored.length >= MEMORY_FACTS.storedMax) return { ok: false, code: 'full' };
         if (
           f.conversationId !== null &&
           writer.prepare('SELECT 1 FROM conversations WHERE id = ?').get(f.conversationId) === undefined
@@ -486,12 +508,21 @@ export function openDb({ dir, log, now }: DbOptions): Db {
       if (seen.invalidRow) report('has an invalid memory_facts row: skipped');
       return facts;
     },
-    deleteMemoryFact(id) {
+    deleteMemoryFact(id, guard) {
       if (closed) throw new Error('[db] deleteMemoryFact after close');
       const parsedId = rowId.safeParse(id);
-      if (!parsedId.success) throw new TypeError('[db] a memory fact id outside the schema');
-      const removed = write(
-        (writer) => writer.prepare('DELETE FROM memory_facts WHERE id = ?').run(parsedId.data).changes,
+      const parsedGuard = factGuardSchema.optional().safeParse(guard);
+      if (!parsedId.success || !parsedGuard.success) throw new TypeError('[db] a memory fact id outside the schema');
+      const g = parsedGuard.data;
+      const removed = write((writer) =>
+        g === undefined
+          ? writer.prepare('DELETE FROM memory_facts WHERE id = ?').run(parsedId.data).changes
+          : writer
+              .prepare(
+                `DELETE FROM memory_facts
+                 WHERE id = ? AND source = ? AND created_at = ? AND updated_at = created_at`,
+              )
+              .run(parsedId.data, g.source, g.createdAt).changes,
       );
       return removed !== undefined && Number(removed) > 0;
     },

@@ -899,6 +899,44 @@ describe('memory facts (migration 002)', () => {
     expectClean(log);
   });
 
+  it('a fact matching a stored one (trim, case, spaces) is a duplicate', () => {
+    const { db } = open();
+    expect(db.addMemoryFact({ ...fact('Likes  Green tea', null), source: 'user' }).ok).toBe(true);
+    expect(db.addMemoryFact(fact('  likes green\tTEA ', null))).toEqual({ ok: false, code: 'duplicate' });
+    expect(db.addMemoryFact(fact('Likes green tea a lot', null)).ok).toBe(true);
+    expect(db.loadMemoryFacts(10)).toHaveLength(2);
+  });
+
+  it('the text is cleaned on write: NFC and invisible characters stripped; nothing left → a caller bug', () => {
+    const { db } = open();
+    expect(db.addMemoryFact(fact('café​ ok‮', null)).ok).toBe(true);
+    expect(db.loadMemoryFacts(1).map((f) => f.text)).toEqual(['café ok']);
+    expect(() => db.addMemoryFact(fact('​⁠', null))).toThrow(TypeError);
+  });
+
+  it('a guarded delete removes only the unedited model fact written at createdAt (id reuse is safe)', () => {
+    const { db } = open();
+    const model = db.addMemoryFact(fact('Likes tea.', null, NOW));
+    if (!model.ok) throw new Error('the fact must be stored');
+    // Deleted in settings, then the same id is reused (INTEGER PRIMARY KEY without AUTOINCREMENT).
+    expect(db.deleteMemoryFact(model.id)).toBe(true);
+    const user = db.addMemoryFact({ ...fact('Typed by hand.', null, NOW), source: 'user' });
+    const later = db.addMemoryFact(fact('Likes coffee.', null, NOW + 1));
+    if (!user.ok || !later.ok) throw new Error('the facts must be stored');
+    expect(user.id).toBe(model.id);
+    expect(db.deleteMemoryFact(user.id, { source: 'model', createdAt: NOW })).toBe(false);
+    expect(db.deleteMemoryFact(later.id, { source: 'model', createdAt: NOW })).toBe(false);
+    // An edited model fact (updated_at moved on) is the user's now.
+    raw((other) => {
+      other.prepare('UPDATE memory_facts SET updated_at = ? WHERE id = ?').run(NOW + 5, later.id);
+    });
+    expect(db.deleteMemoryFact(later.id, { source: 'model', createdAt: NOW + 1 })).toBe(false);
+    expect(db.loadMemoryFacts(10).map((f) => f.text)).toEqual(['Likes coffee.', 'Typed by hand.']);
+    const fresh = db.addMemoryFact(fact('Likes green tea.', null, NOW + 2));
+    if (!fresh.ok) throw new Error('the fact must be stored');
+    expect(db.deleteMemoryFact(fresh.id, { source: 'model', createdAt: NOW + 2 })).toBe(true);
+  });
+
   it('loadMemoryFacts / deleteMemoryFact: a limit or id outside the schema is a caller bug', () => {
     const { db } = open();
     for (const limit of [-1, 1.5, MEMORY_FACTS.storedMax + 1, Number.NaN]) {

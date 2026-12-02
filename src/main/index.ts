@@ -428,13 +428,15 @@ function main(): void {
         }
       }
 
-      // `pnpm perf --walk` (M1-34): keep the character crossing its surface so a walk can be measured; the core runs it.
-      // Created last, right before the teardown that clears it, so no earlier throw can leave it unregistered.
-      const perfWalk = perfWalkArg(process.argv)
-        ? setInterval(() => {
-            stage.runCore(perfWalkStep);
-          }, PERF_WALK_CHECK_MS)
-        : undefined;
+      // Built-in AI tools (M2-13): nothing runs at idle — the system reader loads its native binding and starts a timer
+      // only inside a tool call. The chat controller (M2-18) hands it the worker's tool calls; the teardown disposes it
+      // (a pending process sample ends as unavailable).
+      const aiTools = createToolHost({
+        reader: createSystemReader({ loadBinding: createWin32SystemBinding, isOnline: () => net.isOnline() }),
+        memory: db,
+        wallNow: () => Date.now(),
+        log,
+      });
 
       // `pnpm perf --ai-load` (M2-02, ADR 017): the AI worker started and its providers built (no request), so the
       // AI-loaded memory and the cold start can be measured. The chat (M2-18) starts the worker lazily instead.
@@ -453,16 +455,13 @@ function main(): void {
           })
         : undefined;
 
-      // Built-in AI tools (M2-13): nothing runs at idle — the system reader loads its native binding and starts a timer
-      // only inside a tool call. The chat controller (M2-18) hands it the worker's tool calls; the teardown disposes it
-      // (a pending process sample ends as unavailable).
-      const aiTools = createToolHost({
-        reader: createSystemReader({ loadBinding: createWin32SystemBinding, isOnline: () => net.isOnline() }),
-        memory: db,
-        monotonicNow: () => performance.now(),
-        wallNow: () => Date.now(),
-        log,
-      });
+      // `pnpm perf --walk` (M1-34): keep the character crossing its surface so a walk can be measured; the core runs it.
+      // Created last, right before the teardown that clears it, so no earlier throw can leave it unregistered.
+      const perfWalk = perfWalkArg(process.argv)
+        ? setInterval(() => {
+            stage.runCore(perfWalkStep);
+          }, PERF_WALK_CHECK_MS)
+        : undefined;
 
       return () => {
         aiTools.dispose();
