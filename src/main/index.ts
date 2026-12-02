@@ -28,6 +28,8 @@ import {
   startPerfAiLoad,
 } from './ai-host/worker-process.ts';
 import { registerAiSettingsIpc } from './ai-host/settings-ipc.ts';
+import { registerOpenLinkIpc } from './app/open-link-ipc.ts';
+import { tzOffsetMin } from './app/time.ts';
 import { createToolHost } from './ai-host/tools.ts';
 import { argValue as argOf, perfSeedArg, userDataDirArg } from './app/argv.ts';
 import { devSurfaces } from './app/dev-build.ts';
@@ -168,7 +170,7 @@ function main(): void {
     display: displayForStage,
     cursor: () => screen.getCursorScreenPoint(),
     now: () => Date.now(),
-    tzOffsetMin: () => -new Date().getTimezoneOffset(),
+    tzOffsetMin,
     seed,
     initial: { preset: stored.sizePreset, layer: stored.layer },
     pack: (id) => registry.packs.get(id),
@@ -444,19 +446,25 @@ function main(): void {
 
       // Chat + settings AI channels (M2-17). Keys: `safeStorage` works only after ready; the store is read-only for IPC
       // except `setKey` / `clearKey` (no `getKey` reaches a handler). The chat handlers are stubs until the controller
-      // (M2-18) replaces them; `chat:undo-fact` already goes to the tool host. Removed by `ipc.dispose()` at quit.
+      // (M2-18) replaces them; `chat:undo-fact` already goes to the tool host. `app:open-link` (chat + settings, one
+      // budget) opens nothing until M2-18's `app/external.ts`. Removed by `ipc.dispose()` at quit.
       const secrets = openSecrets({ dir: userData, log, safeStorage });
       registerAiSettingsIpc(ipc, {
         settings,
         secrets,
         db,
         now: () => Date.now(),
-        tzOffsetMin: () => -new Date().getTimezoneOffset(),
+        tzOffsetMin,
         clock: () => performance.now(),
       });
       registerChatIpc(
         ipc,
         chatIpcStubs((factId) => aiTools.undoFact(factId)),
+        () => performance.now(),
+      );
+      registerOpenLinkIpc(
+        ipc,
+        () => undefined,
         () => performance.now(),
       );
 

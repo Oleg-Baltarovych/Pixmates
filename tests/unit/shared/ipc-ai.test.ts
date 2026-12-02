@@ -41,7 +41,12 @@ type DeepWritable<T> = T extends readonly (infer U)[]
 
 describe('type parity with main (M2-17)', () => {
   it('ai:set-key answers exactly a SetKeyResult and ai:clear-key a ClearKeyResult', () => {
-    expectTypeOf<DeepWritable<ResponseOf<'ai:set-key'>>>().toEqualTypeOf<DeepWritable<SetKeyResult>>();
+    // Plus main's own refusal: the custom endpoint shown is no longer the stored one (M2-17 review).
+    type Codes<T> = T extends { readonly ok: false; readonly code: infer C } ? C : never;
+    expectTypeOf<Codes<ResponseOf<'ai:set-key'>>>().toEqualTypeOf<Codes<SetKeyResult> | 'stale-destination'>();
+    expectTypeOf<DeepWritable<Extract<ResponseOf<'ai:set-key'>, { ok: true }>>>().toEqualTypeOf<
+      DeepWritable<Extract<SetKeyResult, { ok: true }>>
+    >();
     expectTypeOf<DeepWritable<ResponseOf<'ai:clear-key'>>>().toEqualTypeOf<DeepWritable<ClearKeyResult>>();
   });
 
@@ -154,8 +159,8 @@ describe('the other chat → main messages', () => {
     }
   });
 
-  it.each([CHANNEL.chatOpenLink, CHANNEL.settingsOpenLink])('%s takes an https URL only, bounded', (channel) => {
-    const s = IPC[channel].request;
+  it('app:open-link (chat + settings, one channel) takes an https URL only, bounded', () => {
+    const s = IPC[CHANNEL.openLink].request;
     expect(accepts(s, { url: 'https://platform.claude.com/settings/billing' })).toBe(true);
     for (const url of [
       'http://platform.claude.com/',
@@ -172,6 +177,11 @@ describe('the other chat → main messages', () => {
 
 describe('chat:stream (main → chat)', () => {
   const s = IPC[CHANNEL.chatStream].payload;
+
+  it('is a discriminated union on kind (refined members included)', () => {
+    expect(s.def.type).toBe('union');
+    expect('discriminator' in s.def && s.def.discriminator).toBe('kind');
+  });
   const at = (event: Record<string, unknown>): Record<string, unknown> => ({ requestId: REQUEST_ID, ...event });
 
   it('accepts start, emotion, delta, trace, done and error', () => {
@@ -262,7 +272,7 @@ describe('chat:stream (main → chat)', () => {
 describe('chat:state (main → chat)', () => {
   const s = IPC[CHANNEL.chatState].payload;
   const state = {
-    status: { kind: 'enabled' },
+    status: { kind: 'enabled', disclosure: { kind: 'none' } },
     characterKey: 'pixmates.maid',
     nameKey: 'character.maid.name',
     side: 'left',
@@ -270,24 +280,35 @@ describe('chat:state (main → chat)', () => {
       { id: 1, role: 'user', text: 'x'.repeat(USER_MESSAGE_MAX) },
       { id: 2, role: 'assistant', text: 'x'.repeat(SAY_MAX) },
     ],
-    disclosure: { kind: 'none' },
   };
+  const needed = { kind: 'needed', destination: 'https://api.anthropic.com' };
 
-  it('accepts enabled / disabled with a reason code, history and the disclosure', () => {
+  it('accepts enabled (with its disclosure) / disabled with a reason code, and history', () => {
     expect(accepts(s, state)).toBe(true);
     for (const reason of ['no-provider', 'no-key', 'no-secrets']) {
       expect(accepts(s, { ...state, status: { kind: 'disabled', reason } }), reason).toBe(true);
     }
-    expect(accepts(s, { ...state, disclosure: { kind: 'needed', destination: 'https://api.anthropic.com' } })).toBe(
-      true,
-    );
+    expect(accepts(s, { ...state, status: { kind: 'enabled', disclosure: needed } })).toBe(true);
+  });
+
+  it('one «cannot chat» rule: a disabled chat has no disclosure, an enabled one always has one (M2-17 review)', () => {
+    expect(accepts(s, { ...state, status: { kind: 'disabled', reason: 'no-key', disclosure: needed } })).toBe(false);
+    expect(accepts(s, { ...state, status: { kind: 'enabled' } })).toBe(false);
+    expect(accepts(s, { ...state, disclosure: { kind: 'none' } })).toBe(false);
+  });
+
+  it('chat:get-state (chat only) pulls the same state', () => {
+    const g = IPC[CHANNEL.chatGetState];
+    expect(accepts(g.request, {})).toBe(true);
+    expect(accepts(g.request, { x: 1 })).toBe(false);
+    expect(g.response).toBe(s);
   });
 
   it('rejects a free-text reason, a bad side or key, oversize rows and history, a non-origin destination', () => {
     const rows = (n: number) => Array.from({ length: n }, (_, i) => ({ id: i + 1, role: 'user', text: 'hi' }));
     for (const bad of [
       { ...state, status: { kind: 'disabled', reason: 'Your key is sk-…' } },
-      { ...state, status: { kind: 'enabled', reason: 'no-key' } },
+      { ...state, status: { kind: 'enabled', disclosure: { kind: 'none' }, reason: 'no-key' } },
       { ...state, side: 'up' },
       { ...state, characterKey: '__proto__' },
       { ...state, nameKey: 'tray.chat' },
@@ -296,8 +317,8 @@ describe('chat:state (main → chat)', () => {
       { ...state, history: [{ id: 1, role: 'assistant', text: 'x'.repeat(SAY_MAX + 1) }] },
       { ...state, history: [{ id: 1, role: 'system', text: 'x' }] },
       { ...state, history: [{ id: 1, role: 'user', text: 'x', taint: [] }] },
-      { ...state, disclosure: { kind: 'needed', destination: 'https://api.anthropic.com/v1' } },
-      { ...state, disclosure: { kind: 'needed' } },
+      { ...state, status: { kind: 'enabled', disclosure: { ...needed, destination: 'https://api.anthropic.com/v1' } } },
+      { ...state, status: { kind: 'enabled', disclosure: { kind: 'needed' } } },
       { ...state, key: KEY },
     ]) {
       expect(accepts(s, bad), JSON.stringify(bad).slice(0, 120)).toBe(false);
@@ -356,7 +377,10 @@ describe('ai:get / ai:set (settings ↔ main)', () => {
     ]) {
       expect(accepts(s.request, bad), JSON.stringify(bad)).toBe(false);
     }
-    expect(accepts(s.response, view)).toBe(true);
+    expect(accepts(s.response, { ok: true, view })).toBe(true);
+    expect(accepts(s.response, { ok: false, code: 'invalid' })).toBe(true);
+    expect(accepts(s.response, view)).toBe(false);
+    expect(accepts(s.response, { ok: false, code: 'invalid', view })).toBe(false);
   });
 });
 
@@ -366,6 +390,16 @@ describe('ai:set-key / ai:clear-key', () => {
   it('trims the pasted key, then validates it with apiKeySchema (M2-08/09 review)', () => {
     const parsed = setKey.request.safeParse({ preset: 'haiku', key: `  ${KEY}\r\n` });
     expect(parsed.success && parsed.data).toEqual({ preset: 'haiku', key: KEY });
+    const custom = setKey.request.safeParse({
+      preset: 'openai-compatible',
+      key: ` ${KEY} `,
+      destination: 'https://llm.example.com',
+    });
+    expect(custom.success && custom.data).toEqual({
+      preset: 'openai-compatible',
+      key: KEY,
+      destination: 'https://llm.example.com',
+    });
     const keyMax = 'k'.repeat(AI_WORKER_LIMITS.keyMax);
     expect(accepts(setKey.request, { preset: 'opus', key: ` ${keyMax} ` })).toBe(true);
   });
@@ -380,7 +414,11 @@ describe('ai:set-key / ai:clear-key', () => {
       { preset: 'haiku', key: ` ${'k'.repeat(LIMITS.pastedKeyMax)}` },
       { preset: 'ollama', key: KEY },
       { preset: 'haiku' },
-      { preset: 'haiku', key: KEY, destination: 'https://evil.example' },
+      { preset: 'haiku', key: KEY, destination: 'https://api.anthropic.com' },
+      // The custom key names the endpoint the user sees (an origin as destinationOf gives it).
+      { preset: 'openai-compatible', key: KEY },
+      { preset: 'openai-compatible', key: KEY, destination: 'https://llm.example.com/v1' },
+      { preset: 'openai-compatible', key: KEY, destination: 'http://llm.example.com' },
     ]) {
       expect(accepts(setKey.request, bad), JSON.stringify(bad).slice(0, 80)).toBe(false);
     }
@@ -388,7 +426,15 @@ describe('ai:set-key / ai:clear-key', () => {
 
   it('answers a SetKeyResult only: ok, or a code — never the key', () => {
     expect(accepts(setKey.response, { ok: true })).toBe(true);
-    for (const code of ['invalid', 'invalid-destination', 'no-slot', 'no-secrets', 'write-failed', 'newer-file']) {
+    for (const code of [
+      'invalid',
+      'invalid-destination',
+      'stale-destination',
+      'no-slot',
+      'no-secrets',
+      'write-failed',
+      'newer-file',
+    ]) {
       expect(accepts(setKey.response, { ok: false, code }), code).toBe(true);
     }
     expect(accepts(setKey.response, { ok: true, key: KEY })).toBe(false);
@@ -412,7 +458,15 @@ describe('ai:test / ai:usage', () => {
     expect(accepts(t.request, {})).toBe(true);
     expect(accepts(t.request, { baseUrl: 'https://x.example' })).toBe(false);
     expect(accepts(t.response, { ok: true })).toBe(true);
-    for (const code of ['auth', 'local-down', 'model-unavailable', 'no-provider', 'no-key', 'no-secrets']) {
+    for (const code of [
+      'auth',
+      'local-down',
+      'model-unavailable',
+      'no-provider',
+      'no-key',
+      'no-secrets',
+      'not-ready',
+    ]) {
       expect(accepts(t.response, { ok: false, code }), code).toBe(true);
     }
     expect(accepts(t.response, { ok: false, code: 'aborted' })).toBe(false);
@@ -451,7 +505,7 @@ describe('memory:* (settings memory editor)', () => {
     expect(accepts(m.request, { id: 2, text: 'x'.repeat(MEMORY_FACTS.textMax + 1) })).toBe(false);
     expect(accepts(m.request, { id: 0, text: 'x' })).toBe(false);
     expect(accepts(m.response, { ok: true })).toBe(true);
-    for (const code of ['not-found', 'duplicate', 'secret', 'not-stored']) {
+    for (const code of ['not-found', 'duplicate', 'secret', 'not-stored', 'not-ready']) {
       expect(accepts(m.response, { ok: false, code }), code).toBe(true);
     }
   });
@@ -461,8 +515,12 @@ describe('memory:* (settings memory editor)', () => {
     expect(accepts(IPC[CHANNEL.memoryDelete].request, { id: 9, all: true })).toBe(false);
     expect(accepts(IPC[CHANNEL.memoryDelete].response, { deleted: true })).toBe(true);
     expect(accepts(IPC[CHANNEL.memoryClear].request, {})).toBe(true);
-    expect(accepts(IPC[CHANNEL.memoryClear].response, { deleted: MEMORY_FACTS.storedMax })).toBe(true);
-    expect(accepts(IPC[CHANNEL.memoryClear].response, { deleted: -1 })).toBe(false);
+    const clear = IPC[CHANNEL.memoryClear].response;
+    // Every row goes, over-cap and invalid rows included, so the count is not capped at storedMax.
+    expect(accepts(clear, { ok: true, deleted: MEMORY_FACTS.storedMax + 3 })).toBe(true);
+    expect(accepts(clear, { ok: false, code: 'not-stored' })).toBe(true);
+    expect(accepts(clear, { ok: true, deleted: -1 })).toBe(false);
+    expect(accepts(clear, { deleted: 2 })).toBe(false);
   });
 });
 
@@ -475,8 +533,8 @@ describe('directions and window roles (M2-17)', () => {
     [CHANNEL.chatCopy, 'invoke'],
     [CHANNEL.chatUndoFact, 'invoke'],
     [CHANNEL.chatPrivacyAck, 'send'],
-    [CHANNEL.chatOpenLink, 'send'],
     [CHANNEL.chatClose, 'send'],
+    [CHANNEL.chatGetState, 'invoke'],
     [CHANNEL.chatStream, 'event'],
     [CHANNEL.chatState, 'event'],
   ] as const;
@@ -491,7 +549,6 @@ describe('directions and window roles (M2-17)', () => {
     [CHANNEL.memoryUpdate, 'invoke'],
     [CHANNEL.memoryDelete, 'invoke'],
     [CHANNEL.memoryClear, 'invoke'],
-    [CHANNEL.settingsOpenLink, 'send'],
   ] as const;
 
   it.each(CHAT)('%s is a %s channel of the chat window only', (channel, kind) => {
@@ -500,6 +557,11 @@ describe('directions and window roles (M2-17)', () => {
 
   it.each(SETTINGS)('%s is a %s channel of the settings window only', (channel, kind) => {
     expect([IPC[channel].kind, IPC[channel].windows]).toEqual([kind, ['settings']]);
+  });
+
+  it('app:open-link is one send channel of the chat and settings windows (one rate budget in main)', () => {
+    expect([IPC[CHANNEL.openLink].kind, IPC[CHANNEL.openLink].windows]).toEqual(['send', ['chat', 'settings']]);
+    expect(Object.values(CHANNEL).filter((name) => name.endsWith('open-link'))).toEqual([CHANNEL.openLink]);
   });
 
   it('no chat or settings response or event schema has a field named like a key or a secret', () => {

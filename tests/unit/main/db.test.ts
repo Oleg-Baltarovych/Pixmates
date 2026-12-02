@@ -947,6 +947,41 @@ describe('memory facts (migration 002)', () => {
     for (const id of [0, -1, 1.5]) expect(() => db.deleteMemoryFact(id)).toThrow(TypeError);
   });
 
+  it('clearMemoryFacts deletes every row in one statement, an over-cap or invalid row included (M2-17 review)', () => {
+    const { db } = open();
+    for (const text of ['one', 'two']) db.addMemoryFact(fact(text, null));
+    raw((other) => {
+      other
+        .prepare('INSERT INTO memory_facts (text, created_at, updated_at, source) VALUES (?, ?, ?, ?)')
+        .run('x'.repeat(MEMORY_FACTS.textMax + 1), NOW, NOW, 'model');
+      other
+        .prepare('INSERT INTO memory_facts (text, created_at, updated_at, source) VALUES (?, ?, ?, ?)')
+        .run('stamp before 1970', -5, -5, 'user');
+    });
+    expect(db.loadMemoryFacts(10)).toHaveLength(2);
+    expect(db.clearMemoryFacts()).toBe(4);
+    let left = -1;
+    raw((other) => {
+      left = Number(other.prepare('SELECT COUNT(*) AS n FROM memory_facts').get()?.['n']);
+    });
+    expect(left).toBe(0);
+    expect(db.clearMemoryFacts()).toBe(0);
+  });
+
+  it('clearMemoryFacts on a database it cannot write → undefined (read-only or unavailable)', () => {
+    fromFixture(2);
+    raw((other) => {
+      other.exec(`PRAGMA user_version = ${String(DB_VERSION + 1)}`);
+    });
+    const readOnly = open().db;
+    expect(readOnly.clearMemoryFacts()).toBeUndefined();
+    expect(readOnly.loadMemoryFacts(10)).toHaveLength(2);
+    readOnly.close();
+    rmSync(file(), { force: true });
+    mkdirSync(file());
+    expect(open().db.clearMemoryFacts()).toBeUndefined();
+  });
+
   it('a read-only (newer) database stores and deletes nothing', () => {
     fromFixture(2);
     raw((other) => {

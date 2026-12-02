@@ -9,6 +9,8 @@ export const CHANNEL = {
   stageLoaded: 'stage:loaded',
   menuState: 'menu:state',
   menuAction: 'menu:action',
+  /** A link from the chat or settings (M2-17 review: one channel, one rate budget). */
+  openLink: 'app:open-link',
   // Chat bubble (M2-17, ADR 017).
   chatSend: 'chat:send',
   chatChip: 'chat:chip',
@@ -17,10 +19,10 @@ export const CHANNEL = {
   chatCopy: 'chat:copy',
   chatUndoFact: 'chat:undo-fact',
   chatPrivacyAck: 'chat:privacy-ack',
-  chatOpenLink: 'chat:open-link',
   chatClose: 'chat:close',
   chatStream: 'chat:stream',
   chatState: 'chat:state',
+  chatGetState: 'chat:get-state',
   // Settings, AI section (M2-17).
   aiGet: 'ai:get',
   aiSet: 'ai:set',
@@ -32,5 +34,4 @@ export const CHANNEL = {
   memoryUpdate: 'memory:update',
   memoryDelete: 'memory:delete',
   memoryClear: 'memory:clear',
-  settingsOpenLink: 'settings:open-link',
 } as const;

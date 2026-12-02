@@ -22,11 +22,12 @@ const chat: ChatApi = {
     ipcRenderer.send(CHANNEL.chatPrivacyAck, { destination });
   },
   openLink: (url) => {
-    ipcRenderer.send(CHANNEL.chatOpenLink, { url });
+    ipcRenderer.send(CHANNEL.openLink, { url });
   },
   close: () => {
     ipcRenderer.send(CHANNEL.chatClose, {});
   },
+  getState: () => ipcRenderer.invoke(CHANNEL.chatGetState, {}),
   onStream: (listener) => subscribe(CHANNEL.chatStream, listener),
   onState: (listener) => subscribe(CHANNEL.chatState, listener),
 };

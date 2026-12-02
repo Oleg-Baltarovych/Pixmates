@@ -81,14 +81,21 @@ declare const URL: new (input: string) => {
   readonly hostname: string;
   readonly username: string;
   readonly password: string;
+  readonly search: string;
+  readonly hash: string;
 };
 type URL = InstanceType<typeof URL>;
 
 /** Hosts plain `http:` may reach: loopback only (the WHATWG URL parser lowercases and normalizes them). */
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', '[::1]', 'localhost']);
 
-/** A parsed base URL, or undefined when it does not parse, is not http(s) or carries credentials. */
+/**
+ * A parsed base URL, or undefined when it does not parse, is not http(s), carries credentials, or has a query or a
+ * fragment (M2-17 review: `?api-key=…` would put a secret in a stored, shown, logged value; the SDKs append paths to
+ * the base URL, so a query would also land in the middle of every request URL). A bare `?` / `#` counts too.
+ */
 function baseUrlOf(raw: string): URL | undefined {
+  if (raw.includes('?') || raw.includes('#')) return undefined;
   let url: URL;
   try {
     url = new URL(raw);
@@ -96,6 +103,7 @@ function baseUrlOf(raw: string): URL | undefined {
     return undefined;
   }
   if (url.username !== '' || url.password !== '') return undefined;
+  if (url.search !== '' || url.hash !== '') return undefined;
   return url.protocol === 'https:' || url.protocol === 'http:' ? url : undefined;
 }
 
@@ -132,7 +140,7 @@ export const baseUrlSchema = z
       const url = baseUrlOf(raw);
       return url !== undefined && (url.protocol === 'https:' || LOOPBACK_HOSTS.has(url.hostname));
     },
-    { message: 'base URL must be https, or http to loopback, without credentials' },
+    { message: 'base URL must be https, or http to loopback, without credentials, query or fragment' },
   );
 
 /**

@@ -8,7 +8,7 @@ import { CHANNEL } from '../shared/ipc-channels.ts';
 const settings: SettingsApi = {
   getAi: () => ipcRenderer.invoke(CHANNEL.aiGet, {}),
   setAi: (change) => ipcRenderer.invoke(CHANNEL.aiSet, change),
-  setKey: (preset, key) => ipcRenderer.invoke(CHANNEL.aiSetKey, { preset, key }),
+  setKey: (request) => ipcRenderer.invoke(CHANNEL.aiSetKey, request),
   clearKey: (preset) => ipcRenderer.invoke(CHANNEL.aiClearKey, { preset }),
   testProvider: () => ipcRenderer.invoke(CHANNEL.aiTest, {}),
   usage: () => ipcRenderer.invoke(CHANNEL.aiUsage, {}),
@@ -17,7 +17,7 @@ const settings: SettingsApi = {
   deleteMemory: (id) => ipcRenderer.invoke(CHANNEL.memoryDelete, { id }),
   clearMemory: () => ipcRenderer.invoke(CHANNEL.memoryClear, {}),
   openLink: (url) => {
-    ipcRenderer.send(CHANNEL.settingsOpenLink, { url });
+    ipcRenderer.send(CHANNEL.openLink, { url });
   },
 };
 

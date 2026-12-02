@@ -121,6 +121,12 @@ export interface Db {
    */
   deleteMemoryFact(id: number, guard?: FactGuard): boolean;
   /**
+   * Removes every fact in one `DELETE` (the memory editor's «clear all», a privacy action): rows `loadMemoryFacts` skips
+   * (over the text cap, outside the schema) go too. The number of rows deleted, or undefined when nothing could be
+   * written (read-only, unavailable or a failed write). Throws after `close`.
+   */
+  clearMemoryFacts(): number | undefined;
+  /**
    * Adds one model call (one AI SDK step) to its `usage_daily` row (day × preset × model): `requests` + 1 and the
    * step's counts and cost. True when stored; false when nothing is written (read-only, unavailable or a failed write).
    * Throws on a step outside the schema (a caller bug) or after `close`.
@@ -594,6 +600,11 @@ export function openDb({ dir, log, now }: DbOptions): Db {
               .run(parsedId.data, g.source, g.createdAt).changes,
       );
       return removed !== undefined && Number(removed) > 0;
+    },
+    clearMemoryFacts() {
+      if (closed) throw new Error('[db] clearMemoryFacts after close');
+      const removed = write((writer) => writer.prepare('DELETE FROM memory_facts').run().changes);
+      return removed === undefined ? undefined : Number(removed);
     },
     addUsage(step) {
       if (closed) throw new Error('[db] addUsage after close');

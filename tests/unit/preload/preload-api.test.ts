@@ -95,10 +95,11 @@ const SAMPLE_ARGS: Record<string, unknown[]> = {
   ackPrivacy: ['https://api.anthropic.com'],
   openLink: ['https://platform.claude.com/settings/billing'],
   close: [],
+  getState: [],
   // settings (M2-17)
   getAi: [],
   setAi: [{ preset: 'haiku' }],
-  setKey: ['haiku', ' sk-ant-FAKE-key '],
+  setKey: [{ preset: 'openai-compatible', key: ' sk-FAKE-key ', destination: 'https://llm.example.com' }],
   clearKey: ['opus'],
   testProvider: [],
   usage: [],
@@ -178,6 +179,7 @@ describe('preload API shape [security]', () => {
       'chip',
       'close',
       'copy',
+      'getState',
       'newChat',
       'onState',
       'onStream',
@@ -267,7 +269,7 @@ describe('sends go to their own channel with the given payload', () => {
     vi.resetModules();
     bridge.state.exposed.clear();
     const settings = recordOf((await load('settings')).settings, 'settings');
-    void handlerOf(settings.setKey, 'setKey')('haiku', 'sk-x');
+    void handlerOf(settings.setKey, 'setKey')({ preset: 'haiku', key: 'sk-x' });
     void handlerOf(settings.setAi, 'setAi')({ dailyTokenBudget: 60_000 });
     expect(bridge.state.touched).toEqual([
       { op: 'invoke', channel: 'ai:set-key', payload: { preset: 'haiku', key: 'sk-x' } },

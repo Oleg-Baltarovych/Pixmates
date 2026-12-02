@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { localDay, localMinuteOfDay, localWeekday } from '../../../src/core/clock.ts';
+import { localDay, localMinuteOfDay, localMonthStart, localWeekday } from '../../../src/core/clock.ts';
 
 // `core/clock.ts` `localDay`: the local calendar day of the token budget (plan M2 Design → Core, D-41).
 
@@ -67,5 +67,32 @@ describe('localWeekday', () => {
   it('throws on a non-finite now or offset (a programming error: main samples a finite clock)', () => {
     expect(() => localWeekday(Number.NaN, 0)).toThrow(RangeError);
     expect(() => localWeekday(0, Number.POSITIVE_INFINITY)).toThrow(RangeError);
+  });
+});
+
+describe('localMonthStart (the month tally of ai:usage, M2-17 review)', () => {
+  const dayOf = (y: number, m: number, d: number): number => Date.UTC(y, m, d) / DAY_MS;
+
+  it('maps every day of a month to its first day, across years, leap Februaries and before 1970', () => {
+    for (const [y, m] of [
+      [2026, 11],
+      [2024, 1],
+      [2023, 1],
+      [2000, 1],
+      [1900, 1],
+      [1969, 11],
+      [2100, 0],
+    ] as const) {
+      const first = dayOf(y, m, 1);
+      const next = dayOf(y, m + 1, 1);
+      for (let day = first; day < next; day += 1)
+        expect(localMonthStart(day), `${String(y)}-${String(m + 1)}`).toBe(first);
+    }
+  });
+
+  it('agrees with localDay at a local midnight (Kyiv, 1 December)', () => {
+    const now = Date.UTC(2026, 10, 30, 22) + 1; // 00:00:00.001 on 1 Dec in Kyiv (UTC+2)
+    expect(localMonthStart(localDay(now, KYIV_WINTER))).toBe(dayOf(2026, 11, 1));
+    expect(localMonthStart(localDay(now - 2, KYIV_WINTER))).toBe(dayOf(2026, 10, 1));
   });
 });

@@ -1,19 +1,27 @@
 // M2-17 [security]: the chat and settings AI channels in main, driven through the real `IpcRouter` with a fake
 // `ipcMain`: wrong senders and malformed / oversize payloads are refused before a handler runs; `ai:set-key` comes only
 // from the settings page, stores the trimmed key and answers a `SetKeyResult` only; no response ever carries the key;
-// the rate limits answer `rate-limited`; settings and memory handlers act on the stores they are given.
+// the rate limits answer `rate-limited`; settings and memory handlers act on the stores they are given; `ai:set`
+// normalises the merged settings per preset (M2-17 review); `app:open-link` is one channel with one budget.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { AI_TEST_RATE, CHAT_SEND_RATE, MEMORY_FACTS, SETTINGS_WRITE_RATE } from '../../../src/content/ai.ts';
+import {
+  AI_TEST_RATE,
+  CHAT_ACTION_RATE,
+  CHAT_SEND_RATE,
+  MEMORY_FACTS,
+  SETTINGS_WRITE_RATE,
+} from '../../../src/content/ai.ts';
 import { registerAiSettingsIpc, type AiSettingsDeps } from '../../../src/main/ai-host/settings-ipc.ts';
-import { chatIpcStubs, registerChatIpc } from '../../../src/main/chat/ipc.ts';
+import { registerOpenLinkIpc } from '../../../src/main/app/open-link-ipc.ts';
+import { chatIpcStubs, registerChatIpc, type ChatIpcHandlers } from '../../../src/main/chat/ipc.ts';
 import { IpcRouter, type IpcMainLike, type SenderRegistry } from '../../../src/main/ipc/handle.ts';
 import type { StoredFact, UsageRow } from '../../../src/main/storage/db.ts';
 import { openSecrets, type SafeStorageLike, type SecretsStore } from '../../../src/main/storage/secrets.ts';
 import { DEFAULT_SETTINGS, type Settings } from '../../../src/main/storage/settings.ts';
-import { CHANNEL, IPC } from '../../../src/shared/ipc.ts';
+import { CHANNEL, IPC, type ResponseOf } from '../../../src/shared/ipc.ts';
 import { WINDOW_ROLES, type WindowRole } from '../../../src/shared/windows.ts';
 
 /** Fake keys only. */
@@ -72,10 +80,12 @@ function fakeSettings(ai: Partial<Settings['ai']> = {}) {
   };
 }
 
-function fakeDb(facts: StoredFact[] = [], usage: readonly UsageRow[] | 'unreadable' = []) {
+function fakeDb(facts: StoredFact[] = [], usage: readonly UsageRow[] | 'unreadable' = [], writable = true) {
   const rows = [...facts];
   return {
     rows,
+    /** Rows `loadMemoryFacts` skips (over the text cap, invalid): `clearMemoryFacts` deletes them too. */
+    hidden: 0,
     usageQueries: [] as [number, number][],
     loadMemoryFacts: (limit: number) => rows.slice(0, limit),
     deleteMemoryFact: (id: number) => {
@@ -83,6 +93,13 @@ function fakeDb(facts: StoredFact[] = [], usage: readonly UsageRow[] | 'unreadab
       if (at < 0) return false;
       rows.splice(at, 1);
       return true;
+    },
+    clearMemoryFacts() {
+      if (!writable) return undefined;
+      const deleted = rows.length + this.hidden;
+      rows.length = 0;
+      this.hidden = 0;
+      return deleted;
     },
     loadUsage(from: number, to: number) {
       this.usageQueries.push([from, to]);
@@ -116,10 +133,24 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function rig(overrides: Partial<AiSettingsDeps> = {}, settings = fakeSettings(), db = fakeDb()) {
+const CHAT_STATE: ResponseOf<'chat:get-state'> = {
+  status: { kind: 'disabled', reason: 'no-provider' },
+  characterKey: 'pixmates.maid',
+  nameKey: 'character.maid.name',
+  side: 'left',
+  history: [],
+};
+
+function rig(
+  overrides: Partial<AiSettingsDeps> = {},
+  settings = fakeSettings(),
+  db = fakeDb(),
+  chat: Partial<ChatIpcHandlers> = {},
+) {
   const fake = fakeIpcMain();
   const router = new IpcRouter(fake.ipcMain, registry);
   const undone: number[] = [];
+  const opened: string[] = [];
   registerAiSettingsIpc(router, {
     settings,
     secrets,
@@ -131,13 +162,22 @@ function rig(overrides: Partial<AiSettingsDeps> = {}, settings = fakeSettings(),
   });
   registerChatIpc(
     router,
-    chatIpcStubs((factId) => {
-      undone.push(factId);
-      return factId === 7;
-    }),
+    {
+      ...chatIpcStubs((factId) => {
+        undone.push(factId);
+        return factId === 7;
+      }),
+      getState: () => CHAT_STATE,
+      ...chat,
+    },
     () => ms,
   );
-  return { ...fake, router, settings, db, undone };
+  registerOpenLinkIpc(
+    router,
+    (url) => opened.push(url),
+    () => ms,
+  );
+  return { ...fake, router, settings, db, undone, opened };
 }
 
 const SETTINGS_SAMPLES: Record<string, unknown> = {
@@ -151,7 +191,7 @@ const SETTINGS_SAMPLES: Record<string, unknown> = {
   [CHANNEL.memoryUpdate]: { id: 1, text: 'x' },
   [CHANNEL.memoryDelete]: { id: 1 },
   [CHANNEL.memoryClear]: {},
-  [CHANNEL.settingsOpenLink]: { url: 'https://platform.claude.com/' },
+  [CHANNEL.openLink]: { url: 'https://platform.claude.com/' },
 };
 
 const CHAT_SAMPLES: Record<string, unknown> = {
@@ -162,8 +202,9 @@ const CHAT_SAMPLES: Record<string, unknown> = {
   [CHANNEL.chatCopy]: { messageId: 1 },
   [CHANNEL.chatUndoFact]: { factId: 7 },
   [CHANNEL.chatPrivacyAck]: { destination: 'https://api.anthropic.com' },
-  [CHANNEL.chatOpenLink]: { url: 'https://ollama.com/' },
   [CHANNEL.chatClose]: {},
+  [CHANNEL.chatGetState]: {},
+  [CHANNEL.openLink]: { url: 'https://ollama.com/' },
 };
 
 describe('registration', () => {
@@ -211,10 +252,26 @@ describe('sender checks [security]', () => {
     expect(secrets.hasKey('haiku')).toBe(false);
   });
 
-  it('a chat send from the wrong window never reaches the handler (undo-fact stays untouched)', async () => {
-    const { call, undone } = rig();
-    await call(CHANNEL.chatUndoFact, { factId: 7 }, 'settings');
+  it('chat:send / undo-fact from the wrong window or a foreign page never reach their handlers', async () => {
+    const sent: string[] = [];
+    const { call, undone } = rig({}, fakeSettings(), fakeDb(), {
+      send: ({ text }) => {
+        sent.push(text);
+        return { accepted: true };
+      },
+    });
+    for (const role of ['settings', 'stage', 'menu'] as const) {
+      await call(CHANNEL.chatSend, { requestId: 'r1', text: 'hi' }, role);
+      await call(CHANNEL.chatUndoFact, { factId: 7 }, role);
+    }
+    await call(CHANNEL.chatSend, { requestId: 'r1', text: 'hi' }, 'chat', 'https://evil.example/');
+    expect(sent).toEqual([]);
     expect(undone).toEqual([]);
+    expect(await call(CHANNEL.chatSend, { requestId: 'r1', text: 'hi' }, 'chat')).toEqual({
+      ok: true,
+      data: { accepted: true },
+    });
+    expect(sent).toEqual(['hi']);
   });
 });
 
@@ -259,19 +316,31 @@ describe('keys never leave main [security]', () => {
     expect(secrets.getKey('opus')).toEqual({ kind: 'key', key: KEY });
   });
 
-  it('the custom endpoint key is bound to the stored endpoint; without one it is refused', async () => {
-    const none = rig();
-    expect(await none.call(CHANNEL.aiSetKey, { preset: 'openai-compatible', key: KEY })).toEqual({
+  it('the custom key is bound to the endpoint the user sees: refused unless it is still the stored one', async () => {
+    const custom = { preset: 'openai-compatible', key: KEY, destination: CUSTOM_ORIGIN } as const;
+    for (const ai of [
+      {},
+      { preset: 'haiku' as const },
+      { preset: 'openai-compatible' as const, baseUrl: 'https://other.example.test/v1' },
+      // A stored endpoint of another preset is not the custom endpoint.
+      { preset: 'ollama' as const, baseUrl: 'http://127.0.0.1:11434' },
+    ]) {
+      const stale = rig({}, fakeSettings(ai));
+      expect(await stale.call(CHANNEL.aiSetKey, custom), JSON.stringify(ai)).toEqual({
+        ok: true,
+        data: { ok: false, code: 'stale-destination' },
+      });
+    }
+    expect(secrets.hasKey('openai-compatible', CUSTOM_ORIGIN)).toBe(false);
+    const local = rig({}, fakeSettings({ preset: 'ollama', baseUrl: 'http://127.0.0.1:11434' }));
+    expect(await local.call(CHANNEL.aiSetKey, { ...custom, destination: 'http://127.0.0.1:11434' })).toEqual({
       ok: true,
-      data: { ok: false, code: 'invalid-destination' },
+      data: { ok: false, code: 'stale-destination' },
     });
-    const custom = rig({}, fakeSettings({ preset: 'openai-compatible', baseUrl: `${CUSTOM_ORIGIN}/v1` }));
-    expect(await custom.call(CHANNEL.aiSetKey, { preset: 'openai-compatible', key: KEY })).toEqual({
-      ok: true,
-      data: { ok: true },
-    });
+    const shown = rig({}, fakeSettings({ preset: 'openai-compatible', baseUrl: `${CUSTOM_ORIGIN}/v1` }));
+    expect(await shown.call(CHANNEL.aiSetKey, custom)).toEqual({ ok: true, data: { ok: true } });
     expect(secrets.hasKey('openai-compatible', CUSTOM_ORIGIN)).toBe(true);
-    const view = await custom.call(CHANNEL.aiGet, {});
+    const view = await shown.call(CHANNEL.aiGet, {});
     expect(view).toMatchObject({ ok: true, data: { keySaved: { 'openai-compatible': true } } });
   });
 
@@ -302,26 +371,104 @@ describe('keys never leave main [security]', () => {
   });
 });
 
-describe('ai:set', () => {
-  it('saves only the fields sent and answers the new view; the disclosure ack is untouched', async () => {
-    const settings = fakeSettings({ disclosureAck: 'https://api.anthropic.com', model: 'm1' });
-    const { call } = rig({}, settings);
-    const answer = await call(CHANNEL.aiSet, { preset: 'ollama', baseUrl: 'http://127.0.0.1:11434' });
-    expect(settings.get().ai).toEqual({
+describe('ai:set: the merged settings are normalised per preset (M2-17 review)', () => {
+  const ANTHROPIC = 'https://api.anthropic.com';
+  const set = async (ai: Partial<Settings['ai']>, change: Record<string, unknown>) => {
+    const settings = fakeSettings(ai);
+    const answer = await rig({}, settings).call(CHANNEL.aiSet, change);
+    return { answer, ai: settings.get().ai };
+  };
+
+  it('a budget-only change writes the budget and answers the new view', async () => {
+    const { answer, ai } = await set({ preset: 'haiku', disclosureAck: ANTHROPIC }, { dailyTokenBudget: 60_000 });
+    expect(ai).toEqual({ ...DEFAULT_SETTINGS.ai, preset: 'haiku', disclosureAck: ANTHROPIC, dailyTokenBudget: 60_000 });
+    expect(answer).toMatchObject({ ok: true, data: { ok: true, view: { preset: 'haiku', dailyTokenBudget: 60_000 } } });
+  });
+
+  it('a cloud → cloud change on the same origin keeps the disclosure ack; the model is the preset own', async () => {
+    const { ai } = await set({ preset: 'haiku', disclosureAck: ANTHROPIC }, { preset: 'opus' });
+    expect(ai).toEqual({ ...DEFAULT_SETTINGS.ai, preset: 'opus', disclosureAck: ANTHROPIC });
+    const named = await set(
+      { preset: 'haiku', disclosureAck: ANTHROPIC },
+      { preset: 'opus', model: 'claude-opus-5-5' },
+    );
+    expect(named.ai).toEqual({ ...DEFAULT_SETTINGS.ai, preset: 'opus', disclosureAck: ANTHROPIC });
+  });
+
+  it('selecting a loopback destination clears the ack; a new preset gets its defaults unless sent with it', async () => {
+    const custom = { preset: 'openai-compatible' as const, baseUrl: 'https://llm.example.test/v1', model: 'mine' };
+    const ollama = await set({ ...custom, disclosureAck: ANTHROPIC }, { preset: 'ollama' });
+    expect(ollama.ai).toEqual({
       ...DEFAULT_SETTINGS.ai,
       preset: 'ollama',
-      model: 'm1',
+      model: null,
       baseUrl: 'http://127.0.0.1:11434',
-      disclosureAck: 'https://api.anthropic.com',
+      disclosureAck: null,
     });
-    expect(answer).toMatchObject({
+    const sent = await set(
+      { disclosureAck: ANTHROPIC },
+      { preset: 'ollama', model: 'qwen3:8b', baseUrl: 'http://localhost:11500' },
+    );
+    expect(sent.ai).toMatchObject({ model: 'qwen3:8b', baseUrl: 'http://localhost:11500', disclosureAck: null });
+    const loopbackCustom = await set(
+      { preset: 'haiku', disclosureAck: ANTHROPIC },
+      { preset: 'openai-compatible', baseUrl: 'http://127.0.0.1:1234/v1' },
+    );
+    expect(loopbackCustom.ai).toMatchObject({ baseUrl: 'http://127.0.0.1:1234/v1', model: null, disclosureAck: null });
+    const back = await set({ ...custom, disclosureAck: ANTHROPIC }, { preset: 'haiku' });
+    expect(back.ai).toEqual({ ...DEFAULT_SETTINGS.ai, preset: 'haiku', disclosureAck: ANTHROPIC });
+  });
+
+  it('a same-preset change keeps the other stored fields', async () => {
+    const { ai } = await set(
+      { preset: 'openai-compatible', baseUrl: 'https://llm.example.test/v1', model: 'a', disclosureAck: ANTHROPIC },
+      { preset: 'openai-compatible', model: 'b' },
+    );
+    expect(ai).toMatchObject({ baseUrl: 'https://llm.example.test/v1', model: 'b', disclosureAck: ANTHROPIC });
+  });
+
+  it.each([
+    ['a cloud preset with a base URL', { preset: 'haiku' }, { baseUrl: 'https://evil.example/v1' }],
+    ['a cloud preset with another model', { preset: 'haiku' }, { model: 'claude-opus-5-5' }],
+    ['selecting a cloud preset with a base URL', {}, { preset: 'opus', baseUrl: 'https://evil.example' }],
+    ['a local preset on a non-loopback host', { preset: 'ollama' }, { baseUrl: 'https://ollama.example.test' }],
+    ['a local preset without a base URL', { preset: 'ollama', baseUrl: 'http://127.0.0.1:11434' }, { baseUrl: null }],
+    ['selecting the custom preset without an endpoint', { preset: 'haiku' }, { preset: 'openai-compatible' }],
+    [
+      'clearing the custom endpoint',
+      { preset: 'openai-compatible', baseUrl: 'https://x.example/v1' },
+      { baseUrl: null },
+    ],
+    ['a model with no preset chosen', {}, { model: 'm' }],
+    ['a base URL with no preset chosen', {}, { baseUrl: 'https://x.example/v1' }],
+  ] as const)('%s → invalid, nothing written', async (_name, ai, change) => {
+    const settings = fakeSettings(ai);
+    const before = JSON.stringify(settings.get());
+    expect(await rig({}, settings).call(CHANNEL.aiSet, change)).toEqual({
       ok: true,
-      data: { preset: 'ollama', baseUrl: 'http://127.0.0.1:11434', model: 'm1' },
+      data: { ok: false, code: 'invalid' },
     });
+    expect(JSON.stringify(settings.get())).toBe(before);
   });
 });
 
 describe('ai:test (main preconditions; the probe is M2-18)', () => {
+  it('the custom endpoint needs no saved key (keyless / loopback endpoints): it goes to the probe', async () => {
+    const custom = fakeSettings({ preset: 'openai-compatible', baseUrl: 'http://127.0.0.1:1234/v1' });
+    const probed = rig({ probe: () => Promise.resolve({ ok: false, code: 'auth' }) }, custom);
+    expect(await probed.call(CHANNEL.aiTest, {})).toEqual({ ok: true, data: { ok: false, code: 'auth' } });
+    safe.available = false;
+    expect(await rig({ probe: () => Promise.resolve({ ok: true }) }, custom).call(CHANNEL.aiTest, {})).toEqual({
+      ok: true,
+      data: { ok: true },
+    });
+  });
+
+  it('[stub until M2-18] without a probe it answers not-ready, never a provider failure', async () => {
+    const { call } = rig({}, fakeSettings({ preset: 'ollama', baseUrl: 'http://127.0.0.1:11434' }));
+    expect(await call(CHANNEL.aiTest, {})).toEqual({ ok: true, data: { ok: false, code: 'not-ready' } });
+  });
+
   it.each([
     [{ preset: null }, 'no-provider'],
     [{ preset: 'haiku' as const }, 'no-key'],
@@ -336,7 +483,10 @@ describe('ai:test (main preconditions; the probe is M2-18)', () => {
       ok: true,
       data: { ok: false, code: 'no-secrets' },
     });
-    const probed = rig({ probe: () => Promise.resolve({ ok: true }) }, fakeSettings({ preset: 'ollama' }));
+    const probed = rig(
+      { probe: () => Promise.resolve({ ok: true }) },
+      fakeSettings({ preset: 'ollama', baseUrl: 'http://127.0.0.1:11434' }),
+    );
     expect(await probed.call(CHANNEL.aiTest, {})).toEqual({ ok: true, data: { ok: true } });
   });
 
@@ -358,19 +508,48 @@ describe('rate limits', () => {
     expect(secrets.hasKey('haiku')).toBe(false);
   });
 
-  it('chat sends and chips share CHAT_SEND_RATE; reads are not limited', async () => {
-    const { call } = rig();
+  it('chat sends and chips share CHAT_SEND_RATE; a refused call never reaches the handler; reads are not limited', async () => {
+    const started: string[] = [];
+    const accept = (requestId: string) => {
+      started.push(requestId);
+      return { accepted: true } as const;
+    };
+    const { call } = rig({}, fakeSettings(), fakeDb(), {
+      send: ({ requestId }) => accept(requestId),
+      chip: ({ requestId }) => accept(requestId),
+    });
     for (let i = 0; i < CHAT_SEND_RATE.burst; i++) {
       expect(await call(CHANNEL.chatSend, { requestId: `r${String(i)}`, text: 'hi' }, 'chat')).toEqual({
         ok: true,
-        data: { accepted: false, reason: 'disabled' },
+        data: { accepted: true },
       });
     }
     expect(await call(CHANNEL.chatChip, { requestId: 'r9', chip: 'disk' }, 'chat')).toEqual({
       ok: false,
       code: 'rate-limited',
     });
+    expect(started).toEqual(['r0', 'r1', 'r2'].slice(0, CHAT_SEND_RATE.burst));
+    ms += 60_000;
+    expect(await call(CHANNEL.chatChip, { requestId: 'r10', chip: 'disk' }, 'chat')).toMatchObject({ ok: true });
     for (let i = 0; i < 50; i++) expect(await call(CHANNEL.aiGet, {})).toMatchObject({ ok: true });
+  });
+
+  it('chat:privacy-ack is gated by CHAT_ACTION_RATE (shared with copy / undo)', () => {
+    const acks: string[] = [];
+    const { call } = rig({}, fakeSettings(), fakeDb(), { ackPrivacy: (d) => acks.push(d) });
+    for (let i = 0; i <= CHAT_ACTION_RATE.burst; i++) {
+      call(CHANNEL.chatPrivacyAck, { destination: 'https://api.anthropic.com' }, 'chat');
+    }
+    expect(acks).toHaveLength(CHAT_ACTION_RATE.burst);
+  });
+
+  it('app:open-link: one channel for chat and settings, one rate budget, the handler gets the parsed url', () => {
+    const { call, opened } = rig();
+    for (let i = 0; i <= CHAT_ACTION_RATE.burst; i++) {
+      call(CHANNEL.openLink, { url: `https://ollama.com/${String(i)}` }, i % 2 === 0 ? 'chat' : 'settings');
+    }
+    call(CHANNEL.openLink, { url: 'https://ollama.com/stage' }, 'stage');
+    expect(opened).toEqual(Array.from({ length: CHAT_ACTION_RATE.burst }, (_, i) => `https://ollama.com/${String(i)}`));
   });
 });
 
@@ -410,7 +589,7 @@ describe('usage and memory', () => {
     expect(await call(CHANNEL.aiUsage, {})).toEqual({ ok: true, data: { kind: 'unavailable' } });
   });
 
-  it('memory: list, delete one, clear the rest; update is a stub (not-stored) until M2-23', async () => {
+  it('memory: list, delete one, clear the rest', async () => {
     const db = fakeDb([fact(3, 'likes tea'), fact(2, 'works nights'), fact(1, 'has a cat')]);
     const { call } = rig({}, fakeSettings(), db);
     expect(await call(CHANNEL.memoryList, {})).toEqual({
@@ -425,12 +604,33 @@ describe('usage and memory', () => {
     });
     expect(await call(CHANNEL.memoryDelete, { id: 2 })).toEqual({ ok: true, data: { deleted: true } });
     expect(await call(CHANNEL.memoryDelete, { id: 2 })).toEqual({ ok: true, data: { deleted: false } });
-    expect(await call(CHANNEL.memoryUpdate, { id: 3, text: 'likes green tea' })).toEqual({
+    expect(await call(CHANNEL.memoryClear, {})).toEqual({ ok: true, data: { ok: true, deleted: 2 } });
+    expect(db.rows).toEqual([]);
+  });
+
+  it('memory:clear deletes every row, those the list skips included; an unwritable DB → not-stored', async () => {
+    const db = fakeDb([fact(1, 'has a cat')]);
+    db.hidden = 2;
+    expect(await rig({}, fakeSettings(), db).call(CHANNEL.memoryClear, {})).toEqual({
+      ok: true,
+      data: { ok: true, deleted: 3 },
+    });
+    expect(db.hidden).toBe(0);
+    const locked = fakeDb([fact(1, 'has a cat')], [], false);
+    expect(await rig({}, fakeSettings(), locked).call(CHANNEL.memoryClear, {})).toEqual({
       ok: true,
       data: { ok: false, code: 'not-stored' },
     });
-    expect(await call(CHANNEL.memoryClear, {})).toEqual({ ok: true, data: { deleted: 2 } });
-    expect(db.rows).toEqual([]);
+    expect(locked.rows).toHaveLength(1);
+  });
+
+  it('[stub pinned until M2-23] memory:update answers not-ready and changes nothing', async () => {
+    const db = fakeDb([fact(3, 'likes tea')]);
+    expect(await rig({}, fakeSettings(), db).call(CHANNEL.memoryUpdate, { id: 3, text: 'likes green tea' })).toEqual({
+      ok: true,
+      data: { ok: false, code: 'not-ready' },
+    });
+    expect(db.rows.map((f) => f.text)).toEqual(['likes tea']);
   });
 
   it('chat:undo-fact goes to the tool host and answers whether it undid', async () => {

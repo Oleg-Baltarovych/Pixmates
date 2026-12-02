@@ -2,23 +2,25 @@
 // sender is the settings window's page and parsed the payload against `shared/ipc.ts`; these handlers only act.
 // Keys (M2-10/11 review): the renderer learns `state()` and `hasKey(preset)` for the current destination, nothing
 // more. The secrets slice given here has no `getKey` (by type), so no channel can read a key; `ai:set-key` receives
-// the pasted key already trimmed and checked with `apiKeySchema` and answers a `SetKeyResult` only.
-// Stubs until their step (stated, never silent in the UI because no UI calls them before then):
-//   - `ai:test` checks main's own preconditions (preset, key, `safeStorage`), then the injected `probe`; without one
-//     (until M2-18 connects the worker's `probeProvider`) it answers `provider`;
-//   - `memory:update` answers `not-stored` (the DB has no edit yet; M2-23 adds it with the editor);
-//   - `ai:usage` `perMessage` is null (the measured cost per message needs the reply count, M2-23);
-//   - `settings:open-link` opens nothing (the https allow-list `app/external.ts` comes with M2-18).
-import { AI_TEST_RATE, CHAT_ACTION_RATE, MEMORY_FACTS, SETTINGS_WRITE_RATE } from '../../content/ai.ts';
-import { localDay } from '../../core/clock.ts';
-import { destinationOf } from '../../shared/ai-worker.ts';
-import { CHANNEL, type ResponseOf, type UsageTally } from '../../shared/ipc.ts';
+// the pasted key already trimmed and checked with `apiKeySchema` and answers a `SetKeyResult` (or `stale-destination`)
+// only. The custom endpoint's key names the destination the user saw; it is stored only while that is still the stored
+// custom endpoint (M2-17 review).
+// `ai:set` (M2-17 review) merges the change into the stored settings and normalises the result for its preset
+// (`applyAiChange`); `memory:clear` is one DB statement.
+// Stubs until their step (stated, and shaped so the UI shows «not yet available»):
+//   - `ai:test` checks main's own preconditions, then the injected `probe`; without one (until M2-18 connects the
+//     worker's `probeProvider`) it answers `not-ready`;
+//   - `memory:update` answers `not-ready` (the DB has no edit yet; M2-23 adds it with the editor);
+//   - `ai:usage` `perMessage` is null (the measured cost per message needs the reply count, M2-23).
+import { AI_TEST_RATE, MEMORY_FACTS, SETTINGS_WRITE_RATE } from '../../content/ai.ts';
+import { PROVIDER_PRESETS } from '../../content/providers.ts';
+import { localDay, localMonthStart } from '../../core/clock.ts';
+import { destinationOf, isLoopbackDestination } from '../../shared/ai-worker.ts';
+import { CHANNEL, type AiSettingsChange, type ResponseOf, type UsageTally } from '../../shared/ipc.ts';
 import { rateOf, type IpcRouter } from '../ipc/handle.ts';
 import type { Db, UsageRow } from '../storage/db.ts';
 import type { SecretsStore } from '../storage/secrets.ts';
 import type { Settings, SettingsStore } from '../storage/settings.ts';
-
-const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 /** What settings may do with secrets: never `getKey`. */
 export type SettingsSecrets = Pick<SecretsStore, 'state' | 'hasKey' | 'setKey' | 'clearKey'>;
@@ -26,22 +28,63 @@ export type SettingsSecrets = Pick<SecretsStore, 'state' | 'hasKey' | 'setKey' |
 export interface AiSettingsDeps {
   readonly settings: Pick<SettingsStore, 'get' | 'set'>;
   readonly secrets: SettingsSecrets;
-  readonly db: Pick<Db, 'loadMemoryFacts' | 'deleteMemoryFact' | 'loadUsage'>;
+  readonly db: Pick<Db, 'loadMemoryFacts' | 'deleteMemoryFact' | 'clearMemoryFacts' | 'loadUsage'>;
   /** Wall clock (ms) and the local time zone, for the usage days. */
   readonly now: () => number;
   readonly tzOffsetMin: () => number;
   /** Monotonic clock for the rate gates. */
   readonly clock: () => number;
-  /** The provider check with a free request (M2-18: the worker's `probeProvider`); absent → `provider`. */
+  /** The provider check with a free request (M2-18: the worker's `probeProvider`); absent → `not-ready`. */
   readonly probe?: () => Promise<ResponseOf<'ai:test'>>;
 }
 
-/** The destination the stored endpoint sends to (the custom endpoint's key is bound to it). */
-const storedDestination = (ai: Settings['ai']): string | undefined =>
-  ai.baseUrl === null ? undefined : destinationOf(ai.baseUrl);
+type AiSettings = Settings['ai'];
 
-/** The local day `day` falls in, back to the first of its calendar month. */
-const monthStartOf = (day: number): number => day - (new Date(day * MS_PER_DAY).getUTCDate() - 1);
+/** The stored custom endpoint's destination (its key is bound to it); undefined for any other preset. */
+const customDestination = (ai: AiSettings): string | undefined =>
+  ai.preset === 'openai-compatible' && ai.baseUrl !== null ? destinationOf(ai.baseUrl) : undefined;
+
+/**
+ * The stored AI settings after `change`, normalised for the preset, or undefined when the result is not a valid
+ * combination (`ai:set` answers `invalid`, nothing is written). A budget-only change touches nothing else.
+ * - A new preset starts from its defaults (model null; base URL: the local preset's own, else null) unless the same
+ *   change sends them.
+ * - No preset: no model or base URL. Cloud: no base URL; the model is the preset's own (sent or not, stored as null).
+ *   Local: a loopback base URL. Custom: a base URL.
+ * - A loopback destination needs no disclosure, so the ack is cleared (`null`): cloud A → local → A asks again. Any
+ *   other destination keeps the ack; main compares it with `===` before each turn (M2-18), so another origin asks.
+ */
+export function applyAiChange(ai: AiSettings, change: AiSettingsChange): AiSettings | undefined {
+  const dailyTokenBudget = change.dailyTokenBudget ?? ai.dailyTokenBudget;
+  if (change.preset === undefined && change.model === undefined && change.baseUrl === undefined) {
+    return { ...ai, dailyTokenBudget };
+  }
+  const preset = change.preset ?? ai.preset;
+  const fresh = change.preset !== undefined && change.preset !== ai.preset;
+  const def = preset === null ? undefined : PROVIDER_PRESETS[preset];
+  const model = change.model !== undefined ? change.model : fresh ? null : ai.model;
+  const baseUrl =
+    change.baseUrl !== undefined
+      ? change.baseUrl
+      : fresh
+        ? def?.kind === 'local'
+          ? def.defaultBaseUrl
+          : null
+        : ai.baseUrl;
+  const next = { ...ai, preset, model, baseUrl, dailyTokenBudget };
+  if (def === undefined) return model === null && baseUrl === null ? next : undefined;
+  switch (def.kind) {
+    case 'cloud':
+      if (baseUrl !== null || (model !== null && model !== def.modelId)) return undefined;
+      return { ...next, model: null };
+    case 'local':
+      if (baseUrl === null || !isLoopbackDestination(baseUrl)) return undefined;
+      return { ...next, disclosureAck: null };
+    case 'custom':
+      if (baseUrl === null) return undefined;
+      return isLoopbackDestination(baseUrl) ? { ...next, disclosureAck: null } : next;
+  }
+}
 
 const tally = (rows: readonly UsageRow[]): UsageTally => ({
   tokens: rows.reduce((sum, row) => sum + row.input + row.output, 0),
@@ -64,7 +107,7 @@ export function registerAiSettingsIpc(ipc: IpcRouter, deps: AiSettingsDeps): voi
       keySaved: {
         haiku: secrets.hasKey('haiku'),
         opus: secrets.hasKey('opus'),
-        'openai-compatible': secrets.hasKey('openai-compatible', storedDestination(ai)),
+        'openai-compatible': secrets.hasKey('openai-compatible', customDestination(ai)),
       },
     };
   };
@@ -72,24 +115,22 @@ export function registerAiSettingsIpc(ipc: IpcRouter, deps: AiSettingsDeps): voi
   ipc.handle(CHANNEL.aiGet, view);
   ipc.handle(
     CHANNEL.aiSet,
-    (change) => {
-      const { ai } = settings.get();
-      // Only the fields sent; `settings.set` refuses a key holding `undefined`.
-      const next: Settings['ai'] = {
-        ...ai,
-        ...(change.preset === undefined ? {} : { preset: change.preset }),
-        ...(change.model === undefined ? {} : { model: change.model }),
-        ...(change.baseUrl === undefined ? {} : { baseUrl: change.baseUrl }),
-        ...(change.dailyTokenBudget === undefined ? {} : { dailyTokenBudget: change.dailyTokenBudget }),
-      };
+    (change): ResponseOf<'ai:set'> => {
+      const next = applyAiChange(settings.get().ai, change);
+      if (next === undefined) return { ok: false, code: 'invalid' };
       settings.set({ ai: next });
-      return view();
+      return { ok: true, view: view() };
     },
     writes,
   );
   ipc.handle(
     CHANNEL.aiSetKey,
-    ({ preset, key }) => secrets.setKey(preset, key, storedDestination(settings.get().ai)),
+    (request): ResponseOf<'ai:set-key'> => {
+      if (request.preset !== 'openai-compatible') return secrets.setKey(request.preset, request.key);
+      const stored = customDestination(settings.get().ai);
+      if (stored === undefined || request.destination !== stored) return { ok: false, code: 'stale-destination' };
+      return secrets.setKey(request.preset, request.key, stored);
+    },
     writes,
   );
   ipc.handle(CHANNEL.aiClearKey, ({ preset }) => secrets.clearKey(preset), writes);
@@ -99,19 +140,21 @@ export function registerAiSettingsIpc(ipc: IpcRouter, deps: AiSettingsDeps): voi
     async (): Promise<ResponseOf<'ai:test'>> => {
       const { ai } = settings.get();
       if (ai.preset === null) return { ok: false, code: 'no-provider' };
-      if (ai.preset !== 'ollama') {
+      // Cloud presets need their key. Ollama has none, and a custom endpoint may be keyless (a loopback server): the
+      // probe goes without one and reports `auth` when the endpoint wants a key.
+      if (PROVIDER_PRESETS[ai.preset].kind === 'cloud') {
         if (secrets.state() === 'no-secrets') return { ok: false, code: 'no-secrets' };
-        if (!secrets.hasKey(ai.preset, storedDestination(ai))) return { ok: false, code: 'no-key' };
+        if (!secrets.hasKey(ai.preset)) return { ok: false, code: 'no-key' };
       }
       // Stub until M2-18 hands in the worker's probe.
-      return deps.probe ? deps.probe() : { ok: false, code: 'provider' };
+      return deps.probe ? deps.probe() : { ok: false, code: 'not-ready' };
     },
     { rate: rateOf(AI_TEST_RATE, deps.clock) },
   );
 
   ipc.handle(CHANNEL.aiUsage, (): ResponseOf<'ai:usage'> => {
     const today = localDay(deps.now(), deps.tzOffsetMin());
-    const rows = db.loadUsage(monthStartOf(today), today);
+    const rows = db.loadUsage(localMonthStart(today), today);
     if (rows === undefined) return { kind: 'unavailable' };
     return {
       kind: 'ok',
@@ -132,15 +175,14 @@ export function registerAiSettingsIpc(ipc: IpcRouter, deps: AiSettingsDeps): voi
     })),
   }));
   // Stub until M2-23 (the DB has no edit yet).
-  ipc.handle(CHANNEL.memoryUpdate, () => ({ ok: false, code: 'not-stored' }), writes);
+  ipc.handle(CHANNEL.memoryUpdate, () => ({ ok: false, code: 'not-ready' }), writes);
   ipc.handle(CHANNEL.memoryDelete, ({ id }) => ({ deleted: db.deleteMemoryFact(id) }), writes);
   ipc.handle(
     CHANNEL.memoryClear,
-    () => ({
-      deleted: db.loadMemoryFacts(MEMORY_FACTS.storedMax).filter((fact) => db.deleteMemoryFact(fact.id)).length,
-    }),
+    (): ResponseOf<'memory:clear'> => {
+      const deleted = db.clearMemoryFacts();
+      return deleted === undefined ? { ok: false, code: 'not-stored' } : { ok: true, deleted };
+    },
     writes,
   );
-  // Stub until M2-18's `app/external.ts` allow-list: nothing is opened.
-  ipc.on(CHANNEL.settingsOpenLink, () => undefined, { rate: rateOf(CHAT_ACTION_RATE, deps.clock) });
 }

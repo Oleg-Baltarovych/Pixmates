@@ -369,6 +369,9 @@ describe('parseMainToWorker (checked in the worker too)', () => {
     ['plain http to a LAN host', 'http://192.168.1.10:8080/v1'],
     ['plain http to a public host', 'http://api.example.com/v1'],
     ['plain http to a loopback lookalike host', 'http://localhost.evil.example/v1'],
+    ['a query in the base URL (M2-17 review)', 'https://api.example.com/v1?api-key=sk-FAKE'],
+    ['an empty query in the base URL', 'https://api.example.com/v1?'],
+    ['a fragment in the base URL', 'https://api.example.com/v1#key=sk-FAKE'],
   ])('refuses a custom turn with %s → undefined', (_name, baseUrl) => {
     expect(parseMainToWorker(turn({ preset: 'openai-compatible', modelId: 'm', baseUrl }))).toBeUndefined();
   });
@@ -401,6 +404,8 @@ describe('destinationOf (the disclosure ack and the custom key are bound to it)'
     ['plain http to a public host', 'http://api.example.com/v1'],
     ['credentials', 'https://user:pass@api.example.com'],
     ['a file: URL', 'file:///C:/x'],
+    ['a query', 'https://api.example.com/v1?api-key=sk-FAKE'],
+    ['a fragment', 'http://127.0.0.1:11434/#x'],
   ])('%s → undefined (not a base URL)', (_name, raw) => {
     expect(destinationOf(raw)).toBeUndefined();
   });
