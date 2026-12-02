@@ -9,8 +9,9 @@
 //   args}` and the turn waits for main's `tool-result`, whose text (a result, a fixed text or the generic denial)
 //   goes to the model as the tool's output whatever `ok` says. `step` = the AI SDK step index (D-43): `prepareStep`
 //   runs before each step and records its number; the step's tool calls run after it and before the next one. The
-//   call id on the port is the runner's own (`c<n>`), never the provider's. Args the tool's schema refuses never reach
-//   main: the model gets the same generic denial (the schema still goes to the model as the tool's input schema).
+//   same recorded number labels the step's `usage{step}` (one source for both labels). The call id on the port is
+//   the runner's own (`c<n>`), never the provider's. Args the tool's schema refuses never reach main: the model gets
+//   the same generic denial (`TOOL_DENIED_TEXT`; the schema still goes to the model as the tool's input schema).
 // - Each step (`prepareStep`): `activeTools = toolsAfter(taintAfterStep(turn.taint, built-in calls of completed
 //   steps))` ∩ the turn's tools (D-43: an untrusted result takes `remember_fact` away for the rest of the turn; main's
 //   `tainted-memory` deny is the backstop), `maxOutputTokens = STEP_OUTPUT_TOKENS_MAX`; the last allowed step
@@ -19,17 +20,26 @@
 //   (tools), so the next step misses Anthropic's cache and writes it again — accepted: it happens only in an untainted
 //   turn whose step called an untrusted tool (≈ 2–4k tokens at the 1.25× write price, < $0.001 on Haiku), and the
 //   model never seeing `remember_fact` beside untrusted text is worth more than that. Tool order is fixed
-//   (`BUILTIN_TOOLS` order), so an unchanged list stays byte-identical across steps and turns.
+//   (`BUILTIN_TOOLS` order), so an unchanged list stays byte-identical across steps and turns. The last step's
+//   `toolChoice: 'none'` likely invalidates the message-level cache as well (the system prefix survives) —
+//   unverified, measured in M2-27.
 // - Output: native mode asks for `replySchema` (`Output.object`); tag mode for `[emotion] text`. The runner parses the
-//   final step's text itself: native → JSON, else a repaired partial JSON (`finishReason: 'length'` cut), else the tag
-//   form (the model ignored the format); `toSafeReply` makes any of these safe. No text left → `provider`.
-//   An Anthropic refusal (`stop_reason: refusal` → `finishReason: 'content-filter'`) degrades the same way.
-// - Streaming: `emotion` once the reply's emotion is known, then `delta`s of `say` while it only grows; a later step
-//   whose `say` does not extend what was streamed streams nothing more (`done.reply` is authoritative; coalescing to
-//   `STREAM_COALESCE_HZ` is main's, M2-18). `usage{step}` after each step (main counts the budget and the cost, and
-//   closes the step for its tool host).
+//   final step's text itself. Native: one surrounding code fence is stripped; text that opens with `{` is JSON — whole,
+//   else repaired (a `length` cut) — and is never shown as text: no `say` in it → `provider`. Other native text is
+//   the tag form (the model ignored the format), except under `content-filter` (a refusal written as prose →
+//   `provider`, the template line). `toSafeReply` makes any reply safe; `finishReason: 'length'` appends `…`.
+// - Streaming: `emotion` goes out only together with a `delta` that extends the shown `say` (so a later step whose
+//   `say` does not extend it streams nothing more, and a tag-mode emotion waits for `]` and text); deltas are held
+//   while `say` starts with `<`, and a trailing start of `</data>` is held back (a copied `<data …>` wrapper never
+//   flashes). `done.reply` is authoritative: the bubble
+//   replaces the streamed text with it (M2-18); coalescing to `STREAM_COALESCE_HZ` is main's. `usage{step}` after
+//   each step (main counts the budget and the cost, and closes the step for its tool host).
 // - Limits: `maxRetries: PROVIDER_MAX_RETRIES`, the turn's signal (main's `abort`) plus a whole-turn timeout
-//   (`TURN_TIMEOUT_MS`) as the `abortSignal`; an abort also ends a pending tool wait.
+//   (`timeoutMs`, default `TURN_TIMEOUT_MS`) as the `abortSignal`; an abort also ends a pending tool wait. The timer
+//   and the listener on the turn's signal are released when the turn ends.
+// - Logging: none. `onError` is a no-op (the SDK default `console.error`s the whole error, request body and prompt
+//   included; the stream's `error` part already carries it to the failure mapping), and the worker entry turns the
+//   SDK's warning logger off (`install-guard.ts`).
 // - Cache measurement (M2-27, live, owner-approved): `usage.cacheWriteTokens` / `cacheReadTokens` are Anthropic's
 //   `cache_creation_input_tokens` / `cache_read_input_tokens` per step. Two first turns of two NEW conversations with
 //   the same character, locale and preset, < 5 min apart: the second's step-0 `cacheReadTokens` = the stable prefix
@@ -45,14 +55,15 @@ import {
   streamText,
   tool,
   zodSchema,
+  type FinishReason,
   type Tool,
   type ToolSet,
 } from 'ai';
 import type { z } from 'zod';
+import type { ChatEmotion } from '../../content/ai-actions.ts';
 import {
   BUILTIN_TOOLS,
   PROVIDER_MAX_RETRIES,
-  SAY_MAX,
   STEP_OUTPUT_TOKENS_MAX,
   TURN_TIMEOUT_MS,
   type BuiltinToolId,
@@ -62,17 +73,19 @@ import { PROVIDER_PRESETS } from '../../content/providers.ts';
 import { taintAfterStep, toolsAfter } from '../../core/ai/turn.ts';
 import { isLoopbackDestination } from '../../shared/ai-worker.ts';
 import { fromSdkUsage } from '../../shared/cost.ts';
-import { parseTagReply, replySchema, toSafeReply, type Reply } from '../../shared/reply.ts';
-import { BUILTIN_TOOL_ARGS, BUILTIN_TOOL_DESCRIPTIONS } from '../../shared/tools.ts';
+import {
+  isUncutSay,
+  markCut,
+  parseTagReply,
+  replySchema,
+  TAG_WORD_MAX,
+  toSafeReply,
+  type Reply,
+} from '../../shared/reply.ts';
+import { BUILTIN_TOOL_ARGS, BUILTIN_TOOL_DESCRIPTIONS, TOOL_DENIED_TEXT } from '../../shared/tools.ts';
 import { toModelPrompt } from './model-prompt.ts';
 import { buildModel, failureOfError, type BuiltModel, type FailureContext, type ProviderRequest } from './providers.ts';
 import type { ToolResult, TurnOutcome, TurnRun, TurnRunner } from './worker.ts';
-
-/**
- * The generic denial main answers (`ai-host/tools.ts`); the model reads the same text for args its schema refuses.
- * Model-facing, fixed.
- */
-export const TOOL_DENIED_TEXT = 'denied: this tool call is not allowed now; do not retry it; answer without it';
 
 export interface TurnRunnerDeps {
   /** The provider for one turn; tests pass a mock model. Default: `buildModel` (M2-14). */
@@ -83,41 +96,71 @@ export interface TurnRunnerDeps {
 
 type ReplyMode = 'native' | 'tag';
 
-/** The tag-mode emotion is known once the text holds `]`, or does not open with `[` (then it is `neutral`). */
-const TAG_PENDING = /^\s*\[[^\]\n]{0,32}$/;
+/**
+ * The tag-mode emotion is not known while the text is an open `[` with at most a tag's worth of characters (the word
+ * plus the spaces `parseTagReply` allows around it).
+ */
+const TAG_PENDING = new RegExp(String.raw`^\s*\[[^\]\n]{0,${String(TAG_WORD_MAX + 2)}}$`);
 
-/** What streamed so far and what the latest step says. */
+/** One surrounding code fence: an opener line (info string a bare word, e.g. `json`), the body, an optional closer. */
+const FENCE_OPEN = /^(`{3,}|~{3,})[\w-]*[ \t]*\n/;
+
+/** `text` without one surrounding code fence (a closer may be missing: a cut reply), trimmed. */
+function unfence(text: string): string {
+  const trimmed = text.trim();
+  const open = FENCE_OPEN.exec(trimmed);
+  const marker = open?.[1];
+  if (open === null || marker === undefined) return trimmed;
+  const body = trimmed.slice(open[0].length);
+  return body.endsWith(marker) ? body.slice(0, -marker.length).trim() : body.trim();
+}
+
+/** A data block's close tag (`main/ai/untrusted.ts`); `toSafeReply` strips it once it is whole at the end of `say`. */
+const DATA_CLOSE_TAG = '</data>';
+
+/** `say` without a trailing start of the data close tag (`</d`…), held back until it is whole and stripped. */
+function withoutCloseTagStart(say: string): string {
+  const at = say.lastIndexOf('<');
+  return at >= 0 && DATA_CLOSE_TAG.startsWith(say.slice(at)) ? say.slice(0, at).trimEnd() : say;
+}
+
+const isObject = (value: unknown): value is object =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** What streamed so far. */
 interface StreamState {
   /** The emotion last emitted. */
-  emotion: string | undefined;
-  /** The `say` text emitted as deltas so far (≤ `SAY_MAX`). */
+  emotion: ChatEmotion | undefined;
+  /** The `say` text emitted as deltas so far (< `SAY_MAX`). */
   said: string;
 }
 
 /** The reply a step's text holds so far, or undefined while its emotion is not known yet. */
 async function partialReply(text: string, mode: ReplyMode): Promise<Reply | undefined> {
   if (mode === 'tag') return TAG_PENDING.test(text) ? undefined : parseTagReply(text);
-  const { value } = await parsePartialJson(text);
+  const { value } = await parsePartialJson(unfence(text));
   // `say` follows `emotion` in the schema's order: once `say` has started, the emotion is complete.
-  if (typeof value !== 'object' || value === null || Array.isArray(value) || !('say' in value)) return undefined;
+  if (!isObject(value) || !('say' in value)) return undefined;
   return toSafeReply(value);
 }
 
-/** The final step's text → a safe reply: JSON, a repaired cut JSON, then the tag form; undefined when nothing is left. */
-async function finalReply(text: string, mode: ReplyMode): Promise<Reply | undefined> {
+/** The final step's text → a safe reply (see the header, Output); undefined when nothing can be shown. */
+async function finalReply(text: string, mode: ReplyMode, finish: FinishReason | undefined): Promise<Reply | undefined> {
   if (mode === 'tag') return parseTagReply(text);
-  try {
-    const whole = toSafeReply(JSON.parse(text));
-    if (whole !== undefined) return whole;
-  } catch {
-    // Not whole JSON: a cut (`length`) or a model that ignored the format.
+  const body = unfence(text);
+  if (body.startsWith('{')) {
+    try {
+      const whole: unknown = JSON.parse(body);
+      return isObject(whole) ? toSafeReply(whole) : undefined;
+    } catch {
+      // Not whole JSON: a cut (`length`, a refusal mid-reply).
+    }
+    const { value, state } = await parsePartialJson(body);
+    if ((state === 'repaired-parse' || state === 'successful-parse') && isObject(value)) return toSafeReply(value);
+    return undefined;
   }
-  const { value, state } = await parsePartialJson(text);
-  if (state === 'repaired-parse' || state === 'successful-parse') {
-    const repaired = toSafeReply(value);
-    if (repaired !== undefined) return repaired;
-  }
-  return parseTagReply(text);
+  // Prose in native mode: the tag fallback, unless it is a refusal (the template line says it in character).
+  return finish === 'content-filter' ? undefined : parseTagReply(text);
 }
 
 /** A tool's input schema for the model: the tool's JSON schema; validation is the proxy's (so a refusal is the denial). */
@@ -170,8 +213,17 @@ async function runTurn(run: TurnRun, { build, timeoutMs, pending }: RunContext):
     cloud: PROVIDER_PRESETS[turn.preset].kind === 'cloud',
     local: turn.baseUrl !== undefined && isLoopbackDestination(turn.baseUrl),
   };
-  const timeout = AbortSignal.timeout(timeoutMs);
-  const signal = AbortSignal.any([run.signal, timeout]);
+  // The turn's abort or the whole-turn timeout; both released in `finally` (no timer or listener outlives the turn).
+  const controller = new AbortController();
+  const signal = controller.signal;
+  const onRunAbort = (): void => {
+    controller.abort(run.signal.reason);
+  };
+  if (run.signal.aborted) onRunAbort();
+  else run.signal.addEventListener('abort', onRunAbort, { once: true });
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException('the turn timed out', 'TimeoutError'));
+  }, timeoutMs);
   // An abort or the timeout also ends a tool call still waiting for main.
   const endWaits = (): void => {
     for (const resolve of pending.values()) resolve(TOOL_DENIED_TEXT);
@@ -179,7 +231,12 @@ async function runTurn(run: TurnRun, { build, timeoutMs, pending }: RunContext):
   };
   signal.addEventListener('abort', endWaits, { once: true });
 
+  /** The step `prepareStep` opened last: the label of its tool calls. */
   let step = 0;
+  /** Steps `prepareStep` opened whose `start-step` part the stream has not reached yet (the SDK may run ahead). */
+  const opened: number[] = [];
+  /** The step the stream is reading: the label of its `usage`. */
+  let streamStep = 0;
   let calls = 0;
   const callMain = (name: BuiltinToolId, input: unknown): Promise<string> => {
     const args = BUILTIN_TOOL_ARGS[name].safeParse(input);
@@ -209,23 +266,24 @@ async function runTurn(run: TurnRun, { build, timeoutMs, pending }: RunContext):
   const { instructions, messages } = toModelPrompt({ system: turn.system, messages: turn.messages });
 
   const streamed: StreamState = { emotion: undefined, said: '' };
-  let stepIndex = -1;
   let stepText = '';
-  let failure: unknown;
-  let failed = false;
+  let finishReason: FinishReason | undefined;
+  let failure: { readonly error: unknown } | undefined;
 
+  // Each text delta re-parses the step's whole text: quadratic, but bounded by the step's `maxOutputTokens`.
   const preview = async (): Promise<void> => {
     const reply = await partialReply(stepText, mode);
-    if (reply === undefined) return;
+    // Only a growing, uncut `say` streams, and not while it may still be a copied `<data …>` wrapper.
+    if (reply === undefined || !isUncutSay(reply.say) || reply.say.startsWith('<')) return;
+    const shown = withoutCloseTagStart(reply.say);
+    if (!shown.startsWith(streamed.said)) return;
+    const delta = shown.slice(streamed.said.length);
+    if (delta === '') return;
     if (reply.emotion !== streamed.emotion) {
       streamed.emotion = reply.emotion;
       run.emit({ type: 'emotion', emotion: reply.emotion });
     }
-    // Only a growing `say` streams; `capSay`'s ellipsis (over `SAY_MAX`) is left to `done`.
-    if (!reply.say.startsWith(streamed.said) || reply.say.length > SAY_MAX - 1) return;
-    const delta = reply.say.slice(streamed.said.length);
-    if (delta === '') return;
-    streamed.said = reply.say;
+    streamed.said = shown;
     run.emit({ type: 'delta', text: delta });
   };
 
@@ -241,8 +299,11 @@ async function runTurn(run: TurnRun, { build, timeoutMs, pending }: RunContext):
       stopWhen: isStepCount(turn.maxSteps),
       maxRetries: PROVIDER_MAX_RETRIES,
       abortSignal: signal,
+      // The default logs the whole error (request body, prompt) to the console; the `error` part reports it here.
+      onError: () => undefined,
       prepareStep: ({ stepNumber, steps }) => {
         step = stepNumber;
+        opened.push(stepNumber);
         const completed = steps.flatMap((s) =>
           s.toolCalls.flatMap((c) => offered.filter((name) => name === c.toolName)),
         );
@@ -258,7 +319,7 @@ async function runTurn(run: TurnRun, { build, timeoutMs, pending }: RunContext):
     for await (const part of result.stream) {
       switch (part.type) {
         case 'start-step':
-          stepIndex += 1;
+          streamStep = opened.shift() ?? step;
           stepText = '';
           break;
         case 'text-delta':
@@ -266,25 +327,29 @@ async function runTurn(run: TurnRun, { build, timeoutMs, pending }: RunContext):
           await preview();
           break;
         case 'finish-step':
-          run.emit({ type: 'usage', step: Math.max(0, stepIndex), usage: fromSdkUsage(part.usage) });
+          finishReason = part.finishReason;
+          run.emit({ type: 'usage', step: streamStep, usage: fromSdkUsage(part.usage) });
           break;
         case 'error':
-          failed = true;
-          failure = part.error;
+          failure = { error: part.error };
           break;
         default:
           break;
       }
     }
   } catch (error) {
-    failed = true;
-    failure = error;
+    failure = { error };
   } finally {
+    clearTimeout(timer);
+    run.signal.removeEventListener('abort', onRunAbort);
     signal.removeEventListener('abort', endWaits);
     endWaits();
   }
   if (signal.aborted) return stopped('timeout');
-  if (failed) return stopped(failureOfError(failure, where, signal));
-  const reply = await finalReply(stepText, mode);
-  return reply === undefined ? stopped('provider') : { kind: 'done', reply };
+  if (failure !== undefined) return stopped(failureOfError(failure.error, where, signal));
+  const reply = await finalReply(stepText, mode, finishReason);
+  if (reply === undefined) return stopped('provider');
+  return finishReason === 'length'
+    ? { kind: 'done', reply: { ...reply, say: markCut(reply.say) } }
+    : { kind: 'done', reply };
 }

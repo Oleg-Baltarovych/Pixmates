@@ -127,10 +127,12 @@ export interface Db {
    */
   addUsage(step: UsageStep): boolean;
   /**
-   * The `usage_daily` rows of the local days `fromDay`…`toDay` (inclusive); empty when none can be read. A row outside
-   * the schema is skipped and logged once per call. Throws on a range outside the schema or after `close`.
+   * The `usage_daily` rows of the local days `fromDay`…`toDay` (inclusive); undefined when the table cannot be read
+   * (unavailable file, a failed query) — never an empty list, which means «nothing used» (the budget fails closed on
+   * undefined, `ai-host/usage.ts`). A row outside the schema is skipped and logged once per call. Throws on a range
+   * outside the schema or after `close`.
    */
-  loadUsage(fromDay: number, toDay: number): readonly UsageRow[];
+  loadUsage(fromDay: number, toDay: number): readonly UsageRow[] | undefined;
   /** `unavailable`: the file could not be opened or migrated, or a failed write could not be rolled back (final). */
   persistence(): StoragePersistence;
   /** Closes the file (checkpoints the WAL). Idempotent; call on quit after the last flush. */
@@ -632,7 +634,7 @@ export function openDb({ dir, log, now }: DbOptions): Db {
       if (!from.success || !to.success || to.data < from.data) {
         throw new TypeError('[db] a usage read outside the schema');
       }
-      if (db === undefined) return [];
+      if (db === undefined) return undefined;
       let rows: unknown[];
       try {
         rows = db
@@ -644,7 +646,7 @@ export function openDb({ dir, log, now }: DbOptions): Db {
           .all(from.data, to.data);
       } catch (error) {
         report(`usage not read (${errorCode(error)})`);
-        return [];
+        return undefined;
       }
       const seen = { invalidRow: false };
       const usage = rows.flatMap((row): UsageRow[] => {

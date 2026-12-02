@@ -73,3 +73,9 @@ export const BUILTIN_TOOL_DESCRIPTIONS: Readonly<Record<BuiltinToolId, string>> 
     'language the user is chatting in (e.g. «Любить зелений чай»). The user sees what was saved and can undo it. ' +
     'Returns a fixed confirmation.',
 };
+
+/**
+ * The generic denial (model-facing, fixed): main answers a tool call it refuses with it (`main/ai-host/tools.ts`), and
+ * the worker gives the model the same text for args the tool's schema refuses (`main/ai/service.ts`).
+ */
+export const TOOL_DENIED_TEXT = 'denied: this tool call is not allowed now; do not retry it; answer without it';

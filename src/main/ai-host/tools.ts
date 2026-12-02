@@ -32,6 +32,7 @@ import type { MainToWorker, WorkerToMain } from '../../shared/ai-worker.ts';
 import {
   BUILTIN_TOOL_ARGS,
   BUILTIN_TOOL_DESCRIPTIONS,
+  TOOL_DENIED_TEXT,
   type BuiltinToolArgs,
   type BuiltinToolCall,
 } from '../../shared/tools.ts';
@@ -126,7 +127,7 @@ export interface ToolHost {
 
 /** Fixed, model-facing texts: no data, so nothing in them is untrusted. */
 const TEXT = {
-  denied: 'denied: this tool call is not allowed now; do not retry it; answer without it',
+  denied: TOOL_DENIED_TEXT,
   unavailable: 'unavailable: the system data could not be read; say so, do not guess numbers',
   saved: 'saved: the fact is in memory; the user can see and undo it',
   duplicate: 'already saved: this fact is in memory already',

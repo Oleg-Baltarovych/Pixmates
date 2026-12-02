@@ -22,8 +22,14 @@ export default defineConfig({
           chunkFileNames: 'chunks/[name].js',
           codeSplitting: {
             // The port contract, plus the core turn rules both sides apply (`toolsAfter` / `taintAfterStep`: the
-            // worker's per-step tools, main's tool host snapshot; M2-16).
-            groups: [{ name: 'ai-contract', test: /[\\/]src[\\/](?:shared[\\/]ai-worker|core[\\/]ai[\\/]turn)\.ts$/ }],
+            // worker's per-step tools, main's tool host snapshot; M2-16) and the usage mapping / cost (`shared/cost.ts`:
+            // the worker's `fromSdkUsage`, main's usage meter from M2-18). Whatever these import comes along.
+            groups: [
+              {
+                name: 'ai-contract',
+                test: /[\\/]src[\\/](?:shared[\\/](?:ai-worker|cost)|core[\\/]ai[\\/]turn)\.ts$/,
+              },
+            ],
           },
         },
       },

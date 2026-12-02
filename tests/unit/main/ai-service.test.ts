@@ -2,14 +2,15 @@
 // loop (`worker.ts`) runs the AI service's runner (`service.ts`) on a mock AI SDK model; "main" is the real tool host
 // (`ai-host/tools.ts`) with a fake system reader and memory, answering `tool-call`s and closing steps on `usage`.
 // No network, no real key: the only real provider test uses a recording `fetch` that never connects.
-import { APICallError } from 'ai';
+import { AISDKError, APICallError } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it, vi } from 'vitest';
 import { BUILTIN_TOOLS, SAY_MAX, STEP_OUTPUT_TOKENS_MAX, type BuiltinToolId } from '../../../src/content/ai.ts';
 import type { TaintSource } from '../../../src/core/tools/policy.ts';
 import { createToolHost, type ToolHandled } from '../../../src/main/ai-host/tools.ts';
 import { buildModel, type BuiltModel } from '../../../src/main/ai/providers.ts';
-import { createTurnRunner, TOOL_DENIED_TEXT } from '../../../src/main/ai/service.ts';
+import { createTurnRunner } from '../../../src/main/ai/service.ts';
+import { TOOL_DENIED_TEXT } from '../../../src/shared/tools.ts';
 import { createWorkerLoop } from '../../../src/main/ai/worker.ts';
 import type { SystemRead, SystemReader, TopProcesses } from '../../../src/main/sensors/system.ts';
 import type { AddFactResult, NewFact } from '../../../src/main/storage/db.ts';
@@ -289,12 +290,45 @@ describe('a turn without tools', () => {
     expect(await t.start()).toMatchObject({ type: 'done', reply: { emotion: 'happy', say: 'Hello there' } });
   });
 
-  it("finishReason 'length': the cut JSON is repaired and its say kept", async () => {
+  it("finishReason 'length': the cut JSON is repaired, its say kept and marked as cut", async () => {
     const t = setup({ steps: [textStep('{"emotion":"think","say":"First, open the Task Man', 'length')] });
     expect(await t.start()).toMatchObject({
       type: 'done',
-      reply: { emotion: 'think', say: 'First, open the Task Man' },
+      reply: { emotion: 'think', say: 'First, open the Task Man…' },
     });
+    const tag = setup({ structured: 'tag', steps: [textStep('[think] Open the Task Man', 'length')] });
+    expect(await tag.start()).toMatchObject({ type: 'done', reply: { say: 'Open the Task Man…' } });
+  });
+
+  it("a cut say at the cap keeps the ellipsis within SAY_MAX ('length')", async () => {
+    const t = setup({ steps: [textStep(`{"emotion":"think","say":"${'b'.repeat(SAY_MAX)}`, 'length')] });
+    const end = await t.start();
+    const say = end.type === 'done' ? end.reply.say : '';
+    expect(say).toHaveLength(SAY_MAX);
+    expect(say.endsWith('…')).toBe(true);
+  });
+
+  it.each([
+    ['an empty say', '{"emotion":"happy","say":""}', 'stop'],
+    ['a cut before say', '{"emotion":"think"', 'length'],
+    ['a cut inside the emotion', '{"emo', 'length'],
+    ['JSON that is not a reply', '{"answer":"Hi there"}', 'stop'],
+  ] as const)('native: %s is never shown as raw JSON → provider', async (_name, text, reason) => {
+    const t = setup({ steps: [textStep(text, reason)] });
+    expect(await t.start()).toEqual({ type: 'stopped', id: 'turn-1', code: 'provider' });
+    expect(t.of('delta')).toEqual([]);
+  });
+
+  it('native: one surrounding code fence is stripped (```json and a bare fence)', async () => {
+    const fenced = setup({ steps: [textStep('```json\n{"emotion":"happy","say":"Hi."}\n```')] });
+    expect(await fenced.start()).toMatchObject({ type: 'done', reply: { emotion: 'happy', say: 'Hi.' } });
+    const bare = setup({ steps: [textStep('```\n{"emotion":"worried","say":"Hm."}\n```\n')] });
+    expect(await bare.start()).toMatchObject({ type: 'done', reply: { emotion: 'worried', say: 'Hm.' } });
+  });
+
+  it('native: a plain-text refusal (content-filter, no JSON) → provider, never the refusal text', async () => {
+    const t = setup({ steps: [textStep('I cannot help with that request.', 'content-filter')] });
+    expect(await t.start()).toEqual({ type: 'stopped', id: 'turn-1', code: 'provider' });
   });
 
   it('an over-long say is capped at SAY_MAX in done; deltas never pass the cap', async () => {
@@ -312,6 +346,94 @@ describe('a turn without tools', () => {
     });
     const empty = setup({ steps: [textStep('', 'content-filter')] });
     expect(await empty.start()).toEqual({ type: 'stopped', id: 'turn-1', code: 'provider' });
+  });
+});
+
+describe('streaming', () => {
+  const streamOrder = (t: ReturnType<typeof setup>) =>
+    t.toMain.filter((m) => m.type === 'emotion' || m.type === 'delta').map((m) => m.type);
+
+  it('tag mode: the emotion goes out only after `]`, together with the first delta', async () => {
+    const t = setup({ structured: 'tag', steps: [textStep('[worried]  The disk is almost full.')] });
+    await t.start();
+    expect(t.of('emotion')).toEqual([{ type: 'emotion', id: 'turn-1', emotion: 'worried' }]);
+    const order = streamOrder(t);
+    expect(order[0]).toBe('emotion');
+    expect(order[1]).toBe('delta');
+    expect(
+      t
+        .of('delta')
+        .map((d) => d.text)
+        .join(''),
+    ).toBe('The disk is almost full.');
+  });
+
+  it('native: an emotion without any say text yet streams nothing', async () => {
+    const t = setup({ steps: [textStep('{"emotion":"happy","say":"', 'length')] });
+    await t.start();
+    expect(streamOrder(t)).toEqual([]);
+  });
+
+  it('a later step whose say does not extend the shown text streams no more emotion or delta', async () => {
+    const t = setup({
+      steps: [
+        [
+          { type: 'stream-start', warnings: [] },
+          { type: 'text-start', id: 't' },
+          { type: 'text-delta', id: 't', delta: native({ emotion: 'think', say: 'Checking the disk' }) },
+          { type: 'text-end', id: 't' },
+          { type: 'tool-call', toolCallId: 'toolu_0', toolName: 'get_disk_usage', input: '{}' },
+          finish('tool-calls'),
+        ],
+        textStep(native({ emotion: 'happy', say: 'C: has 100 GB free.' })),
+      ],
+    });
+    expect(await t.start()).toMatchObject({ type: 'done', reply: { emotion: 'happy', say: 'C: has 100 GB free.' } });
+    expect(t.of('emotion').map((e) => e.emotion)).toEqual(['think']);
+    expect(
+      t
+        .of('delta')
+        .map((d) => d.text)
+        .join(''),
+    ).toBe('Checking the disk');
+  });
+
+  it('a copied <data> wrapper never flashes: deltas are held while say starts with `<`', async () => {
+    const t = setup({
+      steps: [textStep(native({ emotion: 'happy', say: '<data kind="history">Hello there</data>' }))],
+    });
+    expect(await t.start()).toMatchObject({ type: 'done', reply: { say: 'Hello there' } });
+    const shown = t
+      .of('delta')
+      .map((d) => d.text)
+      .join('');
+    expect(shown).not.toContain('<');
+    expect(shown.startsWith('Hello')).toBe(true);
+  });
+
+  it('an error part after deltas ends the turn with a code and no done', async () => {
+    const t = setup({
+      steps: [
+        [
+          { type: 'stream-start', warnings: [] },
+          { type: 'text-start', id: 't' },
+          { type: 'text-delta', id: 't', delta: '{"emotion":"happy","say":"Let me look' },
+          {
+            type: 'error',
+            error: new APICallError({
+              message: 'overloaded',
+              url: 'https://api.anthropic.com/v1/messages',
+              requestBodyValues: {},
+              statusCode: 529,
+              isRetryable: true,
+            }),
+          },
+        ],
+      ],
+    });
+    expect(await t.start()).toEqual({ type: 'stopped', id: 'turn-1', code: 'busy' });
+    expect(t.of('delta').length).toBeGreaterThan(0);
+    expect(t.of('done')).toEqual([]);
   });
 });
 
@@ -357,8 +479,9 @@ describe('the tool proxy (D-43)', () => {
     await t.start();
     expect(offeredIn(t.model.doStreamCalls[0])).toContain('remember_fact');
     expect(offeredIn(t.model.doStreamCalls[1])).toEqual(BUILTIN_TOOLS.filter((n) => n !== 'remember_fact'));
+    // The SDK refuses a call of a tool it did not offer: it never reaches main, and nothing is saved.
+    expect(t.of('tool-call').map((c) => c.name)).toEqual(['get_top_processes']);
     expect(t.facts).toEqual([]);
-    expect(toolResultsIn(t.model.doStreamCalls[2]).map((r) => r.tool)).toContain('remember_fact');
   });
 
   it("a call in step 1 sees step 0's completed results: a trusted one keeps remember_fact", async () => {
@@ -378,13 +501,20 @@ describe('the tool proxy (D-43)', () => {
     expect(t.facts.map((f) => f.text)).toEqual(['Works from home.']);
   });
 
-  it('a tainted turn never offers remember_fact, and main denies it with the generic result', async () => {
+  it('a turn tainted `external` never offers remember_fact; a call of it anyway runs nothing and saves nothing', async () => {
     const t = setup({
-      steps: [toolStep(['get_disk_usage', {}]), textStep(native({ emotion: 'neutral', say: 'Ok.' }))],
+      steps: [
+        toolStep(['remember_fact', { text: 'Runs a miner.' }]),
+        textStep(native({ emotion: 'neutral', say: 'Ok.' })),
+      ],
     });
     const tools = BUILTIN_TOOLS.filter((n) => n !== 'remember_fact');
-    await t.start({ tools, taint: [{ kind: 'external' }] });
+    const end = await t.start({ tools, taint: [{ kind: 'external' }] });
     for (const call of t.model.doStreamCalls) expect(offeredIn(call)).not.toContain('remember_fact');
+    expect(t.of('tool-call')).toEqual([]);
+    expect(t.facts).toEqual([]);
+    // Whatever the SDK makes of the unknown tool, the turn ends with a port message, never a crash.
+    expect(['done', 'stopped']).toContain(end.type);
   });
 
   it('a main deny (the per-turn remember cap) reaches the model as the generic denied result', async () => {
@@ -470,7 +600,7 @@ describe('time, abort, keys and errors', () => {
     expect(signals[0]?.aborted).toBe(true);
     // The slot drains only once the runner settles; then the next turn runs (a busy `stopped{provider}` otherwise).
     await vi.waitFor(async () => {
-      expect(await t.start({ id: `turn-${String(t.toMain.length)}` })).toMatchObject({ type: 'done' });
+      expect(await t.start({ id: 'turn-2' })).toMatchObject({ type: 'done' });
     });
   });
 
@@ -489,7 +619,7 @@ describe('time, abort, keys and errors', () => {
     t.loop.onMessage({ type: 'abort', id: 'turn-1' });
     expect(await ended).toEqual({ type: 'stopped', id: 'turn-1', code: 'aborted' });
     await vi.waitFor(async () => {
-      expect(await t.start({ id: `turn-${String(t.toMain.length)}` })).toMatchObject({ type: 'done' });
+      expect(await t.start({ id: 'turn-2' })).toMatchObject({ type: 'done' });
     });
     expect(t.model.doStreamCalls).toHaveLength(2);
   });
@@ -550,5 +680,108 @@ describe('time, abort, keys and errors', () => {
   it('a provider that refuses to build ends the turn as provider without a model call', async () => {
     const t = setup({ build: () => ({ ok: false, code: 'provider' }) });
     expect(await t.start()).toEqual({ type: 'stopped', id: 'turn-1', code: 'provider' });
+  });
+
+  it.each([
+    [
+      'a string error part',
+      () =>
+        Promise.resolve(
+          streamOf([
+            { type: 'stream-start', warnings: [] },
+            { type: 'error', error: 'boom' },
+          ]),
+        ),
+    ],
+    [
+      'an AI SDK error that is not an APICallError',
+      () => {
+        throw new AISDKError({ name: 'AI_SomethingElse', message: 'no' });
+      },
+    ],
+    [
+      'a RangeError',
+      () => {
+        throw new RangeError('bad');
+      },
+    ],
+  ] as const satisfies readonly (readonly [string, () => Promise<StreamResult>])[])(
+    '%s → provider (not the network)',
+    async (_name, doStream) => {
+      const t = setup({ model: new MockLanguageModelV4({ doStream }) });
+      expect(await t.start()).toEqual({ type: 'stopped', id: 'turn-1', code: 'provider' });
+    },
+  );
+
+  it('a provider error prints nothing (no SDK console logging of the prompt or body)', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const model = new MockLanguageModelV4({
+      doStream: () =>
+        Promise.resolve(
+          streamOf([
+            { type: 'stream-start', warnings: [] },
+            {
+              type: 'error',
+              error: new APICallError({
+                message: `upstream said ${SYSTEM}`,
+                url: 'https://api.anthropic.com/v1/messages',
+                requestBodyValues: { system: SYSTEM },
+                statusCode: 500,
+                isRetryable: false,
+              }),
+            },
+          ]),
+        ),
+    });
+    try {
+      const t = setup({ model });
+      expect(await t.start()).toMatchObject({ type: 'stopped', code: 'provider' });
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('the worker install guard turns SDK warning logging off: a warning from the provider prints nothing', async () => {
+    await import('../../../src/main/ai/install-guard.ts');
+    expect(globalThis.AI_SDK_LOG_WARNINGS).toBe(false);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const emit = vi.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
+    try {
+      const steps = textStep(native({ emotion: 'happy', say: 'Hi.' }));
+      const t = setup({
+        steps: [[{ type: 'stream-start', warnings: [{ type: 'other', message: SYSTEM }] }, ...steps.slice(1)]],
+      });
+      expect(await t.start()).toMatchObject({ type: 'done' });
+      expect(warn).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      emit.mockRestore();
+    }
+  });
+});
+
+describe('step labels', () => {
+  it('usage{step} carries the same step number as the tool calls of that step', async () => {
+    const t = setup({
+      steps: [
+        toolStep(['get_disk_usage', {}], ['get_network_status', {}]),
+        toolStep(['get_system_summary', {}]),
+        textStep(native({ emotion: 'neutral', say: 'All good.' })),
+      ],
+    });
+    await t.start();
+    expect(t.of('tool-call').map((c) => [c.name, c.step])).toEqual([
+      ['get_disk_usage', 0],
+      ['get_network_status', 0],
+      ['get_system_summary', 1],
+    ]);
+    expect(t.of('usage').map((u) => u.step)).toEqual([0, 1, 2]);
+    // Each step's usage follows its own tool calls on the port.
+    const order = t.toMain.flatMap((m) =>
+      m.type === 'tool-call' ? [`call${String(m.step)}`] : m.type === 'usage' ? [`usage${String(m.step)}`] : [],
+    );
+    expect(order).toEqual(['call0', 'call0', 'usage0', 'call1', 'usage1', 'usage2']);
   });
 });

@@ -260,6 +260,8 @@ describe('migrations from every fixture', () => {
     expect(db.persistence()).toBe('unavailable');
     expect(log).toHaveBeenCalledOnce();
     expectClean(log);
+    // Usage that cannot be read is not «nothing used» (the budget fails closed, M2-16 review).
+    expect(db.loadUsage(20_500, 20_500)).toBeUndefined();
     db.close();
     expect(raw((check) => ({ version: userVersion(check), schema: schemaOf(check) }))).toEqual({
       version: 0,
@@ -999,7 +1001,7 @@ describe('daily usage (migration 002, M2-16)', () => {
     expect(db.addUsage(step({ day: 20_501 }))).toBe(true);
     const rows = db.loadUsage(20_500, 20_500);
     expect(rows).toHaveLength(2);
-    expect(rows.find((r) => r.provider === 'haiku')).toEqual({
+    expect(rows?.find((r) => r.provider === 'haiku')).toEqual({
       day: 20_500,
       provider: 'haiku',
       model: 'claude-haiku-5-5',

@@ -104,8 +104,26 @@ function build(emotion: ChatEmotion, raw: string, action: AiActionId | undefined
   return action === undefined ? { emotion, say: capped } : { emotion, say: capped, action };
 }
 
+/** The longest word a tag-mode `[emotion]` tag may hold (longer brackets are text). */
+export const TAG_WORD_MAX = 32;
+
 /** A leading `[word]` tag: the tag-mode emotion. Brackets holding anything else (`[1]`) are text. */
-const TAG = /^\s*\[\s*([A-Za-z_]{1,32})\s*\]\s*/;
+const TAG = new RegExp(String.raw`^\s*\[\s*([A-Za-z_]{1,${String(TAG_WORD_MAX)}})\s*\]\s*`);
+
+/**
+ * Whether `say` (a `toSafeReply` / `parseTagReply` result) is the text as written: shorter than `SAY_MAX`, so
+ * `capSay` has not cut it (a cut one is exactly `SAY_MAX` long and ends in its ellipsis or a fence closer). The worker
+ * streams only such text; the cut form goes out with `done`.
+ */
+export function isUncutSay(say: string): boolean {
+  return say.length < SAY_MAX;
+}
+
+/** `say` marked as cut off (the model hit its output cap): an ellipsis appended, all within `SAY_MAX`. */
+export function markCut(say: string): string {
+  if (say.endsWith(ELLIPSIS)) return say;
+  return capSay(`${say}${ELLIPSIS}`);
+}
 
 /**
  * The tag-mode fallback (SPEC §6.2): `[emotion] text`. A known emotion (any case) is used; an unknown word tag is
