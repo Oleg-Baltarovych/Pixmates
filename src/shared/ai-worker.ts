@@ -152,8 +152,11 @@ const isLoopbackUrl = (raw: string): boolean => {
   return url !== undefined && LOOPBACK_HOSTS.has(url.hostname);
 };
 
-/** `https:` to any host, or `http:` to loopback only; never credentials in the URL. */
-const baseUrl = z
+/**
+ * `https:` to any host, or `http:` to loopback only; never credentials in the URL. Also the stored endpoint
+ * (`settings.json` `ai.baseUrl`, `storage/settings.ts`).
+ */
+export const baseUrlSchema = z
   .string()
   .max(LIMITS.baseUrlMax)
   .refine(
@@ -202,7 +205,7 @@ const turn = z
     id,
     preset: z.enum(PRESET_IDS),
     modelId: z.string().min(1).max(LIMITS.modelIdMax),
-    baseUrl: baseUrl.optional(),
+    baseUrl: baseUrlSchema.optional(),
     key: apiKeySchema.optional(),
     system: z.string().max(LIMITS.systemMax),
     messages: z
