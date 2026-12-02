@@ -1,11 +1,39 @@
-// Chat preload (sandboxed, CommonJS bundle): a placeholder exposing `ping` only until M2 (the chat channels); one named
-// function per channel, never ipcRenderer (rules/ipc.md; shape tested in tests/unit/preload/preload-api.test.ts).
+// Chat bubble preload (sandboxed, CommonJS bundle; ADR 017, plan M2-17): one named function per `chat` channel in
+// `IPC`, never ipcRenderer (rules/ipc.md; shape tested in tests/unit/preload/preload-api.test.ts). Main validates
+// every payload and the sender; nothing here decides anything.
 import { contextBridge, ipcRenderer } from 'electron';
-import type { ChatWindowApi } from '../shared/ipc.ts';
+import type { ChatApi, ChatWindowApi } from '../shared/ipc.ts';
 import { CHANNEL } from '../shared/ipc-channels.ts';
+import { subscribe } from './subscribe.ts';
+
+const chat: ChatApi = {
+  sendMessage: (requestId, text) => ipcRenderer.invoke(CHANNEL.chatSend, { requestId, text }),
+  chip: (requestId, chip) => ipcRenderer.invoke(CHANNEL.chatChip, { requestId, chip }),
+  abort: (requestId) => {
+    ipcRenderer.send(CHANNEL.chatAbort, { requestId });
+  },
+  newChat: () => {
+    ipcRenderer.send(CHANNEL.chatNew, {});
+  },
+  copy: (messageId, block) =>
+    ipcRenderer.invoke(CHANNEL.chatCopy, block === undefined ? { messageId } : { messageId, block }),
+  undoFact: (factId) => ipcRenderer.invoke(CHANNEL.chatUndoFact, { factId }),
+  ackPrivacy: (destination) => {
+    ipcRenderer.send(CHANNEL.chatPrivacyAck, { destination });
+  },
+  openLink: (url) => {
+    ipcRenderer.send(CHANNEL.chatOpenLink, { url });
+  },
+  close: () => {
+    ipcRenderer.send(CHANNEL.chatClose, {});
+  },
+  onStream: (listener) => subscribe(CHANNEL.chatStream, listener),
+  onState: (listener) => subscribe(CHANNEL.chatState, listener),
+};
 
 const api: ChatWindowApi = {
   ping: (nonce) => ipcRenderer.invoke(CHANNEL.ping, { nonce }),
+  chat,
 };
 
 contextBridge.exposeInMainWorld('pixmates', api);

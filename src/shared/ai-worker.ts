@@ -135,6 +135,14 @@ export const baseUrlSchema = z
     { message: 'base URL must be https, or http to loopback, without credentials' },
   );
 
+/**
+ * A destination exactly as `destinationOf` gives it (an origin: no path, lowercase host, punycode, no default port):
+ * the stored disclosure ack (`settings.json` `ai.disclosureAck`) and the chat's `chat:state` / `chat:privacy-ack`.
+ */
+export const destinationSchema = baseUrlSchema.refine((value) => destinationOf(value) === value, {
+  message: 'not an origin as destinationOf gives it',
+});
+
 /** One tool's `tool-call` message: its name and its own args schema (`BUILTIN_TOOL_ARGS`). */
 const toolCall = <T extends BuiltinToolId>(name: T) =>
   z

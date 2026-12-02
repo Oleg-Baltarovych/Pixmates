@@ -200,6 +200,30 @@ describe('IpcRouter', () => {
     expect(received).toEqual([[{ overOpaque: true }, 'stage']]);
   });
 
+  it('rate-limits after the sender check and the parse: a refused call answers rate-limited, a dropped send is lost', async () => {
+    const fake = fakeIpcMain();
+    const router = new IpcRouter(fake.ipcMain, registry);
+    let budget = 1;
+    const rate = (): boolean => budget-- > 0;
+    router.handle(CHANNEL.ping, ({ nonce }) => ({ nonce, version: '1' }), { rate });
+    const received: unknown[] = [];
+    router.on(CHANNEL.stageHit, (request) => received.push(request), { rate: () => received.length === 0 });
+    const call = fake.invoke.get(CHANNEL.ping);
+
+    // A forbidden sender or a malformed payload never spends the budget.
+    expect(await call?.(fake.event(from('menu')), { nonce: 'n' })).toEqual({ ok: false, code: 'forbidden' });
+    expect(await call?.(fake.event(from('chat')), { nonce: '' })).toEqual({ ok: false, code: 'invalid' });
+    expect(await call?.(fake.event(from('chat')), { nonce: 'n' })).toEqual({
+      ok: true,
+      data: { nonce: 'n', version: '1' },
+    });
+    expect(await call?.(fake.event(from('chat')), { nonce: 'n' })).toEqual({ ok: false, code: 'rate-limited' });
+
+    fake.send.get(CHANNEL.stageHit)?.(fake.event(from('stage')), { overOpaque: true });
+    fake.send.get(CHANNEL.stageHit)?.(fake.event(from('stage')), { overOpaque: false });
+    expect(received).toEqual([{ overOpaque: true }]);
+  });
+
   it('refuses double registration and removes everything on dispose', () => {
     const fake = fakeIpcMain();
     const router = new IpcRouter(fake.ipcMain, registry);

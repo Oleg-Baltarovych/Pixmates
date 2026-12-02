@@ -230,6 +230,12 @@ export const PROCESS_NAME_MAX = 64;
 export const SYSTEM_TEXT_MAX = 96;
 /** Main's gate on chat sends: on average `perMinute`, with `burst` back to back (a double Enter is not spam). */
 export const CHAT_SEND_RATE = { burst: 3, perMinute: 12 } as const;
+/** Main's gate on the other chat actions (copy, undo a fact, open a link) and settings links: a person clicking. */
+export const CHAT_ACTION_RATE = { burst: 5, perMinute: 60 } as const;
+/** Main's gate on settings writes (`ai:set`, keys, memory edits; one shared budget): a person editing, not a loop. */
+export const SETTINGS_WRITE_RATE = { burst: 10, perMinute: 60 } as const;
+/** Main's gate on `ai:test` (each one a request to the provider). */
+export const AI_TEST_RATE = { burst: 2, perMinute: 6 } as const;
 /** Streamed `emotion` / `delta` are coalesced to this many pushes a second (≈ 67 ms; the page batches per frame too). */
 export const STREAM_COALESCE_HZ = 15;
 

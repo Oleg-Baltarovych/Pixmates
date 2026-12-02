@@ -12,6 +12,7 @@ import {
   type EventChannelName,
   type PayloadOf,
 } from '../../shared/ipc.ts';
+import { RateGate } from '../../shared/rate-gate.ts';
 import type { WindowRole } from '../../shared/windows.ts';
 
 /** Who sent a message, as main sees it (from the Electron event). */
@@ -80,6 +81,26 @@ export type InvokeHandler<K extends InvokeChannelName> = (
 ) => ResponseOf<K> | Promise<ResponseOf<K>>;
 export type SendHandler<K extends SendChannelName> = (request: RequestOf<K>, role: WindowRole) => void;
 
+/**
+ * Per-channel options. `rate` runs after the sender check and the parse (a forbidden or malformed message never spends
+ * the budget): false refuses an invoke with `rate-limited` and drops a send. A caller-owned predicate, usually
+ * `() => gate.pass(clock())` over a `RateGate` (`shared/rate-gate.ts`), so channels can share one budget.
+ */
+export interface RouteOptions {
+  readonly rate?: () => boolean;
+}
+
+const SECONDS_PER_MINUTE = 60;
+
+/** A `RateGate` over a `{burst, perMinute}` content rate, as a `RouteOptions.rate` predicate on `clock` (ms). */
+export function rateOf(
+  rate: { readonly burst: number; readonly perMinute: number },
+  clock: () => number,
+): () => boolean {
+  const gate = new RateGate(rate.perMinute / SECONDS_PER_MINUTE, rate.burst);
+  return () => gate.pass(clock());
+}
+
 /** Structural slice of `ipcMain` (lets tests drive the wiring with a fake). */
 export type IpcMainLike = Pick<IpcMain, 'handle' | 'on' | 'removeHandler' | 'removeAllListeners'>;
 
@@ -93,12 +114,13 @@ export class IpcRouter {
     this.#registry = registry;
   }
 
-  handle<K extends InvokeChannelName>(channel: K, handler: InvokeHandler<K>): void {
+  handle<K extends InvokeChannelName>(channel: K, handler: InvokeHandler<K>, options: RouteOptions = {}): void {
     this.#claim(channel);
     const def = IPC[channel];
     this.#ipcMain.handle(channel, async (event, payload: unknown): Promise<IpcResult<ResponseOf<K>>> => {
       const checked = checkMessage(channel, senderOf(event), payload, this.#registry);
       if (!checked.ok) return checked;
+      if (options.rate?.() === false) return { ok: false, code: 'rate-limited' };
       try {
         // checkMessage parsed `payload` with IPC[channel].request, so the data has this channel's request type.
         const response = await handler(checked.data as RequestOf<K>, checked.role);
@@ -115,11 +137,12 @@ export class IpcRouter {
     });
   }
 
-  on<K extends SendChannelName>(channel: K, handler: SendHandler<K>): void {
+  on<K extends SendChannelName>(channel: K, handler: SendHandler<K>, options: RouteOptions = {}): void {
     this.#claim(channel);
     this.#ipcMain.on(channel, (event, payload: unknown) => {
       const checked = checkMessage(channel, senderOf(event), payload, this.#registry);
       if (!checked.ok) return; // fire-and-forget: a rejected message is dropped
+      if (options.rate?.() === false) return;
       try {
         // Parsed with IPC[channel].request above.
         handler(checked.data as RequestOf<K>, checked.role);

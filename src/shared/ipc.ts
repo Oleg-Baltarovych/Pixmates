@@ -3,11 +3,23 @@
 // preloads expose one named function per channel. Names come from ./ipc-channels.ts (zod-free, for the preloads);
 // IPC is keyed by them, so every name has exactly one contract.
 import { z } from 'zod';
-import type { FxMark } from '../core/types.ts';
+import { AI_ACTION_IDS, CHAT_EMOTIONS } from '../content/ai-actions.ts';
+import {
+  BUILTIN_TOOLS,
+  DAILY_BUDGET_MIN,
+  HISTORY_ROWS_MAX,
+  MEMORY_FACTS,
+  SAY_MAX,
+  TURN_FAILURES,
+  USER_MESSAGE_MAX,
+} from '../content/ai.ts';
+import { PRESET_IDS, type PresetId } from '../content/providers.ts';
+import type { ChatSide, FxMark } from '../core/types.ts';
 import { CHARACTER_NAME_KEYS } from '../i18n/keys.ts';
+import { TURN_END_CODES, apiKeySchema, baseUrlSchema, destinationSchema } from './ai-worker.ts';
 import { APP_SCHEME, CHARACTERS_HOST, FX_ATLAS_URL } from './app-scheme.ts';
 import { CHANNEL } from './ipc-channels.ts';
-import { COORD_MAX_DIP, MOTION_LIMITS, SCALE_MAX, capFling } from './limits.ts';
+import { AI_WORKER_LIMITS, COORD_MAX_DIP, MOTION_LIMITS, SCALE_MAX, capFling } from './limits.ts';
 import type { Motion, PathSegment } from './motion.ts';
 import {
   ANIM_NAME,
@@ -24,6 +36,8 @@ import {
   fxStripProblems,
   unitPoint,
 } from './pack.ts';
+import { cleanFactText } from './text.ts';
+import { TOOL_TRACE_STATUSES } from './tools.ts';
 import type { WindowRole } from './windows.ts';
 
 export { CHANNEL };
@@ -57,6 +71,18 @@ export const LIMITS = {
   frameFxMax: FRAME_FX_MARKS.length,
   /** Characters in the radial menu gallery (8 built-ins in v1; imports from M5). */
   menuCharactersMax: 32,
+  /** A chat request id: the renderer's correlation id (a UUID fits); main keys its own turn id apart (M2-18). */
+  requestIdMax: 64,
+  /** A pasted key before trimming: room for surrounding whitespace; the trimmed key is ≤ `AI_WORKER_LIMITS.keyMax`. */
+  pastedKeyMax: 2 * AI_WORKER_LIMITS.keyMax,
+  /** A link the chat or settings asks main to open (main allow-lists the host). */
+  linkMax: 2_048,
+  /** Code blocks one assistant message may have a copy button for (`chat:copy{block}`). */
+  codeBlocksMax: 32,
+  /** Trace lines per turn; main stops tracing past it (built-in caps are far lower, `BUILTIN_TOOL_TURN_CAPS`). */
+  tracesMax: 64,
+  /** A provider's `retry-after` the bubble shows (`busy`), whole seconds; main drops a larger one. */
+  retryAfterMaxS: 3_600,
 } as const;
 
 /** Built-in atlases only come from the `app://characters` host under a real pack id (plan M-ART MA-10). */
@@ -270,6 +296,198 @@ const menuAction = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('close') }).strict(),
 ]);
 
+// --- Chat bubble + settings AI section (M2-17; plan M2 Design → Shared; ADR 017) ---
+// What the renderers may learn about keys (M2-10/11 review): the secrets `state()` and whether a key is saved
+// (`hasKey`, for the current destination) — never the key, which no response or event schema has a field for.
+
+/** The bubble's chips (UI-GUIDE §3): two canned questions and «explain the copied text» (the only clipboard read). */
+export const CHAT_CHIPS = ['slow', 'disk', 'explain-clipboard'] as const;
+/** The chat bubble's sides: the core `ChatSide` (shared must not import core values; type test). */
+export const CHAT_SIDE_VALUES = ['left', 'right'] as const satisfies readonly ChatSide[];
+/** The presets that take an API key (`storage/secrets.ts` `keySlotOf` ≠ null; test). */
+export const KEYED_PRESETS = ['haiku', 'opus', 'openai-compatible'] as const satisfies readonly PresetId[];
+/** Why the chat cannot start a turn: no preset chosen, no key for it, keys unreadable (`safeStorage`). */
+export const CHAT_DISABLED_REASONS = ['no-provider', 'no-key', 'no-secrets'] as const;
+/** Why main refused a `chat:send` / `chat:chip` before any turn (rate limits answer `rate-limited`, `IpcResult`). */
+export const CHAT_REFUSALS = ['turn-running', 'disabled'] as const;
+/**
+ * How a chat request ended without an answer: the worker's end codes (`TurnFailure | 'aborted'`) plus the template
+ * moments `planTurn` decides in main (no provider, unreadable keys, empty clipboard, budget). A template end carries the
+ * character's line in `say`.
+ */
+export const CHAT_END_CODES = [...TURN_END_CODES, 'no-provider', 'no-secrets', 'empty-clipboard', 'budget'] as const;
+/** What `ai:test` can answer: a provider failure, or main's own precondition (no preset, no key, unreadable keys). */
+export const AI_TEST_CODES = [...TURN_FAILURES, 'no-provider', 'no-key', 'no-secrets'] as const;
+/** `storage/secrets.ts` `SetKeyResult` / `ClearKeyResult` codes (type test). */
+export const SET_KEY_CODES = [
+  'invalid',
+  'invalid-destination',
+  'no-slot',
+  'no-secrets',
+  'write-failed',
+  'newer-file',
+] as const;
+export const CLEAR_KEY_CODES = ['write-failed', 'newer-file'] as const;
+export const MEMORY_UPDATE_CODES = ['not-found', 'duplicate', 'secret', 'not-stored'] as const;
+
+const empty = z.object({}).strict();
+const rowId = z.int().min(1).max(Number.MAX_SAFE_INTEGER);
+const count = z.int().min(0).max(Number.MAX_SAFE_INTEGER);
+const stamp = z.int().min(0).max(Number.MAX_SAFE_INTEGER);
+const requestId = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]+$/)
+  .max(LIMITS.requestIdMax);
+/** A link to open in the browser: `https:` only; main checks the host against its allow-list (`app/external.ts`). */
+const link = z.url({ protocol: /^https$/ }).max(LIMITS.linkMax);
+const say = z.string().min(1).max(SAY_MAX);
+const modelId = z.string().min(1).max(AI_WORKER_LIMITS.modelIdMax);
+const dailyTokenBudget = z.int().min(DAILY_BUDGET_MIN).max(AI_WORKER_LIMITS.tokensMax);
+const memoryText = z.string().overwrite(cleanFactText).min(1).max(MEMORY_FACTS.textMax);
+/** Main refused the turn before it began (the stream sends nothing for it). */
+const turnAck = z.discriminatedUnion('accepted', [
+  z.object({ accepted: z.literal(true) }).strict(),
+  z.object({ accepted: z.literal(false), reason: z.enum(CHAT_REFUSALS) }).strict(),
+]);
+
+/** chat → main: one turn of typed text (blank text is refused here; the renderer keeps send disabled). */
+const chatSend = z
+  .object({
+    requestId,
+    text: z
+      .string()
+      .max(USER_MESSAGE_MAX)
+      .refine((text) => text.trim().length > 0, 'blank'),
+  })
+  .strict();
+
+/** A trace line: `running` while main runs the tool, then its status with the time it took; `factId` = undo. */
+const chatTrace = z
+  .object({
+    requestId,
+    kind: z.literal('trace'),
+    traceId: z
+      .int()
+      .min(0)
+      .max(LIMITS.tracesMax - 1),
+    tool: z.enum(BUILTIN_TOOLS),
+    source: z.literal('builtin'),
+    state: z.enum(['running', ...TOOL_TRACE_STATUSES]),
+    ms: z.int().min(0).max(AI_WORKER_LIMITS.msMax).nullable(),
+    factId: rowId.nullable(),
+  })
+  .strict()
+  .refine((t) => (t.state === 'running') === (t.ms === null), 'ms is set exactly when the call finished')
+  .refine(
+    (t) => t.factId === null || (t.tool === 'remember_fact' && t.state === 'ok'),
+    'a fact id only on a saved fact',
+  );
+
+/**
+ * main → chat, per request: `start` (the turn began), the emotion beat, `delta` chunks of `say` (a preview, coalesced
+ * and capped per turn by main), tool `trace` lines, then exactly one end: `done` (the stored reply replaces the
+ * preview; `messageId` null when the DB could not store it) or `error` (`say` = the character's template line, if any;
+ * `retryAfterS` only for `busy`, from the provider's `retry-after`: the bubble shows the wait and never resends).
+ */
+const chatStream = z.union([
+  z.object({ requestId, kind: z.literal('start') }).strict(),
+  z.object({ requestId, kind: z.literal('emotion'), emotion: z.enum(CHAT_EMOTIONS) }).strict(),
+  z.object({ requestId, kind: z.literal('delta'), text: say }).strict(),
+  chatTrace,
+  z
+    .object({
+      requestId,
+      kind: z.literal('done'),
+      messageId: rowId.nullable(),
+      say,
+      emotion: z.enum(CHAT_EMOTIONS),
+      action: z.enum(AI_ACTION_IDS).nullable(),
+    })
+    .strict(),
+  z
+    .object({
+      requestId,
+      kind: z.literal('error'),
+      code: z.enum(CHAT_END_CODES),
+      say: say.nullable(),
+      retryAfterS: z.int().min(1).max(LIMITS.retryAfterMaxS).nullable(),
+    })
+    .strict()
+    .refine((e) => e.retryAfterS === null || e.code === 'busy', 'retry-after only when busy'),
+]);
+
+/** A history row the bubble shows: the typed / chip text or the said reply (never data blocks, taint or tokens). */
+const chatHistoryRow = z.discriminatedUnion('role', [
+  z.object({ id: rowId, role: z.literal('user'), text: z.string().min(1).max(USER_MESSAGE_MAX) }).strict(),
+  z.object({ id: rowId, role: z.literal('assistant'), text: say }).strict(),
+]);
+
+/** main → chat: what the bubble shows around the turns (pushed on open and on change). */
+const chatState = z
+  .object({
+    status: z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('enabled') }).strict(),
+      z.object({ kind: z.literal('disabled'), reason: z.enum(CHAT_DISABLED_REASONS) }).strict(),
+    ]),
+    characterKey: packKey,
+    nameKey: z.enum(CHARACTER_NAME_KEYS),
+    side: z.enum(CHAT_SIDE_VALUES),
+    history: z.array(chatHistoryRow).max(HISTORY_ROWS_MAX),
+    /** The first-run disclosure for the destination the next turn would go to (main compares the ack with `===`). */
+    disclosure: z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('none') }).strict(),
+      z.object({ kind: z.literal('needed'), destination: destinationSchema }).strict(),
+    ]),
+  })
+  .strict();
+
+/** settings ← main: the AI section. `keySaved` = `hasKey(preset, current destination)`; never a key. */
+const aiView = z
+  .object({
+    preset: z.enum(PRESET_IDS).nullable(),
+    model: modelId.nullable(),
+    baseUrl: baseUrlSchema.nullable(),
+    dailyTokenBudget,
+    secrets: z.enum(['available', 'no-secrets']),
+    keySaved: z.object({ haiku: z.boolean(), opus: z.boolean(), 'openai-compatible': z.boolean() }).strict(),
+  })
+  .strict();
+
+/** settings → main: a partial change of the AI settings (at least one field). No key, no disclosure ack. */
+const aiSet = z
+  .object({
+    preset: z.enum(PRESET_IDS).optional(),
+    model: modelId.nullable().optional(),
+    baseUrl: baseUrlSchema.nullable().optional(),
+    dailyTokenBudget: dailyTokenBudget.optional(),
+  })
+  .strict()
+  .refine((change) => Object.keys(change).length > 0, 'empty change');
+
+/** settings → main: a pasted key, trimmed, then the one key schema (`apiKeySchema`, non-empty; M2-08/09 review). */
+const aiSetKey = z
+  .object({
+    preset: z.enum(KEYED_PRESETS),
+    key: z
+      .string()
+      .max(LIMITS.pastedKeyMax)
+      .transform((key) => key.trim())
+      .pipe(apiKeySchema.min(1)),
+  })
+  .strict();
+
+const usageTally = z.object({ tokens: count, costMicroUsd: count, requests: count }).strict();
+
+const memoryFact = z
+  .object({
+    id: rowId,
+    text: z.string().min(1).max(MEMORY_FACTS.textMax),
+    source: z.enum(['user', 'model']),
+    createdAt: stamp,
+    updatedAt: stamp,
+  })
+  .strict();
+
 interface InvokeChannel<Req extends z.ZodType, Res extends z.ZodType> {
   readonly kind: 'invoke';
   readonly request: Req;
@@ -390,6 +608,138 @@ export const IPC = {
     request: menuAction,
     windows: ['menu'],
   },
+  // --- chat (M2-17) ---
+  /** Starts a turn with the typed text; the answer streams on `chat:stream` under the same request id. */
+  [CHANNEL.chatSend]: { kind: 'invoke', request: chatSend, response: turnAck, windows: ['chat'] },
+  /** Starts a turn from a chip; `explain-clipboard` makes main read the clipboard (only here or from the tray). */
+  [CHANNEL.chatChip]: {
+    kind: 'invoke',
+    request: z.object({ requestId, chip: z.enum(CHAT_CHIPS) }).strict(),
+    response: turnAck,
+    windows: ['chat'],
+  },
+  /** Stops the request's turn (main aborts the worker turn; the stream ends with `error{aborted}`). */
+  [CHANNEL.chatAbort]: { kind: 'send', request: z.object({ requestId }).strict(), windows: ['chat'] },
+  /** Starts a new conversation (clears the history taint, M2-18). */
+  [CHANNEL.chatNew]: { kind: 'send', request: empty, windows: ['chat'] },
+  /** Copies a stored reply (or one of its code blocks) to the clipboard; main reads the text from the DB. */
+  [CHANNEL.chatCopy]: {
+    kind: 'invoke',
+    request: z
+      .object({
+        messageId: rowId,
+        block: z
+          .int()
+          .min(0)
+          .max(LIMITS.codeBlocksMax - 1)
+          .optional(),
+      })
+      .strict(),
+    response: z.object({ copied: z.boolean() }).strict(),
+    windows: ['chat'],
+  },
+  /** Undoes a fact `remember_fact` saved in this session (only that unedited model fact). */
+  [CHANNEL.chatUndoFact]: {
+    kind: 'invoke',
+    request: z.object({ factId: rowId }).strict(),
+    response: z.object({ undone: z.boolean() }).strict(),
+    windows: ['chat'],
+  },
+  /** The user acknowledged the disclosure for the destination shown (main stores it only if it is still current). */
+  [CHANNEL.chatPrivacyAck]: {
+    kind: 'send',
+    request: z.object({ destination: destinationSchema }).strict(),
+    windows: ['chat'],
+  },
+  /** A link in a reply; main opens it only if the host is on its allow-list. */
+  [CHANNEL.chatOpenLink]: { kind: 'send', request: z.object({ url: link }).strict(), windows: ['chat'] },
+  /** The bubble's close button / Esc: main hides the window and ends the chat session. */
+  [CHANNEL.chatClose]: { kind: 'send', request: empty, windows: ['chat'] },
+  [CHANNEL.chatStream]: { kind: 'event', payload: chatStream, windows: ['chat'] },
+  [CHANNEL.chatState]: { kind: 'event', payload: chatState, windows: ['chat'] },
+  // --- settings, AI section (M2-17) ---
+  [CHANNEL.aiGet]: { kind: 'invoke', request: empty, response: aiView, windows: ['settings'] },
+  /** Saves the change and answers the new view. */
+  [CHANNEL.aiSet]: { kind: 'invoke', request: aiSet, response: aiView, windows: ['settings'] },
+  /** Saves a key for the preset's slot (the custom endpoint's: for the stored endpoint's destination). */
+  [CHANNEL.aiSetKey]: {
+    kind: 'invoke',
+    request: aiSetKey,
+    response: z.discriminatedUnion('ok', [
+      z.object({ ok: z.literal(true) }).strict(),
+      z.object({ ok: z.literal(false), code: z.enum(SET_KEY_CODES) }).strict(),
+    ]),
+    windows: ['settings'],
+  },
+  [CHANNEL.aiClearKey]: {
+    kind: 'invoke',
+    request: z.object({ preset: z.enum(KEYED_PRESETS) }).strict(),
+    response: z.discriminatedUnion('ok', [
+      z.object({ ok: z.literal(true) }).strict(),
+      z.object({ ok: z.literal(false), code: z.enum(CLEAR_KEY_CODES) }).strict(),
+    ]),
+    windows: ['settings'],
+  },
+  /** Checks the stored provider with a free request (Models API / `/api/tags`), never a paid completion. */
+  [CHANNEL.aiTest]: {
+    kind: 'invoke',
+    request: empty,
+    response: z.discriminatedUnion('ok', [
+      z.object({ ok: z.literal(true) }).strict(),
+      z.object({ ok: z.literal(false), code: z.enum(AI_TEST_CODES) }).strict(),
+    ]),
+    windows: ['settings'],
+  },
+  /** Today's and this month's usage (all providers), the daily limit and the measured cost per message. */
+  [CHANNEL.aiUsage]: {
+    kind: 'invoke',
+    request: empty,
+    response: z.discriminatedUnion('kind', [
+      z
+        .object({
+          kind: z.literal('ok'),
+          day: usageTally,
+          month: usageTally,
+          dailyTokenBudget,
+          /** null until `MEASURED_HINT_MIN_MESSAGES` replies were counted. */
+          perMessage: z.object({ costMicroUsd: count, messages: count }).strict().nullable(),
+        })
+        .strict(),
+      z.object({ kind: z.literal('unavailable') }).strict(),
+    ]),
+    windows: ['settings'],
+  },
+  [CHANNEL.memoryList]: {
+    kind: 'invoke',
+    request: empty,
+    response: z.object({ facts: z.array(memoryFact).max(MEMORY_FACTS.storedMax) }).strict(),
+    windows: ['settings'],
+  },
+  /** Edits a fact's text (cleaned like `remember_fact`); the fact becomes the user's. */
+  [CHANNEL.memoryUpdate]: {
+    kind: 'invoke',
+    request: z.object({ id: rowId, text: memoryText }).strict(),
+    response: z.discriminatedUnion('ok', [
+      z.object({ ok: z.literal(true) }).strict(),
+      z.object({ ok: z.literal(false), code: z.enum(MEMORY_UPDATE_CODES) }).strict(),
+    ]),
+    windows: ['settings'],
+  },
+  [CHANNEL.memoryDelete]: {
+    kind: 'invoke',
+    request: z.object({ id: rowId }).strict(),
+    response: z.object({ deleted: z.boolean() }).strict(),
+    windows: ['settings'],
+  },
+  /** Deletes every fact (the UI confirms first); answers how many were deleted. */
+  [CHANNEL.memoryClear]: {
+    kind: 'invoke',
+    request: empty,
+    response: z.object({ deleted: z.int().min(0).max(MEMORY_FACTS.storedMax) }).strict(),
+    windows: ['settings'],
+  },
+  /** A link in settings (billing note, provider pages); main opens it only if the host is on its allow-list. */
+  [CHANNEL.settingsOpenLink]: { kind: 'send', request: z.object({ url: link }).strict(), windows: ['settings'] },
 } as const satisfies Record<
   string,
   InvokeChannel<z.ZodType, z.ZodType> | SendChannel<z.ZodType> | EventChannel<z.ZodType>
@@ -412,7 +762,8 @@ export type PayloadOf<K extends EventChannelName> = z.infer<(typeof IPC)[K]['pay
 export type RequestOf<K extends InvokeChannelName | SendChannelName> = z.infer<(typeof IPC)[K]['request']>;
 export type ResponseOf<K extends InvokeChannelName> = z.infer<(typeof IPC)[K]['response']>;
 
-export const IPC_ERROR_CODES = ['invalid', 'forbidden', 'internal'] as const;
+/** `rate-limited`: the channel's rate limit refused the call (`RouteOptions.rate`, M2-17). */
+export const IPC_ERROR_CODES = ['invalid', 'forbidden', 'internal', 'rate-limited'] as const;
 export type IpcErrorCode = (typeof IPC_ERROR_CODES)[number];
 
 /** What crosses the boundary for every invoke: data or a code, never a stack trace. */
@@ -450,6 +801,46 @@ export interface PingApi {
   readonly ping: (nonce: string) => Promise<IpcResult<ResponseOf<'app:ping'>>>;
 }
 
+type Invoke<K extends InvokeChannelName> = Promise<IpcResult<ResponseOf<K>>>;
+export type ChatChip = (typeof CHAT_CHIPS)[number];
+export type KeyedPreset = (typeof KEYED_PRESETS)[number];
+export type AiSettingsChange = RequestOf<'ai:set'>;
+export type UsageTally = z.infer<typeof usageTally>;
+
+/** The chat bubble's slice (M2-17, ADR 017): one named function per `chat` channel. */
+export interface ChatApi {
+  /** Starts a turn; the answer streams on `onStream` under `requestId`. */
+  sendMessage(requestId: string, text: string): Invoke<'chat:send'>;
+  chip(requestId: string, chip: ChatChip): Invoke<'chat:chip'>;
+  abort(requestId: string): void;
+  newChat(): void;
+  /** Copies a stored reply, or its code block `block`, to the clipboard (main writes it). */
+  copy(messageId: number, block?: number): Invoke<'chat:copy'>;
+  undoFact(factId: number): Invoke<'chat:undo-fact'>;
+  /** Acknowledges the disclosure shown for `destination`. */
+  ackPrivacy(destination: string): void;
+  openLink(url: string): void;
+  close(): void;
+  onStream(listener: (payload: PayloadOf<'chat:stream'>) => void): () => void;
+  onState(listener: (payload: PayloadOf<'chat:state'>) => void): () => void;
+}
+
+/** The settings window's slice (M2-17; the AI section and the memory editor, M2-23). */
+export interface SettingsApi {
+  getAi(): Invoke<'ai:get'>;
+  setAi(change: AiSettingsChange): Invoke<'ai:set'>;
+  /** Write-only: the answer says whether it was saved, never echoes the key. */
+  setKey(preset: KeyedPreset, key: string): Invoke<'ai:set-key'>;
+  clearKey(preset: KeyedPreset): Invoke<'ai:clear-key'>;
+  testProvider(): Invoke<'ai:test'>;
+  usage(): Invoke<'ai:usage'>;
+  listMemory(): Invoke<'memory:list'>;
+  updateMemory(id: number, text: string): Invoke<'memory:update'>;
+  deleteMemory(id: number): Invoke<'memory:delete'>;
+  clearMemory(): Invoke<'memory:clear'>;
+  openLink(url: string): void;
+}
+
 /**
  * The API each preload exposes as `window.pixmates`, per window role: exactly the channels `IPC` lists for that role
  * (tests/unit/preload/preload-api.test.ts). The menu has no `ping` (`app:ping` does not list it).
@@ -457,8 +848,8 @@ export interface PingApi {
 export interface WindowApis {
   readonly stage: PingApi & { readonly stage: StageApi };
   readonly menu: { readonly menu: MenuApi };
-  readonly chat: PingApi;
-  readonly settings: PingApi;
+  readonly chat: PingApi & { readonly chat: ChatApi };
+  readonly settings: PingApi & { readonly settings: SettingsApi };
 }
 
 export type StageWindowApi = WindowApis['stage'];

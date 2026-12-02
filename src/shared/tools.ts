@@ -7,6 +7,21 @@ import { z } from 'zod';
 import { MEMORY_FACTS, TOP_PROCESSES_MAX, type BuiltinToolId } from '../content/ai.ts';
 import { cleanFactText } from './text.ts';
 
+/**
+ * How a built-in tool call ended, as the chat trace line shows it (M2-21) and `chat:stream` carries it (M2-17):
+ * `full` and `duplicate` also point to the memory editor (M2-23).
+ */
+export const TOOL_TRACE_STATUSES = [
+  'ok',
+  'denied',
+  'unavailable',
+  'duplicate',
+  'secret',
+  'full',
+  'not-stored',
+] as const;
+export type ToolTraceStatus = (typeof TOOL_TRACE_STATUSES)[number];
+
 /** The orders `get_top_processes` sorts by (`main/sensors/system.ts` `TopBy`). */
 export const TOP_BY = ['cpu', 'ram'] as const;
 

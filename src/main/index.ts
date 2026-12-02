@@ -10,6 +10,7 @@ import {
   net,
   powerMonitor,
   protocol,
+  safeStorage,
   screen,
   session,
   utilityProcess,
@@ -26,6 +27,7 @@ import {
   perfAiLoadArg,
   startPerfAiLoad,
 } from './ai-host/worker-process.ts';
+import { registerAiSettingsIpc } from './ai-host/settings-ipc.ts';
 import { createToolHost } from './ai-host/tools.ts';
 import { argValue as argOf, perfSeedArg, userDataDirArg } from './app/argv.ts';
 import { devSurfaces } from './app/dev-build.ts';
@@ -34,6 +36,7 @@ import { registerLifecycle } from './app/lifecycle.ts';
 import { loadFxAtlas } from './characters/fx-atlas.ts';
 import { loadRegistry, type CharacterPack } from './characters/registry.ts';
 import { nextCharacter, parseArtLineup, selectCharacters, switchTargets } from './characters/selection.ts';
+import { chatIpcStubs, registerChatIpc } from './chat/ipc.ts';
 import { createTranslator } from './i18n.ts';
 import { MenuService } from './menu/service.ts';
 import { menuState } from './menu/state.ts';
@@ -50,6 +53,7 @@ import { connectSensors, ownHandles, type SensingTarget } from './stage/sensing.
 import { openDb } from './storage/db.ts';
 import { MoodBuffer } from './storage/moods.ts';
 import { unsavedStores } from './storage/persistence.ts';
+import { openSecrets } from './storage/secrets.ts';
 import { openSettings, type Settings } from './storage/settings.ts';
 import { APP_SCHEME_PRIVILEGES, handleAppProtocol } from './windows/app-protocol.ts';
 import { WindowManager } from './windows/manager.ts';
@@ -437,6 +441,24 @@ function main(): void {
         wallNow: () => Date.now(),
         log,
       });
+
+      // Chat + settings AI channels (M2-17). Keys: `safeStorage` works only after ready; the store is read-only for IPC
+      // except `setKey` / `clearKey` (no `getKey` reaches a handler). The chat handlers are stubs until the controller
+      // (M2-18) replaces them; `chat:undo-fact` already goes to the tool host. Removed by `ipc.dispose()` at quit.
+      const secrets = openSecrets({ dir: userData, log, safeStorage });
+      registerAiSettingsIpc(ipc, {
+        settings,
+        secrets,
+        db,
+        now: () => Date.now(),
+        tzOffsetMin: () => -new Date().getTimezoneOffset(),
+        clock: () => performance.now(),
+      });
+      registerChatIpc(
+        ipc,
+        chatIpcStubs((factId) => aiTools.undoFact(factId)),
+        () => performance.now(),
+      );
 
       // `pnpm perf --ai-load` (M2-02, ADR 017): the AI worker started and its providers built (no request), so the
       // AI-loaded memory and the cold start can be measured. The chat (M2-18) starts the worker lazily instead.

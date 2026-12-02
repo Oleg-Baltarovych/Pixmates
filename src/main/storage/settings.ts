@@ -25,7 +25,7 @@ import {
 import type { SizePreset } from '../../content/stage.ts';
 import { DAILY_BUDGET_MIN, DAILY_TOKEN_BUDGET } from '../../content/ai.ts';
 import { PRESET_IDS } from '../../content/providers.ts';
-import { baseUrlSchema, destinationOf } from '../../shared/ai-worker.ts';
+import { baseUrlSchema, destinationSchema } from '../../shared/ai-worker.ts';
 import { AI_WORKER_LIMITS } from '../../shared/limits.ts';
 import { PACK_ID } from '../../shared/pack.ts';
 import type { StoragePersistence } from './persistence.ts';
@@ -52,11 +52,6 @@ export const SETTINGS_MAX_BYTES = 64 * 1024;
 const ELECTRON_STORE_CHANNEL = 'electron-store-get-data';
 
 const sizePreset = z.custom<SizePreset>((v) => typeof v === 'string' && Object.hasOwn(SIZE_PRESETS_DIP, v));
-
-/** A destination exactly as `destinationOf` gives it (an origin: no path, lowercase, punycode, no default port). */
-const destinationSchema = baseUrlSchema.refine((value) => destinationOf(value) === value, {
-  message: 'not an origin as destinationOf gives it',
-});
 
 /** Each field has its own default, so a bad one falls back alone (`readFields`). */
 const aiSchema = z.object({

@@ -35,6 +35,7 @@ import {
   TOOL_DENIED_TEXT,
   type BuiltinToolArgs,
   type BuiltinToolCall,
+  type ToolTraceStatus,
 } from '../../shared/tools.ts';
 import { dataBlock } from '../ai/untrusted.ts';
 import type { SystemRead, SystemReader, TopBy, TopProcesses } from '../sensors/system.ts';
@@ -84,9 +85,7 @@ export interface TurnTools {
   readonly conversationId: number | null;
 }
 
-/** What the trace line in the chat shows (M2-21); `factId` carries the undo. */
-/** `full` and `duplicate` need a visible line in the chat trace (M2-21) and the memory editor (M2-23). */
-export type ToolTraceStatus = 'ok' | 'denied' | 'unavailable' | 'duplicate' | 'secret' | 'full' | 'not-stored';
+/** What the trace line in the chat shows (M2-21); `factId` carries the undo. Statuses: `shared/tools.ts`. */
 export interface ToolTrace {
   readonly tool: BuiltinToolId;
   readonly status: ToolTraceStatus;
