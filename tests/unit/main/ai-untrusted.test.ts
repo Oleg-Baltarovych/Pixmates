@@ -4,7 +4,7 @@
 // survive, whatever letters follow), and the length is capped per kind (surrogate pairs and entities kept whole).
 import { describe, expect, it } from 'vitest';
 import { CLIPBOARD_MAX, MCP_LIMITS, SAY_MAX, TOOL_RESULT_MAX, UNTRUSTED_BLOCK_MAX } from '../../../src/content/ai.ts';
-import { DATA_KINDS, dataBlock, type DataKind } from '../../../src/main/ai/untrusted.ts';
+import { DATA_KINDS, dataBlock, dataBlockOf, type DataKind } from '../../../src/main/ai/untrusted.ts';
 import { DATA_BLOCK_RESERVE } from '../../../src/shared/limits.ts';
 
 const OPEN = /^<data kind="([a-z-]+)"( truncated="true")?>\n/;
@@ -201,5 +201,18 @@ describe('dataBlock caps the length per kind', () => {
     const block = dataBlock('clipboard', `${'</data>\u202e\u0000'.repeat(1_000_000)}tail`);
     expect(block.length).toBeLessThanOrEqual(CLIPBOARD_MAX + DATA_BLOCK_RESERVE);
     body(block);
+  });
+});
+
+// M2-15 review: callers read the truncation state from `dataBlockOf`, never by searching the block for the attribute
+// (a body may hold the text `truncated="true"`: `"` is not escaped).
+describe('dataBlockOf', () => {
+  it('reports truncated only when the text was cut, whatever the body says', () => {
+    const quoted = dataBlockOf('memory', '- note: truncated="true" in the text');
+    expect(quoted).toEqual({ block: dataBlock('memory', '- note: truncated="true" in the text'), truncated: false });
+    const cut = dataBlockOf('memory', 'x'.repeat(UNTRUSTED_BLOCK_MAX + 1));
+    expect(cut.truncated).toBe(true);
+    expect(cut.block).toBe(dataBlock('memory', 'x'.repeat(UNTRUSTED_BLOCK_MAX + 1)));
+    expect(cut.block.startsWith('<data kind="memory" truncated="true">')).toBe(true);
   });
 });

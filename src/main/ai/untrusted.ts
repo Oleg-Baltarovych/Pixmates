@@ -73,11 +73,19 @@ const isDataKind = (kind: string): kind is DataKind => DATA_KINDS.some((k) => k 
  * outside `DATA_KINDS` (a programming error, never input: the kind goes into the open tag and picks the cap).
  */
 export function dataBlock(kind: DataKind, text: string): string {
+  return dataBlockOf(kind, text).block;
+}
+
+/**
+ * `dataBlock` with its truncation state: whether anything was cut. Callers read `truncated` here, never by searching
+ * the block for the attribute (a body may hold the text `truncated="true"`: `"` is not escaped; M2-15 review).
+ */
+export function dataBlockOf(kind: DataKind, text: string): { block: string; truncated: boolean } {
   if (!isDataKind(kind)) throw new Error('unknown data block kind');
   const max = CAP[kind];
   const scanned = cutText(text, max * SCAN_FACTOR);
   const cleaned = clean(scanned);
   const body = capEscaped(cleaned, max);
   const truncated = scanned.length < text.length || body.length < cleaned.length;
-  return `<data kind="${kind}"${truncated ? ' truncated="true"' : ''}>\n${body}\n</data>`;
+  return { block: `<data kind="${kind}"${truncated ? ' truncated="true"' : ''}>\n${body}\n</data>`, truncated };
 }

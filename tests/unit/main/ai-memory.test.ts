@@ -1,6 +1,7 @@
 // M2-15 (SPEC §6.5: 3–7 facts about the user in the request context): main picks the memory facts that go into a
-// prompt from `loadMemoryFacts` — the newest `MEMORY_FACTS.max`, each cleaned and capped at `MEMORY_FACTS.textMax`
-// again on read (a hand-edited row cannot grow a prompt). The prompt puts them into one `memory` data block.
+// prompt from `loadMemoryFacts` — the newest `MEMORY_FACTS.max`, each cleaned (one line, no invisible characters). The
+// `MEMORY_FACTS.textMax` cap on read is `loadMemoryFacts`'s (`db.test.ts`). The prompt puts them into one `memory`
+// data block.
 import { describe, expect, it } from 'vitest';
 import { MEMORY_FACTS } from '../../../src/content/ai.ts';
 import { selectMemoryFacts } from '../../../src/main/ai-host/memory.ts';
@@ -39,14 +40,9 @@ describe('selectMemoryFacts', () => {
     expect(picked).toEqual(facts.slice(0, MEMORY_FACTS.max).map((f) => f.text));
   });
 
-  it('fewer facts than MEMORY_FACTS.min are all used; none → empty', () => {
+  it('a few stored facts are all used; none → empty', () => {
     expect(selectMemoryFacts(memoryOf([fact(2, 'b'), fact(1, 'a')]))).toEqual(['b', 'a']);
     expect(selectMemoryFacts(memoryOf([]))).toEqual([]);
-  });
-
-  it('caps each fact at MEMORY_FACTS.textMax on read', () => {
-    const [picked] = selectMemoryFacts(memoryOf([fact(1, 'x'.repeat(MEMORY_FACTS.textMax * 3))]));
-    expect(picked).toHaveLength(MEMORY_FACTS.textMax);
   });
 
   it('folds line breaks and invisible characters so one fact stays one line; drops empty ones', () => {

@@ -4,7 +4,8 @@
 import { rmSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { turnEstimate } from '../../../src/core/ai/turn.ts';
-import { AI_WORKER_LIMITS } from '../../../src/shared/limits.ts';
+import { buildUserMessage } from '../../../src/main/ai/prompt.ts';
+import { AI_WORKER_LIMITS, DATA_BLOCK_RESERVE, PROMPT_FRAME_RESERVE } from '../../../src/shared/limits.ts';
 import { AI_ACTION_FALLBACK, AI_ACTIONS, CHAT_BODY, CHAT_EMOTIONS, NEUTRAL } from '../../../src/content/ai-actions.ts';
 import {
   AI_UNLOAD_IDLE_MS,
@@ -40,6 +41,22 @@ import uk from '../../../src/i18n/locales/uk.json';
 import { ROSTER, writeBuiltinPacks } from '../../fixtures/builtin-packs.ts';
 
 const positiveInt = (n: number): boolean => Number.isInteger(n) && n > 0;
+
+/**
+ * The largest latest-message text a turn reserves for, by its parts (M2-15 review): the typed text, the memory block
+ * (its body cap + frame), the section labels and state summary (`PROMPT_FRAME_RESERVE`); the clipboard block apart.
+ */
+const MESSAGE_CHARS_MAX = USER_MESSAGE_MAX + UNTRUSTED_BLOCK_MAX + DATA_BLOCK_RESERVE + PROMPT_FRAME_RESERVE;
+const ATTACHMENT_CHARS_MAX = CLIPBOARD_MAX + DATA_BLOCK_RESERVE;
+
+/** The reserved worst-case built-in turn: core `turnEstimate` over the bounds above and a full history. */
+const worstBuiltinTurn = (): number =>
+  turnEstimate({
+    historyTokens: HISTORY_MAX_TOKENS,
+    messageChars: MESSAGE_CHARS_MAX,
+    attachmentChars: ATTACHMENT_CHARS_MAX,
+    maxSteps: STEP_CAP.builtin,
+  });
 
 /** Indexing that fails the test instead of yielding `undefined` (no `?? 0` fallbacks). */
 const at = <T>(items: readonly T[], i: number): T => {
@@ -106,19 +123,15 @@ describe('content/ai.ts numbers (M2-03)', () => {
     });
   });
 
-  it('memory facts: a valid range', () => {
-    expect(MEMORY_FACTS.min).toBeLessThanOrEqual(MEMORY_FACTS.max);
+  // Pins SPEC §6.5 «3–7 facts about the user»: `max` is what a prompt holds; `min` documents the SPEC range (no logic
+  // reads it: fewer stored facts are all used).
+  it('memory facts: the SPEC §6.5 range of 3–7, within what is stored', () => {
+    expect([MEMORY_FACTS.min, MEMORY_FACTS.max]).toEqual([3, 7]);
     expect(MEMORY_FACTS.max).toBeLessThanOrEqual(MEMORY_FACTS.storedMax);
   });
 
   it('the default budget admits at least 10 worst-case built-in turns (core turnEstimate, content limits)', () => {
-    const worstTurn = turnEstimate({
-      historyTokens: HISTORY_MAX_TOKENS,
-      messageChars: USER_MESSAGE_MAX + MEMORY_FACTS.max * MEMORY_FACTS.textMax,
-      attachmentChars: CLIPBOARD_MAX,
-      maxSteps: STEP_CAP.builtin,
-    });
-    expect(Math.floor(DAILY_TOKEN_BUDGET / worstTurn)).toBeGreaterThanOrEqual(10);
+    expect(Math.floor(DAILY_TOKEN_BUDGET / worstBuiltinTurn())).toBeGreaterThanOrEqual(10);
     const perStep = STABLE_PREFIX_TOKENS_EST + HISTORY_MAX_TOKENS;
     // And one prompt stays far below the Haiku tier boundary (F9: tier 2 prices are 5×).
     const boundary = at(PROVIDER_PRESETS.haiku.prices.tiers, 0).upToPromptTokens;
@@ -130,14 +143,32 @@ describe('content/ai.ts numbers (M2-03)', () => {
     expect(HISTORY_ROWS_MAX + 1).toBeLessThanOrEqual(AI_WORKER_LIMITS.messagesMax);
   });
 
-  it('the budget floor admits one worst-case built-in turn and stays below the default (M2-10/11 review)', () => {
-    const worstTurn = turnEstimate({
+  // M2-15 review: the bounds are checked against the real `buildUserMessage` output, with facts that escape ×5 (four
+  // fill the memory block) and a clipboard that overflows its cap.
+  it('the reserved message bounds cover the largest real latest message', () => {
+    const largest = buildUserMessage({
+      text: 'm'.repeat(USER_MESSAGE_MAX),
+      facts: Array.from({ length: MEMORY_FACTS.max }, (_, i) => String(i).padEnd(MEMORY_FACTS.textMax, '&')),
+      clipboard: '<&'.repeat(CLIPBOARD_MAX),
+      state: { moodBand: 'low', now: Date.UTC(2026, 11, 2, 13), tzOffsetMin: 0 },
+    });
+    expect(largest.messageChars).toBeLessThanOrEqual(MESSAGE_CHARS_MAX);
+    expect(largest.attachmentChars).toBeLessThanOrEqual(ATTACHMENT_CHARS_MAX);
+    // and the real case is close to the bound (the memory block is full), so the bound is not a loose guess
+    expect(largest.messageChars).toBeGreaterThan(MESSAGE_CHARS_MAX - DATA_BLOCK_RESERVE - PROMPT_FRAME_RESERVE);
+    const real = turnEstimate({
       historyTokens: HISTORY_MAX_TOKENS,
-      messageChars: USER_MESSAGE_MAX + MEMORY_FACTS.max * MEMORY_FACTS.textMax,
-      attachmentChars: CLIPBOARD_MAX,
+      messageChars: largest.messageChars,
+      attachmentChars: largest.attachmentChars,
       maxSteps: STEP_CAP.builtin,
     });
-    expect(DAILY_BUDGET_MIN).toBeGreaterThanOrEqual(worstTurn);
+    expect(real).toBeLessThanOrEqual(worstBuiltinTurn());
+  });
+
+  it('the budget floor admits one worst-case built-in turn with little slack and stays below the default', () => {
+    const worst = worstBuiltinTurn();
+    expect(DAILY_BUDGET_MIN).toBeGreaterThanOrEqual(worst);
+    expect(DAILY_BUDGET_MIN - worst).toBeLessThan(1_000); // the smallest round thousand above it
     expect(DAILY_BUDGET_MIN).toBeLessThanOrEqual(DAILY_TOKEN_BUDGET);
   });
 

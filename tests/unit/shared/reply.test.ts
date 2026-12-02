@@ -47,6 +47,13 @@ describe('toSafeReply (never throws, invalid → neutral)', () => {
     });
   });
 
+  it('strips a copied data block wrapper from a native say too (M2-15 review)', () => {
+    expect(toSafeReply({ emotion: 'happy', say: '<data kind="history">\nHi\n</data>' })).toEqual({
+      emotion: 'happy',
+      say: 'Hi',
+    });
+  });
+
   it.each([
     ['an unknown emotion', { emotion: 'furious', say: 'Hm.' }],
     ['a pose name', { emotion: 'sleep', say: 'Hm.' }],
@@ -142,6 +149,24 @@ describe('parseTagReply (OpenAI-compatible fallback)', () => {
 
   it('only the leading tag counts', () => {
     expect(parseTagReply('Ok [happy] then')).toEqual({ emotion: NEUTRAL, say: 'Ok [happy] then' });
+  });
+
+  // M2-15 review: tag-mode history replays a tainted reply as `[emotion]` + a `history` block; a model that copies the
+  // wrapper must not show it to the user.
+  it.each([
+    ['[happy] <data kind="history">\nHi there\n</data>', 'happy', 'Hi there'],
+    ['[worried]\n<data kind="history" truncated="true">\nCut short\n</data>  ', 'worried', 'Cut short'],
+    ['<data kind="history">\nNo tag\n</data>', NEUTRAL, 'No tag'],
+  ])('a copied data block wrapper is stripped: %j', (text, emotion, say) => {
+    expect(parseTagReply(text)).toEqual({ emotion, say });
+  });
+
+  it('a data tag in the middle of the text stays text', () => {
+    expect(parseTagReply('[happy] Use <data> here')).toEqual({ emotion: 'happy', say: 'Use <data> here' });
+  });
+
+  it('a reply that is only a copied wrapper → undefined', () => {
+    expect(parseTagReply('[happy] <data kind="history">\n\n</data>')).toBeUndefined();
   });
 
   it('a tag with no text → undefined', () => {

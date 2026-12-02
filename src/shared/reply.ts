@@ -1,7 +1,7 @@
 // The model's reply (SPEC §6.2, ADR 003, plan M2 Design → Shared): `{emotion, say, action?}`. `replySchema` is what
 // the model is asked for (native structured output; the emotion streams first); `toSafeReply` turns whatever came
 // back into a reply the app can show, never throwing: an invalid emotion falls back to `neutral`, an invalid action
-// is dropped, `say` is capped at `SAY_MAX`. `parseTagReply` reads the OpenAI-compatible fallback, a leading `[emotion]`.
+// is dropped, `say` is capped at `SAY_MAX` (a copied `<data …>` wrapper is stripped first). `parseTagReply` reads the OpenAI-compatible fallback, a leading `[emotion]`.
 // Emotions are `CHAT_EMOTIONS` (the packs' emotion anims + `neutral`, M2-07 review), actions `AI_ACTION_IDS`.
 import { z } from 'zod';
 import { AI_ACTION_IDS, CHAT_EMOTIONS, NEUTRAL, type AiActionId, type ChatEmotion } from '../content/ai-actions.ts';
@@ -86,9 +86,19 @@ export function capSay(text: string, max: number = SAY_MAX): string {
 /** Control characters but tab and LF (CR included: CRLF → LF), and bidi controls (they reorder what the user reads). */
 const HIDDEN = /(?![\t\n])[\p{Cc}\p{Bidi_Control}]/gu;
 
-/** A reply from its parts (`say` without hidden characters or leading whitespace); undefined when nothing is left. */
+/**
+ * A prompt data block's open tag at the start and its close tag at the end (`main/ai/untrusted.ts`): tag-mode history
+ * replays a tainted reply as `[emotion]` + a `history` block (M2-15 review), and a model may copy that wrapper.
+ */
+const DATA_OPEN = /^<data\b[^>\n]*>[ \t]*\n?/;
+const DATA_CLOSE = /\n?[ \t]*<\/data>\s*$/;
+
+/**
+ * A reply from its parts (`say` without hidden characters, leading whitespace or a copied data block wrapper);
+ * undefined when nothing is left.
+ */
 function build(emotion: ChatEmotion, raw: string, action: AiActionId | undefined): Reply | undefined {
-  const say = raw.replace(HIDDEN, '').trimStart();
+  const say = raw.replace(HIDDEN, '').trimStart().replace(DATA_OPEN, '').replace(DATA_CLOSE, '').trimStart();
   if (say === '') return undefined;
   const capped = capSay(say);
   return action === undefined ? { emotion, say: capped } : { emotion, say: capped, action };

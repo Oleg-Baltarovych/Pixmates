@@ -1,6 +1,7 @@
 // AI numbers (SPEC §6.3–6.5, plan M2 Design → Content, ADR 013 §3, ADR 017). Data only: the AI worker, main and the core
 // read them, nothing is hard-coded there. Limits are in characters unless the name says otherwise. Starting values the
 // owner tunes after the real session (M2-31); the two lifecycle timers are the ones D-41 names.
+import type { MoodBand } from '../core/types.ts';
 
 // --- Text limits (untrusted text is always cut to one of these before it reaches a prompt) ---
 /** Clipboard text attached to the first message of an «explain this» turn: ≈ 1.3k tokens, room for a long stack trace. */
@@ -74,7 +75,7 @@ export const STEP_CAP = { builtin: 4, mcp: 6 } as const;
  * Conversation history kept in a prompt, in estimated tokens. Far below the Haiku 100k prompt tier (F9: tier 2 prices
  * are 5×). Every step of a turn re-sends the prefix and the history, so a full-history turn costs about
  * `(STABLE_PREFIX_TOKENS_EST + HISTORY_MAX_TOKENS) × steps`: 4 500 a step, 18 000 for a 4-step built-in turn; the
- * reserved worst case (`turnEstimate`, ≈ 38k) still leaves ≥ 10 turns in `DAILY_TOKEN_BUDGET` (a test models this).
+ * reserved worst case (`turnEstimate`, ≈ 45k) still leaves ≥ 10 turns in `DAILY_TOKEN_BUDGET` (a test models this).
  */
 export const HISTORY_MAX_TOKENS = 3_000;
 /**
@@ -147,25 +148,33 @@ export const DAY_PARTS = [
   { fromHour: 22, part: 'night' },
 ] as const;
 
+/** The character's mood band as the state summary names it (model-facing English, like `DAY_PARTS`). */
+export const MOOD_WORD: Record<MoodBand, string> = { low: 'a bit low', mid: 'calm', high: 'cheerful' };
+
 // --- Budget (D-41) ---
 /**
  * Tokens per local day. Counting rule: `inputTokens` (total, cached included) + `outputTokens` (reasoning included);
  * one counter = the sum over all providers for the local day. Simple and conservative: a cached prefix still counts in
  * full. Used up → template lines. Before a call the whole turn is reserved (`core/ai/turn.ts` `turnEstimate`). M2-27
  * measures the real numbers and the owner may relax this.
- * 500 000 (D-44, was 100 000 in D-41): the whole-turn reservation is ≈ 25k typical / ≈ 38k worst case, so 100k allowed
- * only 6–12 turns a day; at Haiku prices 500k is ≤ $0.25 a day. The counting rule is unchanged.
+ * 500 000 (D-44, was 100 000 in D-41): the whole-turn reservation is ≈ 25k typical / ≈ 38k worst case (≈ 45k since
+ * the M2-15 review), so 100k allowed only 6–12 turns a day; at Haiku prices 500k is ≤ $0.25 a day. The counting rule is
+ * unchanged.
  */
 export const DAILY_TOKEN_BUDGET = 500_000;
 /**
  * The lowest daily budget a user (or a hand-edited `settings.json`) may set: one worst-case built-in turn, so a set
  * budget never silently means "no model calls". Basis: core `turnEstimate` with `STEP_CAP.builtin` 4 steps ×
- * (`STABLE_PREFIX_TOKENS_EST` 1 500 + `HISTORY_MAX_TOKENS` 3 000 + ⌈(`USER_MESSAGE_MAX` + 7 × 200 memory chars) / 3⌉
- * 1 134 + ⌈`CLIPBOARD_MAX` / 3⌉ 1 334 + `STEP_TOOL_RESULTS_TOKENS_EST` 2 000 + `STEP_OUTPUT_TOKENS_MAX` 1 000) = 39 872,
- * rounded up. A content test keeps it ≥ that estimate and ≤ `DAILY_TOKEN_BUDGET`. There is no "off" value: an off
- * switch is not an owner decision (D-44 keeps the budget as the safety net). M-MCP's 6-step cap raises the worst case.
+ * (`STABLE_PREFIX_TOKENS_EST` 1 500 + `HISTORY_MAX_TOKENS` 3 000 + ⌈latest message / 3⌉ 2 256 + ⌈clipboard block / 3⌉
+ * 1 419 + `STEP_TOOL_RESULTS_TOKENS_EST` 2 000 + `STEP_OUTPUT_TOKENS_MAX` 1 000) = 44 700, rounded up to the thousand.
+ * Latest message = `USER_MESSAGE_MAX` 2 000 + the memory block (`UNTRUSTED_BLOCK_MAX` 4 000 + `DATA_BLOCK_RESERVE` 256)
+ * + `PROMPT_FRAME_RESERVE` 512; clipboard block = `CLIPBOARD_MAX` 4 000 + 256 (escaping can fill each block to its cap,
+ * so 7 × 200 raw fact chars was not the bound; M2-15 review: was 40 000). A content test checks the bounds against the
+ * real `buildUserMessage` worst case and keeps this ≥ the estimate, < 1 000 above it and ≤ `DAILY_TOKEN_BUDGET`.
+ * Derived, not an owner decision. There is no "off" value (D-44 keeps the budget as the safety net). M-MCP's 6-step
+ * cap raises the worst case.
  */
-export const DAILY_BUDGET_MIN = 40_000;
+export const DAILY_BUDGET_MIN = 45_000;
 /** The measured cost per message replaces the preset hint once this many messages have been counted. */
 export const MEASURED_HINT_MIN_MESSAGES = 20;
 
