@@ -143,8 +143,19 @@ export const AI_UNLOAD_IDLE_MS = 10 * 60_000;
 export const AI_WORKER_RESTARTS = { max: 3, windowMs: 10 * 60_000 } as const;
 
 // --- Sensing and streaming ---
-/** Gap between the two process snapshots the top-CPU tool compares (ADR 016), ms. */
+/**
+ * Gap between the two snapshots a CPU figure is computed from (ADR 016), ms: the processes for `get_top_processes`, the
+ * system times for the load in `get_system_summary`. The tool call waits this long.
+ */
 export const TOP_SAMPLE_MS = 1_000;
+/** Rows `get_top_processes` returns at most (SPEC §6.4 `limit ≤ 10`, ADR 016). */
+export const TOP_PROCESSES_MAX = 10;
+/** Entries one process snapshot reads at most (a desktop runs ≈ 200–500); the rest is not looked at. */
+export const PROCESS_SCAN_MAX = 2_048;
+/** A process exe name in a tool result, characters (untrusted text; Windows allows 260). */
+export const PROCESS_NAME_MAX = 64;
+/** The OS and CPU model strings in `get_system_summary`, characters (system text, untrusted). */
+export const SYSTEM_TEXT_MAX = 96;
 /** Main's gate on chat sends: on average `perMinute`, with `burst` back to back (a double Enter is not spam). */
 export const CHAT_SEND_RATE = { burst: 3, perMinute: 12 } as const;
 /** Streamed `emotion` / `delta` are coalesced to this many pushes a second (≈ 67 ms; the page batches per frame too). */

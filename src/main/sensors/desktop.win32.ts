@@ -5,20 +5,12 @@
 //   `GetSystemDirectoryW` reports (nothing taken from the environment; the per-user install dir is writable);
 // - m3: the WinEvent callback stays registered until exit: an unhook can leave queued out-of-context events that are
 //   still dispatched to it, so it is registered once, routes by hook handle and drops events of a removed hook;
-// - koffi sync blocks reduced before the first load (spike S4: the defaults cost ≈ +3 MB private).
-// koffi is required lazily inside `createWin32Binding`, so a missing or refused native module degrades sensing (the
-// sensor catches the throw) instead of failing the main bundle's import.
-import { createRequire } from 'node:module';
+// - koffi sync blocks reduced before the first load (`koffi.ts`; spike S4: the defaults cost ≈ +3 MB private).
+// koffi is required lazily inside `createWin32Binding` (`loadKoffi`), so a missing or refused native module degrades
+// sensing (the sensor catches the throw) instead of failing the main bundle's import.
 import { win32 } from 'node:path';
-import type Koffi from 'koffi';
+import { loadKoffi } from './koffi.ts';
 import type { DesktopBinding, Hwnd, PxRect, WinEvent, WinEventHook, WinEventRange } from './desktop.ts';
-
-/**
- * koffi preallocates a stack and a heap block for synchronous calls (doc/misc.md), counted in private bytes. These
- * calls pass a few ints and one 16-byte struct; spike S4 measured ≈ +0.33 MB in-process with these sizes.
- */
-const KOFFI_SYNC_STACK = 256 * 1024;
-const KOFFI_SYNC_HEAP = 64 * 1024;
 
 const GWL_STYLE = -16;
 const GWL_EXSTYLE = -20;
@@ -59,10 +51,7 @@ export function createWin32Binding(): DesktopBinding {
 }
 
 function load(): DesktopBinding {
-  // koffi's CommonJS entry (stays in app.asar; only `koffi.node` is unpacked). A created `require` returns `any`;
-  // this one cast at the module boundary gives it koffi's own published type (its CJS export carries `default`).
-  const koffi = (createRequire(import.meta.url)('koffi') as { default: typeof Koffi }).default;
-  koffi.config({ ...koffi.config(), sync_stack_size: KOFFI_SYNC_STACK, sync_heap_size: KOFFI_SYNC_HEAP });
+  const koffi = loadKoffi();
   const kernel32 = koffi.load('kernel32.dll');
   const GetSystemDirectoryW = kernel32.func(
     'uint32 __stdcall GetSystemDirectoryW(_Out_ uint8_t *buf, uint32 size)',
