@@ -25,6 +25,8 @@ export const lineCharacterOf = (packId: (typeof BUILTIN_CHARACTERS)[number]): Li
  * - `error`: a transient provider failure (trying again is sensible);
  * - `authError`: the key is invalid / revoked, or billing / the spend limit blocks it (check settings; no «try again»);
  * - `localDown`: a local server is not running or its model is not pulled (start Ollama / pull the model; no cable talk);
+ * - `busy`: the provider is overloaded / rate-limited (429 / 503 / 529): transient, wait a bit; not the user's fault;
+ * - `modelUnavailable`: the pinned cloud model is gone or not open to this account (404): update Pixmates or pick another option in settings; no «try again»;
  * - `noSecrets`: a key is saved but cannot be read (re-enter it in settings);
  * - `timeout`: the model or provider was slow (nothing the user did wrong).
  * The planner maps its outcomes and the worker's error codes onto these (plan M2-06 / M2-16).
@@ -40,6 +42,8 @@ export const AI_LINE_MOMENTS = [
   'error',
   'authError',
   'localDown',
+  'busy',
+  'modelUnavailable',
   'noSecrets',
   'timeout',
   'abort',

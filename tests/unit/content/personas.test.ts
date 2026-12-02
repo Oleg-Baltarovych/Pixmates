@@ -131,7 +131,16 @@ describe('template lines (M2-04)', () => {
   });
 
   it('splits the failure moments by what the user can do', () => {
-    for (const m of ['offline', 'error', 'authError', 'localDown', 'noSecrets', 'timeout'] as const) {
+    for (const m of [
+      'offline',
+      'error',
+      'authError',
+      'localDown',
+      'busy',
+      'modelUnavailable',
+      'noSecrets',
+      'timeout',
+    ] as const) {
       expect(AI_LINE_MOMENTS).toContain(m);
     }
   });
@@ -182,7 +191,10 @@ describe('failure lines say the right next step (D)', () => {
     authError: { uk: /налаштуван/i, en: /settings/i },
     noSecrets: { uk: /налаштуван/i, en: /settings/i },
     localDown: { uk: /Ollama/, en: /Ollama/ },
+    modelUnavailable: { uk: /налаштуван|онови/i, en: /settings|updat/i },
   } as const;
+  const waits = { uk: /зачека|хвилин|терпін/i, en: /wait|minute|patience/i } as const;
+  const settingsAdvice = { uk: /налаштуван|ключ/i, en: /settings|key/i } as const;
   describe.each(['uk', 'en'] as const)('%s', (lang) => {
     const locale: Readonly<Record<string, string>> = LOCALES[lang];
     it.each(LINE_CHARACTERS)(
@@ -195,6 +207,16 @@ describe('failure lines say the right next step (D)', () => {
         }
       },
     );
+    it.each(LINE_CHARACTERS)('%s: modelUnavailable points to settings or updating, never says try again', (id) => {
+      const text = lineOf(locale, aiLineKey(id, 'modelUnavailable'));
+      expect(asks.modelUnavailable[lang].test(text), id).toBe(true);
+      expect(NO_RETRY[lang].test(text), id).toBe(false);
+    });
+    it.each(LINE_CHARACTERS)('%s: busy tells the user to wait and gives no settings or key advice', (id) => {
+      const text = lineOf(locale, aiLineKey(id, 'busy'));
+      expect(waits[lang].test(text), id).toBe(true);
+      expect(settingsAdvice[lang].test(text), id).toBe(false);
+    });
     it.each(LINE_CHARACTERS)('%s: localDown does not talk about cables or wifi', (id) => {
       expect(/cable|wifi|кабел|вайфай/i.test(lineOf(locale, aiLineKey(id, 'localDown')))).toBe(false);
     });
