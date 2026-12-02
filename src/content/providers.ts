@@ -53,6 +53,12 @@ type NoOptions = Readonly<Record<string, never>>;
 export interface CloudPreset extends PresetCommon {
   readonly kind: 'cloud';
   readonly modelId: string;
+  /**
+   * Where the SDK's own endpoint sends data: an origin exactly as `destinationOf` gives it (M2-10/11 review). Main
+   * compares the disclosure ack with it; the worker builds the provider on `<destination>/v1` and its fetch refuses any
+   * other origin (`main/ai/providers.ts`).
+   */
+  readonly destination: string;
   readonly prices: PriceTable;
   readonly options: AnthropicOptions;
   readonly hint: CostHint;
@@ -64,6 +70,11 @@ export interface LocalPreset extends PresetCommon {
   readonly modelId: string | null;
   /** The server's own endpoint (loopback); the user may change it. Cloud and custom presets have none. */
   readonly defaultBaseUrl: string;
+  /**
+   * Models that get the `[emotion]` tag mode instead of `structured` (M2-14 decision: a per-model override, filled from
+   * the M2-26 eval). An entry matches the exact model id or its family (the part before `:`), case-insensitively.
+   */
+  readonly tagModels: readonly string[];
   readonly options: NoOptions;
 }
 
@@ -103,11 +114,13 @@ export const PROVIDER_PRESETS = {
     kind: 'local',
     recommended: true,
     advanced: false,
-    // Native structured output first; if a model fails to parse it, M2-14 decides the tag fallback (after the first
-    // native parse failure, or a per-model override), backed by an eval.
+    // Native structured output (Ollama `format` = the JSON schema); a model that fails it goes to `tagModels` (M2-14:
+    // a per-model override, filled from the M2-26 eval). A native reply that still fails to parse is read as tag text
+    // (`toSafeReply`), so it degrades to `neutral` instead of failing.
     structured: 'native',
     modelId: null,
     defaultBaseUrl: 'http://127.0.0.1:11434',
+    tagModels: [],
     options: {},
   },
   haiku: {
@@ -116,6 +129,7 @@ export const PROVIDER_PRESETS = {
     advanced: false,
     structured: 'native',
     modelId: 'claude-haiku-5-5',
+    destination: 'https://api.anthropic.com',
     prices: HAIKU_PRICES,
     options: { effort: 'low', cache: true },
     // Per message: an estimate (≈ 1.5k cached prefix + history in, a few hundred out). Monthly: derived from the
@@ -133,6 +147,7 @@ export const PROVIDER_PRESETS = {
     advanced: false,
     structured: 'native',
     modelId: 'claude-opus-5-5',
+    destination: 'https://api.anthropic.com',
     prices: {
       asOf: '2026-12-01',
       tiers: [{ upToPromptTokens: null, in: 4, out: 20, cacheRead: 0.2, cacheWrite: 5 }],

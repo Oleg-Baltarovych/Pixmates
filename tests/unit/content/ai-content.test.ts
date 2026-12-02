@@ -34,6 +34,7 @@ import {
 import { DEFAULT_PRESET, PRESET_IDS, PROVIDER_PRESETS, type PriceTier } from '../../../src/content/providers.ts';
 import { loadRegistry } from '../../../src/main/characters/registry.ts';
 import { builtinPackId, type Manifest } from '../../../src/shared/pack.ts';
+import { destinationOf, isLoopbackDestination } from '../../../src/shared/ai-worker.ts';
 import en from '../../../src/i18n/locales/en.json';
 import uk from '../../../src/i18n/locales/uk.json';
 import { ROSTER, writeBuiltinPacks } from '../../fixtures/builtin-packs.ts';
@@ -195,6 +196,21 @@ describe('content/providers.ts (M2-03, D-25, D-36)', () => {
     expect(PROVIDER_PRESETS.opus.prices.tiers).toEqual([
       { upToPromptTokens: null, in: 4, out: 20, cacheRead: 0.2, cacheWrite: 5 },
     ]);
+  });
+
+  // M2-10/11 review follow-up: the disclosure ack is compared with the cloud preset's destination (`===`), so it must be
+  // exactly what `destinationOf` gives for the SDK endpoint — and never loopback (that would skip the ack).
+  it.each(['haiku', 'opus'] as const)('%s destination is an https origin as destinationOf gives it', (id) => {
+    const { destination } = PROVIDER_PRESETS[id];
+    expect(destination).toBe('https://api.anthropic.com');
+    expect(destinationOf(destination)).toBe(destination);
+    expect(destinationOf(`${destination}/v1`)).toBe(destination);
+    expect(isLoopbackDestination(destination)).toBe(false);
+  });
+
+  it('the Ollama default endpoint is loopback; tag overrides are lowercase model names', () => {
+    expect(isLoopbackDestination(PROVIDER_PRESETS.ollama.defaultBaseUrl)).toBe(true);
+    for (const name of PROVIDER_PRESETS.ollama.tagModels) expect(name).toMatch(/^[a-z0-9][a-z0-9._:/-]*$/);
   });
 
   it('an unpriced preset never claims a cost: no price table on local / custom', () => {
