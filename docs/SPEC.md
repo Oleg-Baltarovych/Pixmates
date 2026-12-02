@@ -493,6 +493,7 @@ foxy.pixmate/   (zip з розширенням .pixmate або тека)
   - stdio-команда запускається лише після явного підтвердження повного рядка команди, без shell, з мінімальним оточенням, з лімітом RSS і завершенням дерева процесу при виході;
   - секрети — у `safeStorage`;
   - OAuth-loopback (другий крок) слухає лише `127.0.0.1` і проходить рев'ю `electron-security-reviewer`.
+- Ключі API в `safeStorage` (DPAPI) захищені від інших користувачів і машин, але не від процесів того самого користувача Windows: будь-яка програма, запущена від його імені, може їх розшифрувати (`mode 0o600` на NTFS не діє); ключ власного endpoint прив'язаний до його origin і ніколи не йде через `http:`.
 - Electron hardening:
   - `contextIsolation`, `sandbox`, `nodeIntegration: false`, `webSecurity: true`;
   - строгий CSP, без `remote`; шрифти лише вбудовані в апку (`font-src 'self'`, без `data:` і зовнішніх CDN, D-26);

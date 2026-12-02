@@ -16,7 +16,7 @@ vi.mock('electron', async () => {
 });
 const { ipcMain } = await import('electron');
 const { DEFAULT_CHARACTER, DEFAULT_LAYER, DEFAULT_SIZE_PRESET } = await import('../../../src/content/stage.ts');
-const { DAILY_TOKEN_BUDGET } = await import('../../../src/content/ai.ts');
+const { DAILY_BUDGET_MIN, DAILY_TOKEN_BUDGET } = await import('../../../src/content/ai.ts');
 const { openSecrets } = await import('../../../src/main/storage/secrets.ts');
 const { DEFAULT_SETTINGS, SETTINGS_BACKUP_FILE, SETTINGS_FILE, SETTINGS_MAX_BYTES, SETTINGS_VERSION, openSettings } =
   await import('../../../src/main/storage/settings.ts');
@@ -59,7 +59,7 @@ describe('settings defaults', () => {
         model: null,
         baseUrl: null,
         dailyTokenBudget: DAILY_TOKEN_BUDGET,
-        disclosureAckHost: null,
+        disclosureAck: null,
       },
     });
   });
@@ -327,7 +327,7 @@ describe('settings v2: the AI section (plan M2-11)', () => {
     model: 'local-model-7b',
     baseUrl: 'https://llm.example.test/v1',
     dailyTokenBudget: 250_000,
-    disclosureAckHost: 'llm.example.test',
+    disclosureAck: 'https://llm.example.test',
   } as const;
 
   it('v1 → v2: the v1 fields are kept, ai gets its defaults, no log, no backup; the next write is v2', () => {
@@ -374,7 +374,14 @@ describe('settings v2: the AI section (plan M2-11)', () => {
     ['a negative budget', { dailyTokenBudget: -1 }, 'ai.dailyTokenBudget'],
     ['a fractional budget', { dailyTokenBudget: 1.5 }, 'ai.dailyTokenBudget'],
     ['an empty model', { model: '' }, 'ai.model'],
-    ['a host with a path', { disclosureAckHost: 'llm.example.test/x' }, 'ai.disclosureAckHost'],
+    ['a zero budget (there is no "off")', { dailyTokenBudget: 0 }, 'ai.dailyTokenBudget'],
+    ['a budget just below one worst-case turn', { dailyTokenBudget: DAILY_BUDGET_MIN - 1 }, 'ai.dailyTokenBudget'],
+    ['an ack with a path', { disclosureAck: 'https://llm.example.test/x' }, 'ai.disclosureAck'],
+    ['a bare host ack (the v2 draft field shape)', { disclosureAck: 'llm.example.test' }, 'ai.disclosureAck'],
+    ['an uppercase ack (not a parsed origin)', { disclosureAck: 'https://LLM.example.test' }, 'ai.disclosureAck'],
+    ['a Unicode IDN ack (the origin is punycode)', { disclosureAck: 'https://bücher.example' }, 'ai.disclosureAck'],
+    ['an ack with the default port spelled out', { disclosureAck: 'https://llm.example.test:443' }, 'ai.disclosureAck'],
+    ['a plain-http remote ack', { disclosureAck: 'http://llm.example.test' }, 'ai.disclosureAck'],
   ])('%s → only that ai field falls back, named in the log', (_, bad, name) => {
     writeRaw(JSON.stringify({ version: SETTINGS_VERSION, layer: 'desktop', ai: { ...ai, ...bad } }));
     const { settings, log } = open();
@@ -387,6 +394,29 @@ describe('settings v2: the AI section (plan M2-11)', () => {
     expect(log).toHaveBeenCalledOnce();
     expect(log.mock.calls[0]?.[0]).toContain(`(${name})`);
     expectClean(log);
+  });
+
+  it('the budget floor itself is accepted', () => {
+    open().settings.set({ ai: { ...ai, dailyTokenBudget: DAILY_BUDGET_MIN } });
+    expect(open().settings.get().ai.dailyTokenBudget).toBe(DAILY_BUDGET_MIN);
+  });
+
+  it('a budget below the floor is a caller bug on set (ai:set enforces the floor too)', () => {
+    const { settings } = open();
+    expect(() => {
+      settings.set({ ai: { ...ai, dailyTokenBudget: 0 } });
+    }).toThrow();
+  });
+
+  it.each([
+    ['a trailing-dot host', 'https://llm.example.test.'],
+    ['an underscore host', 'https://my_llm.lan'],
+    ['a non-default port', 'https://llm.example.test:8443'],
+    ['a punycode IDN host', 'https://xn--bcher-kva.example'],
+    ['an IPv6 literal', 'https://[2001:db8::1]'],
+  ])('the disclosure ack stores %s exactly as destinationOf gives it', (_, origin) => {
+    open().settings.set({ ai: { ...ai, disclosureAck: origin } });
+    expect(open().settings.get().ai.disclosureAck).toBe(origin);
   });
 
   it('an ai that is not an object falls back as a whole', () => {
@@ -423,12 +453,12 @@ describe('settings v2: the AI section (plan M2-11)', () => {
       decryptString: (blob: Buffer) => Buffer.from(blob.map((b) => b ^ 0x5a)).toString('utf8'),
     };
     const secrets = openSecrets({ dir, log: newLog(), safeStorage: fake });
-    expect(secrets.setKey('openai-compatible', KEY)).toEqual({ ok: true });
+    expect(secrets.setKey('openai-compatible', KEY, 'https://llm.example.test')).toEqual({ ok: true });
     settings.set({ ai: { ...settings.get().ai, preset: 'haiku' } });
     const serialized = readFileSync(file(), 'utf8');
     expect(serialized).not.toContain(KEY);
     expect(JSON.stringify(settings.get())).not.toContain(KEY);
     expect(readFileSync(join(dir, 'secrets.json'), 'utf8')).not.toContain(KEY);
-    expect(secrets.getKey('openai-compatible')).toEqual({ kind: 'key', key: KEY });
+    expect(secrets.getKey('openai-compatible', 'https://llm.example.test')).toEqual({ kind: 'key', key: KEY });
   });
 });

@@ -7,6 +7,8 @@ import { SAY_MAX, TURN_FAILURES } from '../../../src/content/ai.ts';
 import { AI_WORKER_LIMITS } from '../../../src/shared/limits.ts';
 import {
   apiKeySchema,
+  destinationOf,
+  isLoopbackDestination,
   parseMainToWorker,
   parseWorkerToMain,
   TURN_END_CODES,
@@ -241,7 +243,8 @@ describe('parseMainToWorker (checked in the worker too)', () => {
     ['local', 'ollama', 'https://127.0.0.1:11434'],
   ])('accepts a %s base URL %s', (_kind, preset, baseUrl) => {
     const t = turn({ preset, modelId: 'm', baseUrl });
-    if (preset === 'ollama') delete t.key;
+    // A key goes only over https (M2-10/11 review): a loopback http server needs none.
+    if (preset === 'ollama' || baseUrl.startsWith('http:')) delete t.key;
     expect(parseMainToWorker(t)).toEqual(t);
   });
 
@@ -285,6 +288,10 @@ describe('parseMainToWorker (checked in the worker too)', () => {
     ['a local turn with a key', turn({ preset: 'ollama', modelId: 'm', baseUrl: 'http://127.0.0.1:11434' })],
     ['a local turn without a base URL', turn({ preset: 'ollama', modelId: 'm', key: undefined })],
     ['a cloud turn with a base URL', turn({ baseUrl: 'https://evil.example' })],
+    [
+      'a custom turn with a key over plain http (even to loopback)',
+      turn({ preset: 'openai-compatible', modelId: 'm', baseUrl: 'http://127.0.0.1:1234/v1' }),
+    ],
     ['a base URL that is not a URL', turn({ preset: 'openai-compatible', modelId: 'm', baseUrl: 'not a url' })],
     ['an oversize key', turn({ key: 'k'.repeat(max.keyMax + 1) })],
     ['a key with a newline (header injection)', turn({ key: 'sk-ant\r\nX-Evil: 1' })],
@@ -348,5 +355,46 @@ describe('parseMainToWorker (checked in the worker too)', () => {
     ['plain http to a loopback lookalike host', 'http://localhost.evil.example/v1'],
   ])('refuses a custom turn with %s → undefined', (_name, baseUrl) => {
     expect(parseMainToWorker(turn({ preset: 'openai-compatible', modelId: 'm', baseUrl }))).toBeUndefined();
+  });
+});
+
+describe('destinationOf (the disclosure ack and the custom key are bound to it)', () => {
+  it.each([
+    ['https://api.example.com/v1/chat', 'https://api.example.com'],
+    ['HTTPS://API.Example.COM/v1', 'https://api.example.com'],
+    ['https://api.example.com:443/v1', 'https://api.example.com'],
+    ['https://api.example.com:8443/v1', 'https://api.example.com:8443'],
+    ['https://api.example.com./v1', 'https://api.example.com.'],
+    ['https://my_llm.lan/v1', 'https://my_llm.lan'],
+    ['https://bücher.example/v1', 'https://xn--bcher-kva.example'],
+    ['http://LOCALHOST:11434', 'http://localhost:11434'],
+    ['http://[::1]:1234/v1', 'http://[::1]:1234'],
+  ])('%s → %s', (raw, origin) => {
+    expect(destinationOf(raw)).toBe(origin);
+  });
+
+  it('a different port, scheme or trailing dot is a different destination', () => {
+    const a = destinationOf('https://api.example.com/v1');
+    expect(destinationOf('https://api.example.com:8443/v1')).not.toBe(a);
+    expect(destinationOf('https://api.example.com./v1')).not.toBe(a);
+    expect(destinationOf('http://127.0.0.1/v1')).not.toBe(destinationOf('https://127.0.0.1/v1'));
+  });
+
+  it.each([
+    ['not a URL', 'not a url'],
+    ['plain http to a public host', 'http://api.example.com/v1'],
+    ['credentials', 'https://user:pass@api.example.com'],
+    ['a file: URL', 'file:///C:/x'],
+  ])('%s → undefined (not a base URL)', (_name, raw) => {
+    expect(destinationOf(raw)).toBeUndefined();
+  });
+
+  it('loopback destinations need no disclosure; a lookalike or LAN host does', () => {
+    for (const raw of ['http://127.0.0.1:11434', 'http://localhost:1', 'https://[::1]:8443']) {
+      expect(isLoopbackDestination(raw)).toBe(true);
+    }
+    for (const raw of ['https://localhost.evil.example', 'https://192.168.1.10', 'https://api.example.com']) {
+      expect(isLoopbackDestination(raw)).toBe(false);
+    }
   });
 });

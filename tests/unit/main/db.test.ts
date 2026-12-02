@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NEW_CHARACTER_MOOD } from '../../../src/content/mood.ts';
 import { moodAt } from '../../../src/core/mood.ts';
 import type { MoodState } from '../../../src/core/types.ts';
-import { HISTORY_KEEP_DAYS, SAY_MAX, USER_MESSAGE_MAX } from '../../../src/content/ai.ts';
+import { HISTORY_KEEP_DAYS, HISTORY_ROWS_MAX, SAY_MAX, USER_MESSAGE_MAX } from '../../../src/content/ai.ts';
 import type { TaintSource } from '../../../src/core/tools/policy.ts';
 import {
   DB_BACKUP_FILE,
@@ -686,11 +686,12 @@ describe('chat history (migration 002)', () => {
     };
     const first = db.addMessage(user(conversationId, 'What is slow?', NOW + 1));
     const second = db.addMessage(answer);
+    if (!first.ok || !second.ok) throw new Error('both messages must be stored');
     db.close();
     const again = open().db;
     expect(again.loadMessages(conversationId, 10)).toEqual([
-      { id: first, ...user(conversationId, 'What is slow?', NOW + 1) },
-      { id: second, ...answer },
+      { id: first.id, ...user(conversationId, 'What is slow?', NOW + 1) },
+      { id: second.id, ...answer },
     ]);
   });
 
@@ -703,6 +704,63 @@ describe('chat history (migration 002)', () => {
     expect(db.loadMessages(a, 2).map((m) => m.text)).toEqual(['3', '4']);
     expect(db.loadMessages(b, 10).map((m) => m.text)).toEqual(['other']);
     expect(db.loadMessages(a, 0)).toEqual([]);
+  });
+
+  it('addMessage to a conversation that does not exist → no-conversation, nothing logged, still persistent', () => {
+    const { db, log } = open();
+    const id = db.startConversation('pixmates.maid', NOW) ?? -1;
+    expect(db.addMessage(user(id + 1, 'lost'))).toEqual({ ok: false, code: 'no-conversation' });
+    expect(db.persistence()).toBe('persistent');
+    expect(log).not.toHaveBeenCalled();
+    expect(db.addMessage(user(id, 'kept')).ok).toBe(true);
+  });
+
+  it('addMessage always writes the taint itself: the column default is never relied on', () => {
+    // The committed migration's DEFAULT '[]' would read as clean; here the default is "external", so an INSERT that
+    // left the column out would read back as tainted.
+    injected.migrations = MIGRATIONS.map((m) => ({
+      ...m,
+      sql: m.sql.replace(`taint TEXT NOT NULL DEFAULT '[]'`, `taint TEXT NOT NULL DEFAULT '[{"kind":"external"}]'`),
+    }));
+    const { db } = open();
+    const id = db.startConversation('pixmates.maid', NOW) ?? -1;
+    db.addMessage(user(id, 'clean'));
+    expect(db.loadMessages(id, 10).map((m) => m.taint)).toEqual([[]]);
+    expect(raw((other) => other.prepare('SELECT taint FROM messages').get()?.['taint'])).toBe('[]');
+  });
+
+  it('loadMessages: a limit or conversation id outside the schema is a caller bug', () => {
+    const { db } = open();
+    for (const [conversationId, limit] of [
+      [1, -1],
+      [1, 1.5],
+      [1, HISTORY_ROWS_MAX + 1],
+      [1, Number.NaN],
+      [0, 10],
+      [1.5, 10],
+      [-1, 10],
+    ] as const) {
+      expect(() => db.loadMessages(conversationId, limit)).toThrow(TypeError);
+    }
+    expect(db.loadMessages(1, HISTORY_ROWS_MAX)).toEqual([]);
+  });
+
+  it('a stored text over its role cap is skipped on read like an invalid row (assistant: SAY_MAX, user: USER_MESSAGE_MAX)', () => {
+    const { db, log } = open();
+    const id = db.startConversation('pixmates.maid', NOW) ?? -1;
+    const between = SAY_MAX + 1;
+    expect(between).toBeLessThanOrEqual(USER_MESSAGE_MAX);
+    raw((other) => {
+      const insert = other.prepare(
+        'INSERT INTO messages (conversation_id, role, text, emotion, created_at, taint) VALUES (?, ?, ?, NULL, ?, ?)',
+      );
+      insert.run(id, 'user', 'u'.repeat(between), NOW, '[]');
+      insert.run(id, 'assistant', SECRET.padEnd(between, 'a'), NOW, '[]');
+      insert.run(id, 'user', SECRET.padEnd(USER_MESSAGE_MAX + 1, 'u'), NOW, '[]');
+    });
+    expect(db.loadMessages(id, 10).map((m) => m.text.length)).toEqual([between]);
+    expect(log).toHaveBeenCalledOnce();
+    expectClean(log);
   });
 
   it('rejects a message outside the schema (a caller bug) and writes nothing', () => {
@@ -731,7 +789,7 @@ describe('chat history (migration 002)', () => {
     const { db } = open();
     expect(db.persistence()).toBe('read-only');
     expect(db.startConversation('pixmates.maid', NOW)).toBeUndefined();
-    expect(db.addMessage(user(1, 'hi'))).toBeUndefined();
+    expect(db.addMessage(user(1, 'hi'))).toEqual({ ok: false, code: 'not-stored' });
     expect(db.loadMessages(1, 10)).toHaveLength(2);
     db.close();
     expect(hash(file())).toBe(before);
@@ -809,6 +867,34 @@ describe('history pruning on open', () => {
       db.close();
       expect(log).not.toHaveBeenCalled();
     }
+  });
+
+  it('a prune that fails is skipped and logged with its code; the database stays usable', () => {
+    fromFixture(2);
+    raw((other) => {
+      other.exec("CREATE TRIGGER keep BEFORE DELETE ON messages BEGIN SELECT RAISE(ABORT, 'kept'); END;");
+    });
+    const { db, log } = open(NOW + 10 * KEEP_MS);
+    expect(db.persistence()).toBe('persistent');
+    expect(log).toHaveBeenCalledOnce();
+    expect(log.mock.calls[0]?.[0]).toMatch(/prune skipped \(SQLITE_[A-Z]+\)/u);
+    expect(db.loadMessages(1, 10)).toHaveLength(2);
+    const id = db.startConversation('pixmates.maid', NOW + 10 * KEEP_MS);
+    expect(id).toBeTypeOf('number');
+    expect(raw((other) => other.prepare('PRAGMA journal_mode').get()?.['journal_mode'])).toBe('wal');
+  });
+
+  it('a clock behind the newest stored message skips the prune (logged): nothing is judged against it', () => {
+    const { db } = open(NOW);
+    const id = db.startConversation('pixmates.maid', NOW - 2 * KEEP_MS) ?? -1;
+    db.addMessage(user(id, 'old', NOW - 2 * KEEP_MS));
+    db.addMessage(user(id, 'from the future', NOW + DAY_MS));
+    db.close();
+    const again = open(NOW);
+    expect(again.db.loadMessages(id, 10).map((m) => m.text)).toEqual(['old', 'from the future']);
+    expect(again.log).toHaveBeenCalledOnce();
+    expect(again.log.mock.calls[0]?.[0]).toContain('prune skipped');
+    expect(again.db.persistence()).toBe('persistent');
   });
 
   it('never prunes a read-only (newer) database', () => {

@@ -125,6 +125,7 @@ export const apiKeySchema = z
  * Chromium renderers), but the core project typechecks shared with lib ES2023 and no DOM / Node types.
  */
 declare const URL: new (input: string) => {
+  readonly origin: string;
   readonly protocol: string;
   readonly hostname: string;
   readonly username: string;
@@ -151,6 +152,22 @@ const isLoopbackUrl = (raw: string): boolean => {
   const url = baseUrlOf(raw);
   return url !== undefined && LOOPBACK_HOSTS.has(url.hostname);
 };
+
+const isPlainHttp = (raw: string): boolean => baseUrlOf(raw)?.protocol === 'http:';
+
+/**
+ * Where a base URL sends data: its origin (scheme + host + port; the URL parser lowercases the host, IDN → punycode,
+ * drops the default port, keeps a trailing dot or `_`), or undefined when it is not a valid base URL (`baseUrlSchema`).
+ * The one destination value: the disclosure ack (`settings.json` `ai.disclosureAck`) and the custom endpoint's key
+ * (`storage/secrets.ts`) are bound to it and compared with `===` only (M2-10/11 review).
+ */
+export function destinationOf(raw: string): string | undefined {
+  if (!baseUrlSchema.safeParse(raw).success) return undefined;
+  return baseUrlOf(raw)?.origin;
+}
+
+/** A loopback destination (the same `LOOPBACK_HOSTS`): data stays on this machine, so it needs no disclosure ack. */
+export const isLoopbackDestination = (raw: string): boolean => isLoopbackUrl(raw);
 
 /**
  * `https:` to any host, or `http:` to loopback only; never credentials in the URL. Also the stored endpoint
@@ -197,7 +214,7 @@ const presetKind = (preset: PresetId): 'cloud' | 'local' | 'custom' => PROVIDER_
 /**
  * One chat turn. The key goes only where it is needed: a cloud preset must have one and no base URL (the SDK's own
  * endpoint); a local preset has none and needs a loopback base URL; a custom endpoint needs a base URL (`https:`, or
- * `http:` to loopback), its key is optional. M2-14 checks the base URL again where the provider is built.
+ * `http:` to loopback), its key is optional and never sent over plain `http:` (a loopback server needs none). M2-14 checks the base URL again where the provider is built.
  */
 const turn = z
   .object({
@@ -236,7 +253,7 @@ const turn = z
         case 'local':
           return t.key === undefined && t.baseUrl !== undefined && isLoopbackUrl(t.baseUrl);
         case 'custom':
-          return t.baseUrl !== undefined;
+          return t.baseUrl !== undefined && !(t.key !== undefined && isPlainHttp(t.baseUrl));
       }
     },
     { message: 'key / base URL do not match the preset' },

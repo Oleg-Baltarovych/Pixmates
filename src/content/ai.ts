@@ -89,6 +89,12 @@ export const STEP_TOOL_RESULTS_TOKENS_EST = 2_000;
  * reasoning (F9) fit with room.
  */
 export const STEP_OUTPUT_TOKENS_MAX = 1_000;
+/**
+ * The most history rows one read returns (`storage/db.ts` `loadMessages`; the bubble's history and the prompt window,
+ * which `HISTORY_MAX_TOKENS` trims further). One below the port's `messagesMax` (64), so a full window plus the new
+ * user message still fits a `turn` (a content test keeps it there).
+ */
+export const HISTORY_ROWS_MAX = 63;
 /** Stored conversations older than this many days are pruned on open (migration 002). */
 export const HISTORY_KEEP_DAYS = 30;
 /** Memory facts in a prompt: 3–7 (SPEC §6.5); `textMax` per fact (it is user-visible and editable text). */
@@ -104,6 +110,15 @@ export const MEMORY_FACTS = { min: 3, max: 7, textMax: 200 } as const;
  * only 6–12 turns a day; at Haiku prices 500k is ≤ $0.25 a day. The counting rule is unchanged.
  */
 export const DAILY_TOKEN_BUDGET = 500_000;
+/**
+ * The lowest daily budget a user (or a hand-edited `settings.json`) may set: one worst-case built-in turn, so a set
+ * budget never silently means "no model calls". Basis: core `turnEstimate` with `STEP_CAP.builtin` 4 steps ×
+ * (`STABLE_PREFIX_TOKENS_EST` 1 500 + `HISTORY_MAX_TOKENS` 3 000 + ⌈(`USER_MESSAGE_MAX` + 7 × 200 memory chars) / 3⌉
+ * 1 134 + ⌈`CLIPBOARD_MAX` / 3⌉ 1 334 + `STEP_TOOL_RESULTS_TOKENS_EST` 2 000 + `STEP_OUTPUT_TOKENS_MAX` 1 000) = 39 872,
+ * rounded up. A content test keeps it ≥ that estimate and ≤ `DAILY_TOKEN_BUDGET`. There is no "off" value: an off
+ * switch is not an owner decision (D-44 keeps the budget as the safety net). M-MCP's 6-step cap raises the worst case.
+ */
+export const DAILY_BUDGET_MIN = 40_000;
 /** The measured cost per message replaces the preset hint once this many messages have been counted. */
 export const MEASURED_HINT_MIN_MESSAGES = 20;
 

@@ -6,15 +6,28 @@
 // again after it is decrypted. `no-secrets` (the plan's `planTurn` provider state): encryption is unavailable, or a
 // stored blob does not decrypt (another Windows user or machine) or decrypts to something that is not a key. Logs name
 // the slot and a code, never a key, a blob or an error message (it may quote input).
-import { readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+// The custom endpoint's key is bound to its destination (M2-10/11 review): stored with the `https:` origin it was
+// saved for (`destinationOf`, shared), and `getKey` / `hasKey` answer `none` / false for any other origin, so a changed
+// base URL never receives the old key. A key is never saved for a plain `http:` destination (a loopback server needs
+// none). Version 1 files stored the custom blob without an origin: it is dropped on read (fail closed, logged).
+// A file this version cannot read (a newer version, an unknown shape, not JSON, oversized, a read error other than
+// "missing") gives no keys and is never overwritten: `setKey` / `clearKey` fail until the user removes it.
+// Protection: DPAPI binds a blob to this Windows user, so any process running as the same user can decrypt it (SPEC
+// §10). The file `mode 0o600` is no protection on NTFS (Node ignores it there); it only matters elsewhere. Writes are
+// durable: temp file written and fsynced, then renamed over the old one.
+import { closeSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { PresetId } from '../../content/providers.ts';
-import { apiKeySchema } from '../../shared/ai-worker.ts';
+import { apiKeySchema, destinationOf } from '../../shared/ai-worker.ts';
 
 export const SECRETS_FILE = 'secrets.json';
-const SECRETS_VERSION = 1;
-/** A few base64 blobs; anything larger is not this file and is not read. */
+/** v2: the custom endpoint's entry is `{ blob, origin }` (v1: a bare blob, read with that entry dropped). */
+const SECRETS_VERSION = 2;
+/**
+ * A few base64 blobs; a larger main file is not this file and is not read (there is no journal sidecar: the size
+ * gate is on `secrets.json` itself).
+ */
 const SECRETS_MAX_BYTES = 64 * 1024;
 /** A blob of a key of `keyMax` chars is well under this (DPAPI adds a header of a few hundred bytes). */
 const BLOB_MAX_CHARS = 8 * 1024;
@@ -44,24 +57,43 @@ export type SecretsState = 'available' | 'no-secrets';
 
 export type KeyRead =
   | { readonly kind: 'key'; readonly key: string }
-  /** No key saved for that slot (or the preset takes none). */
+  /** No key saved for that slot and destination (or the preset takes none). */
   | { readonly kind: 'none' }
   /** A key is saved but cannot be read now. */
   | { readonly kind: 'no-secrets' };
 
-export type SetKeyResult =
-  { readonly ok: true } | { readonly ok: false; readonly code: 'invalid' | 'no-slot' | 'no-secrets' | 'write-failed' };
+/** Why the file cannot be written: it is from a newer version, or this version cannot read it (kept as it is). */
+export type WriteRefusal = 'write-failed' | 'newer-file';
 
+export type SetKeyResult =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly code: 'invalid' | 'invalid-destination' | 'no-slot' | 'no-secrets' | WriteRefusal;
+    };
+
+export type ClearKeyResult = { readonly ok: true } | { readonly ok: false; readonly code: WriteRefusal };
+
+/**
+ * `destination` = `destinationOf(baseUrl)` of the endpoint the key is for. The custom endpoint's slot requires it
+ * (compared with `===`); the Anthropic slot ignores it (the SDK's own endpoint).
+ */
 export interface SecretsStore {
   state(): SecretsState;
-  /** A key is saved for the preset's slot (readable or not). Never the key itself: this is what IPC may show. */
-  hasKey(preset: PresetId): boolean;
+  /**
+   * A key is saved for the preset's slot (and, for the custom endpoint, for this destination), readable or not. Never
+   * the key itself: this is what IPC may show.
+   */
+  hasKey(preset: PresetId, destination?: string): boolean;
   /** Decrypts the slot's key for one turn; the caller must not keep it. */
-  getKey(preset: PresetId): KeyRead;
-  /** Trims and validates the pasted key, then stores it encrypted, replacing the slot's key. */
-  setKey(preset: PresetId, pasted: string): SetKeyResult;
-  /** Removes the slot's key (a no-op when none). A disk error is logged. */
-  clearKey(preset: PresetId): void;
+  getKey(preset: PresetId, destination?: string): KeyRead;
+  /**
+   * Trims and validates the pasted key, then stores it encrypted, replacing the slot's key. The custom endpoint's key
+   * needs an `https:` destination (`invalid-destination` otherwise).
+   */
+  setKey(preset: PresetId, pasted: string, destination?: string): SetKeyResult;
+  /** Removes the slot's key (ok when there is none). A disk error is logged. */
+  clearKey(preset: PresetId): ClearKeyResult;
 }
 
 export interface SecretsOptions {
@@ -73,21 +105,38 @@ export interface SecretsOptions {
 }
 
 const blobSchema = z.base64().min(1).max(BLOB_MAX_CHARS);
+/** An `https:` origin exactly as `destinationOf` gives it (a key never goes over plain `http:`). */
+const keyOriginSchema = z
+  .string()
+  .refine((value) => value.startsWith('https:') && destinationOf(value) === value, { message: 'not an https origin' });
+const customEntrySchema = z.object({ blob: blobSchema, origin: keyOriginSchema }).strict();
 const fileSchema = z
   .object({
     version: z.literal(SECRETS_VERSION),
-    keys: z.partialRecord(z.enum(KEY_SLOTS), blobSchema),
+    keys: z.object({ anthropic: blobSchema.optional(), 'openai-compatible': customEntrySchema.optional() }).strict(),
   })
   .strict();
+const fileSchemaV1 = z.object({ version: z.literal(1), keys: z.partialRecord(z.enum(KEY_SLOTS), blobSchema) }).strict();
+const versionSchema = z.object({ version: z.int() });
 
-type Blobs = Partial<Record<KeySlot, string>>;
+interface Entries {
+  readonly anthropic?: string | undefined;
+  readonly 'openai-compatible'?: { readonly blob: string; readonly origin: string } | undefined;
+}
+
+type FileRead =
+  | { readonly kind: 'ok'; readonly entries: Entries }
+  /** Unreadable or unknown: no keys, never overwritten. */
+  | { readonly kind: 'locked'; readonly refusal: WriteRefusal };
 
 export function openSecrets({ dir, log, safeStorage }: SecretsOptions): SecretsStore {
   const path = join(dir, SECRETS_FILE);
   const report = (why: string): void => {
     log(`[secrets] ${SECRETS_FILE} ${why}`);
   };
-  let blobs: Blobs = read(path, report);
+  const read = readFile(path, report);
+  let entries: Entries = read.kind === 'ok' ? read.entries : {};
+  const locked: WriteRefusal | undefined = read.kind === 'locked' ? read.refusal : undefined;
   /** Slots whose blob did not decrypt, reported once each per session. */
   const reported = new Set<KeySlot>();
 
@@ -99,16 +148,30 @@ export function openSecrets({ dir, log, safeStorage }: SecretsOptions): SecretsS
     }
   };
 
-  /** Writes `next` (tmp file + rename); false when it did not reach the disk. */
-  const save = (next: Blobs): boolean => {
+  /** The slot's blob for this destination (the custom slot only for its own origin). */
+  const blobFor = (slot: KeySlot, destination: string | undefined): string | undefined => {
+    if (slot === 'anthropic') return entries.anthropic;
+    const entry = entries['openai-compatible'];
+    return entry !== undefined && destination !== undefined && entry.origin === destination ? entry.blob : undefined;
+  };
+
+  /** Writes `next` durably (temp file, fsync, rename); false when it did not reach the disk. */
+  const save = (next: Entries): boolean => {
     const tmp = `${path}.tmp`;
+    let fd: number | undefined;
     try {
-      writeFileSync(tmp, JSON.stringify({ version: SECRETS_VERSION, keys: next }), { mode: 0o600 });
+      // `mode` has no effect on NTFS (see the header); DPAPI is the protection.
+      fd = openSync(tmp, 'w', 0o600);
+      writeSync(fd, JSON.stringify({ version: SECRETS_VERSION, keys: next }));
+      fsyncSync(fd);
+      closeSync(fd);
+      fd = undefined;
       renameSync(tmp, path);
-      blobs = next;
+      entries = next;
       return true;
     } catch (error) {
       report(`not saved (${errorCode(error)})`);
+      if (fd !== undefined) closeQuietly(fd);
       rmSync(tmp, { force: true });
       return false;
     }
@@ -116,13 +179,13 @@ export function openSecrets({ dir, log, safeStorage }: SecretsOptions): SecretsS
 
   return {
     state: () => (available() ? 'available' : 'no-secrets'),
-    hasKey(preset) {
+    hasKey(preset, destination) {
       const slot = keySlotOf(preset);
-      return slot !== null && blobs[slot] !== undefined;
+      return slot !== null && blobFor(slot, destination) !== undefined;
     },
-    getKey(preset) {
+    getKey(preset, destination) {
       const slot = keySlotOf(preset);
-      const blob = slot === null ? undefined : blobs[slot];
+      const blob = slot === null ? undefined : blobFor(slot, destination);
       if (slot === null || blob === undefined) return { kind: 'none' };
       if (!available()) return { kind: 'no-secrets' };
       let plain: string;
@@ -141,11 +204,14 @@ export function openSecrets({ dir, log, safeStorage }: SecretsOptions): SecretsS
       }
       return { kind: 'key', key: key.data };
     },
-    setKey(preset, pasted) {
+    setKey(preset, pasted, destination) {
       const slot = keySlotOf(preset);
       if (slot === null) return { ok: false, code: 'no-slot' };
-      const key = apiKeySchema.min(1).safeParse(pasted.trim());
+      const key = apiKeySchema.safeParse(pasted.trim());
       if (!key.success) return { ok: false, code: 'invalid' };
+      const origin = slot === 'openai-compatible' ? keyOriginSchema.safeParse(destination) : undefined;
+      if (origin?.success === false) return { ok: false, code: 'invalid-destination' };
+      if (locked !== undefined) return { ok: false, code: locked };
       if (!available()) return { ok: false, code: 'no-secrets' };
       let blob: string;
       try {
@@ -155,45 +221,67 @@ export function openSecrets({ dir, log, safeStorage }: SecretsOptions): SecretsS
         report(`${slot} key not encrypted`);
         return { ok: false, code: 'write-failed' };
       }
-      if (!save({ ...blobs, [slot]: blob })) return { ok: false, code: 'write-failed' };
+      const next: Entries =
+        origin === undefined
+          ? { ...entries, anthropic: blob }
+          : { ...entries, 'openai-compatible': { blob, origin: origin.data } };
+      if (!save(next)) return { ok: false, code: 'write-failed' };
       reported.delete(slot);
       return { ok: true };
     },
     clearKey(preset) {
       const slot = keySlotOf(preset);
-      if (slot === null || blobs[slot] === undefined) return;
-      save(Object.fromEntries(Object.entries(blobs).filter(([name]) => name !== slot)));
+      if (slot === null) return { ok: true };
+      // A locked file may hold this slot in a shape this version cannot read: never reported as cleared.
+      if (locked !== undefined) return { ok: false, code: locked };
+      if (entries[slot] === undefined) return { ok: true };
+      return save({ ...entries, [slot]: undefined }) ? { ok: true } : { ok: false, code: 'write-failed' };
     },
   };
 }
 
-/** The stored blobs; empty (logged) when the file is missing, unreadable or not of this shape. */
-function read(path: string, report: (why: string) => void): Blobs {
+/** The stored entries (empty when missing), or `locked` (logged): the file is there but this version cannot use it. */
+function readFile(path: string, report: (why: string) => void): FileRead {
+  const lockedBecause = (why: string, refusal: WriteRefusal = 'write-failed'): FileRead => {
+    report(`${why}: no keys, kept as it is (not overwritten)`);
+    return { kind: 'locked', refusal };
+  };
   let text: string;
   try {
     if (statSync(path).size > SECRETS_MAX_BYTES) {
-      report(`is larger than ${String(SECRETS_MAX_BYTES)} bytes: no keys`);
-      return {};
+      return lockedBecause(`is larger than ${String(SECRETS_MAX_BYTES)} bytes`);
     }
     text = readFileSync(path, 'utf8');
   } catch (error) {
-    if (errorCode(error) !== 'ENOENT') report(`unreadable (${errorCode(error)}): no keys`);
-    return {};
+    if (errorCode(error) === 'ENOENT') return { kind: 'ok', entries: {} };
+    return lockedBecause(`unreadable (${errorCode(error)})`);
   }
   let json: unknown;
   try {
     json = JSON.parse(text);
   } catch {
     // The parse error quotes the file: only the fact is kept.
-    report('is not valid JSON: no keys');
-    return {};
+    return lockedBecause('is not valid JSON');
   }
-  const parsed = fileSchema.safeParse(json);
-  if (!parsed.success) {
-    report('has an unknown shape: no keys');
-    return {};
+  const version = versionSchema.safeParse(json);
+  if (version.success && version.data.version > SECRETS_VERSION) {
+    return lockedBecause(`is from a newer version (${String(version.data.version)})`, 'newer-file');
   }
-  return parsed.data.keys;
+  const current = fileSchema.safeParse(json);
+  if (current.success) return { kind: 'ok', entries: current.data.keys };
+  const v1 = fileSchemaV1.safeParse(json);
+  if (!v1.success) return lockedBecause('has an unknown shape');
+  const { anthropic, 'openai-compatible': custom } = v1.data.keys;
+  if (custom !== undefined) report('openai-compatible key has no saved endpoint (version 1): dropped, set it again');
+  return { kind: 'ok', entries: anthropic === undefined ? {} : { anthropic } };
+}
+
+function closeQuietly(fd: number): void {
+  try {
+    closeSync(fd);
+  } catch {
+    // Already reported through the write error.
+  }
 }
 
 function errorCode(error: unknown): string {

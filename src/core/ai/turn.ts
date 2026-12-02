@@ -30,10 +30,12 @@ export type TurnTrigger =
 export type ProviderState = 'ready' | 'none' | 'no-secrets';
 
 /**
- * The «what goes to the provider» disclosure (SPEC §6.5). Main keeps the acknowledgement per destination class and
- * resets it when the class changes: local loopback ↔ cloud, or a new endpoint host. Ollama on loopback passes `acked`.
- * After the user acknowledges, main runs `planTurn` again with a fresh clipboard read and a fresh `budgetVerdict` —
- * it never replays the plan that asked for the disclosure.
+ * The «what goes to the provider» disclosure (SPEC §6.5). Main stores the acknowledged destination (`settings.json`
+ * `ai.disclosureAck` = `destinationOf(baseUrl)`, an origin: scheme + host + port) and passes `acked` only when it is
+ * `===` the turn's destination. A loopback destination needs no ack (`acked`), and selecting one stores null, so cloud
+ * A → local → A asks again, as does B → A or any change of host, port or scheme. After the user acknowledges, main runs
+ * `planTurn` again with a fresh clipboard read and a fresh `budgetVerdict` — it never replays the plan that asked for
+ * the disclosure.
  */
 export type DisclosureState = 'acked' | 'needed';
 
@@ -183,7 +185,10 @@ export interface DailyUsage {
 export interface BudgetInput {
   /** Today's counter: the sum of every provider's `usage_daily` row for today's local day, or null before any. */
   readonly usage: DailyUsage | null;
-  /** Tokens per local day (the user's setting, default `DAILY_TOKEN_BUDGET`); 0 = no model calls. */
+  /**
+   * Tokens per local day: the user's setting (≥ `DAILY_BUDGET_MIN`, default `DAILY_TOKEN_BUDGET`; there is no "off").
+   * A smaller value still gets a verdict (0 admits no call), it is just never stored.
+   */
   readonly limit: number;
   /** The whole turn's reservation: `turnEstimate(…)` (≥ 0). */
   readonly estimate: number;

@@ -4,6 +4,7 @@
 import { rmSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { turnEstimate } from '../../../src/core/ai/turn.ts';
+import { AI_WORKER_LIMITS } from '../../../src/shared/limits.ts';
 import { AI_ACTION_FALLBACK, AI_ACTIONS, CHAT_BODY, CHAT_EMOTIONS, NEUTRAL } from '../../../src/content/ai-actions.ts';
 import {
   AI_UNLOAD_IDLE_MS,
@@ -11,9 +12,11 @@ import {
   CHAT_KEEP_HIDDEN_MS,
   CHAT_SEND_RATE,
   CLIPBOARD_MAX,
+  DAILY_BUDGET_MIN,
   DAILY_TOKEN_BUDGET,
   HISTORY_KEEP_DAYS,
   HISTORY_MAX_TOKENS,
+  HISTORY_ROWS_MAX,
   MCP_LIMITS,
   MEASURED_HINT_MIN_MESSAGES,
   MEMORY_FACTS,
@@ -115,6 +118,21 @@ describe('content/ai.ts numbers (M2-03)', () => {
     const boundary = at(PROVIDER_PRESETS.haiku.prices.tiers, 0).upToPromptTokens;
     if (boundary === null) throw new Error('tier 1 must have an upper bound');
     expect(perStep * 10).toBeLessThanOrEqual(boundary);
+  });
+
+  it('a full history read plus the new user message fits one port turn', () => {
+    expect(HISTORY_ROWS_MAX + 1).toBeLessThanOrEqual(AI_WORKER_LIMITS.messagesMax);
+  });
+
+  it('the budget floor admits one worst-case built-in turn and stays below the default (M2-10/11 review)', () => {
+    const worstTurn = turnEstimate({
+      historyTokens: HISTORY_MAX_TOKENS,
+      messageChars: USER_MESSAGE_MAX + MEMORY_FACTS.max * MEMORY_FACTS.textMax,
+      attachmentChars: CLIPBOARD_MAX,
+      maxSteps: STEP_CAP.builtin,
+    });
+    expect(DAILY_BUDGET_MIN).toBeGreaterThanOrEqual(worstTurn);
+    expect(DAILY_BUDGET_MIN).toBeLessThanOrEqual(DAILY_TOKEN_BUDGET);
   });
 
   it('the bubble window is dropped long before the worker is unloaded, and the unload is minutes, not seconds', () => {

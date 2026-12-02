@@ -5,9 +5,11 @@
 // the one backup slot before the first overwrite. Logs name the reason or the fields, never the file text. A file
 // from a newer app version is read for the fields this version knows and never overwritten. No secrets here: API keys
 // live in `secrets.ts` (safeStorage); an unknown field (a pasted `apiKey`) is dropped on load and on the next write.
-// v2 (plan M2-11) adds `ai`: preset (none pre-selected, D-36), model, endpoint, daily token budget and the host whose
-// data disclosure the user acknowledged (M2-06 review: the ack is per destination; a loopback endpoint needs none, a
-// change of host asks again). A v1 file migrates by adding the `ai` defaults; each `ai` field falls back on its own.
+// v2 (plan M2-11) adds `ai`: preset (none pre-selected, D-36), model, endpoint, daily token budget (floor
+// `DAILY_BUDGET_MIN`, one worst-case turn: there is no "off"; a smaller hand-edited value falls back to the default)
+// and the destination whose data disclosure the user acknowledged: an origin exactly as `destinationOf` gives it,
+// compared with `===` only (M2-10/11 review; a loopback destination needs none and main stores null for it, so any
+// change of destination asks again). A v1 file migrates by adding the `ai` defaults; each `ai` field falls back alone.
 import { copyFileSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { ipcMain } from 'electron';
@@ -21,9 +23,9 @@ import {
   SIZE_PRESETS_DIP,
 } from '../../content/stage.ts';
 import type { SizePreset } from '../../content/stage.ts';
-import { DAILY_TOKEN_BUDGET } from '../../content/ai.ts';
+import { DAILY_BUDGET_MIN, DAILY_TOKEN_BUDGET } from '../../content/ai.ts';
 import { PRESET_IDS } from '../../content/providers.ts';
-import { baseUrlSchema } from '../../shared/ai-worker.ts';
+import { baseUrlSchema, destinationOf } from '../../shared/ai-worker.ts';
 import { AI_WORKER_LIMITS } from '../../shared/limits.ts';
 import { PACK_ID } from '../../shared/pack.ts';
 import type { StoragePersistence } from './persistence.ts';
@@ -51,11 +53,10 @@ const ELECTRON_STORE_CHANNEL = 'electron-store-get-data';
 
 const sizePreset = z.custom<SizePreset>((v) => typeof v === 'string' && Object.hasOwn(SIZE_PRESETS_DIP, v));
 
-/** A DNS host name or IP literal as the URL parser gives it (lowercase, no port or path). */
-const hostSchema = z
-  .string()
-  .max(253)
-  .regex(/^(?:\[[0-9a-f:.]+\]|[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)$/u);
+/** A destination exactly as `destinationOf` gives it (an origin: no path, lowercase, punycode, no default port). */
+const destinationSchema = baseUrlSchema.refine((value) => destinationOf(value) === value, {
+  message: 'not an origin as destinationOf gives it',
+});
 
 /** Each field has its own default, so a bad one falls back alone (`readFields`). */
 const aiSchema = z.object({
@@ -65,10 +66,13 @@ const aiSchema = z.object({
   model: z.string().min(1).max(AI_WORKER_LIMITS.modelIdMax).nullable().default(null),
   /** The endpoint of a local or custom preset (`https:`, or `http:` to loopback); null = the preset's default. */
   baseUrl: baseUrlSchema.nullable().default(null),
-  /** Tokens per local day, 0 = off (the lower bound of one worst-case turn is the UI's and `ai:set`'s, M2-23). */
-  dailyTokenBudget: z.int().min(0).max(AI_WORKER_LIMITS.tokensMax).default(DAILY_TOKEN_BUDGET),
-  /** The non-loopback host whose disclosure the user acknowledged; another destination asks again (M2-18). */
-  disclosureAckHost: hostSchema.nullable().default(null),
+  /** Tokens per local day, at least one worst-case turn (`DAILY_BUDGET_MIN`; `ai:set` and the UI enforce it, M2-23). */
+  dailyTokenBudget: z.int().min(DAILY_BUDGET_MIN).max(AI_WORKER_LIMITS.tokensMax).default(DAILY_TOKEN_BUDGET),
+  /**
+   * The destination (`destinationOf`) whose disclosure the user acknowledged; any other destination asks again, a
+   * loopback one needs none and main writes null when it is selected (M2-18/M2-19).
+   */
+  disclosureAck: destinationSchema.nullable().default(null),
 });
 
 const settingsSchema = z.object({

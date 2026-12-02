@@ -9,6 +9,8 @@ import type { SafeStorageLike } from '../../../src/main/storage/secrets.ts';
 /** A fake key: never a real one (rules: fake keys only). */
 const KEY = 'sk-test-FAKE0123456789abcdef';
 const OTHER_KEY = 'sk-test-FAKE-other-key-9876';
+/** The custom endpoint's destination (`destinationOf` of its base URL). */
+const ORIGIN = 'https://llm.example.test';
 
 /**
  * A reversible fake of Electron `safeStorage`: XOR with a byte and a marker prefix, so the stored bytes never hold
@@ -56,6 +58,7 @@ const expectClean = (log: ReturnType<typeof newLog>): void => {
   }
 };
 const fileText = (): string => readFileSync(file(), 'utf8');
+const blobOf = (plain: string): string => safe.encryptString(plain).toString('base64');
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'pixmates-secrets-'));
@@ -86,7 +89,7 @@ describe('round trip', () => {
     expect(fileText()).not.toContain(KEY);
     const again = open();
     expect(again.secrets.getKey('opus')).toEqual({ kind: 'key', key: KEY });
-    expect(again.secrets.getKey('openai-compatible')).toEqual({ kind: 'none' });
+    expect(again.secrets.getKey('openai-compatible', ORIGIN)).toEqual({ kind: 'none' });
     expect(log).not.toHaveBeenCalled();
     expect(again.log).not.toHaveBeenCalled();
   });
@@ -94,12 +97,19 @@ describe('round trip', () => {
   it('slots are independent; clearKey removes one slot only and persists', () => {
     const { secrets } = open();
     secrets.setKey('haiku', KEY);
-    secrets.setKey('openai-compatible', OTHER_KEY);
-    secrets.clearKey('opus');
+    secrets.setKey('openai-compatible', OTHER_KEY, ORIGIN);
+    expect(secrets.clearKey('opus')).toEqual({ ok: true });
     expect(secrets.hasKey('haiku')).toBe(false);
     const again = open().secrets;
     expect(again.getKey('haiku')).toEqual({ kind: 'none' });
-    expect(again.getKey('openai-compatible')).toEqual({ kind: 'key', key: OTHER_KEY });
+    expect(again.getKey('openai-compatible', ORIGIN)).toEqual({ kind: 'key', key: OTHER_KEY });
+  });
+
+  it('clearKey of an empty slot or a preset without one is ok and writes nothing', () => {
+    const { secrets } = open();
+    expect(secrets.clearKey('haiku')).toEqual({ ok: true });
+    expect(secrets.clearKey('ollama')).toEqual({ ok: true });
+    expect(() => readFileSync(file())).toThrow();
   });
 
   it('a second setKey replaces the stored key', () => {
@@ -115,6 +125,73 @@ describe('round trip', () => {
     expect(secrets.setKey('ollama', KEY)).toEqual({ ok: false, code: 'no-slot' });
     expect(secrets.getKey('ollama')).toEqual({ kind: 'none' });
     expect(() => readFileSync(file())).toThrow();
+  });
+
+  it('leaves no temp file behind', () => {
+    open().secrets.setKey('haiku', KEY);
+    expect(() => readFileSync(`${file()}.tmp`)).toThrow();
+  });
+});
+
+describe('the custom endpoint key is bound to its origin (M2-10/11 review)', () => {
+  it('another origin (host, port, scheme or trailing dot) never gets the key, nor sees it as saved', () => {
+    const { secrets } = open();
+    expect(secrets.setKey('openai-compatible', KEY, ORIGIN)).toEqual({ ok: true });
+    expect(secrets.hasKey('openai-compatible', ORIGIN)).toBe(true);
+    const again = open().secrets;
+    for (const other of [
+      'https://evil.example',
+      'https://llm.example.test:8443',
+      'https://llm.example.test.',
+      'http://127.0.0.1:1234',
+    ]) {
+      expect(again.getKey('openai-compatible', other)).toEqual({ kind: 'none' });
+      expect(again.hasKey('openai-compatible', other)).toBe(false);
+    }
+    expect(again.getKey('openai-compatible')).toEqual({ kind: 'none' });
+    expect(again.getKey('openai-compatible', ORIGIN)).toEqual({ kind: 'key', key: KEY });
+  });
+
+  it('the Anthropic slot ignores a destination (the SDK has its own endpoint)', () => {
+    const { secrets } = open();
+    secrets.setKey('haiku', KEY, 'https://evil.example');
+    expect(secrets.getKey('opus', 'https://other.example')).toEqual({ kind: 'key', key: KEY });
+  });
+
+  it.each([
+    ['no destination', undefined],
+    ['a plain http destination (a loopback server needs no key)', 'http://127.0.0.1:1234'],
+    ['plain http to localhost', 'http://localhost:8080'],
+    ['a URL with a path, not an origin', 'https://llm.example.test/v1'],
+    ['an uppercase host, not a parsed origin', 'https://LLM.example.test'],
+    ['not a URL', 'llm.example.test'],
+  ])('setKey with %s → invalid-destination, nothing stored', (_name, destination) => {
+    const { secrets } = open();
+    expect(secrets.setKey('openai-compatible', KEY, destination)).toEqual({
+      ok: false,
+      code: 'invalid-destination',
+    });
+    expect(() => readFileSync(file())).toThrow();
+  });
+
+  it('a v1 file: the Anthropic key is kept, a custom key without its origin is dropped (fail closed, logged)', () => {
+    writeFileSync(
+      file(),
+      JSON.stringify({ version: 1, keys: { anthropic: blobOf(KEY), 'openai-compatible': blobOf(OTHER_KEY) } }),
+    );
+    const { secrets, log } = open();
+    expect(secrets.getKey('haiku')).toEqual({ kind: 'key', key: KEY });
+    expect(secrets.hasKey('openai-compatible', ORIGIN)).toBe(false);
+    expect(secrets.getKey('openai-compatible', ORIGIN)).toEqual({ kind: 'none' });
+    expect(log).toHaveBeenCalledOnce();
+    expect(log.mock.calls[0]?.[0]).toContain('openai-compatible');
+    expectClean(log);
+    // Writable: the next save rewrites it in the current shape, the Anthropic key kept.
+    expect(secrets.setKey('openai-compatible', OTHER_KEY, ORIGIN)).toEqual({ ok: true });
+    const again = open();
+    expect(again.secrets.getKey('haiku')).toEqual({ kind: 'key', key: KEY });
+    expect(again.secrets.getKey('openai-compatible', ORIGIN)).toEqual({ kind: 'key', key: OTHER_KEY });
+    expect(again.log).not.toHaveBeenCalled();
   });
 });
 
@@ -177,7 +254,7 @@ describe('no-secrets', () => {
     const { secrets, log } = open();
     secrets.setKey('haiku', KEY);
     const stored = JSON.parse(fileText()) as { keys: Record<string, string> };
-    stored.keys['anthropic'] = safe.encryptString('not a key\n').toString('base64');
+    stored.keys['anthropic'] = blobOf('not a key\n');
     writeFileSync(file(), JSON.stringify(stored));
     expect(open().secrets.getKey('haiku')).toEqual({ kind: 'no-secrets' });
     expectClean(log);
@@ -193,29 +270,45 @@ describe('no-secrets', () => {
   });
 });
 
-describe('an unusable secrets file', () => {
+describe('a secrets file this version cannot read is never overwritten (M2-10/11 review)', () => {
   it.each([
     ['not JSON', `{"keys": "${KEY}`],
-    ['a wrong shape', JSON.stringify({ version: 1, keys: { anthropic: 42 } })],
-    ['an unknown version', JSON.stringify({ version: 99, keys: {} })],
-    ['an unknown slot', JSON.stringify({ version: 1, keys: { other: 'AAAA' } })],
-    ['oversized', JSON.stringify({ version: 1, keys: {}, pad: 'x'.repeat(70_000) })],
-  ])('%s → no keys, one clean log line; a new key rewrites it', (_, text) => {
+    ['a wrong shape', JSON.stringify({ version: 2, keys: { anthropic: 42 } })],
+    [
+      'an old-shape custom entry in the current version',
+      JSON.stringify({ version: 2, keys: { 'openai-compatible': 'AAAA' } }),
+    ],
+    ['an unknown slot', JSON.stringify({ version: 2, keys: { other: 'AAAA' } })],
+    ['oversized', JSON.stringify({ version: 2, keys: {}, pad: 'x'.repeat(70_000) })],
+  ])('%s → no keys, one clean log line, read-only: setKey and clearKey fail, the file is kept', (_, text) => {
     writeFileSync(file(), text);
     const { secrets, log } = open();
     expect(secrets.hasKey('haiku')).toBe(false);
     expect(secrets.getKey('haiku')).toEqual({ kind: 'none' });
     expect(log).toHaveBeenCalledOnce();
     expectClean(log);
-    expect(secrets.setKey('haiku', OTHER_KEY)).toEqual({ ok: true });
-    expect(open().secrets.getKey('haiku')).toEqual({ kind: 'key', key: OTHER_KEY });
+    expect(secrets.setKey('haiku', OTHER_KEY)).toEqual({ ok: false, code: 'write-failed' });
+    expect(secrets.clearKey('haiku')).toEqual({ ok: false, code: 'write-failed' });
+    expect(fileText()).toBe(text);
   });
 
-  it('a directory in place of the file → no keys, a save fails as write-failed, never a throw', () => {
+  it('a newer version → newer-file; its other slot is preserved byte for byte', () => {
+    const text = JSON.stringify({ version: 99, keys: { anthropic: blobOf(KEY), future: { any: 'shape' } } });
+    writeFileSync(file(), text);
+    const { secrets, log } = open();
+    expect(secrets.setKey('openai-compatible', OTHER_KEY, ORIGIN)).toEqual({ ok: false, code: 'newer-file' });
+    expect(secrets.clearKey('haiku')).toEqual({ ok: false, code: 'newer-file' });
+    expect(fileText()).toBe(text);
+    expect(log).toHaveBeenCalledOnce();
+    expectClean(log);
+  });
+
+  it('a directory in place of the file → no keys, read-only, never a throw', () => {
     mkdirSync(file());
     const { secrets, log } = open();
     expect(secrets.getKey('haiku')).toEqual({ kind: 'none' });
     expect(secrets.setKey('haiku', KEY)).toEqual({ ok: false, code: 'write-failed' });
+    expect(secrets.clearKey('haiku')).toEqual({ ok: false, code: 'write-failed' });
     expectClean(log);
   });
 });

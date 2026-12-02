@@ -3,13 +3,17 @@
 // history, memory facts and daily usage. History holds only the user's text and the assistant's `say`, each with the
 // JSON taint of its turn (D-43); a taint that does not parse as `TaintSource[]` reads as `[external]`, never as clean.
 // Messages older than `HISTORY_KEEP_DAYS` are pruned at open (a conversation left empty goes too; facts and usage
-// stay). Values are stored exactly as the core emits them: mood and affinity unrounded, `updated_at` = the core's
-// stamp of the last gain, never the time of the write (mood drift is computed from it, `core/mood.ts`).
+// stay), in its own transaction after the journal pragmas: a prune that fails is logged (`prune skipped (code)`) and
+// the database stays usable; a clock behind the newest stored message skips it (an untrustworthy `now` judges no age).
+// Every message is written with its taint: the column's DEFAULT '[]' (migration 002, committed) is never relied on.
+// Values are stored exactly as the core emits them: mood and affinity unrounded, `updated_at` = the core's stamp of
+// the last gain, never the time of the write (mood drift is computed from it, `core/mood.ts`).
 // Opening is never destructive by surprise. An existing file is first opened read-only to read its version: a file
 // from a newer app version stays read-only and is never checked, written, checkpointed or replaced. Only a file this
 // version knows is checked (`quick_check`) and reopened read-write. The check reads every page of a file up to
 // `QUICK_CHECK_FULL_MAX_BYTES`; a larger file (a long history) has only its small tables checked, so the cost at open
-// stays bounded; damage in `messages` then shows as a failed read or write, never as a replaced file. A file SQLite calls corrupt is copied (with its
+// stays bounded; damage in `messages` then shows as a skipped prune or a failed read or write, never as a replaced or
+// unusable file. A file SQLite calls corrupt is copied (with its
 // `-wal`) to the one backup slot and replaced; when the copy fails it is left alone. A file that cannot be opened for
 // another reason (permissions, a lock, a directory in its place) is left alone. In both cases mood is not saved this
 // session (`unavailable` is final in M1, see CONTEXT). Logs name the reason and SQLite's result code, never file
@@ -24,7 +28,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { StatementSync } from 'node:sqlite';
 import { z } from 'zod';
-import { HISTORY_KEEP_DAYS, SAY_MAX, USER_MESSAGE_MAX } from '../../content/ai.ts';
+import { HISTORY_KEEP_DAYS, HISTORY_ROWS_MAX, SAY_MAX, USER_MESSAGE_MAX } from '../../content/ai.ts';
 import { MOOD_RANGE } from '../../content/mood.ts';
 import type { TaintSource } from '../../core/tools/policy.ts';
 import type { CharacterId, MoodState } from '../../core/types.ts';
@@ -82,13 +86,15 @@ export interface Db {
    */
   startConversation(characterId: CharacterId, startedAt: number): number | undefined;
   /**
-   * Appends a user text or an assistant `say` (never a tool result or the clipboard); its id, or undefined when
-   * nothing is stored. Throws on a message outside the schema (a caller bug) or after `close`.
+   * Appends a user text or an assistant `say` (never a tool result or the clipboard) with its taint. `no-conversation`:
+   * the conversation does not exist (pruned, or a stale id; nothing logged); `not-stored`: read-only, unavailable or a
+   * failed write. Throws on a message outside the schema (a caller bug) or after `close`.
    */
-  addMessage(message: NewMessage): number | undefined;
+  addMessage(message: NewMessage): AddMessageResult;
   /**
-   * The newest `limit` messages of a conversation, oldest first; empty when none can be read. An unreadable taint
-   * reads as `[external]` (logged once per call, without the value).
+   * The newest `limit` (≤ `HISTORY_ROWS_MAX`) messages of a conversation, oldest first; empty when none can be read.
+   * A row outside the schema (its text over the role's cap included) is skipped; an unreadable taint reads as
+   * `[external]` (each logged once per call, without the value). Throws on a limit or id outside the schema.
    */
   loadMessages(conversationId: number, limit: number): readonly StoredMessage[];
   /** `unavailable`: the file could not be opened or migrated, or a failed write could not be rolled back (final). */
@@ -106,6 +112,9 @@ export interface DbOptions {
 }
 
 export type MessageRole = 'user' | 'assistant';
+
+export type AddMessageResult =
+  { readonly ok: true; readonly id: number } | { readonly ok: false; readonly code: 'no-conversation' | 'not-stored' };
 
 /** A message as stored: the user's text or the assistant's `say`, with the taint of its turn (D-43). */
 export interface NewMessage {
@@ -145,14 +154,27 @@ const newMessageSchema = z.discriminatedUnion('role', [
   z.object({ ...messageFields, role: z.literal('user'), text: z.string().max(USER_MESSAGE_MAX), taint: taintSchema }),
   z.object({ ...messageFields, role: z.literal('assistant'), text: z.string().max(SAY_MAX), taint: taintSchema }),
 ]);
-/** A stored row (the SELECT aliases the columns); `taint` is parsed separately so a bad one never hides the row. */
-const messageRowSchema = z.object({
-  ...messageFields,
-  id: rowId,
-  role: z.enum(['user', 'assistant']),
-  text: z.string(),
-  taint: z.string(),
-});
+/**
+ * A stored row (the SELECT aliases the columns), its text capped per role as on write; `taint` is parsed separately so
+ * a bad one never hides the row.
+ */
+const messageRowSchema = z.discriminatedUnion('role', [
+  z.object({
+    ...messageFields,
+    id: rowId,
+    role: z.literal('user'),
+    text: z.string().max(USER_MESSAGE_MAX),
+    taint: z.string(),
+  }),
+  z.object({
+    ...messageFields,
+    id: rowId,
+    role: z.literal('assistant'),
+    text: z.string().max(SAY_MAX),
+    taint: z.string(),
+  }),
+]);
+const historyLimit = z.int().min(0).max(HISTORY_ROWS_MAX);
 
 /** `messages.taint` as stored → `TaintSource[]`; undefined when it is not JSON of that shape. */
 function parseTaint(stored: string): TaintSource[] | undefined {
@@ -298,8 +320,12 @@ export function openDb({ dir, log, now }: DbOptions): Db {
       const parsed = newMessageSchema.safeParse(message);
       if (!parsed.success) throw new TypeError('[db] a message outside the schema');
       const m = parsed.data;
-      return write((writer) =>
-        rowId.parse(
+      const result = write((writer): AddMessageResult => {
+        // Checked first so a stale id is its own answer, not a foreign-key failure logged as "not saved".
+        if (writer.prepare('SELECT 1 FROM conversations WHERE id = ?').get(m.conversationId) === undefined) {
+          return { ok: false, code: 'no-conversation' };
+        }
+        const id = rowId.parse(
           writer
             .prepare(
               `INSERT INTO messages
@@ -314,13 +340,19 @@ export function openDb({ dir, log, now }: DbOptions): Db {
               m.createdAt,
               m.inputTokens,
               m.outputTokens,
+              // Always explicit: the column default is never relied on.
               JSON.stringify(m.taint),
             )?.['id'],
-        ),
-      );
+        );
+        return { ok: true, id };
+      });
+      return result ?? { ok: false, code: 'not-stored' };
     },
     loadMessages(conversationId, limit) {
       if (closed) throw new Error('[db] loadMessages after close');
+      const parsedId = rowId.safeParse(conversationId);
+      const parsedLimit = historyLimit.safeParse(limit);
+      if (!parsedId.success || !parsedLimit.success) throw new TypeError('[db] a history read outside the schema');
       if (db === undefined) return [];
       let rows: unknown[];
       try {
@@ -332,7 +364,7 @@ export function openDb({ dir, log, now }: DbOptions): Db {
                FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?
              ) ORDER BY id`,
           )
-          .all(conversationId, Math.max(0, Math.trunc(limit)));
+          .all(parsedId.data, parsedLimit.data);
       } catch (error) {
         report(`history not read (${errorCode(error)})`);
         return [];
@@ -390,24 +422,21 @@ function connect(path: string, now: number, report: Report): Connection {
 }
 
 /**
- * Opens the file read-write (creating it when missing), migrates it from `from`, prunes old history and sets the
- * journal pragmas.
+ * Opens the file read-write (creating it when missing), migrates it from `from`, sets the journal pragmas, then prunes
+ * old history (a failed prune is logged and skipped: the database stays usable).
  */
 function prepare(path: string, from: number, now: number, report: Report): Connection {
   let db: DatabaseSync | undefined;
   try {
     db = openFile(path, false);
     migrate(db, from);
-    const pruneDb = db;
-    transaction(pruneDb, () => {
-      prune(pruneDb, now);
-    });
     const mode = db.prepare('PRAGMA journal_mode = WAL').get()?.['journal_mode'];
     if (mode !== 'wal') {
       const shown = typeof mode === 'string' && /^[a-z]{1,16}$/u.test(mode) ? mode : 'unknown';
       report(`kept journal_mode ${shown} instead of WAL: commits are slower, nothing is lost`);
     }
     db.exec('PRAGMA synchronous = NORMAL');
+    pruneOrSkip(db, now, report);
     return { db, state: 'persistent' };
   } catch (error) {
     if (db?.isOpen === true) db.close();
@@ -460,6 +489,28 @@ function checkSmallTables(db: DatabaseSync): boolean {
   return BOUNDED_CHECK_TABLES.filter((table) => present.has(table)).every((table) =>
     checkPassed(db.prepare(`PRAGMA quick_check(${table})`).all()),
   );
+}
+
+/**
+ * `prune` in its own transaction. Skipped (logged) when it fails — damage in `messages` above the `quick_check` bound,
+ * a lock — or when the newest stored message is later than `now`: the clock is behind what was stored, so it judges
+ * no age (a clock ahead is not detectable here and is accepted: the cutoff is days wide).
+ */
+function pruneOrSkip(db: DatabaseSync, now: number, report: Report): void {
+  try {
+    const newest = db.prepare('SELECT max(created_at) AS newest FROM messages').get()?.['newest'];
+    if (typeof newest === 'number' && newest > now) {
+      report('prune skipped (the clock is behind the newest message)');
+      return;
+    }
+    transaction(db, () => {
+      prune(db, now);
+    });
+  } catch (error) {
+    // A prune whose ROLLBACK failed closed the connection (`transaction`): that is an open failure, not a skip.
+    if (!db.isOpen) throw error;
+    report(`prune skipped (${errorCode(error)})`);
+  }
 }
 
 /**
