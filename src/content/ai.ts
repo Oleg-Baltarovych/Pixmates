@@ -95,10 +95,30 @@ export const CHARS_PER_TOKEN_EST = 3;
 export const STEP_TOOL_RESULTS_TOKENS_EST = 2_000;
 /**
  * Output tokens one step may produce (reasoning included); the worker passes it as the step's `maxOutputTokens`
- * (M2-16), so the estimate is a real bound. `SAY_MAX` 1 200 chars ≈ 400 tokens + the JSON wrapper + low-effort
+ * (M2-16) and the provider middleware caps every call at it whatever the caller passed (`main/ai/providers.ts`, M2-14
+ * review), so the estimate is a real bound. `SAY_MAX` 1 200 chars ≈ 400 tokens + the JSON wrapper + low-effort
  * reasoning (F9) fit with room.
  */
 export const STEP_OUTPUT_TOKENS_MAX = 1_000;
+/**
+ * SDK retries per model call (`maxRetries`, M2-16 passes it explicitly; the SDK default is 2). 0: a retry re-sends the
+ * whole prompt inside the turn's `TURN_TIMEOUT_MS` (a back-off can eat the clock and the user sees nothing), while a
+ * `busy` reply is shown in character at once and the user retries when the provider's `retry-after` allows (M2-18/21).
+ * One owner of retries: the user, never the SDK and never an automatic turn replay.
+ */
+export const PROVIDER_MAX_RETRIES = 0;
+/** `ai:test` probe timeout, ms (its own, on top of the caller's signal): one small GET, so a hang ends quickly. */
+export const PROBE_TIMEOUT_MS = 10_000;
+/**
+ * The most bytes the Ollama probe reads of `/api/tags` (the installed-model list; ≈ 300 bytes a model, so ~800 models).
+ * A longer reply is refused as `provider`, never parsed.
+ */
+export const PROBE_TAGS_MAX_BYTES = 256 * 1024;
+/**
+ * The most characters of an HTTP error body scanned for a billing / credit marker (`failureOfStatus`); the body itself
+ * never leaves the worker (codes only).
+ */
+export const ERROR_BODY_SCAN_MAX = 4_000;
 /**
  * The most history rows one read returns (`storage/db.ts` `loadMessages`; the bubble's history and the prompt window,
  * which `HISTORY_MAX_TOKENS` trims further). One below the port's `messagesMax` (64), so a full window plus the new
@@ -140,12 +160,23 @@ export const MEASURED_HINT_MIN_MESSAGES = 20;
 /**
  * Why a turn ended without a model answer, as the worker reports it (`shared/ai-worker.ts` `error{code}` reuses these,
  * so they live in content: shared must not import core values; `core/ai/turn.ts` `failureMoment` maps them to lines):
- * `provider` = a transient provider error; `auth` = key invalid / revoked, billing or spend limit; `local-down` = the
- * local server is not running or the model is not pulled; `offline` = no network; `timeout` = the answer was too slow.
- * An abort is not a failure: the worker's end code is `TurnFailure | 'aborted'`, handled in its own branch (the
- * `abort` line moment); a worker crash after the `AI_WORKER_RESTARTS` cap maps to `provider` → the `error` line.
+ * `provider` = a provider error or a request Pixmates itself refused; `auth` = key invalid / revoked, billing or credit
+ * (401 / 402 / 403, a 400 about billing); `local-down` = the local server is not running or the model is not pulled;
+ * `offline` = no network; `timeout` = the answer was too slow (incl. HTTP 408 / 504); `busy` = the provider is
+ * overloaded or rate-limited (429 / 503 / 529; transient); `model-unavailable` = the pinned cloud model is gone or not
+ * open to this account (404 on a cloud preset; ADR 003 addendum). The HTTP mapping is `main/ai/providers.ts`
+ * `failureOfStatus`. An abort is not a failure: the worker's end code is `TurnFailure | 'aborted'`, handled in its own
+ * branch (the `abort` line moment); a worker crash after the `AI_WORKER_RESTARTS` cap maps to `provider` → `error`.
  */
-export const TURN_FAILURES = ['provider', 'auth', 'local-down', 'offline', 'timeout'] as const;
+export const TURN_FAILURES = [
+  'provider',
+  'auth',
+  'local-down',
+  'offline',
+  'timeout',
+  'busy',
+  'model-unavailable',
+] as const;
 export type TurnFailure = (typeof TURN_FAILURES)[number];
 
 // --- Lifecycle (ADR 017, D-41) ---

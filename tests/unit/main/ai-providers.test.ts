@@ -4,17 +4,32 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { anthropic } from '@ai-sdk/anthropic';
-import { generateText, jsonSchema, tool } from 'ai';
+import {
+  APICallError,
+  generateText,
+  jsonSchema,
+  Output,
+  RetryError,
+  tool,
+  type JSONSchema7,
+  type ModelMessage,
+  type SystemModelMessage,
+} from 'ai';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   anthropicProviderOptions,
   buildModel,
+  failureOfError,
+  failureOfStatus,
   noRedirectFetch,
+  ollamaThink,
+  PixmatesRefusal,
   probeProvider,
   requireInstance,
   structuredMode,
   type ProviderRequest,
 } from '../../../src/main/ai/providers.ts';
+import { PROBE_TAGS_MAX_BYTES, STEP_OUTPUT_TOKENS_MAX } from '../../../src/content/ai.ts';
 import { PROVIDER_PRESETS } from '../../../src/content/providers.ts';
 
 interface Sent {
@@ -25,8 +40,10 @@ interface Sent {
   readonly redirect: string | undefined;
 }
 
-/** A `fetch` that records each request and answers `status` (no body worth parsing: the call then fails). */
-function recorder(status = 500): { fetch: typeof fetch; sent: Sent[] } {
+const ERROR_BODY = '{"error":{"type":"x","message":"x"}}';
+
+/** A `fetch` that records each request and answers `status` with `body` (by default no body worth parsing). */
+function recorder(status = 500, body: string = ERROR_BODY): { fetch: typeof fetch; sent: Sent[] } {
   const sent: Sent[] = [];
   const fake: typeof fetch = (input, init) => {
     if (init?.signal?.aborted === true) return Promise.reject(new DOMException('aborted', 'AbortError'));
@@ -43,7 +60,7 @@ function recorder(status = 500): { fetch: typeof fetch; sent: Sent[] } {
       body: typeof raw === 'string' ? JSON.parse(raw) : undefined,
       redirect: init?.redirect,
     });
-    return Promise.resolve(new Response('{"error":{"type":"x","message":"x"}}', { status }));
+    return Promise.resolve(new Response(body, { status }));
   };
   return { fetch: vi.fn(fake), sent };
 }
@@ -222,6 +239,151 @@ describe('Ollama', () => {
     const options = (sent.body as { options?: Record<string, unknown> }).options ?? {};
     for (const field of ['temperature', 'top_p', 'top_k']) expect(options).not.toHaveProperty(field);
   });
+
+  it('think is the content value (false by default) and a per-call reasoning never overrides it', async () => {
+    const sent = only(await callOnce(OLLAMA, undefined, { reasoning: 'high' }));
+    expect((sent.body as { think?: unknown }).think).toBe(false);
+  });
+
+  it('tag mode sends no format; a native call sends the schema once (reliable object generation off)', async () => {
+    const tag = only(await callOnce(OLLAMA, undefined));
+    expect(tag.body).not.toHaveProperty('format');
+    const schema: JSONSchema7 = { type: 'object', properties: { say: { type: 'string' } }, required: ['say'] };
+    const native = only(await callOnce(OLLAMA, undefined, { output: Output.object({ schema: jsonSchema(schema) }) }));
+    expect((native.body as { format?: unknown }).format).toMatchObject(schema);
+  });
+});
+
+describe('ollamaThink (per-model content value)', () => {
+  it('the default unless the model or its family is listed', () => {
+    const think = { default: false, models: { 'qwen3:8b': 'low', gpt: true } } as const;
+    expect(ollamaThink('llama3.2:3b', think)).toBe(false);
+    expect(ollamaThink('Qwen3:8B', think)).toBe('low');
+    expect(ollamaThink('qwen3:4b', think)).toBe(false);
+    expect(ollamaThink('gpt:20b', think)).toBe(true);
+    expect(ollamaThink('qwen3:4b')).toBe(PROVIDER_PRESETS.ollama.think.default);
+  });
+});
+
+describe('output cap: every call ≤ STEP_OUTPUT_TOKENS_MAX', () => {
+  it.each([
+    ['a larger caller value', { maxOutputTokens: 50_000 }],
+    ['no caller value', {}],
+  ] as const)('Anthropic max_tokens with %s', async (_name, extra) => {
+    const sent = only(await callOnce(HAIKU, KEY, extra));
+    const maxTokens = (sent.body as { max_tokens?: number }).max_tokens;
+    expect(maxTokens).toBeDefined();
+    expect(maxTokens).toBeLessThanOrEqual(STEP_OUTPUT_TOKENS_MAX);
+  });
+
+  it('a smaller caller value is kept', async () => {
+    const sent = only(await callOnce(HAIKU, KEY, { maxOutputTokens: 200 }));
+    expect((sent.body as { max_tokens?: number }).max_tokens).toBe(200);
+  });
+
+  it('Ollama num_predict and the custom endpoint max_tokens are capped too', async () => {
+    const ollama = only(await callOnce(OLLAMA, undefined, { maxOutputTokens: 50_000 }));
+    expect((ollama.body as { options?: { num_predict?: number } }).options?.num_predict).toBe(STEP_OUTPUT_TOKENS_MAX);
+    const custom = only(await callOnce(CUSTOM, KEY, { maxOutputTokens: 50_000 }));
+    expect((custom.body as { max_tokens?: number }).max_tokens).toBe(STEP_OUTPUT_TOKENS_MAX);
+  });
+});
+
+describe('strict middleware: nothing the preset did not choose reaches the wire', () => {
+  it('caller headers are dropped', async () => {
+    const sent = only(
+      await callOnce(HAIKU, KEY, { headers: { 'x-pixmates-test': '1', 'anthropic-beta': 'files-api' } }),
+    );
+    expect(sent.headers['x-pixmates-test']).toBeUndefined();
+    expect(sent.headers['anthropic-beta'] ?? '').not.toContain('files-api');
+  });
+
+  it('per-tool provider options and extras are dropped (name, description, schema only)', async () => {
+    const withOptions = tool({
+      description: 'disk',
+      inputSchema: jsonSchema({ type: 'object', properties: {} }),
+      inputExamples: [{ input: {} }],
+      providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' }, deferLoading: true } },
+      execute: () => 'x',
+    });
+    const sent = only(
+      await callOnce({ ...HAIKU, tools: ['get_disk_usage'] }, KEY, { tools: { get_disk_usage: withOptions } }),
+    );
+    const [wire] = (sent.body as { tools?: Record<string, unknown>[] }).tools ?? [];
+    expect(wire).toMatchObject({ name: 'get_disk_usage', description: 'disk' });
+    for (const field of ['cache_control', 'defer_loading', 'input_examples']) expect(wire).not.toHaveProperty(field);
+  });
+
+  /** One call with `messages` (and `instructions`); resolves to the refusal (or undefined) and what was sent. */
+  async function withMessages(messages: ModelMessage[], instructions?: SystemModelMessage) {
+    const rec = recorder();
+    const { model } = built(HAIKU, KEY, rec.fetch);
+    const error: unknown = await generateText({
+      model,
+      messages,
+      maxRetries: 0,
+      ...(instructions === undefined ? {} : { instructions }),
+    }).catch((e: unknown) => e);
+    return { error, sent: rec.sent };
+  }
+
+  it('a file part is refused before any request', async () => {
+    const { error, sent } = await withMessages([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'look' },
+          { type: 'file', data: new Uint8Array([1, 2, 3]), mediaType: 'application/pdf' },
+        ],
+      },
+    ]);
+    expect(error).toBeInstanceOf(PixmatesRefusal);
+    expect(sent).toEqual([]);
+  });
+
+  it('a message-level anthropic.cacheControl passes (the system breakpoint, M2-16)', async () => {
+    const { sent } = await withMessages([{ role: 'user', content: 'hi' }], {
+      role: 'system',
+      content: 'rules',
+      providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+    });
+    expect(only(sent).body).toMatchObject({ system: [{ text: 'rules', cache_control: { type: 'ephemeral' } }] });
+  });
+
+  it.each([
+    ['another anthropic key on a message', { anthropic: { cacheControl: { type: 'ephemeral' }, citations: true } }],
+    ['another provider namespace', { openai: { store: true } }],
+    ['a longer cache TTL', { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } }],
+  ] as const)('refuses %s before any request', async (_name, providerOptions) => {
+    const { error, sent } = await withMessages([{ role: 'user', content: 'hi', providerOptions }]);
+    expect(error).toBeInstanceOf(PixmatesRefusal);
+    expect(sent).toEqual([]);
+  });
+
+  it('refuses a part-level provider option before any request', async () => {
+    const { error, sent } = await withMessages([
+      { role: 'user', content: [{ type: 'text', text: 'hi', providerOptions: { anthropic: { citations: true } } }] },
+    ]);
+    expect(error).toBeInstanceOf(PixmatesRefusal);
+    expect(sent).toEqual([]);
+  });
+
+  it('the provider’s own echoed reasoning signature passes (a multi-step thinking turn needs it)', async () => {
+    const { sent } = await withMessages([
+      { role: 'user', content: 'hi' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'reasoning', text: 'hm', providerOptions: { anthropic: { signature: 'sig' } } },
+          { type: 'text', text: 'hello' },
+        ],
+      },
+      { role: 'user', content: 'and?' },
+    ]);
+    expect(only(sent).body).toMatchObject({
+      messages: [{}, { content: [{ type: 'thinking', signature: 'sig' }, { type: 'text' }] }, {}],
+    });
+  });
 });
 
 describe('tools: only the turn’s own function tools reach the call', () => {
@@ -301,30 +463,44 @@ describe('noRedirectFetch', () => {
       await new Promise<void>((resolve) => listening.listen(0, '127.0.0.1', resolve));
       const { port } = listening.address() as AddressInfo; // listen(0, host) always yields an AddressInfo
       const origin = `http://127.0.0.1:${String(port)}`;
-      await expect(noRedirectFetch(origin, globalThis.fetch)(`${origin}/api/chat`)).rejects.toThrow();
+      const error: unknown = await noRedirectFetch(
+        origin,
+        globalThis.fetch,
+      )(`${origin}/api/chat`).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
       expect(paths).toEqual(['/api/chat']);
+      // The real redirect refusal is a provider error, not «the local server is down».
+      expect(failureOfError(error, { cloud: false, local: true })).toBe('provider');
     });
   });
 });
 
-describe('structuredMode (M2-14 Ollama decision: per-model override)', () => {
-  it('follows the preset; an Ollama model in tagModels gets tag mode by id or family', () => {
+describe('structuredMode (M2-14 review: Ollama tag by default, native by allow-list)', () => {
+  it('follows the preset; an Ollama model is native only when it or its family is in nativeModels', () => {
     expect(structuredMode('haiku', 'claude-haiku-5-5')).toBe('native');
     expect(structuredMode('openai-compatible', 'x')).toBe('tag');
-    expect(structuredMode('ollama', 'qwen3:4b')).toBe('native');
-    expect(structuredMode('ollama', 'tiny:1b', ['tiny'])).toBe('tag');
-    expect(structuredMode('ollama', 'Tiny:1B', ['tiny:1b'])).toBe('tag');
-    expect(structuredMode('ollama', 'tinyllama:1b', ['tiny'])).toBe('native');
+    expect(structuredMode('ollama', 'my-own-model:7b')).toBe('tag');
+    expect(structuredMode('ollama', 'qwen3:4b', [])).toBe('tag');
+    expect(structuredMode('ollama', 'qwen3:4b', ['qwen3'])).toBe('native');
+    expect(structuredMode('ollama', 'Qwen3:4B', ['qwen3:4b'])).toBe('native');
+    expect(structuredMode('ollama', 'qwen3:8b', ['qwen3:4b'])).toBe('tag');
+    expect(structuredMode('ollama', 'qwen3-coder:30b', ['qwen3'])).toBe('tag');
+  });
+
+  it('buildModel reports tag for an Ollama model not on the allow-list', () => {
+    expect(built(OLLAMA, undefined, recorder().fetch).structured).toBe('tag');
   });
 });
 
 describe('probeProvider (ai:test: free endpoints only)', () => {
-  it('Anthropic: GET the models list with the key, no body', async () => {
-    const rec = recorder(200);
+  const TAGS = JSON.stringify({ models: [{ name: 'qwen3:4b', model: 'qwen3:4b' }, { name: 'llama3.2:latest' }] });
+
+  it('Anthropic: GET the preset model with the key, no body', async () => {
+    const rec = recorder(200, '{}');
     expect(await probeProvider(HAIKU, KEY, { fetch: rec.fetch })).toEqual({ ok: true });
     const sent = only(rec.sent);
     expect(sent).toMatchObject({
-      url: 'https://api.anthropic.com/v1/models?limit=1',
+      url: 'https://api.anthropic.com/v1/models/claude-haiku-5-5',
       method: 'GET',
       redirect: 'error',
     });
@@ -333,10 +509,33 @@ describe('probeProvider (ai:test: free endpoints only)', () => {
     expect(sent.body).toBeUndefined();
   });
 
-  it('Ollama: GET /api/tags on the loopback server', async () => {
-    const rec = recorder(200);
+  it('Anthropic: a 404 for the preset model → model-unavailable', async () => {
+    expect(await probeProvider(OPUS, KEY, { fetch: recorder(404).fetch })).toEqual({
+      ok: false,
+      code: 'model-unavailable',
+    });
+  });
+
+  it('Ollama: GET /api/tags on the loopback server; the model must be installed', async () => {
+    const rec = recorder(200, TAGS);
     expect(await probeProvider(OLLAMA, undefined, { fetch: rec.fetch })).toEqual({ ok: true });
     expect(only(rec.sent)).toMatchObject({ url: 'http://127.0.0.1:11434/api/tags', method: 'GET' });
+    expect(
+      await probeProvider({ ...OLLAMA, modelId: 'Llama3.2' }, undefined, { fetch: recorder(200, TAGS).fetch }),
+    ).toEqual({ ok: true });
+  });
+
+  it.each([
+    ['a model that is not pulled', TAGS, 'mistral:7b', 'local-down'],
+    ['another tag of a pulled family', TAGS, 'qwen3:8b', 'local-down'],
+    ['a reply that is not the tags list', '{"models":"x"}', 'qwen3:4b', 'provider'],
+    ['a reply that is not JSON', 'not json', 'qwen3:4b', 'provider'],
+    ['an oversize reply', `{"models":[],"pad":"${'x'.repeat(PROBE_TAGS_MAX_BYTES)}"}`, 'qwen3:4b', 'provider'],
+  ] as const)('Ollama: %s → %s', async (_name, body, modelId, code) => {
+    expect(await probeProvider({ ...OLLAMA, modelId }, undefined, { fetch: recorder(200, body).fetch })).toEqual({
+      ok: false,
+      code,
+    });
   });
 
   it('custom: GET <base>/models, Bearer only with a key', async () => {
@@ -353,11 +552,17 @@ describe('probeProvider (ai:test: free endpoints only)', () => {
     [401, 'auth'],
     [403, 'auth'],
     [402, 'auth'],
-    [429, 'provider'],
+    [429, 'busy'],
+    [529, 'busy'],
+    [504, 'timeout'],
     [500, 'provider'],
     [302, 'provider'],
   ] as const)('HTTP %i → %s', async (status, code) => {
     expect(await probeProvider(HAIKU, KEY, { fetch: recorder(status).fetch })).toEqual({ ok: false, code });
+  });
+
+  it('a custom 404 is a provider error (only a cloud preset pins its model)', async () => {
+    expect(await probeProvider(CUSTOM, KEY, { fetch: recorder(404).fetch })).toEqual({ ok: false, code: 'provider' });
   });
 
   it('a network failure: local → local-down, cloud → offline; an abort → timeout', async () => {
@@ -375,11 +580,103 @@ describe('probeProvider (ai:test: free endpoints only)', () => {
     });
   });
 
+  it('a hanging server ends at the probe’s own timeout even without a caller signal', async () => {
+    let seen: AbortSignal | undefined;
+    const hang: typeof fetch = (_input, init) =>
+      new Promise((_resolve, reject) => {
+        seen = init?.signal ?? undefined;
+        seen?.addEventListener('abort', () => {
+          reject(seen?.reason instanceof Error ? seen.reason : new DOMException('aborted', 'AbortError'));
+        });
+      });
+    expect(await probeProvider(HAIKU, KEY, { fetch: hang, timeoutMs: 5 })).toEqual({ ok: false, code: 'timeout' });
+    expect(seen?.aborted).toBe(true);
+  });
+
   it('an invalid request is refused without a request', async () => {
     const rec = recorder(200);
     expect(
       await probeProvider({ ...OLLAMA, baseUrl: 'http://10.0.0.2:11434' }, undefined, { fetch: rec.fetch }),
     ).toEqual({ ok: false, code: 'provider' });
     expect(rec.sent).toEqual([]);
+  });
+});
+
+describe('failureOfStatus (codes only; the body is scanned, never forwarded)', () => {
+  const CLOUD = { cloud: true } as const;
+  it.each([
+    [401, undefined, CLOUD, 'auth'],
+    [403, undefined, CLOUD, 'auth'],
+    [402, undefined, CLOUD, 'auth'],
+    [
+      400,
+      '{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low"}}',
+      CLOUD,
+      'auth',
+    ],
+    [400, '{"error":{"type":"billing_error","message":"x"}}', CLOUD, 'auth'],
+    [
+      429,
+      '{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}',
+      { cloud: false },
+      'auth',
+    ],
+    [400, '{"error":{"type":"invalid_request_error","message":"messages: bad"}}', CLOUD, 'provider'],
+    [404, undefined, CLOUD, 'model-unavailable'],
+    [404, undefined, { cloud: false }, 'provider'],
+    [408, undefined, CLOUD, 'timeout'],
+    [504, undefined, CLOUD, 'timeout'],
+    [429, '{"error":{"type":"rate_limit_error"}}', CLOUD, 'busy'],
+    [503, undefined, CLOUD, 'busy'],
+    [529, '{"error":{"type":"overloaded_error"}}', CLOUD, 'busy'],
+    [500, undefined, CLOUD, 'provider'],
+    [418, undefined, CLOUD, 'provider'],
+  ] as const)('%i %s → %s', (status, body, where, code) => {
+    expect(failureOfStatus(status, { ...where, body })).toBe(code);
+  });
+});
+
+describe('failureOfError', () => {
+  const CLOUD = { cloud: true, local: false } as const;
+  const apiError = (statusCode: number, responseBody?: string) =>
+    new APICallError({
+      message: 'sk-secret in text',
+      url: 'https://api.anthropic.com/v1/messages',
+      requestBodyValues: {},
+      statusCode,
+      ...(responseBody === undefined ? {} : { responseBody }),
+    });
+
+  it('an APICallError maps by its status; a RetryError by its last error', () => {
+    expect(failureOfError(apiError(529), CLOUD)).toBe('busy');
+    expect(failureOfError(apiError(404), CLOUD)).toBe('model-unavailable');
+    expect(failureOfError(apiError(401), CLOUD)).toBe('auth');
+    const retry = new RetryError({
+      message: 'x',
+      reason: 'maxRetriesExceeded',
+      errors: [apiError(500), apiError(503)],
+    });
+    expect(failureOfError(retry, CLOUD)).toBe('busy');
+  });
+
+  it('a Pixmates refusal is a provider error, never offline', () => {
+    expect(failureOfError(new PixmatesRefusal('a tool outside this turn'), CLOUD)).toBe('provider');
+    expect(failureOfError(new PixmatesRefusal('x'), { cloud: false, local: true })).toBe('provider');
+  });
+
+  it('a network TypeError: offline / local-down; one caused by a redirect: provider', () => {
+    expect(failureOfError(new TypeError('fetch failed'), CLOUD)).toBe('offline');
+    expect(failureOfError(new TypeError('fetch failed'), { cloud: false, local: true })).toBe('local-down');
+    const redirect = new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
+    expect(failureOfError(redirect, CLOUD)).toBe('provider');
+  });
+
+  it('the refusals the middleware and noRedirectFetch throw are PixmatesRefusal', async () => {
+    const rec = recorder(200);
+    const refused: unknown = await noRedirectFetch(
+      'https://api.anthropic.com',
+      rec.fetch,
+    )('https://evil.example.com/').catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(PixmatesRefusal);
   });
 });

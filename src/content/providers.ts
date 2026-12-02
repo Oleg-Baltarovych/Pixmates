@@ -34,7 +34,16 @@ export interface PriceTable {
 export interface AnthropicOptions {
   /** `output_config.effort`; adaptive thinking stays on (F9: thinking `disabled` + structured output may skip a tool call). */
   readonly effort: 'low' | 'medium' | 'high';
-  /** `cacheControl: ephemeral` on the stable prefix (system + persona + tool declarations). */
+  /**
+   * Top-level automatic caching (`cacheControl: ephemeral` on the request): Anthropic puts the breakpoint at the end of
+   * the prompt, so a later request reuses the prefix only if it is byte-identical up to that point and comes within
+   * 5 min — the next step of the same turn (same prompt + the step's tool results) and, across turns, only while the
+   * history before the new message is unchanged. A prompt shorter than the model's minimum cacheable length is not
+   * cached at all (the SDK docs list 4096 tokens for the 4.5 models; the 5.5 minimum is unverified — M2-27 checks
+   * `cacheReadTokens`). Layout that keeps the prefix stable (M2-16): tools → system (base rules + persona,
+   * byte-stable per conversation, its own message-level breakpoint) → history; memory facts, state summary and data
+   * blocks ride in the latest user message. M2-27 compares cost with and without; `false` if writes dominate.
+   */
   readonly cache: boolean;
 }
 
@@ -46,6 +55,9 @@ interface PresetCommon {
   /** `native` = structured output via the SDK; `tag` = the `[emotion]` prefix fallback (SPEC §6.2). */
   readonly structured: 'native' | 'tag';
 }
+
+/** Ollama's `think` request field: off, on, or a level (for the models that take one). */
+export type OllamaThink = boolean | 'low' | 'medium' | 'high';
 
 /** A preset with no provider options. */
 type NoOptions = Readonly<Record<string, never>>;
@@ -71,10 +83,18 @@ export interface LocalPreset extends PresetCommon {
   /** The server's own endpoint (loopback); the user may change it. Cloud and custom presets have none. */
   readonly defaultBaseUrl: string;
   /**
-   * Models that get the `[emotion]` tag mode instead of `structured` (M2-14 decision: a per-model override, filled from
-   * the M2-26 eval). An entry matches the exact model id or its family (the part before `:`), case-insensitively.
+   * The allow-list of models that get native structured output (Ollama `format` = the reply's JSON schema); every other
+   * model, a user's own included, gets `structured` (the `[emotion]` tag). M2-14 review decision: a model is added
+   * only after it passes the M2-26 tool cases (CPU, CPU + RAM, unavailable reader, disk) in native mode. An entry is
+   * lowercase and matches the exact model id or its family (the part before `:`), compared lowercased.
    */
-  readonly tagModels: readonly string[];
+  readonly nativeModels: readonly string[];
+  /**
+   * Ollama `think` per model (`default` for any model not listed; same matching as `nativeModels`). `false` by default:
+   * a thinking model's reasoning eats the step's output cap and, with `format`, may leave the final step empty (that
+   * degrades via `toSafeReply`). A per-call `reasoning` never overrides it (the middleware drops it).
+   */
+  readonly think: { readonly default: OllamaThink; readonly models: Readonly<Record<string, OllamaThink>> };
   readonly options: NoOptions;
 }
 
@@ -114,13 +134,14 @@ export const PROVIDER_PRESETS = {
     kind: 'local',
     recommended: true,
     advanced: false,
-    // Native structured output (Ollama `format` = the JSON schema); a model that fails it goes to `tagModels` (M2-14:
-    // a per-model override, filled from the M2-26 eval). A native reply that still fails to parse is read as tag text
-    // (`toSafeReply`), so it degrades to `neutral` instead of failing.
-    structured: 'native',
+    // The `[emotion]` tag by default (M2-14 review): native structured output only for models in `nativeModels`,
+    // each added after it passes the M2-26 native-mode tool cases. Any reply that fails to parse degrades via
+    // `toSafeReply` (tag text → `neutral`), never a failure.
+    structured: 'tag',
     modelId: null,
     defaultBaseUrl: 'http://127.0.0.1:11434',
-    tagModels: [],
+    nativeModels: [],
+    think: { default: false, models: {} },
     options: {},
   },
   haiku: {

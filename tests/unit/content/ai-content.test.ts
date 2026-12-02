@@ -208,9 +208,17 @@ describe('content/providers.ts (M2-03, D-25, D-36)', () => {
     expect(isLoopbackDestination(destination)).toBe(false);
   });
 
-  it('the Ollama default endpoint is loopback; tag overrides are lowercase model names', () => {
-    expect(isLoopbackDestination(PROVIDER_PRESETS.ollama.defaultBaseUrl)).toBe(true);
-    for (const name of PROVIDER_PRESETS.ollama.tagModels) expect(name).toMatch(/^[a-z0-9][a-z0-9._:/-]*$/);
+  it('the Ollama default endpoint is loopback; per-model entries are lowercase model names', () => {
+    const ollama = PROVIDER_PRESETS.ollama;
+    expect(isLoopbackDestination(ollama.defaultBaseUrl)).toBe(true);
+    for (const name of [...ollama.nativeModels, ...Object.keys(ollama.think.models)]) {
+      expect(name).toMatch(/^[a-z0-9][a-z0-9._:/-]*$/);
+    }
+  });
+
+  it('Ollama: the [emotion] tag and no thinking unless a model is listed (M2-14 review)', () => {
+    expect(PROVIDER_PRESETS.ollama.structured).toBe('tag');
+    expect(PROVIDER_PRESETS.ollama.think.default).toBe(false);
   });
 
   it('an unpriced preset never claims a cost: no price table on local / custom', () => {

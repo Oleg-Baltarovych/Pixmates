@@ -30,3 +30,11 @@ Use Vercel AI SDK 7 (`ai`) with `@ai-sdk/anthropic`, `@ai-sdk/openai-compatible`
 - The AI layer runs in a lazy Electron utility process that is ended after a long chat-idle period (ADR 017). Secrets,
   the DB, the clipboard and tool execution stay in main.
 - Step caps per SPEC §6.4: ≤ 4 with built-in tools only, ≤ 6 when MCP tools are offered (ADR 013).
+
+## Addendum (2026-12-02, M2-14 review)
+- **Cloud model ids change only with an app update.** The Anthropic presets pin one model id each
+  (`content/providers.ts`), and their dated prices are tied to that id; the user cannot type another one. When the
+  provider retires a pinned model, its 404 maps to the `model-unavailable` failure and the character says the
+  `modelUnavailable` line (update Pixmates or pick another option in settings), never a «try again».
+- **Escape hatch:** the advanced OpenAI-compatible preset takes any model id and base URL (no price shown), so a user
+  is never stuck between a retired model and the next release.

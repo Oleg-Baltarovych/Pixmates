@@ -83,6 +83,7 @@ describe('parseWorkerToMain (worker messages are untrusted for main)', () => {
 
   it('a turn ends with a failure code or an explicit aborted', () => {
     expect(TURN_END_CODES).toEqual([...TURN_FAILURES, 'aborted']);
+    expect(TURN_END_CODES).toEqual(expect.arrayContaining(['busy', 'model-unavailable']));
     for (const code of TURN_END_CODES) {
       expect(parseWorkerToMain({ type: 'stopped', id: ID, code })).toEqual({ type: 'stopped', id: ID, code });
     }

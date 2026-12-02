@@ -492,12 +492,22 @@ describe('failureMoment — worker error codes → template line moments (plan M
     ['local-down', 'localDown'],
     ['offline', 'offline'],
     ['timeout', 'timeout'],
+    ['busy', 'busy'],
+    ['model-unavailable', 'modelUnavailable'],
   ])('maps %s to the %s line', (failure, moment) => {
     expect(failureMoment(failure)).toBe(moment);
   });
 
   it('covers every failure code (TURN_FAILURES lives in content so shared can import it)', () => {
-    expect([...TURN_FAILURES].sort()).toEqual(['auth', 'local-down', 'offline', 'provider', 'timeout']);
+    expect([...TURN_FAILURES].sort()).toEqual([
+      'auth',
+      'busy',
+      'local-down',
+      'model-unavailable',
+      'offline',
+      'provider',
+      'timeout',
+    ]);
   });
 
   it('maps an unknown code to the generic error line', () => {

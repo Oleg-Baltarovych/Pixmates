@@ -236,7 +236,10 @@ export const budgetVerdict = (input: BudgetInput): BudgetVerdict => {
 
 // --- Failures (plan M2 Design → Shared, template line moments; the codes are `TURN_FAILURES` in content) ---
 
-export type FailureMoment = Extract<AiLineMoment, 'error' | 'authError' | 'localDown' | 'offline' | 'timeout'>;
+export type FailureMoment = Extract<
+  AiLineMoment,
+  'error' | 'authError' | 'localDown' | 'offline' | 'timeout' | 'busy' | 'modelUnavailable'
+>;
 
 const FAILURE_MOMENT: Record<TurnFailure, FailureMoment> = {
   provider: 'error',
@@ -244,6 +247,8 @@ const FAILURE_MOMENT: Record<TurnFailure, FailureMoment> = {
   'local-down': 'localDown',
   offline: 'offline',
   timeout: 'timeout',
+  busy: 'busy',
+  'model-unavailable': 'modelUnavailable',
 };
 
 /** The template line moment for a failed turn; an unknown code gets the generic `error` line. */

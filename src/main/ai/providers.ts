@@ -6,17 +6,36 @@
 //   its env fallback (`ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL`).
 // - The base URL is checked again here (`baseUrlSchema` + the preset's kind), whatever the port contract already did.
 // - Every request goes through `noRedirectFetch`: same origin as the destination only, `redirect: 'error'`.
-// - A middleware on every model drops `temperature` / `topP` / `topK` / `reasoning`, sets the preset's own provider
-//   options (Anthropic effort + adaptive thinking + prompt caching) and refuses any tool that is not one of the turn's
-//   own function tools — provider-defined tools and `ai-sdk-ollama`'s `webSearch` / `webFetch` never reach a call.
-// - Ollama structured mode (M2-14 decision): a per-model override (`tagModels` in content, filled from the M2-26 eval)
-//   instead of a retry; a native reply that still fails to parse degrades through `toSafeReply` as tag text.
+// - A strict middleware on every model (`callGuard`): only what the preset chose reaches the wire — sampling settings,
+//   `reasoning` and caller headers dropped, output capped at `STEP_OUTPUT_TOKENS_MAX`, provider options replaced by the
+//   preset's, tools reduced to the turn's own function tools (name, description, schema), prompt parts limited to
+//   text / tool-call / tool-result / reasoning, prompt-level provider options limited to `anthropic.cacheControl`
+//   (plus the provider's own echoed thinking metadata). Anything else is refused before a request (`PixmatesRefusal`).
+// - Ollama (M2-14 review): the `[emotion]` tag by default, native structured output only for `nativeModels`; the
+//   `ai-sdk-ollama` retry layers off (`reliableObjectGeneration` / `reliableToolCalling`: one request per step, the
+//   turn's own budget and timeout hold) and `think` from content. The worker uses plain `ai` `streamText`, not the
+//   `ai-sdk-ollama` wrappers; an empty final step degrades via `toSafeReply` (eval case in M2-26).
+// - Failures are codes only (`failureOfStatus` / `failureOfError`): an SDK message or body never leaves the worker.
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import { wrapLanguageModel, type LanguageModel, type LanguageModelMiddleware } from 'ai';
+import { APICallError, RetryError, wrapLanguageModel, type LanguageModel, type LanguageModelMiddleware } from 'ai';
 import { createOllama } from 'ai-sdk-ollama';
-import type { BuiltinToolId, TurnFailure } from '../../content/ai.ts';
-import { PROVIDER_PRESETS, type AnthropicOptions, type PresetId } from '../../content/providers.ts';
+import { z } from 'zod';
+import {
+  ERROR_BODY_SCAN_MAX,
+  PROBE_TAGS_MAX_BYTES,
+  PROBE_TIMEOUT_MS,
+  STEP_OUTPUT_TOKENS_MAX,
+  type BuiltinToolId,
+  type TurnFailure,
+} from '../../content/ai.ts';
+import {
+  PROVIDER_PRESETS,
+  type AnthropicOptions,
+  type LocalPreset,
+  type OllamaThink,
+  type PresetId,
+} from '../../content/providers.ts';
 import { apiKeySchema, baseUrlSchema, destinationOf, isLoopbackDestination } from '../../shared/ai-worker.ts';
 
 /** A provider model instance (the `LanguageModel` union minus its string form). */
@@ -40,6 +59,14 @@ export interface ProviderDeps {
   readonly fetch?: typeof fetch;
 }
 
+/**
+ * A request Pixmates itself refused (another origin, a tool or prompt part the turn did not choose, a string model id).
+ * Tagged so `failureOfError` maps it to `provider`, never to `offline` / `local-down`.
+ */
+export class PixmatesRefusal extends Error {
+  override readonly name = 'PixmatesRefusal';
+}
+
 /** Anthropic's API path under its origin, and the version header the probe sends (the SDK sends the same). */
 const ANTHROPIC_API_PATH = '/v1';
 const ANTHROPIC_VERSION = '2023-06-01';
@@ -54,7 +81,7 @@ type CallProviderOptions = NonNullable<CallOptions['providerOptions']>;
 export function requireInstance(model: LanguageModel): ModelInstance {
   if (typeof model === 'string') {
     // The id is not echoed: it is not needed to debug this.
-    throw new Error('Pixmates: string model ids are refused; pass a provider model instance');
+    throw new PixmatesRefusal('Pixmates: string model ids are refused; pass a provider model instance');
   }
   return model;
 }
@@ -70,9 +97,9 @@ export function noRedirectFetch(origin: string, base: typeof fetch): typeof fetc
     try {
       target = new URL(raw).origin;
     } catch {
-      return Promise.reject(new Error('Pixmates: request to an unparsable URL refused'));
+      return Promise.reject(new PixmatesRefusal('Pixmates: request to an unparsable URL refused'));
     }
-    if (target !== origin) return Promise.reject(new Error('Pixmates: request to another origin refused'));
+    if (target !== origin) return Promise.reject(new PixmatesRefusal('Pixmates: request to another origin refused'));
     return base(input, { ...init, redirect: 'error' });
   };
 }
@@ -82,23 +109,37 @@ export function anthropicProviderOptions(options: AnthropicOptions) {
   return {
     effort: options.effort,
     thinking: { type: 'adaptive' as const },
-    // Top-level `cache_control`: Anthropic places the breakpoint on the last cacheable block, so the stable prefix
-    // (tools + system + persona) and the history before the new message are reused on the next step / turn.
+    // Top-level automatic caching: Anthropic puts the breakpoint at the end of the prompt. A later request reuses it
+    // only for a byte-identical prefix within 5 min — the turn's next step, and the next turn only while the history
+    // before the new message is unchanged; below the model's minimum cacheable length nothing is cached (the SDK docs
+    // list 4096 tokens for the 4.5 models; 5.5 unverified, M2-27). See `AnthropicOptions.cache` for the prompt layout.
     ...(options.cache ? { cacheControl: { type: 'ephemeral' as const } } : {}),
   };
 }
 
-/** Structured output or the `[emotion]` tag for this preset and model (`tagModels`: by exact id or family). */
+/** The lowercased model id and its family (the part before `:`), the two keys a per-model content entry may use. */
+function modelKeys(modelId: string): readonly [id: string, family: string] {
+  const id = modelId.toLowerCase();
+  return [id, id.split(':')[0] ?? id];
+}
+
+/** Structured output or the `[emotion]` tag: Ollama is native only for a model (or family) in `nativeModels`. */
 export function structuredMode(
   preset: PresetId,
   modelId: string,
-  tagModels: readonly string[] = PROVIDER_PRESETS.ollama.tagModels,
+  nativeModels: readonly string[] = PROVIDER_PRESETS.ollama.nativeModels,
 ): 'native' | 'tag' {
   const config = PROVIDER_PRESETS[preset];
   if (config.kind !== 'local') return config.structured;
-  const id = modelId.toLowerCase();
-  const family = id.split(':')[0] ?? id;
-  return tagModels.some((entry) => entry === id || entry === family) ? 'tag' : config.structured;
+  const [id, family] = modelKeys(modelId);
+  return nativeModels.some((entry) => entry === id || entry === family) ? 'native' : config.structured;
+}
+
+/** Ollama's `think` for a model: its exact-id entry, else its family's, else the default. */
+export function ollamaThink(modelId: string, think: LocalPreset['think'] = PROVIDER_PRESETS.ollama.think): OllamaThink {
+  const [id, family] = modelKeys(modelId);
+  const models = new Map(Object.entries(think.models));
+  return models.get(id) ?? models.get(family) ?? think.default;
 }
 
 /** Where a valid request sends data, or undefined when the preset / model / base URL / key do not fit together. */
@@ -132,26 +173,106 @@ function targetOf(request: Omit<ProviderRequest, 'tools'>, key: string | undefin
   return { kind: 'custom', origin, baseUrl, key };
 }
 
-/** The per-call guard: no sampling settings, the preset's own provider options, only the turn's function tools. */
+type CallMessage = CallOptions['prompt'][number];
+type CallPart = Exclude<CallMessage['content'], string>[number];
+
+/** The prompt parts a turn uses: its text, the tool loop, and the provider's own reasoning (thinking) round-trip. */
+const ALLOWED_PARTS: ReadonlySet<string> = new Set(['text', 'tool-call', 'tool-result', 'reasoning']);
+/** Tool-result outputs that are plain data (no media, no provider-specific `content` items). */
+const ALLOWED_TOOL_OUTPUTS: ReadonlySet<string> = new Set([
+  'text',
+  'json',
+  'error-text',
+  'error-json',
+  'execution-denied',
+]);
+/**
+ * Prompt-level provider options a message or part may carry: `anthropic.cacheControl` (`{type: 'ephemeral'}` only,
+ * the M2-16 system breakpoint), plus the metadata Anthropic itself returns and the SDK echoes back on the next step
+ * (a thinking block's `signature` / `redactedData`, a tool call's `caller`) — without them a multi-step turn with
+ * adaptive thinking is refused by the API. Nothing else: no other namespace, no feature switches.
+ */
+const ECHOED_KEYS: Readonly<Partial<Record<string, ReadonlySet<string>>>> = {
+  reasoning: new Set(['signature', 'redactedData']),
+  'tool-call': new Set(['caller']),
+};
+
+function isEphemeral(value: unknown): boolean {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    Object.keys(value).length === 1 &&
+    (value as { type?: unknown }).type === 'ephemeral'
+  );
+}
+
+/** Whether a message's or part's provider options stay inside the allow-list above. */
+function allowedProviderOptions(options: CallMessage['providerOptions'], partType?: string): boolean {
+  if (options === undefined) return true;
+  const echoed = partType === undefined ? undefined : ECHOED_KEYS[partType];
+  return Object.entries(options).every(
+    ([namespace, values]) =>
+      namespace === 'anthropic' &&
+      Object.entries(values).every(([key, value]) =>
+        key === 'cacheControl' ? isEphemeral(value) : echoed?.has(key) === true,
+      ),
+  );
+}
+
+function allowedPart(part: CallPart): boolean {
+  if (!ALLOWED_PARTS.has(part.type) || !allowedProviderOptions(part.providerOptions, part.type)) return false;
+  return part.type !== 'tool-result' || ALLOWED_TOOL_OUTPUTS.has(part.output.type);
+}
+
+function allowedPrompt(prompt: CallOptions['prompt']): boolean {
+  return prompt.every(
+    (message) =>
+      allowedProviderOptions(message.providerOptions) &&
+      (typeof message.content === 'string' || message.content.every(allowedPart)),
+  );
+}
+
+/**
+ * The per-call guard (strict, M2-14 review): only the turn's function tools as name + description + schema; only the
+ * allowed prompt parts and options; no caller headers, sampling settings or `reasoning`; output capped at
+ * `STEP_OUTPUT_TOKENS_MAX`; the preset's own provider options. A refusal is a `PixmatesRefusal`, before any request.
+ */
 function callGuard(allowedTools: readonly string[], providerOptions: CallProviderOptions | undefined) {
   const allowed = new Set(allowedTools);
   const middleware: LanguageModelMiddleware = {
     specificationVersion: 'v4',
     transformParams: ({ params }) => {
+      const tools: NonNullable<CallOptions['tools']> = [];
       for (const t of params.tools ?? []) {
         if (t.type !== 'function' || !allowed.has(t.name)) {
-          return Promise.reject(new Error('Pixmates: a tool outside this turn’s built-in tools was refused'));
+          return Promise.reject(new PixmatesRefusal('Pixmates: a tool outside this turn’s built-in tools was refused'));
         }
+        // Per-tool provider options, input examples and `strict` are dropped: the declaration is ours alone.
+        tools.push({
+          type: 'function',
+          name: t.name,
+          ...(t.description === undefined ? {} : { description: t.description }),
+          inputSchema: t.inputSchema,
+        });
+      }
+      if (!allowedPrompt(params.prompt)) {
+        return Promise.reject(new PixmatesRefusal('Pixmates: a prompt part or option outside the turn was refused'));
       }
       // The caller's provider options are replaced, never merged: the preset alone decides them.
       const next: CallOptions = { ...params };
       delete next.providerOptions;
       if (providerOptions !== undefined) next.providerOptions = providerOptions;
-      // Sampling is the provider default (Anthropic refuses it with thinking on); `reasoning` would override the effort.
+      if (params.tools !== undefined) next.tools = tools;
+      // Caller headers could switch on provider betas or redirect billing; the provider sets its own.
+      delete next.headers;
+      // Sampling is the provider default (Anthropic refuses it with thinking on). `reasoning` is dropped because it
+      // would override Ollama's per-model `think` (`ai-sdk-ollama` maps it onto `think`); Anthropic's effort comes from
+      // the preset's provider options either way.
       delete next.temperature;
       delete next.topP;
       delete next.topK;
       delete next.reasoning;
+      next.maxOutputTokens = Math.min(params.maxOutputTokens ?? STEP_OUTPUT_TOKENS_MAX, STEP_OUTPUT_TOKENS_MAX);
       return Promise.resolve(next);
     },
   };
@@ -175,7 +296,13 @@ export function buildModel(request: ProviderRequest, key: string | undefined, de
       providerOptions = { anthropic: anthropicProviderOptions(target.options) };
       break;
     case 'local':
-      model = createOllama({ baseURL: target.baseUrl, fetch: send })(request.modelId);
+      // Explicit: one request per step (the package's retry layers would re-send inside the turn's budget and timeout),
+      // `think` from content (a per-call `reasoning` is dropped by the middleware).
+      model = createOllama({ baseURL: target.baseUrl, fetch: send })(request.modelId, {
+        reliableObjectGeneration: false,
+        reliableToolCalling: false,
+        think: ollamaThink(request.modelId),
+      });
       break;
     case 'custom':
       model = createOpenAICompatible({
@@ -195,29 +322,159 @@ export function buildModel(request: ProviderRequest, key: string | undefined, de
   };
 }
 
-/** An HTTP status that is not a success → the turn failure it means. */
-export function failureOfStatus(status: number): TurnFailure {
-  // 401 bad key, 402 billing, 403 revoked / not permitted.
-  return status === 401 || status === 402 || status === 403 ? 'auth' : 'provider';
+/** Where a failed request went: a cloud preset (its model id is pinned), and a loopback destination. */
+export interface FailureContext {
+  readonly cloud: boolean;
+  readonly local: boolean;
 }
 
-/** A request that threw → the failure: an abort / timeout, or the network (a loopback server down vs. offline). */
-export function failureOfError(error: unknown, local: boolean, signal?: AbortSignal): TurnFailure {
+/** Billing / credit markers in an error body (Anthropic `billing_error`, «credit balance», OpenAI `insufficient_quota`). */
+const BILLING_MARKER = /billing|credit|insufficient_quota|payment/i;
+
+/** Whether an error body says billing / credit; only its error type / code / message are looked at, size-capped. */
+function mentionsBilling(body: string | undefined): boolean {
+  if (body === undefined) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body.slice(0, ERROR_BODY_SCAN_MAX));
+  } catch {
+    return false;
+  }
+  const error = typeof parsed === 'object' && parsed !== null ? (parsed as { error?: unknown }).error : undefined;
+  if (typeof error !== 'object' || error === null) return false;
+  const { type, code, message } = error as {
+    type?: unknown;
+    code?: unknown;
+    message?: unknown;
+  };
+  return [type, code, message].some((field) => typeof field === 'string' && BILLING_MARKER.test(field));
+}
+
+/**
+ * An HTTP status that is not a success → the turn failure it means (codes only; the body is scanned for a billing
+ * marker, never forwarded). 401 / 402 / 403, and a 400 or 429 about billing / credit → `auth` (the `authError` lines
+ * say «key or billing»); 404 → `model-unavailable` on a cloud preset (its pinned model is gone), else `provider`;
+ * 408 / 504 → `timeout`; 429 / 503 / 529 → `busy`; anything else → `provider`.
+ */
+export function failureOfStatus(
+  status: number,
+  where: { readonly cloud: boolean; readonly body?: string | undefined },
+): TurnFailure {
+  switch (status) {
+    case 401:
+    case 402:
+    case 403:
+      return 'auth';
+    case 400:
+      return mentionsBilling(where.body) ? 'auth' : 'provider';
+    case 404:
+      return where.cloud ? 'model-unavailable' : 'provider';
+    case 408:
+    case 504:
+      return 'timeout';
+    case 429:
+      // An OpenAI-style `insufficient_quota` 429 is billing, not a rate limit: waiting will not help.
+      return mentionsBilling(where.body) ? 'auth' : 'busy';
+    case 503:
+    case 529:
+      return 'busy';
+    default:
+      return 'provider';
+  }
+}
+
+/** Whether a fetch `TypeError` was caused by a refused redirect (`redirect: 'error'`: undici's «unexpected redirect»). */
+function isRedirectRefusal(error: TypeError): boolean {
+  const cause: unknown = error.cause;
+  return cause instanceof Error && /redirect/i.test(cause.message);
+}
+
+/**
+ * A request that threw → the failure: an HTTP error by its status (`APICallError`; a `RetryError` by its last error),
+ * a Pixmates refusal or a refused redirect → `provider`, an abort / timeout → `timeout`, else the network (a loopback
+ * server down vs. offline). Never puts an error's text into the result.
+ */
+export function failureOfError(error: unknown, where: FailureContext, signal?: AbortSignal): TurnFailure {
+  if (RetryError.isInstance(error)) return failureOfError(error.lastError, where, signal);
+  if (APICallError.isInstance(error) && error.statusCode !== undefined) {
+    return failureOfStatus(error.statusCode, {
+      cloud: where.cloud,
+      body: error.responseBody,
+    });
+  }
+  if (error instanceof PixmatesRefusal) return 'provider';
   const name = error instanceof Error || error instanceof DOMException ? error.name : '';
   if (signal?.aborted === true || name === 'AbortError' || name === 'TimeoutError') return 'timeout';
-  return local ? 'local-down' : 'offline';
+  if (error instanceof TypeError && isRedirectRefusal(error)) return 'provider';
+  return where.local ? 'local-down' : 'offline';
 }
 
 export type ProbeResult = { readonly ok: true } | { readonly ok: false; readonly code: TurnFailure };
 
+/** Ollama's `/api/tags` as far as the probe reads it: the installed model names. */
+const ollamaTagsSchema = z.object({
+  models: z.array(z.object({ name: z.string(), model: z.string().optional() })),
+});
+
+/** The response body as text, or undefined when it is longer than `maxBytes` (the rest is never read). */
+async function readCapped(response: Response, maxBytes: number): Promise<string | undefined> {
+  const reader: ReadableStreamDefaultReader<Uint8Array> | undefined = response.body?.getReader();
+  if (reader === undefined) return '';
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    all.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(all);
+}
+
+/** Whether `modelId` is in Ollama's installed list (a bare name means its `:latest` tag); undefined: unreadable list. */
+async function ollamaHasModel(response: Response, modelId: string): Promise<boolean | undefined> {
+  const text = await readCapped(response, PROBE_TAGS_MAX_BYTES);
+  if (text === undefined) return undefined;
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  const parsed = ollamaTagsSchema.safeParse(json);
+  if (!parsed.success) return undefined;
+  const id = modelId.toLowerCase();
+  const wanted = id.includes(':') ? [id] : [id, `${id}:latest`];
+  return parsed.data.models.some(
+    (m) => wanted.includes(m.name.toLowerCase()) || wanted.includes((m.model ?? '').toLowerCase()),
+  );
+}
+
 /**
- * `ai:test` (plan M2 Design → IPC): one free request that checks the endpoint and the key, never a completion —
- * Anthropic's models list, Ollama's `/api/tags`, an OpenAI-compatible `/models`. The body is never read.
+ * `ai:test` (plan M2 Design → IPC): one free request that checks the endpoint, the key and the model, never a
+ * completion, with its own timeout (`PROBE_TIMEOUT_MS`) on top of the caller's signal:
+ * - Anthropic: `GET /v1/models/{modelId}` (404 → `model-unavailable`; the body is not read);
+ * - Ollama: `/api/tags` (loopback only, at most `PROBE_TAGS_MAX_BYTES` read); the model must be installed, else
+ *   `local-down` (the `localDown` line: «start Ollama or pull the model»); an unreadable list → `provider`;
+ * - OpenAI-compatible: `GET <base>/models` (the body is not read).
  */
 export async function probeProvider(
   request: Omit<ProviderRequest, 'tools'>,
   key: string | undefined,
-  deps: ProviderDeps & { readonly signal?: AbortSignal } = {},
+  deps: ProviderDeps & {
+    readonly signal?: AbortSignal;
+    readonly timeoutMs?: number;
+  } = {},
 ): Promise<ProbeResult> {
   const target = targetOf(request, key);
   if (target === undefined) return { ok: false, code: 'provider' };
@@ -226,7 +483,7 @@ export async function probeProvider(
   const headers: Record<string, string> = {};
   switch (target.kind) {
     case 'cloud':
-      url = `${target.origin}${ANTHROPIC_API_PATH}/models?limit=1`;
+      url = `${target.origin}${ANTHROPIC_API_PATH}/models/${encodeURIComponent(target.modelId)}`;
       headers['x-api-key'] = target.key;
       headers['anthropic-version'] = ANTHROPIC_VERSION;
       break;
@@ -238,12 +495,22 @@ export async function probeProvider(
       if (target.key !== undefined) headers.authorization = `Bearer ${target.key}`;
       break;
   }
-  const local = isLoopbackDestination(target.origin);
+  const where: FailureContext = {
+    cloud: target.kind === 'cloud',
+    local: isLoopbackDestination(target.origin),
+  };
+  const timeout = AbortSignal.timeout(deps.timeoutMs ?? PROBE_TIMEOUT_MS);
+  const signal = deps.signal === undefined ? timeout : AbortSignal.any([deps.signal, timeout]);
   try {
-    const response = await send(url, { method: 'GET', headers, ...(deps.signal ? { signal: deps.signal } : {}) });
-    await response.body?.cancel();
-    return response.ok ? { ok: true } : { ok: false, code: failureOfStatus(response.status) };
+    const response = await send(url, { method: 'GET', headers, signal });
+    if (!response.ok || target.kind !== 'local') {
+      await response.body?.cancel();
+      return response.ok ? { ok: true } : { ok: false, code: failureOfStatus(response.status, where) };
+    }
+    const installed = await ollamaHasModel(response, request.modelId);
+    if (installed === undefined) return { ok: false, code: 'provider' };
+    return installed ? { ok: true } : { ok: false, code: 'local-down' };
   } catch (error) {
-    return { ok: false, code: failureOfError(error, local, deps.signal) };
+    return { ok: false, code: failureOfError(error, where, signal) };
   }
 }
