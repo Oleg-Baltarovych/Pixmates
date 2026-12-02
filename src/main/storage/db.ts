@@ -30,6 +30,8 @@ import type { StatementSync } from 'node:sqlite';
 import { z } from 'zod';
 import { HISTORY_KEEP_DAYS, HISTORY_ROWS_MAX, MEMORY_FACTS, SAY_MAX, USER_MESSAGE_MAX } from '../../content/ai.ts';
 import { MOOD_RANGE } from '../../content/mood.ts';
+import { PRESET_IDS, type PresetId } from '../../content/providers.ts';
+import type { TokenUsage } from '../../shared/cost.ts';
 import type { TaintSource } from '../../core/tools/policy.ts';
 import type { CharacterId, MoodState } from '../../core/types.ts';
 import { taintSourceSchema } from '../../shared/ai-worker.ts';
@@ -118,6 +120,17 @@ export interface Db {
    * reused id or a fact the user changed is left alone. Throws on an id outside the schema or after `close`.
    */
   deleteMemoryFact(id: number, guard?: FactGuard): boolean;
+  /**
+   * Adds one model call (one AI SDK step) to its `usage_daily` row (day × preset × model): `requests` + 1 and the
+   * step's counts and cost. True when stored; false when nothing is written (read-only, unavailable or a failed write).
+   * Throws on a step outside the schema (a caller bug) or after `close`.
+   */
+  addUsage(step: UsageStep): boolean;
+  /**
+   * The `usage_daily` rows of the local days `fromDay`…`toDay` (inclusive); empty when none can be read. A row outside
+   * the schema is skipped and logged once per call. Throws on a range outside the schema or after `close`.
+   */
+  loadUsage(fromDay: number, toDay: number): readonly UsageRow[];
   /** `unavailable`: the file could not be opened or migrated, or a failed write could not be rolled back (final). */
   persistence(): StoragePersistence;
   /** Closes the file (checkpoints the WAL). Idempotent; call on quit after the last flush. */
@@ -130,6 +143,29 @@ export interface DbOptions {
   readonly log: (message: string) => void;
   /** Wall-clock ms at open: messages older than `HISTORY_KEEP_DAYS` before it are pruned. */
   readonly now: number;
+}
+
+/** One model call's tokens (`shared/cost.ts` `TokenUsage`) and cost, counted under a local day (`localDay`). */
+export interface UsageStep {
+  readonly day: number;
+  readonly provider: PresetId;
+  readonly model: string;
+  readonly usage: TokenUsage;
+  /** Micro-USD, whole (0 for a local model or an endpoint without a price table). */
+  readonly costMicroUsd: number;
+}
+
+/** A `usage_daily` row: the sums of one day × preset × model. */
+export interface UsageRow {
+  readonly day: number;
+  readonly provider: PresetId;
+  readonly model: string;
+  readonly requests: number;
+  readonly input: number;
+  readonly cacheRead: number;
+  readonly cacheWrite: number;
+  readonly output: number;
+  readonly costMicroUsd: number;
 }
 
 export type MessageRole = 'user' | 'assistant';
@@ -238,6 +274,37 @@ const factGuardSchema = z.object({ source: factFields.source, createdAt: stamp }
 /** A stored fact (the SELECT aliases the columns), its text capped as on write. */
 const factRowSchema = z.object({ ...factFields, id: rowId, updatedAt: stamp });
 const factLimit = z.int().min(0).max(MEMORY_FACTS.storedMax);
+/** A local day (`core/clock.ts` `localDay`, whole days since 1970-01-01). */
+const daySchema = z.int().min(0);
+const stepTokens = z.int().min(0).max(AI_WORKER_LIMITS.tokensMax);
+const usageStepSchema = z
+  .object({
+    day: daySchema,
+    provider: z.enum(PRESET_IDS),
+    model: z.string().min(1).max(AI_WORKER_LIMITS.modelIdMax),
+    usage: z.object({
+      inputTokens: stepTokens,
+      cacheReadTokens: stepTokens,
+      cacheWriteTokens: stepTokens,
+      outputTokens: stepTokens,
+      reasoningTokens: stepTokens,
+    }),
+    costMicroUsd: z.int().min(0),
+  })
+  .strict();
+/** A stored row (the SELECT aliases the columns); sums are any safe integer ≥ 0. */
+const sum = z.int().min(0);
+const usageRowSchema = z.object({
+  day: daySchema,
+  provider: z.enum(PRESET_IDS),
+  model: z.string().min(1).max(AI_WORKER_LIMITS.modelIdMax),
+  requests: sum,
+  input: sum,
+  cacheRead: sum,
+  cacheWrite: sum,
+  output: sum,
+  costMicroUsd: sum,
+});
 
 /** `messages.taint` as stored → `TaintSource[]`; undefined when it is not JSON of that shape. */
 function parseTaint(stored: string): TaintSource[] | undefined {
@@ -525,6 +592,69 @@ export function openDb({ dir, log, now }: DbOptions): Db {
               .run(parsedId.data, g.source, g.createdAt).changes,
       );
       return removed !== undefined && Number(removed) > 0;
+    },
+    addUsage(step) {
+      if (closed) throw new Error('[db] addUsage after close');
+      const parsed = usageStepSchema.safeParse(step);
+      if (!parsed.success) throw new TypeError('[db] a usage step outside the schema');
+      const { day, provider, model, usage: u, costMicroUsd } = parsed.data;
+      const stored = write((writer) =>
+        writer
+          .prepare(
+            `INSERT INTO usage_daily
+             (day, provider, model, requests, input, cache_read, cache_write, output, cost_micro_usd)
+             VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?)
+             ON CONFLICT (day, provider, model) DO UPDATE SET
+               requests = requests + 1,
+               input = input + excluded.input,
+               cache_read = cache_read + excluded.cache_read,
+               cache_write = cache_write + excluded.cache_write,
+               output = output + excluded.output,
+               cost_micro_usd = cost_micro_usd + excluded.cost_micro_usd`,
+          )
+          .run(
+            day,
+            provider,
+            model,
+            u.inputTokens,
+            u.cacheReadTokens,
+            u.cacheWriteTokens,
+            u.outputTokens,
+            costMicroUsd,
+          ),
+      );
+      return stored !== undefined;
+    },
+    loadUsage(fromDay, toDay) {
+      if (closed) throw new Error('[db] loadUsage after close');
+      const from = daySchema.safeParse(fromDay);
+      const to = daySchema.safeParse(toDay);
+      if (!from.success || !to.success || to.data < from.data) {
+        throw new TypeError('[db] a usage read outside the schema');
+      }
+      if (db === undefined) return [];
+      let rows: unknown[];
+      try {
+        rows = db
+          .prepare(
+            `SELECT day, provider, model, requests, input, cache_read AS cacheRead, cache_write AS cacheWrite,
+                    output, cost_micro_usd AS costMicroUsd
+             FROM usage_daily WHERE day BETWEEN ? AND ? ORDER BY day, provider, model`,
+          )
+          .all(from.data, to.data);
+      } catch (error) {
+        report(`usage not read (${errorCode(error)})`);
+        return [];
+      }
+      const seen = { invalidRow: false };
+      const usage = rows.flatMap((row): UsageRow[] => {
+        const parsed = usageRowSchema.safeParse(row);
+        if (parsed.success) return [parsed.data];
+        seen.invalidRow = true;
+        return [];
+      });
+      if (seen.invalidRow) report('has an invalid usage_daily row: skipped');
+      return usage;
     },
     close() {
       closed = true;

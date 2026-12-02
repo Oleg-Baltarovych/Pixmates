@@ -23,7 +23,7 @@ import {
   openDb,
   QUICK_CHECK_FULL_MAX_BYTES,
 } from '../../../src/main/storage/db.ts';
-import type { Db, NewFact, NewMessage } from '../../../src/main/storage/db.ts';
+import type { Db, NewFact, NewMessage, UsageStep } from '../../../src/main/storage/db.ts';
 import { MIGRATIONS } from '../../../src/main/storage/migrations/index.ts';
 import type { Migration } from '../../../src/main/storage/migrations/index.ts';
 
@@ -954,6 +954,73 @@ describe('memory facts (migration 002)', () => {
     expect(db.addMemoryFact(fact('x', null))).toEqual({ ok: false, code: 'not-stored' });
     expect(db.deleteMemoryFact(1)).toBe(false);
     expect(db.loadMemoryFacts(10)).toHaveLength(2);
+  });
+});
+
+describe('daily usage (migration 002, M2-16)', () => {
+  const step = (over: Partial<UsageStep> = {}): UsageStep => ({
+    day: 20_500,
+    provider: 'haiku',
+    model: 'claude-haiku-5-5',
+    usage: {
+      inputTokens: 3_000,
+      cacheReadTokens: 1_000,
+      cacheWriteTokens: 500,
+      outputTokens: 200,
+      reasoningTokens: 50,
+    },
+    costMicroUsd: 320,
+    ...over,
+  });
+
+  it('v2 fixture: the stored row reads back', () => {
+    fromFixture(2);
+    const { db } = open();
+    expect(db.loadUsage(20_421, 20_421)).toEqual([
+      {
+        day: 20_421,
+        provider: 'haiku',
+        model: 'claude-haiku-5-5',
+        requests: 2,
+        input: 4_700,
+        cacheRead: 1_500,
+        cacheWrite: 1_500,
+        output: 400,
+        costMicroUsd: 851,
+      },
+    ]);
+  });
+
+  it('each step adds one request and its counts to the row of its day, provider and model', () => {
+    const { db } = open();
+    expect(db.addUsage(step())).toBe(true);
+    expect(db.addUsage(step({ costMicroUsd: 80 }))).toBe(true);
+    expect(db.addUsage(step({ provider: 'opus', model: 'claude-opus-5-5' }))).toBe(true);
+    expect(db.addUsage(step({ day: 20_501 }))).toBe(true);
+    const rows = db.loadUsage(20_500, 20_500);
+    expect(rows).toHaveLength(2);
+    expect(rows.find((r) => r.provider === 'haiku')).toEqual({
+      day: 20_500,
+      provider: 'haiku',
+      model: 'claude-haiku-5-5',
+      requests: 2,
+      input: 6_000,
+      cacheRead: 2_000,
+      cacheWrite: 1_000,
+      output: 400,
+      costMicroUsd: 400,
+    });
+    expect(db.loadUsage(20_500, 20_501)).toHaveLength(3);
+    expect(db.loadUsage(20_502, 20_600)).toEqual([]);
+  });
+
+  it('a step or range outside the schema throws (a caller bug)', () => {
+    const { db } = open();
+    expect(() => db.addUsage(step({ costMicroUsd: -1 }))).toThrow(TypeError);
+    expect(() => db.addUsage(step({ model: '' }))).toThrow(TypeError);
+    expect(() => db.addUsage(step({ day: 1.5 }))).toThrow(TypeError);
+    expect(() => db.loadUsage(2, 1)).toThrow(TypeError);
+    expect(db.loadUsage(0, 100_000)).toEqual([]);
   });
 });
 

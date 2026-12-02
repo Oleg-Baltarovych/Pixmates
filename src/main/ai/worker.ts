@@ -1,6 +1,6 @@
 // AI worker message loop (ADR 017 §2), Electron-free: the entry (`entry.ts`) wires it to `process.parentPort`, tests
 // and `tools/eval.ts` (M2-25) drive it directly. `ready` on start, `perf-load` builds the providers (M2-02), and turns
-// run one at a time through an injected `TurnRunner` (M2-16 supplies the real one, `service.ts`).
+// run one at a time through an injected `TurnRunner` (the entry passes the AI service's, `service.ts`, M2-16).
 // Key handling (M2-02 security review m4): the `turn` message's key never enters the request the runner keeps; the
 // runner gets it once through `takeKey`, and the loop drops it when it is taken or the turn ends, whichever is first.
 // Best effort: a JS string cannot be wiped, the loop only drops its references.
@@ -52,7 +52,7 @@ export interface TurnHandle {
 
 export type TurnRunner = (run: TurnRun) => TurnHandle;
 
-/** The runner until M2-16 wires the AI service: every turn ends as `provider`, the key is never read. */
+/** A runner that ends every turn as `provider` without reading the key (tests; the entry runs `service.ts`). */
 export const refuseTurns: TurnRunner = () => ({
   ended: Promise.resolve({ kind: 'stopped', code: 'provider' }),
   toolResult: () => undefined,

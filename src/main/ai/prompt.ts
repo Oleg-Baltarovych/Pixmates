@@ -1,6 +1,7 @@
 // Prompt assembly (SPEC §6.5, plan M2 Design → AI worker `prompt.ts`, M2-15; layout = M2-16 «Prompt layout for
 // caching»). Pure functions over plain data, Electron-free (main builds the port's `turn{system, messages}` with them;
-// the worker turns that into the AI SDK 7 call with `toModelPrompt`; `tools/eval.ts` may use them too):
+// the worker turns that into the AI SDK 7 call with `toModelPrompt`, in `model-prompt.ts` so the worker bundle never
+// loads the personas; `tools/eval.ts` may use them too):
 //   tools (the worker's) → `instructions` = base rules + persona + speech + reply language. Byte-stable per
 //   conversation (it depends only on the character, the locale and the reply mode), so Anthropic caches it; it carries
 //   a message-level `providerOptions.anthropic.cacheControl` (AI SDK 7 refuses a `system` message inside `messages`).
@@ -12,7 +13,6 @@
 // Untrusted text (clipboard, memory facts, tainted replies) enters only through `dataBlock` (`untrusted.ts`), with its
 // per-kind cap. The base prompt is model-facing English; it owns the reply format, the emotion and action values
 // (derived from `CHAT_EMOTIONS` / `AI_ACTION_IDS`, never hand-written) and the fact rules. Personas are voice only.
-import type { ModelMessage, SystemModelMessage } from 'ai';
 import { AI_ACTION_IDS, CHAT_EMOTIONS, NEUTRAL } from '../../content/ai-actions.ts';
 import {
   DAY_PARTS,
@@ -308,22 +308,5 @@ export function assemblePrompt(input: PromptInput): AssembledPrompt {
       messageChars: latest.messageChars,
       attachmentChars: latest.attachmentChars,
     },
-  };
-}
-
-/** The Anthropic cache breakpoint on the instructions (the middleware lets exactly this through, `providers.ts`). */
-const CACHE_BREAKPOINT = { anthropic: { cacheControl: { type: 'ephemeral' } } } as const;
-
-/**
- * The port's `{system, messages}` as AI SDK 7 call fields (M2-16): `instructions` = one system message with the
- * cache breakpoint (other providers ignore it), `messages` = user / assistant text only.
- */
-export function toModelPrompt(prompt: { readonly system: string; readonly messages: readonly PromptMessage[] }): {
-  instructions: SystemModelMessage;
-  messages: ModelMessage[];
-} {
-  return {
-    instructions: { role: 'system', content: prompt.system, providerOptions: CACHE_BREAKPOINT },
-    messages: prompt.messages.map((m): ModelMessage => ({ role: m.role, content: m.text })),
   };
 }

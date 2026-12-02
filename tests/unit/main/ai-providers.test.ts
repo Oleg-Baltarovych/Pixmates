@@ -7,6 +7,8 @@ import { anthropic } from '@ai-sdk/anthropic';
 import {
   APICallError,
   generateText,
+  InvalidResponseDataError,
+  NoSuchToolError,
   jsonSchema,
   Output,
   RetryError,
@@ -646,6 +648,13 @@ describe('failureOfError', () => {
       statusCode,
       ...(responseBody === undefined ? {} : { responseBody }),
     });
+
+  // M2-16: an SDK error that is not an HTTP or network failure (a tool-choice violation, an unknown tool, a bad
+  // response) is the provider's fault, never `offline` / `local-down`.
+  it('an AI SDK error other than an API call is provider', () => {
+    expect(failureOfError(new NoSuchToolError({ toolName: 'x' }), CLOUD)).toBe('provider');
+    expect(failureOfError(new InvalidResponseDataError({ data: {} }), { cloud: false, local: true })).toBe('provider');
+  });
 
   it('an APICallError maps by its status; a RetryError by its last error', () => {
     expect(failureOfError(apiError(529), CLOUD)).toBe('busy');

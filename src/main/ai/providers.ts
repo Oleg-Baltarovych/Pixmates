@@ -18,7 +18,14 @@
 // - Failures are codes only (`failureOfStatus` / `failureOfError`): an SDK message or body never leaves the worker.
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import { APICallError, RetryError, wrapLanguageModel, type LanguageModel, type LanguageModelMiddleware } from 'ai';
+import {
+  AISDKError,
+  APICallError,
+  RetryError,
+  wrapLanguageModel,
+  type LanguageModel,
+  type LanguageModelMiddleware,
+} from 'ai';
 import { createOllama } from 'ai-sdk-ollama';
 import { z } from 'zod';
 import {
@@ -391,7 +398,7 @@ function isRedirectRefusal(error: TypeError): boolean {
 
 /**
  * A request that threw → the failure: an HTTP error by its status (`APICallError`; a `RetryError` by its last error),
- * a Pixmates refusal or a refused redirect → `provider`, an abort / timeout → `timeout`, else the network (a loopback
+ * a Pixmates refusal, a refused redirect or any other AI SDK error (M2-16) → `provider`, an abort / timeout → `timeout`, else the network (a loopback
  * server down vs. offline). Never puts an error's text into the result.
  */
 export function failureOfError(error: unknown, where: FailureContext, signal?: AbortSignal): TurnFailure {
@@ -403,6 +410,9 @@ export function failureOfError(error: unknown, where: FailureContext, signal?: A
     });
   }
   if (error instanceof PixmatesRefusal) return 'provider';
+  // Any other SDK error (a tool-choice violation, an unknown tool, a malformed response) is not the network: an
+  // `APICallError` without a status is a failed connection and falls through to the network mapping below.
+  if (AISDKError.isInstance(error) && !APICallError.isInstance(error)) return 'provider';
   const name = error instanceof Error || error instanceof DOMException ? error.name : '';
   if (signal?.aborted === true || name === 'AbortError' || name === 'TimeoutError') return 'timeout';
   if (error instanceof TypeError && isRedirectRefusal(error)) return 'provider';

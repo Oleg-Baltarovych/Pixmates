@@ -24,11 +24,11 @@ import {
   buildInstructions,
   buildUserMessage,
   trimHistory,
-  toModelPrompt,
   type HistoryRow,
   type PromptInput,
   type StateSummary,
 } from '../../../src/main/ai/prompt.ts';
+import { toModelPrompt } from '../../../src/main/ai/model-prompt.ts';
 import { parseMainToWorker } from '../../../src/shared/ai-worker.ts';
 import { AI_WORKER_LIMITS, DATA_BLOCK_RESERVE, PROMPT_FRAME_RESERVE } from '../../../src/shared/limits.ts';
 import { parseTagReply } from '../../../src/shared/reply.ts';

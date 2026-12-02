@@ -14,7 +14,8 @@ export const MAIN_BUNDLE_FILES: readonly string[] = [
   'index.js',
   'ai-worker.js',
   // The worker port contract (`src/shared/ai-worker.ts`), imported by both entries (named in electron.vite.config.ts),
-  // with the shared modules it imports (its bounds in `shared/limits.ts` and what that file imports).
+  // with the shared modules it imports (its bounds in `shared/limits.ts` and what that file imports), and core
+  // `ai/turn.ts` (the per-step tool rules both sides apply, M2-16).
   'chunks/ai-contract.js',
 ];
 

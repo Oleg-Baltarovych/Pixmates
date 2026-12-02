@@ -21,7 +21,9 @@ export default defineConfig({
         output: {
           chunkFileNames: 'chunks/[name].js',
           codeSplitting: {
-            groups: [{ name: 'ai-contract', test: /[\\/]src[\\/]shared[\\/]ai-worker\.ts$/ }],
+            // The port contract, plus the core turn rules both sides apply (`toolsAfter` / `taintAfterStep`: the
+            // worker's per-step tools, main's tool host snapshot; M2-16).
+            groups: [{ name: 'ai-contract', test: /[\\/]src[\\/](?:shared[\\/]ai-worker|core[\\/]ai[\\/]turn)\.ts$/ }],
           },
         },
       },
