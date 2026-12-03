@@ -745,7 +745,7 @@ export function AiSection({
             </Row>
           ) : chosen === 'ollama' || chosen === 'openai-compatible' ? (
             <ConnectionRows
-              key={chosen}
+              key={`connection-${chosen}`}
               preset={chosen}
               view={view}
               settings={settings}
@@ -756,7 +756,7 @@ export function AiSection({
             />
           ) : null}
           {isKeyed(chosen) ? (
-            <KeyRow key={chosen} preset={chosen} view={view} settings={settings} t={t} confirm={confirm} />
+            <KeyRow key={`key-${chosen}`} preset={chosen} view={view} settings={settings} t={t} confirm={confirm} />
           ) : null}
           {/* A locked keys file has no readable key: the check would only say «no key». */}
           {picked === undefined && !(view.keysLocked && chosenDef.kind === 'cloud') ? (
