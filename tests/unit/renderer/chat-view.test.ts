@@ -89,6 +89,39 @@ describe('chat view: a turn from the page', () => {
     expect(reduce(view, sent('r2')).notice).toBeUndefined();
   });
 
+  it('an error end puts the sent text back into an empty draft (no resend); a typed draft is kept', () => {
+    const failed = run([
+      ready,
+      sent('r1', 'why so slow?'),
+      stream({ requestId: 'r1', kind: 'start' }),
+      stream({ requestId: 'r1', kind: 'error', code: 'offline', say: null, retryAfterS: null }),
+    ]);
+    expect(failed.draft).toBe('why so slow?');
+    expect(runningTurn(failed)).toBeUndefined();
+    const typed = run([
+      ready,
+      sent('r1', 'why so slow?'),
+      { type: 'draft', text: 'something else' },
+      stream({ requestId: 'r1', kind: 'error', code: 'busy', say: null, retryAfterS: 5 }),
+    ]);
+    expect(typed.draft).toBe('something else');
+  });
+
+  it('an error end of a chip or adopted turn leaves the draft alone; a done turn restores nothing', () => {
+    const chip = run([
+      ready,
+      { type: 'sent', requestId: 'c1', prompt: { kind: 'chip', chip: 'disk' } },
+      stream({ requestId: 'c1', kind: 'error', code: 'provider', say: null, retryAfterS: null }),
+    ]);
+    expect(chip.draft).toBe('');
+    const done = run([
+      ready,
+      sent('r1', 'hello'),
+      stream({ requestId: 'r1', kind: 'done', messageId: 1, say: 'Hi.', emotion: 'neutral', action: null }),
+    ]);
+    expect(done.draft).toBe('');
+  });
+
   it('a refusal after the stream already started is stale and changes nothing', () => {
     const view = run([ready, sent('r1'), stream({ requestId: 'r1', kind: 'start' })]);
     expect(reduce(view, { type: 'refused', requestId: 'r1', reason: 'rate-limited' })).toBe(view);
@@ -134,8 +167,18 @@ describe('chat view: disclosure', () => {
     });
     const view = run([{ type: 'state', state: needed }, sent('r1'), stream({ requestId: 'r1', kind: 'start' })]);
     expect(heldForDisclosure(view)).toBe(true);
+    // Nothing new can be sent (typed or chip) until the disclosure is acknowledged.
+    expect(canSend({ ...view, turns: [] })).toBe(false);
     const acked = run([ready, stream({ requestId: 'r1', kind: 'delta', text: 'Hi' })], view);
     expect(heldForDisclosure(acked)).toBe(false);
+    expect(
+      canSend(
+        reduce(
+          acked,
+          stream({ requestId: 'r1', kind: 'done', messageId: 3, say: 'Hi.', emotion: 'neutral', action: null }),
+        ),
+      ),
+    ).toBe(true);
     expect(acked.turns[0]?.status).toEqual({ kind: 'streaming' });
   });
 });

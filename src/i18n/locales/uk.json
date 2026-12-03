@@ -207,7 +207,7 @@
   "chat.refused.disabled": "Чат зараз недоступний.",
   "chat.refused.rate-limited": "Забагато запитів поспіль. Зачекай трохи.",
   "chat.refused.failed": "Не вдалося надіслати. Спробуй ще раз.",
-  "chat.end.code": "Код",
+  "chat.end.details": "деталі: {{code}}",
   "chat.end.provider": "Помилка провайдера ШІ.",
   "chat.end.auth": "Провайдер не приймає ключ або вичерпано ліміт оплати.",
   "chat.end.local-down": "Локальний ШІ не запущено або модель не завантажено.",
@@ -234,5 +234,10 @@
   "chat.trace.undo": "Скасувати",
   "chat.trace.undoing": "скасовую…",
   "chat.trace.undone": "скасовано",
-  "chat.trace.undoFailed": "не вдалося скасувати"
+  "chat.trace.undoFailed": "не вдалося скасувати",
+  "chat.tool.get_system_summary": "Система",
+  "chat.tool.get_top_processes": "Процеси",
+  "chat.tool.get_disk_usage": "Диск",
+  "chat.tool.get_network_status": "Мережа",
+  "chat.tool.remember_fact": "Запам’ятати"
 }

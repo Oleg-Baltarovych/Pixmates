@@ -207,7 +207,7 @@
   "chat.refused.disabled": "The chat is not available right now.",
   "chat.refused.rate-limited": "Too many requests in a row. Wait a little.",
   "chat.refused.failed": "Couldn't send. Try again.",
-  "chat.end.code": "Code",
+  "chat.end.details": "details: {{code}}",
   "chat.end.provider": "The AI provider returned an error.",
   "chat.end.auth": "The provider rejects the key, or the billing limit is reached.",
   "chat.end.local-down": "The local AI isn't running, or the model isn't pulled.",
@@ -234,5 +234,10 @@
   "chat.trace.undo": "Undo",
   "chat.trace.undoing": "undoing…",
   "chat.trace.undone": "undone",
-  "chat.trace.undoFailed": "couldn't undo"
+  "chat.trace.undoFailed": "couldn't undo",
+  "chat.tool.get_system_summary": "System",
+  "chat.tool.get_top_processes": "Processes",
+  "chat.tool.get_disk_usage": "Disk",
+  "chat.tool.get_network_status": "Network",
+  "chat.tool.remember_fact": "Remember"
 }

@@ -1,9 +1,11 @@
 /*
  * Chat bubble (UI-GUIDE §3, D-26 spike `a-pixel.html`, ADR 017 §1): a floating pixel box (3-px edge + hard drop) inside
  * the transparent window, a stepped 24-px tail toward the character on the side `chat:state.side` names (the bubble is
- * right of the character → the tail is on its left), an accent header bar (name Tiny5 19, status tag Press Start 8 on
- * mustard, 30-px icon buttons), a scrolling message log (Rubik 16), trace lines (mono 13), chips (Tiny5 15) and the
- * composer. `.opaque` (`--compat-mode`): the window has no transparency, so the bubble fills it, without tail or drop.
+ * right of the character → the tail is on its left), an accent header bar (name Tiny5 19, status tag Tiny5 15 on
+ * mustard, 30-px icon buttons), a scrolling message log (Rubik 16), trace lines (mono 13), chips (Rubik 14 / 500) and
+ * the composer (`kbd` hints Tiny5 15). M2-21 review: Press Start 8 (tag, `kbd`) was too small and Tiny5 chips read
+ * worse than Rubik in both themes. `.opaque` (`--compat-mode`): the window has no transparency, so the bubble fills
+ * it, without tail or drop.
  */
 .root {
   --tail-w: 27px;
@@ -98,13 +100,13 @@
 
 .tag {
   flex: none;
-  padding: 3px 5px;
+  padding: 2px 7px;
   background: var(--mustard);
   color: var(--select-ink);
-  font-family: var(--font-tiny);
-  font-size: 8px;
-  line-height: 11px;
-  text-transform: uppercase;
+  font-family: var(--font-head);
+  font-size: 15px;
+  line-height: 18px;
+  font-weight: 400;
   font-synthesis: none;
   box-shadow: var(--pixel-box-2);
 }
@@ -208,7 +210,6 @@
   right: 0;
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-1);
   min-width: 28px;
   height: 28px;
   margin: 0;
@@ -230,6 +231,10 @@
 .copy:focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 2px;
+}
+
+.copyState:not(:empty) {
+  margin-left: var(--sp-1);
 }
 
 .copyIcon {
@@ -285,14 +290,9 @@
   line-height: 1.4;
 }
 
-.code {
+/* The end's code: a small detail for a bug report, not part of the message. */
+.detail {
   color: var(--ink-2);
-}
-
-.code code {
-  font-family: var(--font-mono);
-  font-size: 13px;
-  color: var(--ink);
 }
 
 .retry {
@@ -324,16 +324,30 @@
   line-height: 1.5;
 }
 
+/* Icon, tool and separator never split: the state wraps as a whole. */
+.traceHead {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  white-space: nowrap;
+}
+
 .traceIcon {
   width: 12px;
   height: 12px;
   flex: none;
-  color: var(--fox);
+  color: var(--tool-icon);
 }
 
 .tool {
   font-family: var(--font-mono);
   color: var(--ink);
+}
+
+/* A long state wraps beside the tool (only a narrow line drops it below). */
+.traceState {
+  flex: 1 1 10em;
+  min-width: 0;
 }
 
 .traceOk .traceState {
@@ -410,9 +424,12 @@
   line-height: 1.4;
 }
 
-h2.cardBody {
+.cardHeading {
+  margin: 0 0 var(--sp-2);
+  font-family: var(--font-body);
   font-size: 15px;
   font-weight: 600;
+  line-height: 1.4;
 }
 
 .destination {
@@ -429,14 +446,18 @@ h2.cardBody {
   margin: 0;
   padding: var(--sp-1) var(--sp-4);
   border: 0;
-  background: var(--herb);
-  color: #fff;
+  background: var(--primary);
+  color: var(--primary-ink);
   font-family: var(--font-head);
   font-size: 16px;
   line-height: 22px;
   font-synthesis: none;
   cursor: pointer;
   box-shadow: var(--pixel-box-2);
+}
+
+.primary:hover {
+  background: var(--primary-hover);
 }
 
 .primary:focus-visible {
@@ -456,9 +477,7 @@ h2.cardBody {
   line-height: 1.4;
 }
 
-.notice:empty {
-  display: none;
-}
+/* An empty notice takes no space but stays in the tree, so a refusal is announced when it appears. */
 
 /* --- chips + composer --- */
 
@@ -476,10 +495,10 @@ h2.cardBody {
   border: 0;
   background: var(--surface-2);
   color: var(--ink);
-  font-family: var(--font-head);
-  font-size: 15px;
+  font-family: var(--font-body);
+  font-size: 14px;
+  font-weight: 500;
   line-height: 18px;
-  font-synthesis: none;
   cursor: pointer;
   box-shadow: var(--pixel-box-2);
 }
@@ -539,8 +558,11 @@ h2.cardBody {
   outline-offset: 5px;
 }
 
+/* Disabled: dimmed text and surface, the placeholder stays readable (the card above says why). */
 .input:disabled {
-  opacity: 0.6;
+  background: var(--surface-3);
+  color: color-mix(in srgb, var(--ink) 40%, var(--surface-3));
+  cursor: default;
 }
 
 .send {
@@ -587,13 +609,17 @@ h2.cardBody {
 }
 
 .hint kbd {
-  padding: 1px 4px;
+  display: inline-block;
+  margin: 2px 4px;
+  padding: 0 5px;
   background: var(--surface-2);
-  font-family: var(--font-tiny);
-  font-size: 8px;
-  line-height: 11px;
+  color: var(--ink);
+  font-family: var(--font-head);
+  font-size: 15px;
+  line-height: 18px;
+  font-weight: 400;
+  font-synthesis: none;
   box-shadow: var(--pixel-box-2);
-  margin: 0 2px;
 }
 
 .visuallyHidden {

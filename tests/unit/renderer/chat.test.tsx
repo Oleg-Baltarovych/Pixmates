@@ -2,7 +2,7 @@
 // The chat bubble page (plan M2-21, ADR 017, UI-GUIDE §3): every state it draws from `chat:state` / `chat:stream`, the
 // keyboard (Enter / Shift+Enter / Esc), the live region, the adopted tray request, the disclosure ack, the `busy`
 // countdown and the tool trace with undo. The page decides nothing: it calls the preload API and draws what main says.
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { StrictMode } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -176,9 +176,13 @@ describe('chat bubble: load and state', () => {
     );
     expect(within(log()).getByText('hello')).toBeTruthy();
     expect(within(log()).queryByText(t('line.maid.greeting'))).toBeNull();
-    await h.user.click(screen.getByRole('button', { name: 'Копіювати відповідь' }));
+    const copy = screen.getByRole('button', { name: 'Копіювати відповідь' });
+    const feedback = copy.querySelector('[aria-live="polite"]');
+    expect(feedback?.textContent).toBe('');
+    await h.user.click(copy);
     expect(h.named('copy')).toEqual([['copy', 2, undefined]]);
-    expect(within(log()).getByText('Скопійовано')).toBeTruthy();
+    // The same live region (present before the click) now says it, so it is announced.
+    expect(feedback?.textContent).toBe('Скопійовано');
   });
 
   it('in compat mode the bubble is opaque and has no tail', async () => {
@@ -215,6 +219,30 @@ describe('chat bubble: keyboard', () => {
     const h = await setup();
     await h.user.keyboard('{Escape}');
     expect(h.named('close')).toHaveLength(1);
+  });
+
+  it('Esc is ignored while an IME composes or when something already handled it', async () => {
+    const h = await setup();
+    fireEvent.keyDown(input(), { key: 'Escape', isComposing: true });
+    const handled = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    handled.preventDefault();
+    act(() => {
+      window.dispatchEvent(handled);
+    });
+    expect(h.named('close')).toEqual([]);
+    fireEvent.keyDown(input(), { key: 'Escape' });
+    expect(h.named('close')).toHaveLength(1);
+  });
+
+  it('new chat while a turn runs also stops that request', async () => {
+    const h = await setup();
+    await h.user.type(input(), 'long one{Enter}');
+    const id = lastSendId(h.named);
+    h.pushStream({ requestId: id, kind: 'start' });
+    await h.user.click(screen.getByRole('button', { name: 'Нова розмова' }));
+    expect(h.named('abort')).toEqual([['abort', id]]);
+    expect(h.named('new')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Зупинити' })).toBeNull();
   });
 
   it('the close and new-chat buttons call main; new chat clears the page', async () => {
@@ -271,7 +299,34 @@ describe('chat bubble: a turn', () => {
     h.pushStream({ requestId: id, kind: 'error', code: 'aborted', say: t('line.maid.abort'), retryAfterS: null });
     expect(within(log()).getByText(t('line.maid.abort'))).toBeTruthy();
     expect(within(log()).getByText('Зупинено.')).toBeTruthy();
-    expect(within(log()).queryByText('aborted')).toBeNull();
+    expect(within(log()).queryByText(/aborted/)).toBeNull();
+    // The Stop button is gone: focus returns to the input, not to the page body.
+    expect(document.activeElement).toBe(input());
+  });
+
+  it('after a chip click focus moves to the input (the chip turns disabled), and stays there when the turn ends', async () => {
+    const h = await setup();
+    const chips = screen.getByRole('group', { name: 'Швидкі питання' });
+    await h.user.click(within(chips).getByRole('button', { name: t('chat.chip.slow') }));
+    expect(document.activeElement).toBe(input());
+    const id = String(h.named('chip').at(-1)?.[1]);
+    h.pushStream(
+      { requestId: id, kind: 'start' },
+      { requestId: id, kind: 'done', messageId: 4, say: 'All calm.', emotion: 'neutral', action: null },
+    );
+    expect(document.activeElement).toBe(input());
+  });
+
+  it('a turn that ends leaves focus where the user put it (the log)', async () => {
+    const h = await setup();
+    await h.user.type(input(), 'q{Enter}');
+    const id = lastSendId(h.named);
+    h.pushStream({ requestId: id, kind: 'start' });
+    act(() => {
+      log().focus();
+    });
+    h.pushStream({ requestId: id, kind: 'done', messageId: 4, say: 'A.', emotion: 'neutral', action: null });
+    expect(document.activeElement).toBe(log());
   });
 
   it('adopts a start main sent for a request the page never made (tray «explain») and can stop it', async () => {
@@ -300,8 +355,9 @@ describe('chat bubble: a turn', () => {
     for (const chip of within(chips).getAllByRole('button')) expect(chip).toHaveProperty('disabled', true);
   });
 
-  it('a refused send restores the text and says why', async () => {
+  it('a refused send restores the text and says why, in a live region that was there before', async () => {
     const h = await setup();
+    expect(screen.getByRole('status').textContent).toBe('');
     h.setAck({ accepted: false, reason: 'turn-running' });
     await h.user.type(input(), 'again{Enter}');
     expect(screen.getByRole('status').textContent).toBe(t('chat.refused.turn-running'));
@@ -317,7 +373,7 @@ describe('chat bubble: ends with an error', () => {
     vi.useFakeTimers();
     h.pushStream({ requestId: id, kind: 'error', code: 'busy', say: t('line.maid.busy'), retryAfterS: 3 });
     expect(within(log()).getByText(t('line.maid.busy'))).toBeTruthy();
-    expect(within(log()).getByText('busy')).toBeTruthy();
+    expect(within(log()).getByText(t('chat.end.details', { code: 'busy' }))).toBeTruthy();
     expect(screen.getByRole('timer').textContent).toBe('Можна спробувати знову через 3 с');
     act(() => {
       vi.advanceTimersByTime(1000);
@@ -343,8 +399,29 @@ describe('chat bubble: ends with an error', () => {
       retryAfterS: null,
     });
     expect(within(log()).getByText(t('chat.end.model-unavailable'))).toBeTruthy();
-    expect(within(log()).getByText('model-unavailable')).toBeTruthy();
+    expect(within(log()).getByText(t('chat.end.details', { code: 'model-unavailable' }))).toBeTruthy();
     expect(screen.queryByRole('timer')).toBeNull();
+  });
+
+  it('the end line is announced (alert) and the sent text comes back into the empty draft, unsent', async () => {
+    const h = await setup();
+    await h.user.type(input(), 'is the disk full?{Enter}');
+    expect((input() as HTMLTextAreaElement).value).toBe('');
+    h.pushStream({ requestId: lastSendId(h.named), kind: 'error', code: 'offline', say: null, retryAfterS: null });
+    expect(screen.getByRole('alert').textContent).toContain(t('chat.end.offline'));
+    expect((input() as HTMLTextAreaElement).value).toBe('is the disk full?');
+    expect(h.named('send')).toHaveLength(1);
+  });
+
+  it('user-facing ends carry no raw code; the rest show it only as a small detail', async () => {
+    const h = await setup();
+    for (const code of ['budget', 'no-provider', 'no-secrets', 'empty-clipboard'] as const) {
+      await h.user.clear(input());
+      await h.user.type(input(), 'q{Enter}');
+      h.pushStream({ requestId: lastSendId(h.named), kind: 'error', code, say: null, retryAfterS: null });
+      expect(within(log()).getByText(t(`chat.end.${code}`))).toBeTruthy();
+      expect(within(log()).queryByText(new RegExp(code))).toBeNull();
+    }
   });
 });
 
@@ -359,22 +436,38 @@ describe('chat bubble: disabled and disclosure', () => {
       expect(chip).toHaveProperty('disabled', true);
   });
 
-  it('disclosure: shows the destination; a request is held until the ack, which names the destination shown', async () => {
+  it('disclosure: focus starts on the ack, nothing can be sent until it; the ack names the destination shown', async () => {
     const needed = makeState({
       status: { kind: 'enabled', disclosure: { kind: 'needed', destination: DESTINATION } },
     });
     const h = await setup(needed);
     const card = screen.getByRole('group', { name: t('chat.disclosure.title') });
     expect(within(card).getByText(DESTINATION)).toBeTruthy();
+    const ack = within(card).getByRole('button', { name: t('chat.disclosure.ack') });
+    expect(document.activeElement).toBe(ack);
     await h.user.type(input(), 'hi{Enter}');
-    const id = lastSendId(h.named);
-    h.pushStream({ requestId: id, kind: 'start' });
-    expect(within(log()).getByText(t('chat.disclosure.held'))).toBeTruthy();
-    await h.user.click(within(card).getByRole('button', { name: t('chat.disclosure.ack') }));
+    expect(h.named('send')).toEqual([]);
+    expect(screen.getByRole('button', { name: 'Надіслати' })).toHaveProperty('disabled', true);
+    for (const chip of within(screen.getByRole('group', { name: 'Швидкі питання' })).getAllByRole('button'))
+      expect(chip).toHaveProperty('disabled', true);
+    await h.user.click(ack);
     expect(h.named('ack')).toEqual([['ack', DESTINATION]]);
     h.pushState(makeState());
     expect(screen.queryByRole('group', { name: t('chat.disclosure.title') })).toBeNull();
-    h.pushStream({ requestId: id, kind: 'delta', text: 'Hello' });
+    // The card (and its focused button) is gone: focus returns to the input, where the text still waits.
+    expect(document.activeElement).toBe(input());
+    expect((input() as HTMLTextAreaElement).value).toBe('hi');
+  });
+
+  it('disclosure: a request main started (tray «explain») is held until the ack, then streams', async () => {
+    const h = await setup(
+      makeState({ status: { kind: 'enabled', disclosure: { kind: 'needed', destination: DESTINATION } } }),
+    );
+    h.pushStream({ requestId: 'tray-2', kind: 'start' });
+    expect(within(log()).getByText(t('chat.disclosure.held'))).toBeTruthy();
+    await h.user.click(screen.getByRole('button', { name: t('chat.disclosure.ack') }));
+    h.pushState(makeState());
+    h.pushStream({ requestId: 'tray-2', kind: 'delta', text: 'Hello' });
     expect(within(log()).getByText('Hello')).toBeTruthy();
   });
 });
@@ -406,7 +499,13 @@ describe('chat bubble: tool trace', () => {
     const lines = within(log()).getAllByRole('listitem');
     expect(lines).toHaveLength(2 + finished.length);
     expect(lines[0]?.textContent).toContain(t('chat.trace.running'));
-    expect(lines[0]?.textContent).toContain('get_disk_usage');
+    // A readable tool name; the raw id only in the tooltip.
+    expect(lines[0]?.textContent).toContain(t('chat.tool.get_disk_usage'));
+    expect(lines[0]?.textContent).not.toContain('get_disk_usage');
+    expect(within(lines[0] as HTMLElement).getByTitle('get_disk_usage').textContent).toBe(
+      t('chat.tool.get_disk_usage'),
+    );
+    expect(lines[2]?.textContent).toContain(t('chat.tool.remember_fact'));
     expect(lines[1]?.textContent).toContain('✓ 0,4 с');
     finished.forEach((state, i) => {
       expect(lines[i + 2]?.textContent).toContain(t(`chat.trace.${state}`));

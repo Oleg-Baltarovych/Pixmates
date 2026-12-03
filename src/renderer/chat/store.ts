@@ -12,11 +12,12 @@ export interface ChatActions {
   /** Subscribes to main and pulls the current state; returns the unsubscribe. */
   connect(): () => void;
   setDraft(text: string): void;
-  /** Sends the draft (only when the chat can send and the draft is not blank). */
+  /** Sends the draft (only when the chat can send, the disclosure is acknowledged and the draft is not blank). */
   send(): void;
   chip(chip: ChatChip): void;
   /** Stops the running turn (main ends its stream with `error{aborted}`). */
   abort(): void;
+  /** Starts a new conversation (stopping a running request first). */
   newChat(): void;
   /** Acknowledges the disclosure shown (main re-plans a held request). */
   ackPrivacy(): void;
@@ -115,6 +116,9 @@ export function createChat({ api, newId, schedule }: ChatStoreDeps): Chat {
     },
     newChat() {
       flush();
+      // The running request belongs to the conversation being left: stop it (its late messages are then stale).
+      const turn = runningTurn(store.getState());
+      if (turn) api.abort(turn.requestId);
       api.newChat();
       dispatch({ type: 'new-chat' });
     },

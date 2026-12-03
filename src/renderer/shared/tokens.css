@@ -38,6 +38,12 @@
   --warn-soft: #fbefcf;
   --focus: #2a2238;
   --focus-on-accent: #ffffff;
+  /* Primary button (UI-GUIDE §2.1): herb with white ink in light, a light herb with dark ink in dark. */
+  --primary: var(--herb);
+  --primary-ink: #ffffff;
+  --primary-hover: #356a30;
+  /* The built-in tool icon in a trace line (UI-GUIDE §3: fox, `#8fb4ff` in dark). */
+  --tool-icon: var(--fox);
   --code-bg: #1d1830;
   --code-ink: #f4eeff;
 
@@ -86,5 +92,9 @@
     --warn-soft: #4a3a18;
     --focus: #ffd166;
     --focus-on-accent: #15121f;
+    --primary: #7fd27a;
+    --primary-ink: #10210e;
+    --primary-hover: #95dc90;
+    --tool-icon: #8fb4ff;
   }
 }

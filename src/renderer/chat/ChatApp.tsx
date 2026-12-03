@@ -2,7 +2,9 @@
 // `chat:stream`) and calls the typed preload API through the store's actions; main decides everything else (whether a
 // turn runs, what is stored, the disclosure, the copy text). Keyboard: Enter sends, Shift+Enter adds a line, Esc closes
 // (the page owns Esc once loaded: `chat:close`). The message list is a `log` (polite live region) that is `aria-busy`
-// while a turn runs, so a screen reader reads the final reply once, not every streamed chunk.
+// while a turn runs, so a screen reader reads the final reply once, not every streamed chunk; an error end is an alert.
+// Focus: the input on show, the disclosure's ack while it is needed (nothing can be sent before it), and back to the
+// input whenever the focused control went away or turned disabled (a chip, Stop, the ack, Undo).
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useStore } from 'zustand';
 import { USER_MESSAGE_MAX } from '../../content/ai.ts';
@@ -49,6 +51,31 @@ const END_LABEL: Record<EndCode, MessageKey> = {
   'no-secrets': 'chat.end.no-secrets',
   'empty-clipboard': 'chat.end.empty-clipboard',
   budget: 'chat.end.budget',
+};
+
+/** Whether an end shows its code as a small detail: only where a code helps a bug report, not a self-explaining end. */
+const END_DETAIL: Record<EndCode, boolean> = {
+  provider: true,
+  auth: true,
+  'local-down': true,
+  offline: true,
+  timeout: true,
+  busy: true,
+  'model-unavailable': true,
+  aborted: false,
+  'no-provider': false,
+  'no-secrets': false,
+  'empty-clipboard': false,
+  budget: false,
+};
+
+/** A readable name per built-in tool; the raw id stays in the tooltip. */
+const TOOL_LABEL: Record<TraceLine['tool'], MessageKey> = {
+  get_system_summary: 'chat.tool.get_system_summary',
+  get_top_processes: 'chat.tool.get_top_processes',
+  get_disk_usage: 'chat.tool.get_disk_usage',
+  get_network_status: 'chat.tool.get_network_status',
+  remember_fact: 'chat.tool.remember_fact',
 };
 
 const DISABLED_LABEL: Record<DisabledReason, MessageKey> = {
@@ -127,7 +154,10 @@ function CopyButton({ messageId, actions, t }: { messageId: number; actions: Cha
       }}
     >
       <Icon name="copy" className={styles.copyIcon} />
-      {result === 'idle' ? null : <span>{t(result === 'copied' ? 'chat.copied' : 'chat.copyFailed')}</span>}
+      {/* Always present, so the result is announced when it appears. */}
+      <span aria-live="polite" className={styles.copyState}>
+        {result === 'idle' ? null : t(result === 'copied' ? 'chat.copied' : 'chat.copyFailed')}
+      </span>
     </button>
   );
 }
@@ -152,10 +182,15 @@ function Trace({
   const { factId } = line;
   return (
     <li className={cx(styles.trace, line.state === 'ok' || line.state === 'duplicate' ? styles.traceOk : undefined)}>
-      <Icon name="gear" className={styles.traceIcon} />
-      <span className={styles.visuallyHidden}>{t('chat.trace.source.builtin')}</span>
-      <code className={styles.tool}>{line.tool}</code>
-      <span aria-hidden="true">·</span>
+      {/* The separator stays on the tool's line when the state wraps. */}
+      <span className={styles.traceHead}>
+        <Icon name="gear" className={styles.traceIcon} />
+        <span className={styles.visuallyHidden}>{t('chat.trace.source.builtin')}</span>
+        <span className={styles.tool} title={line.tool}>
+          {t(TOOL_LABEL[line.tool])}
+        </span>
+        <span aria-hidden="true">·</span>
+      </span>
       <span className={cx(styles.traceState, line.state !== 'ok' && line.state !== 'running' && styles.traceBad)}>
         {state}
       </span>
@@ -230,13 +265,11 @@ function TurnView({
         </div>
       )}
       {status.kind === 'error' ? (
-        <p className={styles.end}>
+        <p className={styles.end} role={status.code === 'aborted' ? 'status' : 'alert'}>
           <span>{t(END_LABEL[status.code])}</span>
-          {status.code === 'aborted' ? null : (
-            <span className={styles.code}>
-              {t('chat.end.code')}: <code>{status.code}</code>
-            </span>
-          )}
+          {END_DETAIL[status.code] ? (
+            <span className={styles.detail}>{t('chat.end.details', { code: status.code })}</span>
+          ) : null}
           {status.retryAfterS === null ? null : <Countdown seconds={status.retryAfterS} t={t} />}
         </p>
       ) : null}
@@ -256,13 +289,15 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
   const held = useStore(store, heldForDisclosure);
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const ackRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => actions.connect(), [actions]);
 
   // Esc closes the bubble (main hides it and ends the session); one listener for the page's life.
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent): void => {
-      if (event.key !== 'Escape') return;
+      // An IME uses Esc to cancel its composition; a control that handled Esc itself prevents the default.
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
       event.preventDefault();
       actions.close();
     };
@@ -273,9 +308,26 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
   }, [actions]);
 
   const shown = info !== undefined;
+  const needsAck = destination !== undefined;
+  // First focus: the input, or the disclosure's ack when it is needed (then whenever it appears).
   useEffect(() => {
-    if (shown) inputRef.current?.focus();
-  }, [shown]);
+    if (!shown) return;
+    if (needsAck) ackRef.current?.focus();
+    else inputRef.current?.focus();
+  }, [shown, needsAck]);
+
+  // Focus lost with its control (Stop and the card unmount, chips and Undo turn disabled or go): back to the input.
+  // Focus the user placed elsewhere (the log, a copy button) is left alone.
+  useEffect(() => {
+    if (needsAck) return;
+    const active = document.activeElement;
+    const lost =
+      active === null ||
+      active === document.body ||
+      !active.isConnected ||
+      (active instanceof HTMLButtonElement && active.disabled);
+    if (lost) inputRef.current?.focus();
+  }, [needsAck, running, sendable, turns]);
 
   // Keep the newest message in view, again once the web fonts have loaded (they change the line heights).
   useLayoutEffect(() => {
@@ -398,6 +450,7 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
               <code>{destination}</code>
             </p>
             <button
+              ref={ackRef}
               type="button"
               className={styles.primary}
               onClick={() => {
@@ -411,7 +464,7 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
 
         {info.status.kind === 'disabled' ? (
           <div className={cx(styles.card, styles.cardWarn)} role="group" aria-labelledby="chat-disabled-title">
-            <h2 id="chat-disabled-title" className={styles.cardBody}>
+            <h2 id="chat-disabled-title" className={styles.cardHeading}>
               {t(DISABLED_LABEL[info.status.reason])}
             </h2>
             {disabledLine === undefined ? null : <p className={styles.cardLine}>{disabledLine}</p>}
@@ -461,8 +514,10 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
             }}
             onKeyDown={onInputKey}
           />
+          {/* Keyed: Stop and Send are different controls (a reused node would keep Stop's focus on Send). */}
           {running === undefined ? (
             <button
+              key="send"
               type="submit"
               className={styles.send}
               aria-label={t('chat.send')}
@@ -473,6 +528,7 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
             </button>
           ) : (
             <button
+              key="stop"
               type="button"
               className={styles.send}
               aria-label={t('chat.stop')}

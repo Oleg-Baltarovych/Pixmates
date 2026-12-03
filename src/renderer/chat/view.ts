@@ -4,7 +4,8 @@
 // - A turn is the page's own (`sent`, then main's `start`) or adopted: a `start` for a request id the page never sent
 //   (the tray's «explain»). Any other message for an unknown or finished request is stale and ignored.
 // - `delta`s are a preview; `done.say` (the stored reply) replaces it. An `error` end shows the character's line, if
-//   any, and its code; the preview is dropped (nothing of it was stored).
+//   any, and its code; the preview is dropped (nothing of it was stored). The typed text goes back into an empty draft
+//   so the user can send it again (never resent by itself).
 // - The finished turns stay on the page until a `chat:state` brings a different stored history (they are in it now,
 //   or the conversation changed); a running turn always stays.
 import type { ChatChip, ChatState, IpcErrorCode, PayloadOf } from '../../shared/ipc.ts';
@@ -81,9 +82,11 @@ export const isRunning = (turn: Turn): boolean => RUNNING.has(turn.status.kind);
 /** The turn in flight (main runs one at a time). */
 export const runningTurn = (view: ChatView): Turn | undefined => view.turns.find(isRunning);
 
-/** The chat is enabled and no turn runs. */
+/** The chat is enabled, the disclosure is acknowledged and no turn runs. */
 export const canSend = (view: ChatView): boolean =>
-  view.info?.status.kind === 'enabled' && runningTurn(view) === undefined;
+  view.info?.status.kind === 'enabled' &&
+  view.info.status.disclosure.kind === 'none' &&
+  runningTurn(view) === undefined;
 
 /** The disclosure the next request needs (shown before any send, and while a started request waits for it). */
 export const disclosureNeeded = (view: ChatView): string | undefined =>
@@ -156,6 +159,13 @@ function onStream(view: ChatView, payload: Stream): ChatView {
   });
 }
 
+/** After an error end, the turn's typed text refills an empty draft (only when this message ended the turn). */
+function restoreDraft(before: ChatView, after: ChatView, requestId: string): ChatView {
+  const was = before.turns.find((t) => t.requestId === requestId);
+  if (was === undefined || !isRunning(was) || was.prompt.kind !== 'text' || after.draft.length > 0) return after;
+  return { ...after, draft: was.prompt.text };
+}
+
 export function reduce(view: ChatView, event: ViewEvent): ChatView {
   switch (event.type) {
     case 'state': {
@@ -165,8 +175,10 @@ export function reduce(view: ChatView, event: ViewEvent): ChatView {
           : view.turns.filter(isRunning);
       return { ...view, info: event.state, turns: keep };
     }
-    case 'stream':
-      return onStream(view, event.payload);
+    case 'stream': {
+      const next = onStream(view, event.payload);
+      return event.payload.kind === 'error' ? restoreDraft(view, next, event.payload.requestId) : next;
+    }
     case 'sent': {
       const turn: Turn = {
         requestId: event.requestId,
