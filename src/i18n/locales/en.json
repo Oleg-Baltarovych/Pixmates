@@ -258,7 +258,6 @@
   "settings.error.failed": "Couldn't save. Try again.",
   "settings.error.rate": "Too many changes in a row. Wait a minute.",
   "settings.provider.title": "Provider",
-  "settings.provider.desc": "Nothing is selected until you choose.",
   "settings.provider.none": "No AI selected: the character answers with ready-made lines.",
   "settings.provider.cloudDisabled": "Windows can't encrypt a key on this computer, so cloud models are unavailable.",
   "settings.provider.advanced": "Advanced",
@@ -396,5 +395,6 @@
   "chat.openSettings": "Settings",
   "chat.trace.openMemory": "Open memory",
   "settings.memory.editFact": "Edit: {{text}}",
-  "settings.memory.deleteFact": "Delete: {{text}}"
+  "settings.memory.deleteFact": "Delete: {{text}}",
+  "settings.billing.title": "Billing"
 }

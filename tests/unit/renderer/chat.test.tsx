@@ -470,6 +470,54 @@ describe('chat bubble: ends with an error', () => {
   });
 });
 
+describe('chat bubble: the way to settings (M2-23, chat:open-settings)', () => {
+  it('the disabled card has a «Settings» button', async () => {
+    const h = await setup(makeState({ status: { kind: 'disabled', reason: 'no-key' } }));
+    await h.user.click(screen.getByRole('button', { name: t('chat.openSettings') }));
+    expect(h.named('settings')).toHaveLength(1);
+  });
+
+  it('ends a settings change fixes carry the button; transient or self-made ends do not', async () => {
+    const h = await setup();
+    const withButton = ['auth', 'model-unavailable', 'no-provider', 'no-secrets', 'budget'] as const;
+    const without = ['provider', 'offline', 'timeout', 'local-down', 'aborted', 'empty-clipboard'] as const;
+    for (const code of [...withButton, ...without]) {
+      await h.user.type(input(), 'q{Enter}');
+      h.pushStream({ requestId: lastSendId(h.named), kind: 'error', code, say: null, retryAfterS: null });
+    }
+    const ends = [...withButton, ...without].map(
+      (code) => within(log()).getByText(t(`chat.end.${code}`)).parentElement as HTMLElement,
+    );
+    ends.forEach((end, i) => {
+      const button = within(end).queryByRole('button', { name: t('chat.openSettings') });
+      expect(button !== null, String(i)).toBe(i < withButton.length);
+    });
+    await h.user.click(within(ends[0] as HTMLElement).getByRole('button', { name: t('chat.openSettings') }));
+    expect(h.named('settings')).toHaveLength(1);
+  });
+
+  it('a «memory is full» trace line opens the memory editor (settings)', async () => {
+    const h = await setup();
+    await h.user.type(input(), 'q{Enter}');
+    const id = lastSendId(h.named);
+    h.pushStream(
+      { requestId: id, kind: 'start' },
+      {
+        requestId: id,
+        kind: 'trace',
+        traceId: 0,
+        tool: 'remember_fact',
+        source: 'builtin',
+        state: 'full',
+        ms: 3,
+        factId: null,
+      },
+    );
+    await h.user.click(within(log()).getByRole('button', { name: t('chat.trace.openMemory') }));
+    expect(h.named('settings')).toHaveLength(1);
+  });
+});
+
 describe('chat bubble: disabled and disclosure', () => {
   it('disabled: the reason and where to fix it; input, send and chips are off', async () => {
     await setup(makeState({ status: { kind: 'disabled', reason: 'no-provider' } }));

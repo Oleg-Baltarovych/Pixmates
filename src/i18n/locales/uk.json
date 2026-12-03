@@ -258,7 +258,6 @@
   "settings.error.failed": "Не вдалося зберегти. Спробуй ще раз.",
   "settings.error.rate": "Забагато змін поспіль. Зачекай хвилинку.",
   "settings.provider.title": "Провайдер",
-  "settings.provider.desc": "Нічого не обрано, доки ти не вибереш сам.",
   "settings.provider.none": "ШІ не обрано: персонаж відповідає готовими фразами.",
   "settings.provider.cloudDisabled": "Windows не може зашифрувати ключ на цьому комп’ютері, тому хмарні моделі недоступні.",
   "settings.provider.advanced": "Додатково",
@@ -396,5 +395,6 @@
   "chat.openSettings": "Налаштування",
   "chat.trace.openMemory": "Відкрити пам’ять",
   "settings.memory.editFact": "Змінити: {{text}}",
-  "settings.memory.deleteFact": "Видалити: {{text}}"
+  "settings.memory.deleteFact": "Видалити: {{text}}",
+  "settings.billing.title": "Оплата"
 }

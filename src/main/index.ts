@@ -384,6 +384,8 @@ function main(): void {
         onePerHold(() => Date.now(), HOTKEY_REPEAT_QUIET_MS, switchNext),
       );
 
+      /** Dev `--capture-settings` (M2-23): the capture serves the settings channels over its own fake stores. */
+      let settingsCaptured = false;
       // `import.meta.env.DEV` literally here (not only via `dev`): a production build drops this block and its chunks.
       if (import.meta.env.DEV && dev) {
         // Dev-only helpers: open the lazy windows at start; capture the stage over light/dark backdrops.
@@ -438,6 +440,23 @@ function main(): void {
         if (chatCaptureDir !== undefined) {
           void import('./dev/capture-chat.ts').then(({ captureChatForDev }) => {
             captureChatForDev({ paths, workArea: () => displayForStage().workArea, t }, chatCaptureDir);
+          });
+        }
+        // `--capture-settings=<dir>` (M2-23): the settings window in fixed states (fake stores), light + dark.
+        const settingsCaptureDir = argValue('capture-settings');
+        if (settingsCaptureDir !== undefined) {
+          settingsCaptured = true;
+          void import('./dev/capture-settings.ts').then(({ captureSettingsForDev }) => {
+            captureSettingsForDev(
+              {
+                ipc,
+                open: () => {
+                  windows.showSettings();
+                },
+                window: () => windows.windowOf('settings'),
+              },
+              settingsCaptureDir,
+            );
           });
         }
         // `--capture-menu=<dir>` (M1-31): the radial menu page in fixed states, light + dark, and its open latency.
@@ -585,18 +604,19 @@ function main(): void {
         log,
       });
       const chatController = chat;
-      registerAiSettingsIpc(ipc, {
-        settings,
-        secrets,
-        db,
-        now: () => Date.now(),
-        tzOffsetMin,
-        clock,
-        probe: () => turns.probe(),
-        changed: () => {
-          turns.settingsChanged();
-        },
-      });
+      if (!settingsCaptured)
+        registerAiSettingsIpc(ipc, {
+          settings,
+          secrets,
+          db,
+          now: () => Date.now(),
+          tzOffsetMin,
+          clock,
+          probe: () => turns.probe(),
+          changed: () => {
+            turns.settingsChanged();
+          },
+        });
       registerChatIpc(ipc, chatController, clock);
       registerOpenLinkIpc(ipc, createExternalOpener({ openExternal: (url) => shell.openExternal(url), log }), clock);
       // `Ctrl+Shift+Space` (D-38): opens the bubble (a held key opens it once).

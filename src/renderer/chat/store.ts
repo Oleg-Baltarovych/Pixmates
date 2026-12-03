@@ -28,6 +28,8 @@ export interface ChatActions extends MessageActions {
   /** Asks main to open a link (main's allow-list decides). */
   openLink(url: string): void;
   close(): void;
+  /** Opens (or focuses) the settings window (`chat:open-settings`, M2-23); the bubble stays. */
+  openSettings(): void;
 }
 
 export interface ChatStoreDeps {
@@ -151,6 +153,9 @@ export function createChat({ api, newId, schedule }: ChatStoreDeps): Chat {
     },
     close() {
       api.close();
+    },
+    openSettings() {
+      api.openSettings();
     },
   };
   return { store, actions };

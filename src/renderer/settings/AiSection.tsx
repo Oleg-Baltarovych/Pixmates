@@ -542,7 +542,7 @@ function UsageRow({
   if (usage.kind === 'unavailable') {
     return (
       <Row title={t('settings.usage.title')}>
-        <p className={styles.noteLine}>{t('settings.usage.unavailable')}</p>
+        <p className={styles.prose}>{t('settings.usage.unavailable')}</p>
       </Row>
     );
   }
@@ -704,9 +704,7 @@ export function AiSection({
         <h3 id={providerId} className={styles.rowTitle}>
           {t('settings.provider.title')}
         </h3>
-        <p className={styles.rowDesc}>
-          {chosen === undefined ? t('settings.provider.none') : t('settings.provider.desc')}
-        </p>
+        {chosen === undefined ? <p className={styles.rowDesc}>{t('settings.provider.none')}</p> : null}
         {cloudOff ? (
           <p id={reasonId} className={cx(styles.box, styles.boxWarn, styles.boxBody)}>
             {t('settings.provider.cloudDisabled')}
@@ -755,7 +753,7 @@ export function AiSection({
       <Row title={t('settings.privacy.title')}>
         <p className={styles.prose}>{t('settings.privacy.body')}</p>
       </Row>
-      <Row title={t('settings.billing.link')}>
+      <Row title={t('settings.billing.title')}>
         <p className={styles.prose}>{t('settings.billing')}</p>
         <div className={styles.actions}>
           <button

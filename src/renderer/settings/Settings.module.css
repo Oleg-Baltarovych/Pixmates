@@ -152,7 +152,7 @@
 
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
   gap: 14px;
   margin-top: var(--sp-4);
 }
@@ -295,7 +295,8 @@
 
 .input {
   box-sizing: border-box;
-  width: 100%;
+  /* The pixel box is drawn outside the border box: keep it inside the column. */
+  width: calc(100% - 2 * var(--b));
   margin: var(--b);
   padding: var(--sp-2) var(--sp-3);
   border: 0;

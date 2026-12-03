@@ -37,6 +37,7 @@ export const DEV_MARKERS = [
   'capture-menu',
   'capture-scenario',
   'capture-chat',
+  'capture-settings',
   // Exported names of src/main/dev/capture.ts.
   'captureStageForDev',
   'captureSwitchesForDev',
@@ -50,6 +51,8 @@ export const DEV_MARKERS = [
   'captureWait',
   'compositeOverWallpaper',
   'captureChatForDev',
+  // Exported names of src/main/dev/capture-settings.ts (M2-23).
+  'captureSettingsForDev',
   // Exported names of src/main/dev/capture-scenario.ts and scenarios.ts (M1-33).
   'captureScenarioForDev',
   'CAPTURE_SCENARIOS',

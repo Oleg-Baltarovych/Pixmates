@@ -70,6 +70,25 @@ const END_DETAIL: Record<EndCode, boolean> = {
   budget: false,
 };
 
+/**
+ * The ends a settings change fixes (M2-21 review → M2-23): they get a «Settings» button. The others are transient
+ * (retry later), the user's own (aborted, an empty clipboard) or need a network.
+ */
+const END_SETTINGS: Record<EndCode, boolean> = {
+  provider: false,
+  auth: true,
+  'local-down': false,
+  offline: false,
+  timeout: false,
+  busy: false,
+  'model-unavailable': true,
+  aborted: false,
+  'no-provider': true,
+  'no-secrets': true,
+  'empty-clipboard': false,
+  budget: true,
+};
+
 /** A readable name per built-in tool; the raw id stays in the tooltip. */
 const TOOL_LABEL: Record<TraceLine['tool'], MessageKey> = {
   get_system_summary: 'chat.tool.get_system_summary',
@@ -173,6 +192,17 @@ function Trace({
       <span className={cx(styles.traceState, line.state !== 'ok' && line.state !== 'running' && styles.traceBad)}>
         {state}
       </span>
+      {line.state === 'full' ? (
+        <button
+          type="button"
+          className={styles.undo}
+          onClick={() => {
+            actions.openSettings();
+          }}
+        >
+          {t('chat.trace.openMemory')}
+        </button>
+      ) : null}
       {factId === null ? null : line.undo === 'none' ? (
         <button
           type="button"
@@ -256,6 +286,17 @@ function TurnView({
             <span className={styles.detail}>{t('chat.end.details', { code: status.code })}</span>
           ) : null}
           {status.retryAfterS === null ? null : <Countdown seconds={status.retryAfterS} t={t} />}
+          {END_SETTINGS[status.code] ? (
+            <button
+              type="button"
+              className={styles.undo}
+              onClick={() => {
+                actions.openSettings();
+              }}
+            >
+              {t('chat.openSettings')}
+            </button>
+          ) : null}
         </p>
       ) : null}
     </>
@@ -454,6 +495,15 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
             </h2>
             {disabledLine === undefined ? null : <p className={styles.cardLine}>{disabledLine}</p>}
             <p className={styles.cardBody}>{t('chat.disabled.hint')}</p>
+            <button
+              type="button"
+              className={styles.primary}
+              onClick={() => {
+                actions.openSettings();
+              }}
+            >
+              {t('chat.openSettings')}
+            </button>
           </div>
         ) : null}
 
