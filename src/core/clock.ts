@@ -36,6 +36,10 @@ export const runsAt = (now: number, at: number, ms: number): boolean => now >= a
 export const localDay = (now: number, tzOffsetMin: number): number =>
   Math.floor((now + tzOffsetMin * MS_PER_MINUTE) / MS_PER_DAY);
 
+/** The wall-clock stamp of `day`'s local midnight (`localDay` inverted: `localDay(localDayStart(d, tz), tz) === d`). */
+export const localDayStart = (day: number, tzOffsetMin: number): number =>
+  day * MS_PER_DAY - tzOffsetMin * MS_PER_MINUTE;
+
 // Proleptic Gregorian calendar constants (days-from-civil, H. Hinnant): the calendar's own units, not tunables.
 /** Days from 0000-03-01 to 1970-01-01. */
 const EPOCH_SHIFT_DAYS = 719_468;

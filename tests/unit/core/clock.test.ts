@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { localDay, localMinuteOfDay, localMonthStart, localWeekday } from '../../../src/core/clock.ts';
+import { localDay, localDayStart, localMinuteOfDay, localMonthStart, localWeekday } from '../../../src/core/clock.ts';
+
+describe('localDayStart (M2-23: the measured replies of the month)', () => {
+  it('is the first ms of the local day: one ms earlier is the day before', () => {
+    for (const tz of [-600, -60, 0, 120, 345, 840]) {
+      for (const now of [0, 1_764_460_800_000, 1_764_500_123_456]) {
+        const day = localDay(now, tz);
+        const start = localDayStart(day, tz);
+        expect(localDay(start, tz)).toBe(day);
+        expect(localDay(start - 1, tz)).toBe(day - 1);
+        expect(start).toBeLessThanOrEqual(now);
+      }
+    }
+  });
+});
 
 // `core/clock.ts` `localDay`: the local calendar day of the token budget (plan M2 Design → Core, D-41).
 

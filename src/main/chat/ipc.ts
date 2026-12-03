@@ -3,7 +3,8 @@
 // the chat controller implements (`controller.ts`, M2-18; `chat:undo-fact` goes on to the tool host).
 // Links go through `app:open-link` (`app/open-link-ipc.ts`, shared with settings).
 // Rate limits: sends and chips share `CHAT_SEND_RATE` (an invoke past it answers `rate-limited`); copy, undo and the
-// disclosure ack share `CHAT_ACTION_RATE` (the controller also writes the ack only when it changes); abort, new chat, close and
+// disclosure ack share `CHAT_ACTION_RATE` (the controller also writes the ack only when it changes), and so does
+// `chat:open-settings` (M2-23: open or focus the settings window); abort, new chat, close and
 // the state pull are not limited (each is idempotent, and a dropped abort or close would leave a turn running or the
 // bubble open).
 import { CHAT_ACTION_RATE, CHAT_SEND_RATE } from '../../content/ai.ts';
@@ -23,6 +24,8 @@ export interface ChatIpcHandlers {
   ackPrivacy(destination: string): void;
   close(): void;
   getState(): ResponseOf<'chat:get-state'>;
+  /** Opens (or focuses) the settings window; the bubble stays as it is. */
+  openSettings(): void;
 }
 
 export function registerChatIpc(ipc: IpcRouter, handlers: ChatIpcHandlers, clock: () => number): void {
@@ -49,4 +52,11 @@ export function registerChatIpc(ipc: IpcRouter, handlers: ChatIpcHandlers, clock
     handlers.close();
   });
   ipc.handle(CHANNEL.chatGetState, () => handlers.getState());
+  ipc.on(
+    CHANNEL.chatOpenSettings,
+    () => {
+      handlers.openSettings();
+    },
+    actions,
+  );
 }

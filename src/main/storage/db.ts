@@ -127,6 +127,20 @@ export interface Db {
    */
   clearMemoryFacts(): number | undefined;
   /**
+   * The memory editor's edit (M2-23): the text cleaned and bounded as in `addMemoryFact`, the fact becomes the user's
+   * (`source = 'user'`) with `updated_at = updatedAt`, so `remember_fact`'s guarded undo no longer touches it.
+   * `not-found`: no such row; `duplicate`: ANOTHER fact has the same text (the same fact may change case or spacing);
+   * `not-stored`: read-only, unavailable or a failed write. Throws on an id, text or stamp outside the schema or after
+   * `close`.
+   */
+  updateMemoryFact(id: number, text: string, updatedAt: number): UpdateFactResult;
+  /**
+   * How many model replies (assistant rows with token counts: template lines have none) were stored at or after
+   * `fromMs` — the divisor of the measured cost per message (`ai:usage`, M2-23). Undefined when the table cannot be
+   * read. Throws on a stamp outside the schema or after `close`.
+   */
+  countReplies(fromMs: number): number | undefined;
+  /**
    * Adds one model call (one AI SDK step) to its `usage_daily` row (day × preset × model): `requests` + 1 and the
    * step's counts and cost. True when stored; false when nothing is written (read-only, unavailable or a failed write).
    * Throws on a step outside the schema (a caller bug) or after `close`.
@@ -219,6 +233,9 @@ export type AddFactResult =
   | { readonly ok: true; readonly id: number }
   | { readonly ok: false; readonly code: 'duplicate' | 'full' | 'no-conversation' | 'not-stored' };
 
+export type UpdateFactResult =
+  { readonly ok: true } | { readonly ok: false; readonly code: 'not-found' | 'duplicate' | 'not-stored' };
+
 /** What a guarded `deleteMemoryFact` requires the row to still be. */
 export interface FactGuard {
   readonly source: FactSource;
@@ -278,6 +295,8 @@ const factFields = {
 };
 /** On write the text is cleaned before its bounds are checked (on read it is only bounded). */
 const newFactSchema = z.object({ ...factFields, text: z.string().overwrite(cleanFactText).pipe(factText) });
+/** An edit from the memory editor: the text cleaned before its bounds, as on `addMemoryFact`. */
+const factEditSchema = z.object({ id: rowId, text: newFactSchema.shape.text, updatedAt: stamp });
 const factGuardSchema = z.object({ source: factFields.source, createdAt: stamp }).strict();
 /** A stored fact (the SELECT aliases the columns), its text capped as on write. */
 const factRowSchema = z.object({ ...factFields, id: rowId, updatedAt: stamp });
@@ -605,6 +624,46 @@ export function openDb({ dir, log, now }: DbOptions): Db {
       if (closed) throw new Error('[db] clearMemoryFacts after close');
       const removed = write((writer) => writer.prepare('DELETE FROM memory_facts').run().changes);
       return removed === undefined ? undefined : Number(removed);
+    },
+    updateMemoryFact(id, text, updatedAt) {
+      if (closed) throw new Error('[db] updateMemoryFact after close');
+      const parsed = factEditSchema.safeParse({ id, text, updatedAt });
+      if (!parsed.success) throw new TypeError('[db] a memory edit outside the schema');
+      const e = parsed.data;
+      const result = write((writer): UpdateFactResult => {
+        const stored = writer.prepare('SELECT id, text FROM memory_facts').all();
+        if (!stored.some((row) => row['id'] === e.id)) return { ok: false, code: 'not-found' };
+        const key = factKey(e.text);
+        if (
+          stored.some((row) => row['id'] !== e.id && typeof row['text'] === 'string' && factKey(row['text']) === key)
+        ) {
+          return { ok: false, code: 'duplicate' };
+        }
+        writer
+          .prepare("UPDATE memory_facts SET text = ?, source = 'user', updated_at = ? WHERE id = ?")
+          .run(e.text, e.updatedAt, e.id);
+        return { ok: true };
+      });
+      return result ?? { ok: false, code: 'not-stored' };
+    },
+    countReplies(fromMs) {
+      if (closed) throw new Error('[db] countReplies after close');
+      const from = stamp.safeParse(fromMs);
+      if (!from.success) throw new TypeError('[db] a reply count outside the schema');
+      if (db === undefined) return undefined;
+      try {
+        const row = db
+          .prepare(
+            `SELECT COUNT(*) AS n FROM messages
+             WHERE role = 'assistant' AND input_tokens IS NOT NULL AND created_at >= ?`,
+          )
+          .get(from.data);
+        const n = z.int().min(0).safeParse(row?.['n']);
+        return n.success ? n.data : undefined;
+      } catch (error) {
+        report(`replies not counted (${errorCode(error)})`);
+        return undefined;
+      }
     },
     addUsage(step) {
       if (closed) throw new Error('[db] addUsage after close');

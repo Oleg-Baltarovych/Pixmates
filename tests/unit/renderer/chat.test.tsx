@@ -62,6 +62,7 @@ function fakeApi(initial: ChatState | null = makeState()) {
     ackPrivacy: record('ack'),
     openLink: record('link'),
     close: record('close'),
+    openSettings: record('settings'),
     getState: () => {
       calls.push(['get-state']);
       return initial === null ? Promise.resolve({ ok: false, code: 'forbidden' }) : ok(initial);

@@ -346,8 +346,8 @@ export const SET_KEY_CODES = [
 export const CLEAR_KEY_CODES = ['write-failed', 'newer-file'] as const;
 /** `ai:set` refusals: the merged settings are not a valid combination for the preset (main normalises, M2-17 review). */
 export const AI_SET_CODES = ['invalid'] as const;
-/** `not-ready`: editing is not available yet (stub until M2-23 adds the DB edit; the UI shows «not yet available»). */
-export const MEMORY_UPDATE_CODES = ['not-found', 'duplicate', 'secret', 'not-stored', 'not-ready'] as const;
+/** `memory:update` refusals: no such fact, another fact says the same, it looks like a secret, the DB refused. */
+export const MEMORY_UPDATE_CODES = ['not-found', 'duplicate', 'secret', 'not-stored'] as const;
 
 const empty = z.object({}).strict();
 const rowId = z.int().min(1).max(Number.MAX_SAFE_INTEGER);
@@ -469,7 +469,10 @@ const chatState = z
   })
   .strict();
 
-/** settings ← main: the AI section. `keySaved` = `hasKey(preset, current destination)`; never a key. */
+/**
+ * settings ← main: the AI section. `keySaved` = `hasKey(preset, current destination)`; never a key. `keysLocked`: the
+ * keys file is there but this version cannot use it (corrupt or newer): the page offers «Reset keys» (M2-23).
+ */
 const aiView = z
   .object({
     preset: z.enum(PRESET_IDS).nullable(),
@@ -477,6 +480,7 @@ const aiView = z
     baseUrl: baseUrlSchema.nullable(),
     dailyTokenBudget,
     secrets: z.enum(['available', 'no-secrets']),
+    keysLocked: z.boolean(),
     keySaved: z.object({ haiku: z.boolean(), opus: z.boolean(), 'openai-compatible': z.boolean() }).strict(),
   })
   .strict();
@@ -690,6 +694,8 @@ export const IPC = {
   [CHANNEL.chatState]: { kind: 'event', payload: chatState, windows: ['chat'] },
   /** The bubble pulls the current state (on mount); main also pushes it on `did-finish-load` and every open (M2-18). */
   [CHANNEL.chatGetState]: { kind: 'invoke', request: empty, response: chatState, windows: ['chat'] },
+  /** The «Settings» button on the disabled card and on the end lines that need a settings change (M2-23). */
+  [CHANNEL.chatOpenSettings]: { kind: 'send', request: empty, windows: ['chat'] },
   /**
    * A link in a reply or in settings (billing note, provider pages): one channel and one rate budget for both windows.
    * Main re-parses it and opens it only if the host is on its allow-list (`app/external.ts`, M2-18).
@@ -726,6 +732,19 @@ export const IPC = {
     response: z.discriminatedUnion('ok', [
       z.object({ ok: z.literal(true) }).strict(),
       z.object({ ok: z.literal(false), code: z.enum(CLEAR_KEY_CODES) }).strict(),
+    ]),
+    windows: ['settings'],
+  },
+  /**
+   * «Reset keys» (M2-23; the page confirms first): a keys file this version cannot use moves to `secrets.json.bak` and
+   * the store starts empty; a readable one has every key removed.
+   */
+  [CHANNEL.aiResetKeys]: {
+    kind: 'invoke',
+    request: empty,
+    response: z.discriminatedUnion('ok', [
+      z.object({ ok: z.literal(true) }).strict(),
+      z.object({ ok: z.literal(false), code: z.literal('write-failed') }).strict(),
     ]),
     windows: ['settings'],
   },
@@ -880,6 +899,8 @@ export interface ChatApi {
   close(): void;
   /** Pulls the current `chat:state` (the same payload `onState` delivers). */
   getState(): Invoke<'chat:get-state'>;
+  /** `chat:open-settings`: main opens or focuses the settings window. */
+  openSettings(): void;
   onStream(listener: (payload: PayloadOf<'chat:stream'>) => void): () => void;
   onState(listener: (payload: PayloadOf<'chat:state'>) => void): () => void;
 }
@@ -891,6 +912,8 @@ export interface SettingsApi {
   /** Write-only: the answer says whether it was saved, never echoes the key. */
   setKey(request: AiSetKeyRequest): Invoke<'ai:set-key'>;
   clearKey(preset: KeyedPreset): Invoke<'ai:clear-key'>;
+  /** «Reset keys» after the user confirmed. */
+  resetKeys(): Invoke<'ai:reset-keys'>;
   testProvider(): Invoke<'ai:test'>;
   usage(): Invoke<'ai:usage'>;
   listMemory(): Invoke<'memory:list'>;

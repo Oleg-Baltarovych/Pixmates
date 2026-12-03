@@ -117,7 +117,7 @@ describe('the other chat → main messages', () => {
     expect(accepts(s, { requestId: REQUEST_ID, x: 1 })).toBe(false);
   });
 
-  it.each([CHANNEL.chatNew, CHANNEL.chatClose])('%s takes an empty object', (channel) => {
+  it.each([CHANNEL.chatNew, CHANNEL.chatClose, CHANNEL.chatOpenSettings])('%s takes an empty object', (channel) => {
     const s = IPC[channel].request;
     expect(accepts(s, {})).toBe(true);
     expect(accepts(s, { x: 1 })).toBe(false);
@@ -335,6 +335,7 @@ describe('ai:get / ai:set (settings ↔ main)', () => {
     baseUrl: null,
     dailyTokenBudget: 500_000,
     secrets: 'available',
+    keysLocked: false,
     keySaved: { haiku: true, opus: true, 'openai-compatible': false },
   };
 
@@ -344,6 +345,8 @@ describe('ai:get / ai:set (settings ↔ main)', () => {
     expect(accepts(g.request, { preset: 'haiku' })).toBe(false);
     expect(accepts(g.response, view)).toBe(true);
     expect(accepts(g.response, { ...view, preset: null, secrets: 'no-secrets' })).toBe(true);
+    expect(accepts(g.response, { ...view, keysLocked: true })).toBe(true);
+    expect(accepts(g.response, { ...view, keysLocked: undefined })).toBe(false);
     expect(accepts(g.response, { ...view, key: KEY })).toBe(false);
     expect(accepts(g.response, { ...view, keySaved: { ...view.keySaved, haiku: KEY } })).toBe(false);
     expect(accepts(g.response, { ...view, keySaved: { ...view.keySaved, ollama: false } })).toBe(false);
@@ -500,9 +503,11 @@ describe('memory:* (settings memory editor)', () => {
     expect(accepts(m.request, { id: 2, text: 'x'.repeat(MEMORY_FACTS.textMax + 1) })).toBe(false);
     expect(accepts(m.request, { id: 0, text: 'x' })).toBe(false);
     expect(accepts(m.response, { ok: true })).toBe(true);
-    for (const code of ['not-found', 'duplicate', 'secret', 'not-stored', 'not-ready']) {
+    for (const code of ['not-found', 'duplicate', 'secret', 'not-stored']) {
       expect(accepts(m.response, { ok: false, code }), code).toBe(true);
     }
+    // M2-23: the DB edit exists; the stub code is gone.
+    expect(accepts(m.response, { ok: false, code: 'not-ready' })).toBe(false);
   });
 
   it('delete takes an id; clear takes nothing and answers the count', () => {
@@ -519,6 +524,17 @@ describe('memory:* (settings memory editor)', () => {
   });
 });
 
+describe('ai:reset-keys (M2-23)', () => {
+  it('takes nothing and answers ok or write-failed only', () => {
+    const r = IPC[CHANNEL.aiResetKeys];
+    expect(accepts(r.request, {})).toBe(true);
+    expect(accepts(r.request, { preset: 'haiku' })).toBe(false);
+    expect(accepts(r.response, { ok: true })).toBe(true);
+    expect(accepts(r.response, { ok: false, code: 'write-failed' })).toBe(true);
+    expect(accepts(r.response, { ok: false, code: 'newer-file' })).toBe(false);
+  });
+});
+
 describe('directions and window roles (M2-17)', () => {
   const CHAT = [
     [CHANNEL.chatSend, 'invoke'],
@@ -530,6 +546,7 @@ describe('directions and window roles (M2-17)', () => {
     [CHANNEL.chatPrivacyAck, 'send'],
     [CHANNEL.chatClose, 'send'],
     [CHANNEL.chatGetState, 'invoke'],
+    [CHANNEL.chatOpenSettings, 'send'],
     [CHANNEL.chatStream, 'event'],
     [CHANNEL.chatState, 'event'],
   ] as const;
@@ -538,6 +555,7 @@ describe('directions and window roles (M2-17)', () => {
     [CHANNEL.aiSet, 'invoke'],
     [CHANNEL.aiSetKey, 'invoke'],
     [CHANNEL.aiClearKey, 'invoke'],
+    [CHANNEL.aiResetKeys, 'invoke'],
     [CHANNEL.aiTest, 'invoke'],
     [CHANNEL.aiUsage, 'invoke'],
     [CHANNEL.memoryList, 'invoke'],

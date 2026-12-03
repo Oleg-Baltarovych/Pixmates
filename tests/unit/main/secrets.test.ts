@@ -312,3 +312,53 @@ describe('a secrets file this version cannot read is never overwritten (M2-10/11
     expectClean(log);
   });
 });
+
+describe('reset (M2-23: the «Reset keys» recovery for a locked file)', () => {
+  const backupFile = (): string => `${file()}.bak`;
+
+  it.each([
+    ['not JSON', `{"keys": "${KEY}`],
+    ['a newer version', JSON.stringify({ version: 99, keys: { anthropic: 'RkFLRTE=' } })],
+  ])('%s: locked until reset; reset moves it to .bak byte for byte, then keys save again', (_, text) => {
+    writeFileSync(file(), text);
+    const { secrets, log } = open();
+    expect(secrets.locked()).toBe(true);
+    expect(secrets.reset()).toEqual({ ok: true });
+    expect(secrets.locked()).toBe(false);
+    expect(readFileSync(backupFile(), 'utf8')).toBe(text);
+    expect(secrets.hasKey('haiku')).toBe(false);
+    expect(secrets.setKey('haiku', OTHER_KEY)).toEqual({ ok: true });
+    expect(open().secrets.getKey('haiku')).toEqual({ kind: 'key', key: OTHER_KEY });
+    expectClean(log);
+  });
+
+  it('an older .bak is replaced by the newly locked file', () => {
+    writeFileSync(backupFile(), 'old backup');
+    writeFileSync(file(), 'not json');
+    const { secrets } = open();
+    expect(secrets.reset()).toEqual({ ok: true });
+    expect(readFileSync(backupFile(), 'utf8')).toBe('not json');
+  });
+
+  it('a readable file: reset removes every key (no backup of readable keys) and persists', () => {
+    const { secrets } = open();
+    expect(secrets.locked()).toBe(false);
+    secrets.setKey('haiku', KEY);
+    secrets.setKey('openai-compatible', OTHER_KEY, ORIGIN);
+    expect(secrets.reset()).toEqual({ ok: true });
+    expect(secrets.hasKey('haiku')).toBe(false);
+    expect(secrets.hasKey('openai-compatible', ORIGIN)).toBe(false);
+    const again = open().secrets;
+    expect(again.hasKey('haiku')).toBe(false);
+    expect(fileText()).not.toContain(blobOf(KEY));
+  });
+
+  it('a file that cannot be moved (a directory in its place, a directory as .bak) → write-failed, still locked', () => {
+    mkdirSync(file());
+    mkdirSync(join(backupFile(), 'inner'), { recursive: true });
+    const { secrets, log } = open();
+    expect(secrets.reset()).toEqual({ ok: false, code: 'write-failed' });
+    expect(secrets.locked()).toBe(true);
+    expectClean(log);
+  });
+});

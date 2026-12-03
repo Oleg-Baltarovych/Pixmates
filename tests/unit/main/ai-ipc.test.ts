@@ -3,7 +3,7 @@
 // from the settings page, stores the trimmed key and answers a `SetKeyResult` only; no response ever carries the key;
 // the rate limits answer `rate-limited`; settings and memory handlers act on the stores they are given; `ai:set`
 // normalises the merged settings per preset (M2-17 review); `app:open-link` is one channel with one budget.
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +11,7 @@ import {
   AI_TEST_RATE,
   CHAT_ACTION_RATE,
   CHAT_SEND_RATE,
+  MEASURED_HINT_MIN_MESSAGES,
   MEMORY_FACTS,
   SETTINGS_WRITE_RATE,
 } from '../../../src/content/ai.ts';
@@ -18,7 +19,7 @@ import { registerAiSettingsIpc, type AiSettingsDeps } from '../../../src/main/ai
 import { registerOpenLinkIpc } from '../../../src/main/app/open-link-ipc.ts';
 import { registerChatIpc, type ChatIpcHandlers } from '../../../src/main/chat/ipc.ts';
 import { IpcRouter, type IpcMainLike, type SenderRegistry } from '../../../src/main/ipc/handle.ts';
-import type { StoredFact, UsageRow } from '../../../src/main/storage/db.ts';
+import type { StoredFact, UpdateFactResult, UsageRow } from '../../../src/main/storage/db.ts';
 import { openSecrets, type SafeStorageLike, type SecretsStore } from '../../../src/main/storage/secrets.ts';
 import { DEFAULT_SETTINGS, type Settings } from '../../../src/main/storage/settings.ts';
 import { CHANNEL, IPC, type ResponseOf } from '../../../src/shared/ipc.ts';
@@ -80,10 +81,16 @@ function fakeSettings(ai: Partial<Settings['ai']> = {}) {
   };
 }
 
-function fakeDb(facts: StoredFact[] = [], usage: readonly UsageRow[] | 'unreadable' = [], writable = true) {
+function fakeDb(
+  facts: StoredFact[] = [],
+  usage: readonly UsageRow[] | 'unreadable' = [],
+  writable = true,
+  replies: number | undefined = 0,
+) {
   const rows = [...facts];
   return {
     rows,
+    replyQueries: [] as number[],
     /** Rows `loadMemoryFacts` skips (over the text cap, invalid): `clearMemoryFacts` deletes them too. */
     hidden: 0,
     usageQueries: [] as [number, number][],
@@ -100,6 +107,21 @@ function fakeDb(facts: StoredFact[] = [], usage: readonly UsageRow[] | 'unreadab
       rows.length = 0;
       this.hidden = 0;
       return deleted;
+    },
+    updateMemoryFact(id: number, text: string, updatedAt: number): UpdateFactResult {
+      if (!writable) return { ok: false, code: 'not-stored' };
+      const at = rows.findIndex((f) => f.id === id);
+      if (at < 0) return { ok: false, code: 'not-found' };
+      if (rows.some((f) => f.id !== id && f.text.toLowerCase() === text.toLowerCase())) {
+        return { ok: false, code: 'duplicate' };
+      }
+      const old = rows[at];
+      if (old) rows[at] = { ...old, text, source: 'user', updatedAt };
+      return { ok: true };
+    },
+    countReplies(fromMs: number) {
+      this.replyQueries.push(fromMs);
+      return replies;
     },
     loadUsage(from: number, to: number) {
       this.usageQueries.push([from, to]);
@@ -152,6 +174,7 @@ function rig(
   const router = new IpcRouter(fake.ipcMain, registry);
   const undone: number[] = [];
   const opened: string[] = [];
+  let settingsOpened = 0;
   registerAiSettingsIpc(router, {
     settings,
     secrets,
@@ -179,6 +202,9 @@ function rig(
       ackPrivacy: () => undefined,
       close: () => undefined,
       getState: () => CHAT_STATE,
+      openSettings: () => {
+        settingsOpened += 1;
+      },
       ...chat,
     },
     () => ms,
@@ -188,7 +214,7 @@ function rig(
     (url) => opened.push(url),
     () => ms,
   );
-  return { ...fake, router, settings, db, undone, opened };
+  return { ...fake, router, settings, db, undone, opened, settingsOpened: () => settingsOpened };
 }
 
 const SETTINGS_SAMPLES: Record<string, unknown> = {
@@ -203,6 +229,8 @@ const SETTINGS_SAMPLES: Record<string, unknown> = {
   [CHANNEL.memoryDelete]: { id: 1 },
   [CHANNEL.memoryClear]: {},
   [CHANNEL.openLink]: { url: 'https://platform.claude.com/' },
+  // Last: it removes the keys the «no key in any response» test saved.
+  [CHANNEL.aiResetKeys]: {},
 };
 
 const CHAT_SAMPLES: Record<string, unknown> = {
@@ -215,6 +243,7 @@ const CHAT_SAMPLES: Record<string, unknown> = {
   [CHANNEL.chatPrivacyAck]: { destination: 'https://api.anthropic.com' },
   [CHANNEL.chatClose]: {},
   [CHANNEL.chatGetState]: {},
+  [CHANNEL.chatOpenSettings]: {},
   [CHANNEL.openLink]: { url: 'https://ollama.com/' },
 };
 
@@ -379,6 +408,59 @@ describe('keys never leave main [security]', () => {
     });
     expect(await call(CHANNEL.aiClearKey, { preset: 'haiku' })).toEqual({ ok: true, data: { ok: true } });
     expect(secrets.hasKey('opus')).toBe(false);
+  });
+});
+
+describe('ai:reset-keys (M2-23: «Reset keys» for a keys file this version cannot use)', () => {
+  it('a locked file shows as keysLocked; reset moves it aside, tells the chat, and keys save again', async () => {
+    writeFileSync(join(dir, 'secrets.json'), '{ not json');
+    secrets = openSecrets({ dir, log: () => undefined, safeStorage: safe });
+    const changed = vi.fn();
+    const { call } = rig({ changed });
+    expect(await call(CHANNEL.aiGet, {})).toMatchObject({ ok: true, data: { keysLocked: true } });
+    expect(await call(CHANNEL.aiSetKey, { preset: 'haiku', key: KEY })).toEqual({
+      ok: true,
+      data: { ok: false, code: 'write-failed' },
+    });
+    expect(await call(CHANNEL.aiResetKeys, {})).toEqual({ ok: true, data: { ok: true } });
+    expect(changed).toHaveBeenCalledOnce();
+    expect(readFileSync(join(dir, 'secrets.json.bak'), 'utf8')).toBe('{ not json');
+    expect(await call(CHANNEL.aiGet, {})).toMatchObject({ ok: true, data: { keysLocked: false } });
+    expect(await call(CHANNEL.aiSetKey, { preset: 'haiku', key: KEY })).toEqual({ ok: true, data: { ok: true } });
+  });
+
+  it('a file that cannot be moved → write-failed, the chat is not told', async () => {
+    mkdirSync(join(dir, 'secrets.json'));
+    mkdirSync(join(dir, 'secrets.json.bak', 'inner'), { recursive: true });
+    secrets = openSecrets({ dir, log: () => undefined, safeStorage: safe });
+    const changed = vi.fn();
+    expect(await rig({ changed }).call(CHANNEL.aiResetKeys, {})).toEqual({
+      ok: true,
+      data: { ok: false, code: 'write-failed' },
+    });
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it('is a settings write: refused from the chat window, under SETTINGS_WRITE_RATE', async () => {
+    secrets.setKey('haiku', KEY);
+    const { call } = rig();
+    expect(await call(CHANNEL.aiResetKeys, {}, 'chat')).toEqual({ ok: false, code: 'forbidden' });
+    expect(secrets.hasKey('haiku')).toBe(true);
+    const answers: unknown[] = [];
+    for (let i = 0; i < SETTINGS_WRITE_RATE.burst + 1; i += 1) answers.push(await call(CHANNEL.aiResetKeys, {}));
+    expect(answers.at(-1)).toEqual({ ok: false, code: 'rate-limited' });
+  });
+});
+
+describe('chat:open-settings (M2-23)', () => {
+  it('the chat window asks main to open settings; any other window is refused', async () => {
+    const { call, settingsOpened } = rig();
+    await call(CHANNEL.chatOpenSettings, {}, 'chat');
+    expect(settingsOpened()).toBe(1);
+    await call(CHANNEL.chatOpenSettings, {}, 'settings');
+    await call(CHANNEL.chatOpenSettings, {}, 'stage');
+    await call(CHANNEL.chatOpenSettings, { x: 1 }, 'chat');
+    expect(settingsOpened()).toBe(1);
   });
 });
 
@@ -608,6 +690,27 @@ describe('usage and memory', () => {
     expect(db.usageQueries).toEqual([[monthStart, today]]);
   });
 
+  it('ai:usage: the measured cost per message = month cost ÷ model replies this month, once enough replies exist', async () => {
+    const usage = [row(monthStart, 100, 50, 30), row(today, 10, 5, 3)];
+    const ask = async (replies: number | undefined) => {
+      const db = fakeDb([], usage, true, replies);
+      const answer = await rig({}, fakeSettings(), db).call(CHANNEL.aiUsage, {});
+      return { answer, db };
+    };
+    const enough = await ask(MEASURED_HINT_MIN_MESSAGES);
+    expect(enough.answer).toMatchObject({
+      ok: true,
+      data: {
+        perMessage: { costMicroUsd: Math.round(33 / MEASURED_HINT_MIN_MESSAGES), messages: MEASURED_HINT_MIN_MESSAGES },
+      },
+    });
+    // From the local month start (UTC here, tz 0).
+    expect(enough.db.replyQueries).toEqual([monthStart * DAY_MS]);
+    for (const replies of [MEASURED_HINT_MIN_MESSAGES - 1, 0, undefined]) {
+      expect((await ask(replies)).answer).toMatchObject({ ok: true, data: { perMessage: null } });
+    }
+  });
+
   it('ai:usage: an unreadable table → unavailable', async () => {
     const { call } = rig({}, fakeSettings(), fakeDb([], 'unreadable'));
     expect(await call(CHANNEL.aiUsage, {})).toEqual({ ok: true, data: { kind: 'unavailable' } });
@@ -648,11 +751,35 @@ describe('usage and memory', () => {
     expect(locked.rows).toHaveLength(1);
   });
 
-  it('[stub pinned until M2-23] memory:update answers not-ready and changes nothing', async () => {
-    const db = fakeDb([fact(3, 'likes tea')]);
-    expect(await rig({}, fakeSettings(), db).call(CHANNEL.memoryUpdate, { id: 3, text: 'likes green tea' })).toEqual({
+  it('memory:update edits the fact (the user own now); not-found / duplicate / not-stored pass through', async () => {
+    const db = fakeDb([fact(3, 'likes tea'), fact(2, 'has a cat')]);
+    const changedAt = Date.UTC(2026, 11, 2, 12);
+    const { call } = rig({}, fakeSettings(), db);
+    expect(await call(CHANNEL.memoryUpdate, { id: 3, text: ' likes  green\u200b tea ' })).toEqual({
       ok: true,
-      data: { ok: false, code: 'not-ready' },
+      data: { ok: true },
+    });
+    expect(db.rows[0]).toEqual({ ...fact(3, 'likes green tea'), source: 'user', updatedAt: changedAt });
+    expect(await call(CHANNEL.memoryUpdate, { id: 9, text: 'x' })).toEqual({
+      ok: true,
+      data: { ok: false, code: 'not-found' },
+    });
+    expect(await call(CHANNEL.memoryUpdate, { id: 2, text: 'LIKES GREEN TEA' })).toEqual({
+      ok: true,
+      data: { ok: false, code: 'duplicate' },
+    });
+    const locked = fakeDb([fact(3, 'likes tea')], [], false);
+    expect(await rig({}, fakeSettings(), locked).call(CHANNEL.memoryUpdate, { id: 3, text: 'y' })).toEqual({
+      ok: true,
+      data: { ok: false, code: 'not-stored' },
+    });
+  });
+
+  it('memory:update refuses text that looks like a secret (as remember_fact does); the fact is unchanged', async () => {
+    const db = fakeDb([fact(3, 'likes tea')]);
+    expect(await rig({}, fakeSettings(), db).call(CHANNEL.memoryUpdate, { id: 3, text: `my key ${KEY}` })).toEqual({
+      ok: true,
+      data: { ok: false, code: 'secret' },
     });
     expect(db.rows.map((f) => f.text)).toEqual(['likes tea']);
   });

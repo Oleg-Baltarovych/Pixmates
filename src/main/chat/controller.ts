@@ -81,6 +81,8 @@ export interface ChatControllerDeps {
   readonly writeClipboard: (text: string) => void;
   /** A fresh request id for main-initiated requests (the tray's «explain»). */
   readonly newId: () => string;
+  /** `chat:open-settings` (M2-23): opens or focuses the settings window (`WindowManager.showSettings`). */
+  readonly openSettings: () => void;
   readonly log: (line: string) => void;
 }
 
@@ -168,6 +170,11 @@ export class ChatController implements ChatIpcHandlers {
   }
 
   /** The bubble's close / Esc (`chat:close`) and Alt+F4: abort, end the session, hide. Nothing after `dispose`. */
+  openSettings(): void {
+    if (this.#disposed) return;
+    this.#deps.openSettings();
+  }
+
   close(): void {
     if (this.#disposed) return;
     const wasOpen = this.#open;

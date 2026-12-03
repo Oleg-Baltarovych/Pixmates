@@ -579,6 +579,9 @@ function main(): void {
           });
         },
         newId: randomUUID,
+        openSettings: () => {
+          windows.showSettings();
+        },
         log,
       });
       const chatController = chat;

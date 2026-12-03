@@ -75,6 +75,7 @@ function harness() {
   } satisfies ChatTurnsPort;
   const holdWorker = vi.fn();
   const writeClipboard = vi.fn();
+  const openSettings = vi.fn();
   const controller: ChatController = new ChatController({
     window,
     stage,
@@ -85,6 +86,7 @@ function harness() {
     undoFact: () => true,
     writeClipboard,
     newId: () => 'tray-1',
+    openSettings,
     log: () => undefined,
   });
   const load = (): void => {
@@ -92,7 +94,19 @@ function harness() {
     hooks?.onLoad();
   };
   const states = () => sent.filter(([channel]) => channel === CHANNEL.chatState).map(([, p]) => p);
-  return { controller, window, stage, events, turns, holdWorker, writeClipboard, load, states, hooks: () => hooks };
+  return {
+    controller,
+    window,
+    stage,
+    events,
+    turns,
+    holdWorker,
+    writeClipboard,
+    openSettings,
+    load,
+    states,
+    hooks: () => hooks,
+  };
 }
 
 beforeEach(() => {
@@ -100,6 +114,21 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe('ChatController open settings (M2-23)', () => {
+  it('opens settings and leaves the bubble as it is; nothing after dispose', () => {
+    const h = harness();
+    h.controller.open();
+    h.load();
+    h.controller.openSettings();
+    expect(h.openSettings).toHaveBeenCalledOnce();
+    expect(h.controller.isOpen).toBe(true);
+    expect(h.window.hide).not.toHaveBeenCalled();
+    h.controller.dispose();
+    h.controller.openSettings();
+    expect(h.openSettings).toHaveBeenCalledOnce();
+  });
 });
 
 describe('ChatController open / close', () => {

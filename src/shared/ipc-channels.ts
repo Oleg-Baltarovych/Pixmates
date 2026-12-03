@@ -23,11 +23,14 @@ export const CHANNEL = {
   chatStream: 'chat:stream',
   chatState: 'chat:state',
   chatGetState: 'chat:get-state',
+  /** The bubble's «Settings» buttons (M2-23): main opens or focuses the settings window. */
+  chatOpenSettings: 'chat:open-settings',
   // Settings, AI section (M2-17).
   aiGet: 'ai:get',
   aiSet: 'ai:set',
   aiSetKey: 'ai:set-key',
   aiClearKey: 'ai:clear-key',
+  aiResetKeys: 'ai:reset-keys',
   aiTest: 'ai:test',
   aiUsage: 'ai:usage',
   memoryList: 'memory:list',

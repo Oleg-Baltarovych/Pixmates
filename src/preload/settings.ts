@@ -10,6 +10,7 @@ const settings: SettingsApi = {
   setAi: (change) => ipcRenderer.invoke(CHANNEL.aiSet, change),
   setKey: (request) => ipcRenderer.invoke(CHANNEL.aiSetKey, request),
   clearKey: (preset) => ipcRenderer.invoke(CHANNEL.aiClearKey, { preset }),
+  resetKeys: () => ipcRenderer.invoke(CHANNEL.aiResetKeys, {}),
   testProvider: () => ipcRenderer.invoke(CHANNEL.aiTest, {}),
   usage: () => ipcRenderer.invoke(CHANNEL.aiUsage, {}),
   listMemory: () => ipcRenderer.invoke(CHANNEL.memoryList, {}),

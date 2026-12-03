@@ -10,12 +10,14 @@
 // `memory:clear` is one DB statement.
 // `ai:test` checks main's own preconditions, then the injected `probe` (the chat turns' worker probe, M2-18: one
 // free request through `probeProvider` in the AI worker).
-// Stubs until their step (stated, and shaped so the UI shows «not yet available»):
-//   - `memory:update` answers `not-ready` (the DB has no edit yet; M2-23 adds it with the editor);
-//   - `ai:usage` `perMessage` is null (the measured cost per message needs the reply count, M2-23).
-import { AI_TEST_RATE, MEMORY_FACTS, SETTINGS_WRITE_RATE } from '../../content/ai.ts';
+// M2-23: `ai:reset-keys` (the page confirms first) recovers a keys file this version cannot use (`keysLocked`);
+// `memory:update` edits a fact (secret-like text refused as `remember_fact` does; the fact becomes the user's);
+// `ai:usage.perMessage` = this month's cost ÷ this month's model replies, once `MEASURED_HINT_MIN_MESSAGES` exist (all
+// providers together: the messages table has no provider column).
+import { AI_TEST_RATE, MEASURED_HINT_MIN_MESSAGES, MEMORY_FACTS, SETTINGS_WRITE_RATE } from '../../content/ai.ts';
 import { PROVIDER_PRESETS } from '../../content/providers.ts';
-import { localDay, localMonthStart } from '../../core/clock.ts';
+import { localDay, localDayStart, localMonthStart } from '../../core/clock.ts';
+import { looksLikeSecret } from './tools.ts';
 import { destinationOf, isLoopbackDestination } from '../../shared/ai-worker.ts';
 import { CHANNEL, type AiSettingsChange, type ResponseOf, type UsageTally } from '../../shared/ipc.ts';
 import { rateOf, type IpcRouter } from '../ipc/handle.ts';
@@ -24,12 +26,15 @@ import type { SecretsStore } from '../storage/secrets.ts';
 import type { Settings, SettingsStore } from '../storage/settings.ts';
 
 /** What settings may do with secrets: never `getKey`. */
-export type SettingsSecrets = Pick<SecretsStore, 'state' | 'hasKey' | 'setKey' | 'clearKey'>;
+export type SettingsSecrets = Pick<SecretsStore, 'state' | 'hasKey' | 'setKey' | 'clearKey' | 'locked' | 'reset'>;
 
 export interface AiSettingsDeps {
   readonly settings: Pick<SettingsStore, 'get' | 'set'>;
   readonly secrets: SettingsSecrets;
-  readonly db: Pick<Db, 'loadMemoryFacts' | 'deleteMemoryFact' | 'clearMemoryFacts' | 'loadUsage'>;
+  readonly db: Pick<
+    Db,
+    'loadMemoryFacts' | 'updateMemoryFact' | 'deleteMemoryFact' | 'clearMemoryFacts' | 'loadUsage' | 'countReplies'
+  >;
   /** Wall clock (ms) and the local time zone, for the usage days. */
   readonly now: () => number;
   readonly tzOffsetMin: () => number;
@@ -107,6 +112,7 @@ export function registerAiSettingsIpc(ipc: IpcRouter, deps: AiSettingsDeps): voi
       baseUrl: ai.baseUrl,
       dailyTokenBudget: ai.dailyTokenBudget,
       secrets: secrets.state(),
+      keysLocked: secrets.locked(),
       keySaved: {
         haiku: secrets.hasKey('haiku'),
         opus: secrets.hasKey('opus'),
@@ -138,6 +144,16 @@ export function registerAiSettingsIpc(ipc: IpcRouter, deps: AiSettingsDeps): voi
     writes,
   );
   ipc.handle(CHANNEL.aiClearKey, ({ preset }) => secrets.clearKey(preset), writes);
+  ipc.handle(
+    CHANNEL.aiResetKeys,
+    (): ResponseOf<'ai:reset-keys'> => {
+      const result = secrets.reset();
+      // The chat's «cannot chat» state may change (no key any more).
+      if (result.ok) deps.changed();
+      return result;
+    },
+    writes,
+  );
 
   ipc.handle(
     CHANNEL.aiTest,
@@ -157,14 +173,20 @@ export function registerAiSettingsIpc(ipc: IpcRouter, deps: AiSettingsDeps): voi
 
   ipc.handle(CHANNEL.aiUsage, (): ResponseOf<'ai:usage'> => {
     const today = localDay(deps.now(), deps.tzOffsetMin());
-    const rows = db.loadUsage(localMonthStart(today), today);
+    const monthStart = localMonthStart(today);
+    const rows = db.loadUsage(monthStart, today);
     if (rows === undefined) return { kind: 'unavailable' };
+    const month = tally(rows);
+    const replies = db.countReplies(Math.max(0, localDayStart(monthStart, deps.tzOffsetMin())));
     return {
       kind: 'ok',
       day: tally(rows.filter((row) => row.day === today)),
-      month: tally(rows),
+      month,
       dailyTokenBudget: settings.get().ai.dailyTokenBudget,
-      perMessage: null,
+      perMessage:
+        replies !== undefined && replies >= MEASURED_HINT_MIN_MESSAGES
+          ? { costMicroUsd: Math.round(month.costMicroUsd / replies), messages: replies }
+          : null,
     };
   });
 
@@ -177,8 +199,12 @@ export function registerAiSettingsIpc(ipc: IpcRouter, deps: AiSettingsDeps): voi
       updatedAt,
     })),
   }));
-  // Stub until M2-23 (the DB has no edit yet).
-  ipc.handle(CHANNEL.memoryUpdate, () => ({ ok: false, code: 'not-ready' }), writes);
+  ipc.handle(
+    CHANNEL.memoryUpdate,
+    ({ id, text }): ResponseOf<'memory:update'> =>
+      looksLikeSecret(text) ? { ok: false, code: 'secret' } : db.updateMemoryFact(id, text, deps.now()),
+    writes,
+  );
   ipc.handle(CHANNEL.memoryDelete, ({ id }) => ({ deleted: db.deleteMemoryFact(id) }), writes);
   ipc.handle(
     CHANNEL.memoryClear,

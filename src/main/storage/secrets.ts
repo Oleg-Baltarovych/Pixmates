@@ -11,7 +11,8 @@
 // base URL never receives the old key. A key is never saved for a plain `http:` destination (a loopback server needs
 // none). Version 1 files stored the custom blob without an origin: it is dropped on read (fail closed, logged).
 // A file this version cannot read (a newer version, an unknown shape, not JSON, oversized, a read error other than
-// "missing") gives no keys and is never overwritten: `setKey` / `clearKey` fail until the user removes it.
+// "missing") gives no keys and is never overwritten: `setKey` / `clearKey` fail until the user confirms
+// «Reset keys» in settings (`reset`: the file moves to `secrets.json.bak`, the store starts empty; M2-23).
 // Protection: DPAPI binds a blob to this Windows user, so any process running as the same user can decrypt it (SPEC
 // §10). The file `mode 0o600` is no protection on NTFS (Node ignores it there); it only matters elsewhere. Writes are
 // durable: temp file written and fsynced, then renamed over the old one.
@@ -22,6 +23,8 @@ import type { PresetId } from '../../content/providers.ts';
 import { apiKeySchema, destinationOf } from '../../shared/ai-worker.ts';
 
 export const SECRETS_FILE = 'secrets.json';
+/** Where «Reset keys» moves a file this version cannot use (M2-23); an older backup is replaced. */
+export const SECRETS_BACKUP_FILE = `${SECRETS_FILE}.bak`;
 /** v2: the custom endpoint's entry is `{ blob, origin }` (v1: a bare blob, read with that entry dropped). */
 const SECRETS_VERSION = 2;
 /**
@@ -74,6 +77,9 @@ export type SetKeyResult =
 
 export type ClearKeyResult = { readonly ok: true } | { readonly ok: false; readonly code: WriteRefusal };
 
+/** `write-failed`: the file could not be moved aside (or the empty set not written); nothing changed. */
+export type ResetResult = { readonly ok: true } | { readonly ok: false; readonly code: 'write-failed' };
+
 /**
  * `destination` = `destinationOf(baseUrl)` of the endpoint the key is for. The custom endpoint's slot requires it
  * (compared with `===`); the Anthropic slot ignores it (the SDK's own endpoint).
@@ -94,6 +100,13 @@ export interface SecretsStore {
   setKey(preset: PresetId, pasted: string, destination?: string): SetKeyResult;
   /** Removes the slot's key (ok when there is none). A disk error is logged. */
   clearKey(preset: PresetId): ClearKeyResult;
+  /** The file is there but this version cannot use it (`setKey` / `clearKey` refuse): «Reset keys» is the way out. */
+  locked(): boolean;
+  /**
+   * «Reset keys» (M2-23, the user confirmed): a locked file is moved to `SECRETS_BACKUP_FILE` (replacing an older one)
+   * and the store starts empty; a readable file has every key removed (a readable key is never copied aside).
+   */
+  reset(): ResetResult;
 }
 
 export interface SecretsOptions {
@@ -136,7 +149,7 @@ export function openSecrets({ dir, log, safeStorage }: SecretsOptions): SecretsS
   };
   const read = readFile(path, report);
   let entries: Entries = read.kind === 'ok' ? read.entries : {};
-  const locked: WriteRefusal | undefined = read.kind === 'locked' ? read.refusal : undefined;
+  let locked: WriteRefusal | undefined = read.kind === 'locked' ? read.refusal : undefined;
   /** Slots whose blob did not decrypt, reported once each per session. */
   const reported = new Set<KeySlot>();
 
@@ -236,6 +249,29 @@ export function openSecrets({ dir, log, safeStorage }: SecretsOptions): SecretsS
       if (locked !== undefined) return { ok: false, code: locked };
       if (entries[slot] === undefined) return { ok: true };
       return save({ ...entries, [slot]: undefined }) ? { ok: true } : { ok: false, code: 'write-failed' };
+    },
+    locked: () => locked !== undefined,
+    reset() {
+      if (locked === undefined) {
+        if (Object.values(entries).every((entry) => entry === undefined)) return { ok: true };
+        if (!save({})) return { ok: false, code: 'write-failed' };
+        reported.clear();
+        report('reset: every key removed');
+        return { ok: true };
+      }
+      try {
+        // Only a file is replaced: a directory named like the backup makes `rmSync` (no `recursive`) throw.
+        rmSync(join(dir, SECRETS_BACKUP_FILE), { force: true });
+        renameSync(path, join(dir, SECRETS_BACKUP_FILE));
+      } catch (error) {
+        report(`not reset (${errorCode(error)}): kept as it is`);
+        return { ok: false, code: 'write-failed' };
+      }
+      entries = {};
+      locked = undefined;
+      reported.clear();
+      report(`reset: moved to ${SECRETS_BACKUP_FILE}, starting with no keys`);
+      return { ok: true };
     },
   };
 }

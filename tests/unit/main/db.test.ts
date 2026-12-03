@@ -990,7 +990,91 @@ describe('memory facts (migration 002)', () => {
     const { db } = open();
     expect(db.addMemoryFact(fact('x', null))).toEqual({ ok: false, code: 'not-stored' });
     expect(db.deleteMemoryFact(1)).toBe(false);
+    expect(db.updateMemoryFact(1, 'y', NOW)).toEqual({ ok: false, code: 'not-stored' });
     expect(db.loadMemoryFacts(10)).toHaveLength(2);
+  });
+});
+
+describe('memory fact edit (M2-23)', () => {
+  it('replaces the text, makes the fact the user own and stamps updatedAt; createdAt and conversation stay', () => {
+    const { db } = open();
+    const id = db.startConversation('pixmates.maid', NOW);
+    const saved = db.addMemoryFact(fact('Likes tea.', id ?? null));
+    if (!saved.ok) throw new Error('the fact must be stored');
+    expect(db.updateMemoryFact(saved.id, '  Likes green tea.​ ', NOW + 9)).toEqual({ ok: true });
+    expect(db.loadMemoryFacts(10)).toEqual([
+      {
+        id: saved.id,
+        text: 'Likes green tea.',
+        source: 'user',
+        conversationId: id,
+        createdAt: NOW,
+        updatedAt: NOW + 9,
+      },
+    ]);
+  });
+
+  it('an edited model fact is no longer undoable by remember_fact (the guard sees the user own fact)', () => {
+    const { db } = open();
+    const saved = db.addMemoryFact(fact('Likes tea.', null));
+    if (!saved.ok) throw new Error('the fact must be stored');
+    expect(db.updateMemoryFact(saved.id, 'Likes coffee.', NOW + 1).ok).toBe(true);
+    expect(db.deleteMemoryFact(saved.id, { source: 'model', createdAt: NOW })).toBe(false);
+    expect(db.loadMemoryFacts(10)).toHaveLength(1);
+  });
+
+  it('a missing id → not-found; another fact with the same text → duplicate; the same fact may change its case', () => {
+    const { db } = open();
+    const a = db.addMemoryFact(fact('Likes tea.', null));
+    const b = db.addMemoryFact(fact('Has a cat.', null));
+    if (!a.ok || !b.ok) throw new Error('the facts must be stored');
+    expect(db.updateMemoryFact(b.id + 100, 'x', NOW)).toEqual({ ok: false, code: 'not-found' });
+    expect(db.updateMemoryFact(b.id, '  likes   TEA. ', NOW)).toEqual({ ok: false, code: 'duplicate' });
+    expect(db.updateMemoryFact(a.id, 'LIKES TEA.', NOW)).toEqual({ ok: true });
+    expect(db.loadMemoryFacts(10).map((f) => f.text)).toEqual(['Has a cat.', 'LIKES TEA.']);
+  });
+
+  it('a text outside the schema (empty once cleaned, over the cap) or a bad id / stamp is a caller bug', () => {
+    const { db } = open();
+    const a = db.addMemoryFact(fact('Likes tea.', null));
+    if (!a.ok) throw new Error('the fact must be stored');
+    expect(() => db.updateMemoryFact(a.id, '​⁠', NOW)).toThrow(TypeError);
+    expect(() => db.updateMemoryFact(a.id, 'x'.repeat(MEMORY_FACTS.textMax + 1), NOW)).toThrow(TypeError);
+    expect(() => db.updateMemoryFact(0, 'x', NOW)).toThrow(TypeError);
+    expect(() => db.updateMemoryFact(a.id, 'x', 1.5)).toThrow(TypeError);
+    expect(db.loadMemoryFacts(10).map((f) => f.text)).toEqual(['Likes tea.']);
+  });
+});
+
+describe('measured replies (M2-23)', () => {
+  const reply = (conversationId: number, createdAt: number, tokens: number | null) => ({
+    conversationId,
+    role: 'assistant' as const,
+    text: 'ok',
+    emotion: 'neutral',
+    createdAt,
+    inputTokens: tokens,
+    outputTokens: tokens,
+    taint: [],
+  });
+
+  it('counts model replies (with token counts) from a stamp on; template lines and user rows do not count', () => {
+    const { db } = open();
+    const id = db.startConversation('pixmates.maid', NOW - DAY_MS);
+    if (id === undefined) throw new Error('the conversation must be stored');
+    db.addMessage(reply(id, NOW - DAY_MS, 10));
+    db.addMessage(reply(id, NOW, 10));
+    db.addMessage(reply(id, NOW + 1, null));
+    db.addMessage({ ...reply(id, NOW + 2, null), role: 'user', emotion: null });
+    db.addMessage(reply(id, NOW + 3, 0));
+    expect(db.countReplies(NOW)).toBe(2);
+    expect(db.countReplies(NOW - DAY_MS)).toBe(3);
+    expect(() => db.countReplies(-1)).toThrow(TypeError);
+  });
+
+  it('an unreadable database → undefined', () => {
+    mkdirSync(file());
+    expect(open().db.countReplies(NOW)).toBeUndefined();
   });
 });
 
