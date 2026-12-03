@@ -2,7 +2,12 @@
 // messages held until `ready`, ended after `AI_UNLOAD_IDLE_MS` with nothing holding it (a running turn, a probe, the
 // chat window), restarted after a crash at most `AI_WORKER_RESTARTS.max` times per window.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AI_UNLOAD_IDLE_MS, AI_WORKER_RESTARTS } from '../../../src/content/ai.ts';
+import {
+  AI_UNLOAD_IDLE_MS,
+  AI_WORKER_QUEUE_MAX,
+  AI_WORKER_READY_TIMEOUT_MS,
+  AI_WORKER_RESTARTS,
+} from '../../../src/content/ai.ts';
 import { createAiWorker } from '../../../src/main/ai-host/worker-lifecycle.ts';
 import type { WorkerToMain } from '../../../src/shared/ai-worker.ts';
 import { FakeChild } from '../../fixtures/worker-child.ts';
@@ -80,6 +85,7 @@ describe('createAiWorker', () => {
     const h = harness();
     h.worker.hold('window', true);
     h.worker.post(ABORT);
+    h.ready(0);
     h.worker.hold('turn', true);
     vi.advanceTimersByTime(AI_UNLOAD_IDLE_MS * 3);
     expect(h.child(0).killed).toBe(0);
@@ -121,6 +127,33 @@ describe('createAiWorker', () => {
     h.worker.post({ type: 'abort', id: 't2' });
     h.ready(1);
     expect(h.child(1).sent).toEqual([{ type: 'abort', id: 't2' }]);
+  });
+
+  it('a worker that never says ready within AI_WORKER_READY_TIMEOUT_MS is recycled: a loss, its messages dropped', () => {
+    const h = harness();
+    h.worker.hold('turn', true);
+    h.worker.post(ABORT);
+    vi.advanceTimersByTime(AI_WORKER_READY_TIMEOUT_MS - 1);
+    expect(h.child(0).killed).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(h.child(0).killed).toBe(1);
+    expect(h.lost()).toBe(1);
+    expect(h.worker.running).toBe(false);
+    // A worker that did say ready in time is never recycled by it.
+    h.worker.post(ABORT);
+    h.ready(1);
+    vi.advanceTimersByTime(AI_WORKER_READY_TIMEOUT_MS);
+    expect(h.child(1).killed).toBe(0);
+    expect(h.child(1).sent).toEqual([ABORT]);
+  });
+
+  it('the pre-ready queue is bounded: a message beyond AI_WORKER_QUEUE_MAX is refused', () => {
+    const h = harness();
+    for (let i = 0; i < AI_WORKER_QUEUE_MAX; i += 1) expect(h.worker.post(ABORT)).toBe(true);
+    expect(h.worker.post(ABORT)).toBe(false);
+    h.ready(0);
+    expect(h.child(0).sent).toHaveLength(AI_WORKER_QUEUE_MAX);
+    expect(h.worker.post(ABORT)).toBe(true);
   });
 
   it('recycle ends a stuck worker, reports the loss and counts toward the cap', () => {

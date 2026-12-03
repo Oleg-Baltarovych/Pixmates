@@ -8,8 +8,8 @@
 // - Tools: the turn's built-in tools, each a proxy — the model's call goes to main as `tool-call{callId, step, name,
 //   args}` and the turn waits for main's `tool-result`, whose text (a result, a fixed text or the generic denial)
 //   goes to the model as the tool's output whatever `ok` says. `step` = the AI SDK step index (D-43): `prepareStep`
-//   runs before each step and records its number; the step's tool calls run after it and before the next one. The
-//   same recorded number labels the step's `usage{step}` (one source for both labels). The call id on the port is
+//   runs before each step, records its number and posts `step-start{step}`; the step's tool calls run after it and
+//   before the next one. The same recorded number labels the step's `usage{step}` (one source for both labels). The call id on the port is
 //   the runner's own (`c<n>`), never the provider's. Args the tool's schema refuses never reach main: the model gets
 //   the same generic denial (`TOOL_DENIED_TEXT`; the schema still goes to the model as the tool's input schema).
 // - Each step (`prepareStep`): `activeTools = toolsAfter(taintAfterStep(turn.taint, built-in calls of completed
@@ -311,6 +311,7 @@ async function runTurn(run: TurnRun, { build, timeoutMs, pending }: RunContext):
       prepareStep: ({ stepNumber, steps }) => {
         step = stepNumber;
         opened.push(stepNumber);
+        run.emit({ type: 'step-start', step: stepNumber });
         const completed = steps.flatMap((s) =>
           s.toolCalls.flatMap((c) => offered.filter((name) => name === c.toolName)),
         );

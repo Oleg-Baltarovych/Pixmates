@@ -25,7 +25,7 @@ import type { Reply } from '../../shared/reply.ts';
 /** A turn as the runner sees it: the `turn` message without its key. */
 export type TurnRequest = Omit<TurnMessage, 'key'>;
 
-type TurnStream = Extract<WorkerToMain, { type: 'emotion' | 'delta' | 'tool-call' | 'usage' }>;
+type TurnStream = Extract<WorkerToMain, { type: 'step-start' | 'emotion' | 'delta' | 'tool-call' | 'usage' }>;
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 /** A stream message of the running turn; the loop adds its id. */
 export type TurnEvent = DistributiveOmit<TurnStream, 'id'>;

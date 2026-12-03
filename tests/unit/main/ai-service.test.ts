@@ -451,6 +451,11 @@ describe('the tool proxy (D-43)', () => {
     expect(results[0]?.text).toContain('<data kind="tool-result"');
     expect(results[0]?.text).toContain('"freeGb":100');
     expect(t.of('usage').map((u) => u.step)).toEqual([0, 1]);
+    // Each step announces itself before it is sent (M2-18 review: main charges a step that never reports its usage).
+    expect(t.of('step-start')).toEqual([
+      { type: 'step-start', id: 'turn-1', step: 0 },
+      { type: 'step-start', id: 'turn-1', step: 1 },
+    ]);
   });
 
   it('parallel calls of one step share one taint snapshot: remember_fact beside an untrusted sibling runs', async () => {

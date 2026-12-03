@@ -4,7 +4,7 @@
 // load and every open, the bubble follows the character, the tray's «explain» waits for the page, copy reads the
 // stored reply.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CHAT_KEEP_HIDDEN_MS } from '../../../src/content/ai.ts';
+import { CHAT_KEEP_HIDDEN_MS, SAY_MAX } from '../../../src/content/ai.ts';
 import { CHAT_BUBBLE } from '../../../src/content/chat.ts';
 import {
   ChatController,
@@ -16,6 +16,8 @@ import type { ChatCoreEvent, DipBox } from '../../../src/main/stage/controller.t
 import { CHANNEL } from '../../../src/shared/ipc.ts';
 
 const WORK = { x: 0, y: 0, width: 1920, height: 1032 };
+/** A stored reply longer than the bubble's `SAY_MAX` view. */
+const LONG_REPLY = 'x'.repeat(SAY_MAX + 300);
 
 function harness() {
   let hooks: ChatWindowHooks | undefined;
@@ -64,6 +66,10 @@ function harness() {
       { id: 1, role: 'user', text: 'hi' },
       { id: 2, role: 'assistant', text: 'Run:\n```sh\npnpm i\n```\nthen\n```\npnpm dev\n```' },
     ]),
+    /** The stored rows' full text (the history above is the bubble's cut view). */
+    replyText: vi.fn((id: number): string | undefined =>
+      id === 2 ? 'Run:\n```sh\npnpm i\n```\nthen\n```\npnpm dev\n```' : id === 3 ? LONG_REPLY : undefined,
+    ),
     dispose: vi.fn(),
   } satisfies ChatTurnsPort;
   const holdWorker = vi.fn();
@@ -215,6 +221,21 @@ describe('ChatController open / close', () => {
     expect(vi.getTimerCount()).toBe(0);
     expect(h.turns.dispose).toHaveBeenCalled();
   });
+
+  it('after dispose a window teardown dispatches nothing to the stage, the turns or the worker', () => {
+    const h = harness();
+    h.controller.open();
+    h.load();
+    const events = h.events.length;
+    h.controller.dispose();
+    h.turns.abort.mockClear();
+    h.holdWorker.mockClear();
+    h.window.destroy();
+    h.controller.close();
+    expect(h.events).toHaveLength(events);
+    expect(h.turns.abort).not.toHaveBeenCalled();
+    expect(h.holdWorker).not.toHaveBeenCalled();
+  });
 });
 
 describe('ChatController follows the character', () => {
@@ -234,6 +255,15 @@ describe('ChatController follows the character', () => {
     expect(h.window.place).toHaveBeenCalledOnce();
     expect(h.events.at(-1)).toEqual({ type: 'chat', op: 'open', side: 'left' });
     expect(h.states().at(-1)).toMatchObject({ side: 'left' });
+  });
+
+  it('a sub-pixel change of the frame does not move the bubble', () => {
+    const h = harness();
+    h.controller.open();
+    h.load();
+    h.stage.frame = { x: 400.2, y: 899.7, width: 136.3, height: 131.8 };
+    h.controller.sync();
+    expect(h.window.place).not.toHaveBeenCalled();
   });
 });
 
@@ -271,6 +301,7 @@ describe('ChatController requests', () => {
 
   it('copy writes a stored reply or one of its code blocks; anything else copies nothing', () => {
     const h = harness();
+    h.controller.open();
     expect(h.controller.copy({ messageId: 2 })).toEqual({ copied: true });
     expect(h.controller.copy({ messageId: 2, block: 1 })).toEqual({ copied: true });
     expect(h.writeClipboard.mock.calls.map(([text]) => text as string)).toEqual([
@@ -280,6 +311,22 @@ describe('ChatController requests', () => {
     expect(h.controller.copy({ messageId: 2, block: 2 })).toEqual({ copied: false });
     expect(h.controller.copy({ messageId: 1 })).toEqual({ copied: false });
     expect(h.controller.copy({ messageId: 99 })).toEqual({ copied: false });
+  });
+
+  it('copy takes the full stored reply, not the bubble’s SAY_MAX view', () => {
+    const h = harness();
+    h.controller.open();
+    expect(h.controller.copy({ messageId: 3 })).toEqual({ copied: true });
+    expect(h.writeClipboard).toHaveBeenCalledWith(LONG_REPLY);
+  });
+
+  it('copy while the bubble is closed copies nothing', () => {
+    const h = harness();
+    expect(h.controller.copy({ messageId: 2 })).toEqual({ copied: false });
+    h.controller.open();
+    h.controller.close();
+    expect(h.controller.copy({ messageId: 2 })).toEqual({ copied: false });
+    expect(h.writeClipboard).not.toHaveBeenCalled();
   });
 });
 

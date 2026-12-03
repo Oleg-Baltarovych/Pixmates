@@ -86,6 +86,7 @@ export function startPerfAiLoad({ fork, now, log }: PerfAiLoadDeps): { dispose: 
           log(`[ai] worker error: ${message.code}`);
           return;
         // The perf run sends no turn or probe, so none of their messages arrive; the chat controller handles these.
+        case 'step-start':
         case 'emotion':
         case 'delta':
         case 'tool-call':

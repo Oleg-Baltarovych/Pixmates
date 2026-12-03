@@ -48,7 +48,7 @@ import { nextCharacter, parseArtLineup, selectCharacters, switchTargets } from '
 import { ChatController } from './chat/controller.ts';
 import { registerChatIpc } from './chat/ipc.ts';
 import { ChatTurns } from './chat/turns.ts';
-import { createTranslator } from './i18n.ts';
+import { createTranslator, type Locale } from './i18n.ts';
 import { MenuService } from './menu/service.ts';
 import { menuState } from './menu/state.ts';
 import { IpcRouter } from './ipc/handle.ts';
@@ -258,7 +258,10 @@ function main(): void {
     const next = nextCharacter(switchable, stage.heading);
     if (next !== undefined) switchTo(next);
   };
-  const t = createTranslator('uk');
+  // The app's locale: `uk` (SPEC §11 default) until the settings get a language picker (M2-23 / M5); the tray, the
+  // template lines and the chat prompt all read this one value.
+  const appLocale: Locale = 'uk';
+  const t = createTranslator(appLocale);
   const hotkeys = new HotkeyService(globalShortcut);
   let tray: TrayService | undefined;
   /** Read by the tray each time its menu opens (no snapshot to keep fresh). */
@@ -504,6 +507,7 @@ function main(): void {
         character: () => {
           const id = BUILTIN_CHARACTERS.find((builtin) => builtin === stage.active);
           const core = stage.core;
+          // Before the stage's core exists (a switch still loading) the mood is unknown: the neutral band.
           return id === undefined ? undefined : { id, moodBand: core ? bandOf(core.mood, Date.now()) : 'mid' };
         },
         body: (event) => {
@@ -516,7 +520,7 @@ function main(): void {
           chat?.stateChanged();
         },
         t,
-        locale: 'uk',
+        locale: () => appLocale,
         now: () => Date.now(),
         tzOffsetMin,
         clock,
@@ -567,6 +571,9 @@ function main(): void {
         tzOffsetMin,
         clock,
         probe: () => turns.probe(),
+        changed: () => {
+          turns.settingsChanged();
+        },
       });
       registerChatIpc(ipc, chatController, clock);
       registerOpenLinkIpc(ipc, createExternalOpener({ openExternal: (url) => shell.openExternal(url), log }), clock);

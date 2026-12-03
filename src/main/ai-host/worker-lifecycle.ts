@@ -1,12 +1,18 @@
 // The AI worker's lifecycle (ADR 017 §2, D-41, plan M2-18) on top of the generic host `start-worker.ts`:
 // - lazy: nothing is forked until the first message; messages wait for the worker's `ready` (a fresh process has no
-//   port listener yet) and are dropped if it dies before that;
+//   port listener yet; at most `AI_WORKER_QUEUE_MAX`, a further one is refused) and are dropped if it dies before
+//   that; a worker silent for `AI_WORKER_READY_TIMEOUT_MS` after the fork is recycled (a loss);
 // - unload: with nothing holding it (a running turn, a pending probe, the chat window — `hold`), the worker ends after
 //   `AI_UNLOAD_IDLE_MS`, which returns the app to its idle process set; the next message starts it again;
 // - restart cap: a crash (or `recycle` of a stuck worker) is a loss; a start is refused while more than
 //   `AI_WORKER_RESTARTS.max` losses lie within `AI_WORKER_RESTARTS.windowMs` (the first start plus `max` restarts);
 // - quit: `dispose` ends it quietly for good.
-import { AI_UNLOAD_IDLE_MS, AI_WORKER_RESTARTS } from '../../content/ai.ts';
+import {
+  AI_UNLOAD_IDLE_MS,
+  AI_WORKER_QUEUE_MAX,
+  AI_WORKER_READY_TIMEOUT_MS,
+  AI_WORKER_RESTARTS,
+} from '../../content/ai.ts';
 import type { MainToWorker, WorkerToMain } from '../../shared/ai-worker.ts';
 import { startWorker, type WorkerChild, type WorkerHandle } from './start-worker.ts';
 
@@ -25,16 +31,20 @@ export interface AiWorkerDeps {
   readonly log: (line: string) => void;
 }
 
+/** What holds the worker loaded: the running turn, the chat window, a pending `ai:test` probe. */
+export type WorkerHold = 'turn' | 'window' | `probe:${string}`;
+
 export interface AiWorker {
   /** Whether a worker process is up (forked and not ended). */
   readonly running: boolean;
   /**
    * Posts `message`, starting the worker first when none runs (held until `ready`). False when it cannot be sent: the
-   * restart cap refuses a start, or after `dispose`.
+   * restart cap refuses a start, the pre-ready queue is full, or after `dispose`. A message that only makes sense to a
+   * running worker (an `abort`) is posted only when `running` (posting forks one).
    */
   post(message: MainToWorker): boolean;
-  /** Something that needs the worker loaded (`turn`, `window`, `probe:<id>`…) starts or stops holding it. */
-  hold(name: string, held: boolean): void;
+  /** Something that needs the worker loaded starts or stops holding it. */
+  hold(name: WorkerHold, held: boolean): void;
   /** Ends a worker that stopped answering (main's turn timeout): a loss, counted toward the restart cap. */
   recycle(): void;
   /** At quit: ends it quietly; nothing starts afterwards. */
@@ -46,8 +56,9 @@ export function createAiWorker(deps: AiWorkerDeps): AiWorker {
   /** Messages for a worker that has not said `ready` yet; undefined once it has. */
   let queue: MainToWorker[] | undefined;
   let unloadTimer: ReturnType<typeof setTimeout> | undefined;
+  let readyTimer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
-  const holds = new Set<string>();
+  const holds = new Set<WorkerHold>();
   /** When the worker was lost (`clock`), within the restart window. */
   let losses: number[] = [];
 
@@ -56,9 +67,15 @@ export function createAiWorker(deps: AiWorkerDeps): AiWorker {
     unloadTimer = undefined;
   };
 
+  const clearReady = (): void => {
+    if (readyTimer !== undefined) clearTimeout(readyTimer);
+    readyTimer = undefined;
+  };
+
   /** Ends the current worker (if any) and forgets it; quiet (no `onLost`). */
   const end = (): void => {
     clearUnload();
+    clearReady();
     const current = handle;
     handle = undefined;
     queue = undefined;
@@ -104,6 +121,7 @@ export function createAiWorker(deps: AiWorkerDeps): AiWorker {
         // A message from a worker already replaced (its exit raced a new start) is not this one's.
         if (handle !== started) return;
         if (message.type === 'ready') {
+          clearReady();
           const held = queue ?? [];
           queue = undefined;
           for (const queued of held) started.post(queued);
@@ -120,6 +138,7 @@ export function createAiWorker(deps: AiWorkerDeps): AiWorker {
         handle = undefined;
         queue = undefined;
         clearUnload();
+        clearReady();
         lose();
       },
       log: deps.log,
@@ -131,6 +150,13 @@ export function createAiWorker(deps: AiWorkerDeps): AiWorker {
       return false;
     }
     handle = started;
+    readyTimer = setTimeout(() => {
+      readyTimer = undefined;
+      if (handle !== started || queue === undefined) return;
+      deps.log('[ai] worker not ready in time: recycled');
+      end();
+      lose();
+    }, AI_WORKER_READY_TIMEOUT_MS);
     return true;
   };
 
@@ -141,8 +167,13 @@ export function createAiWorker(deps: AiWorkerDeps): AiWorker {
     post(message) {
       if (disposed) return false;
       if (handle === undefined && !start()) return false;
-      if (queue !== undefined) queue.push(message);
-      else handle?.post(message);
+      if (queue !== undefined) {
+        if (queue.length >= AI_WORKER_QUEUE_MAX) {
+          deps.log('[ai] worker queue full: message refused');
+          return false;
+        }
+        queue.push(message);
+      } else handle?.post(message);
       armUnload();
       return true;
     },

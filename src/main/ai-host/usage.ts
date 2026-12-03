@@ -10,11 +10,14 @@
 // - Fails closed (M2-16 review): the meter also keeps what it recorded in this session per day, in memory, and
 //   `dailyUsage` returns the larger of the DB's and memory's totals — a failed write still counts. A DB that cannot be
 //   read never reads as «nothing used»: with nothing in memory either, `dailyUsage` returns `'unavailable'`, which the
-//   M2-18/19 controller treats as blocked for cloud presets (template line; a local preset costs nothing and may run).
+//   chat turns (M2-18) treat as blocked for every non-loopback destination (the `budget` line; a custom endpoint may
+//   be paid too); a loopback model costs nothing and may run.
 //   `record` never throws.
 // - A step that started but emitted no `usage` (abort, timeout, an error mid-stream) is charged its estimated input
-//   (`chargeUnfinished`); the controller calls it when a turn ends without the last started step's usage (M2-18).
-// The chat controller (M2-18) calls `record` for every `usage` message of the running turn, together with the tool
+//   (`chargeUnfinished`): the chat turns call it once per step the worker announced (`step-start{step}` /
+//   `tool-call{step}`) without its `usage`, with core `turnEstimate().stepInput` (step 0: prefix + history + new text;
+//   later steps: plus the tool-result allowance) — the input that step sent, not a share of the reservation (M2-18).
+// The chat turns (M2-18) call `record` for every `usage` message of the running turn, together with the tool
 // host's `stepFinished(id, step)`.
 import type { DailyUsage } from '../../core/ai/turn.ts';
 import { PROVIDER_PRESETS, type PresetId } from '../../content/providers.ts';

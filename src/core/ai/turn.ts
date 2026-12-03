@@ -152,24 +152,32 @@ export interface TurnEstimateInput {
 }
 
 /**
- * The tokens a whole turn may use, reserved before it starts: every step re-sends the stable prefix, the history, the
- * new text and the earlier tool results, and may produce up to `STEP_OUTPUT_TOKENS_MAX`:
- * `maxSteps × (STABLE_PREFIX_TOKENS_EST + history + tokens(message + attachment) + STEP_TOOL_RESULTS_TOKENS_EST +
- * STEP_OUTPUT_TOKENS_MAX)`. A corrupt input gives a non-finite result, which `budgetVerdict` reports as `invalid`.
+ * One turn's token estimate (D-41).
+ * - `total`, reserved before the turn starts: every step re-sends the stable prefix, the history, the new text and
+ *   the earlier tool results, and may produce up to `STEP_OUTPUT_TOKENS_MAX`: `maxSteps × (STABLE_PREFIX_TOKENS_EST +
+ *   history + tokens(message + attachment) + STEP_TOOL_RESULTS_TOKENS_EST + STEP_OUTPUT_TOKENS_MAX)`.
+ * - `stepInput`: the input one step sends — `first` (step 0: prefix + history + new text) and `later` (steps ≥ 1:
+ *   plus `STEP_TOOL_RESULTS_TOKENS_EST`). Main charges it for a step that started but never reported its usage
+ *   (`chargeUnfinished`, M2-18 review).
+ * A corrupt input gives non-finite amounts, which `budgetVerdict` reports as `invalid`.
  */
-export const turnEstimate = (input: TurnEstimateInput): number => {
+export interface TurnEstimate {
+  readonly total: number;
+  readonly stepInput: { readonly first: number; readonly later: number };
+}
+
+const NOT_AN_ESTIMATE: TurnEstimate = {
+  total: Number.POSITIVE_INFINITY,
+  stepInput: { first: Number.POSITIVE_INFINITY, later: Number.POSITIVE_INFINITY },
+};
+
+export const turnEstimate = (input: TurnEstimateInput): TurnEstimate => {
   const amounts = [input.historyTokens, input.messageChars, input.attachmentChars];
-  if (!Number.isInteger(input.maxSteps) || input.maxSteps < 1 || !amounts.every(isAmount)) {
-    return Number.POSITIVE_INFINITY;
-  }
-  const perStep =
-    STABLE_PREFIX_TOKENS_EST +
-    input.historyTokens +
-    tokensOf(input.messageChars) +
-    tokensOf(input.attachmentChars) +
-    STEP_TOOL_RESULTS_TOKENS_EST +
-    STEP_OUTPUT_TOKENS_MAX;
-  return input.maxSteps * perStep;
+  if (!Number.isInteger(input.maxSteps) || input.maxSteps < 1 || !amounts.every(isAmount)) return NOT_AN_ESTIMATE;
+  const first =
+    STABLE_PREFIX_TOKENS_EST + input.historyTokens + tokensOf(input.messageChars) + tokensOf(input.attachmentChars);
+  const later = first + STEP_TOOL_RESULTS_TOKENS_EST;
+  return { total: input.maxSteps * (later + STEP_OUTPUT_TOKENS_MAX), stepInput: { first, later } };
 };
 
 /** The stored token counter of one local day (`day` = `localDay`, whole days since 1970-01-01 local time). */
@@ -190,7 +198,7 @@ export interface BudgetInput {
    * A smaller value still gets a verdict (0 admits no call), it is just never stored.
    */
   readonly limit: number;
-  /** The whole turn's reservation: `turnEstimate(…)` (≥ 0). */
+  /** The whole turn's reservation: `turnEstimate(…).total` (≥ 0). */
   readonly estimate: number;
   /** Wall-clock UTC ms, sampled together with `tzOffsetMin`. */
   readonly now: number;

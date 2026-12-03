@@ -324,8 +324,9 @@ describe('stepCap — the turn’s step cap', () => {
 });
 
 /** The token estimate of one turn's inputs; a 4-step built-in turn with nothing new by default. */
-const estimate = (over: Partial<Parameters<typeof turnEstimate>[0]> = {}): number =>
+const estimateOf = (over: Partial<Parameters<typeof turnEstimate>[0]> = {}): ReturnType<typeof turnEstimate> =>
   turnEstimate({ maxSteps: STEP_CAP.builtin, historyTokens: 0, messageChars: 0, attachmentChars: 0, ...over });
+const estimate = (over: Partial<Parameters<typeof turnEstimate>[0]> = {}): number => estimateOf(over).total;
 
 describe('turnEstimate — the budget reserves the whole turn, not one call (D-41)', () => {
   it('charges every step the stable prefix, the tool-result allowance and the output cap', () => {
@@ -341,6 +342,14 @@ describe('turnEstimate — the budget reserves the whole turn, not one call (D-4
     expect(estimate({ historyTokens: 1_000, messageChars: 300, attachmentChars: 600 })).toBe(
       oneStep * STEP_CAP.builtin,
     );
+  });
+
+  it('gives the input one step sends: prefix + history + new text, plus the tool-result allowance after step 0', () => {
+    const input = { historyTokens: 1_000, messageChars: 300, attachmentChars: 600 };
+    const sent = STABLE_PREFIX_TOKENS_EST + 1_000 + (300 + 600) / CHARS_PER_TOKEN_EST;
+    expect(estimateOf(input).stepInput).toEqual({ first: sent, later: sent + STEP_TOOL_RESULTS_TOKENS_EST });
+    // The step's input is below its share of the reservation (that share also holds the output cap).
+    expect(estimateOf(input).stepInput.later).toBeLessThan(estimate(input) / STEP_CAP.builtin);
   });
 
   it('rounds characters up to whole tokens', () => {

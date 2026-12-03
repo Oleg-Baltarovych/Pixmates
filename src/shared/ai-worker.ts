@@ -7,7 +7,9 @@
 //   `perf-load` — the measurement path of `pnpm perf --ai-load` (M2-20), sent only under the production switch
 //   `--perf-ai-load` that nothing in the product sets (`ai-host/worker-process.ts`).
 // - worker → main: `ready`, `perf-loaded`, `error{code}` (the worker itself failed), and per turn `emotion`, `delta`,
-//   `tool-call{step, name, args}` (AI SDK step index, D-43; args per tool, `tools.ts`), `usage`, then exactly one end: `done{reply}` or
+//   `step-start{step}` (posted from `prepareStep` before the step is sent: main charges a started step that never
+//   reports its `usage`, M2-18 review), `tool-call{step, name, args}` (AI SDK step index, D-43; args per tool,
+//   `tools.ts`), `usage`, then exactly one end: `done{reply}` or
 //   `stopped{code: TurnFailure | 'aborted', retryAfterS?}` (`retryAfterS` only on `busy`, M2-18); `probe-result{id,
 //   code}` answers a `probe`. Codes only, never SDK text (it can echo a key, a base URL or a header).
 // Shared must not import core values: the taint schema mirrors `core/tools/policy.ts` `TaintSource` (checked by type).
@@ -183,6 +185,8 @@ const workerToMain = z.discriminatedUnion('type', [
   z.object({ type: z.literal('error'), code: z.enum(WORKER_ERROR_CODES) }).strict(),
   /** The reply's emotion, as soon as it streams (it comes first). */
   z.object({ type: z.literal('emotion'), id, emotion: z.enum(CHAT_EMOTIONS) }).strict(),
+  /** A step is about to be sent (`prepareStep`): main charges its estimated input if no `usage{step}` follows. */
+  z.object({ type: z.literal('step-start'), id, step }).strict(),
   /** The next piece of `say`. */
   z.object({ type: z.literal('delta'), id, text: z.string().min(1).max(SAY_MAX) }).strict(),
   /**

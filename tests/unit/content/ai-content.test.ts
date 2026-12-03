@@ -56,7 +56,7 @@ const worstBuiltinTurn = (): number =>
     messageChars: MESSAGE_CHARS_MAX,
     attachmentChars: ATTACHMENT_CHARS_MAX,
     maxSteps: STEP_CAP.builtin,
-  });
+  }).total;
 
 /** Indexing that fails the test instead of yielding `undefined` (no `?? 0` fallbacks). */
 const at = <T>(items: readonly T[], i: number): T => {
@@ -161,7 +161,7 @@ describe('content/ai.ts numbers (M2-03)', () => {
       messageChars: largest.messageChars,
       attachmentChars: largest.attachmentChars,
       maxSteps: STEP_CAP.builtin,
-    });
+    }).total;
     expect(real).toBeLessThanOrEqual(worstBuiltinTurn());
   });
 

@@ -6,7 +6,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AI_TEST_RATE,
   CHAT_ACTION_RATE,
@@ -159,6 +159,7 @@ function rig(
     tzOffsetMin: () => 0,
     clock: () => ms,
     probe: () => Promise.resolve({ ok: true }),
+    changed: () => undefined,
     ...overrides,
   });
   // Inert handlers (the controller's behaviour is tested in chat-controller / chat-turns tests); undo is recorded.
@@ -387,6 +388,16 @@ describe('ai:set: the merged settings are normalised per preset (M2-17 review)',
     const answer = await rig({}, settings).call(CHANNEL.aiSet, change);
     return { answer, ai: settings.get().ai };
   };
+
+  it('a written change tells the chat (its state, a request held for the disclosure); a refused one does not', async () => {
+    const changed = vi.fn();
+    const settings = fakeSettings({ preset: 'haiku' });
+    const { call } = rig({ changed }, settings);
+    await call(CHANNEL.aiSet, { preset: 'opus' });
+    expect(changed).toHaveBeenCalledOnce();
+    await call(CHANNEL.aiSet, { preset: 'ollama', baseUrl: 'https://not-loopback.example' });
+    expect(changed).toHaveBeenCalledOnce();
+  });
 
   it('a budget-only change writes the budget and answers the new view', async () => {
     const { answer, ai } = await set({ preset: 'haiku', disclosureAck: ANTHROPIC }, { dailyTokenBudget: 60_000 });

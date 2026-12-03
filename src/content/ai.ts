@@ -6,6 +6,11 @@ import type { MoodBand } from '../core/types.ts';
 // --- Text limits (untrusted text is always cut to one of these before it reaches a prompt) ---
 /** Clipboard text attached to the first message of an «explain this» turn: ≈ 1.3k tokens, room for a long stack trace. */
 export const CLIPBOARD_MAX = 4_000;
+/**
+ * «Explain» reads at most `CLIPBOARD_MAX × CLIPBOARD_PRECUT` characters of the clipboard into the prompt input; the
+ * data-block helper cuts the rest and marks it truncated (the precut only keeps a huge clipboard out of memory).
+ */
+export const CLIPBOARD_PRECUT = 2;
 /** A reply's `say`. Template lines stay ≤ 120 (bubble); an explained error needs a few short paragraphs. */
 export const SAY_MAX = 1_200;
 /** One message typed by the user. */
@@ -214,6 +219,13 @@ export const CHAT_KEEP_HIDDEN_MS = 2 * 60_000;
 export const AI_UNLOAD_IDLE_MS = 10 * 60_000;
 /** The worker restarts after a crash at most `max` times per `windowMs`; then the chat shows an error until reopened. */
 export const AI_WORKER_RESTARTS = { max: 3, windowMs: 10 * 60_000 } as const;
+/**
+ * A forked worker that has not said `ready` by then is recycled (a loss toward `AI_WORKER_RESTARTS`), ms. A cold start
+ * loads the AI SDK and the providers (≈ 1 s on a slow disk); main's turn deadline would catch it 65 s later anyway.
+ */
+export const AI_WORKER_READY_TIMEOUT_MS = 15_000;
+/** Messages held for a worker that is not `ready` yet: a turn, its tool results, an abort and a probe fit easily. */
+export const AI_WORKER_QUEUE_MAX = 32;
 
 // --- Sensing and streaming ---
 /**

@@ -28,7 +28,7 @@ import type { ChatTurns } from './turns.ts';
 /** What the controller asks of the turns. */
 export type ChatTurnsPort = Pick<
   ChatTurns,
-  'start' | 'abort' | 'newChat' | 'ackPrivacy' | 'status' | 'history' | 'dispose'
+  'start' | 'abort' | 'newChat' | 'ackPrivacy' | 'status' | 'history' | 'replyText' | 'dispose'
 >;
 
 /** What the window manager does for the bubble (`windows/manager.ts`). */
@@ -89,6 +89,10 @@ export function codeBlocks(text: string): string[] {
   return blocks;
 }
 
+/** The frame the bubble was placed for, in whole DIPs: a sub-pixel change of the shown frame does not move it. */
+const frameKey = (frame: DipBox): string =>
+  [frame.x, frame.y, frame.width, frame.height].map((n) => Math.round(n)).join(',');
+
 export class ChatController implements ChatIpcHandlers {
   readonly #deps: ChatControllerDeps;
   /** The chat session is open (the bubble shown or about to be). */
@@ -126,7 +130,7 @@ export class ChatController implements ChatIpcHandlers {
     this.#clearDestroy();
     this.#open = true;
     this.#side = side;
-    this.#placedFor = JSON.stringify(frame);
+    this.#placedFor = frameKey(frame);
     stage.chatEvent({ type: 'chat', op: 'open', side });
     // The core refused it (hidden, switching): its `EndChat` already closed the session (read through the getter: the
     // dispatch above may have changed it).
@@ -168,8 +172,9 @@ export class ChatController implements ChatIpcHandlers {
     else this.#pendingExplain = true;
   }
 
-  /** The bubble's close / Esc (`chat:close`) and Alt+F4: abort, end the session, hide. */
+  /** The bubble's close / Esc (`chat:close`) and Alt+F4: abort, end the session, hide. Nothing after `dispose`. */
   close(): void {
+    if (this.#disposed) return;
     const wasOpen = this.#open;
     this.#endSession();
     if (wasOpen) this.#deps.stage.chatEvent({ type: 'chat', op: 'close' });
@@ -186,7 +191,7 @@ export class ChatController implements ChatIpcHandlers {
     if (!this.#open || !window.exists() || !stage.chatting) return;
     const frame = stage.chatFrame();
     if (frame === undefined) return;
-    const key = JSON.stringify(frame);
+    const key = frameKey(frame);
     if (key === this.#placedFor) return;
     this.#placedFor = key;
     const { bounds, side } = bubblePlacement(frame, this.#deps.workArea());
@@ -225,10 +230,12 @@ export class ChatController implements ChatIpcHandlers {
     this.#deps.turns.newChat();
   }
 
+  /** `chat:copy`: only while the bubble is open, from the stored row (the full reply, not the bubble's cut view). */
   copy({ messageId, block }: RequestOf<'chat:copy'>): ResponseOf<'chat:copy'> {
-    const row = this.#deps.turns.history().find((r) => r.id === messageId && r.role === 'assistant');
-    if (row === undefined) return { copied: false };
-    const text = block === undefined ? row.text : codeBlocks(row.text)[block];
+    if (!this.#open) return { copied: false };
+    const reply = this.#deps.turns.replyText(messageId);
+    if (reply === undefined) return { copied: false };
+    const text = block === undefined ? reply : codeBlocks(reply)[block];
     if (text === undefined || text.length === 0) return { copied: false };
     this.#deps.writeClipboard(text);
     return { copied: true };
@@ -242,6 +249,10 @@ export class ChatController implements ChatIpcHandlers {
     this.#deps.turns.ackPrivacy(destination);
   }
 
+  /**
+   * Throws with no built-in character on stage: the router answers the invoke with its generic error, and the bubble
+   * cannot be open then anyway (`open` refuses).
+   */
   getState(): ChatState {
     const state = this.#state();
     if (state === undefined) throw new Error('chat:get-state without a built-in character on stage');
@@ -283,6 +294,8 @@ export class ChatController implements ChatIpcHandlers {
   }
 
   #onWindowClosed(): void {
+    // At quit `WindowManager.destroyAll` runs after `dispose`: the stage, the turns and the worker are going too.
+    if (this.#disposed) return;
     this.#clearDestroy();
     this.#loaded = false;
     this.#deps.holdWorker(false);

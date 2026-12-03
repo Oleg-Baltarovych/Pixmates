@@ -174,7 +174,7 @@
   "menu.gallery": "Обрати персонажа",
   "menu.pack.loading": "Завантажуємо: {{name}}…",
   "menu.pack.failed": "Не вдалося завантажити: {{name}}",
-  "chat.chip.slow": "Що гальмує?",
+  "chat.chip.slow": "Що гальмує комп’ютер?",
   "chat.chip.disk": "Скільки місця на диску?",
   "chat.chip.explain": "Поясни скопійоване"
 }

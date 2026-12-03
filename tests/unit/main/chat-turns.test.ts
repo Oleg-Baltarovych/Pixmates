@@ -10,7 +10,9 @@ import {
   MAIN_DEADLINE_GRACE_MS,
   PROBE_TIMEOUT_MS,
   SAY_MAX,
+  STABLE_PREFIX_TOKENS_EST,
   STEP_CAP,
+  STEP_TOOL_RESULTS_TOKENS_EST,
   STREAM_COALESCE_HZ,
   TURN_TIMEOUT_MS,
 } from '../../../src/content/ai.ts';
@@ -106,6 +108,7 @@ function harness(
   };
   const posted: MainToWorker[] = [];
   const worker = {
+    running: true,
     post: vi.fn((m: MainToWorker) => {
       posted.push(m);
       return over.post ?? true;
@@ -144,7 +147,7 @@ function harness(
     push: (payload) => stream.push(payload),
     stateChanged,
     t,
-    locale: 'uk',
+    locale: () => 'uk',
     now: () => Date.now(),
     tzOffsetMin: () => 120,
     clock: () => performance.now(),
@@ -162,10 +165,17 @@ function harness(
     // Test input shaped like a worker message for the last turn; the port contract is tested in the ai-worker tests.
     turns.onWorkerMessage({ id: lastTurn().id, ...m } as WorkerMessage);
   };
+  /** A request is in progress: a new one is refused as `turn-running` (probed with a fresh harness-local id). */
+  const busy = (): boolean => {
+    const ack = turns.start('probe-busy', { kind: 'message', text: '?' });
+    if (ack.accepted) turns.abort('probe-busy');
+    return !ack.accepted && ack.reason === 'turn-running';
+  };
   const of = <K extends Stream['kind']>(kind: K): Extract<Stream, { kind: K }>[] =>
     stream.filter((s): s is Extract<Stream, { kind: K }> => s.kind === kind);
   return {
     turns,
+    busy,
     deps,
     db,
     messages,
@@ -366,21 +376,58 @@ describe('status and plan inputs', () => {
     const h = harness({ usage: { day, tokens: DEFAULT_SETTINGS.ai.dailyTokenBudget } });
     h.turns.start('r1', { kind: 'message', text: 'a' });
     expect(h.worker.post).not.toHaveBeenCalled();
+    // The key is decrypted only for a turn that will be sent.
+    expect(h.deps.secrets.getKey).not.toHaveBeenCalled();
     expect(h.of('error')[0]).toMatchObject({ code: 'budget', say: t('line.maid.budget') });
     expect(h.meter.dailyUsage).toHaveBeenCalledWith(day);
   });
 
-  it('an unreadable usage counter blocks a cloud preset (error line) but not a local one', () => {
+  it('an unreadable usage counter blocks any non-loopback destination (budget line) but not a local one', () => {
     const cloud = harness({ usage: 'unavailable' });
     cloud.turns.start('r1', { kind: 'message', text: 'a' });
     expect(cloud.turnsPosted()).toEqual([]);
-    expect(cloud.of('error')[0]).toMatchObject({ code: 'provider', say: t('line.maid.error') });
+    expect(cloud.of('error')[0]).toMatchObject({ code: 'budget', say: t('line.maid.budget') });
+    const paidCustom = harness({
+      usage: 'unavailable',
+      ai: {
+        preset: 'openai-compatible',
+        model: 'm',
+        baseUrl: 'https://llm.example.com/v1',
+        disclosureAck: 'https://llm.example.com',
+      },
+    });
+    paidCustom.turns.start('r1', { kind: 'message', text: 'a' });
+    expect(paidCustom.turnsPosted()).toEqual([]);
+    expect(paidCustom.of('error')[0]).toMatchObject({ code: 'budget' });
+    expect(paidCustom.deps.secrets.getKey).not.toHaveBeenCalled();
     const local = harness({
       usage: 'unavailable',
       ai: { preset: 'ollama', model: 'q', baseUrl: 'http://127.0.0.1:11434' },
     });
     local.turns.start('r1', { kind: 'message', text: 'a' });
     expect(local.turnsPosted()).toHaveLength(1);
+  });
+});
+
+describe('a throw while planning (M2-18 review)', () => {
+  it.each([
+    ['a typed message', { kind: 'message', text: 'a' }],
+    ['«explain» after its clipboard read', { kind: 'chip', chip: 'explain-clipboard' }],
+  ] as const)('%s ends with the error line and frees the chat', async (_, trigger) => {
+    const h = harness({ clipboard: 'x' });
+    h.meter.dailyUsage.mockImplementation(() => {
+      throw new TypeError('db gone');
+    });
+    expect(h.turns.start('r1', trigger)).toEqual({ accepted: true });
+    await flush();
+    expect(h.of('error')).toEqual([
+      { requestId: 'r1', kind: 'error', code: 'provider', say: t('line.maid.error'), retryAfterS: null },
+    ]);
+    expect(h.body).toEqual([
+      { phase: 'talking', emotion: null },
+      { phase: 'done', action: null },
+    ]);
+    expect(h.busy()).toBe(false);
   });
 });
 
@@ -394,7 +441,7 @@ describe('the disclosure (M2-10/11 review)', () => {
     expect(h.of('error')).toEqual([
       { requestId: 'r1', kind: 'error', code: 'aborted', say: t('line.maid.abort'), retryAfterS: null },
     ]);
-    expect(h.turns.running).toBe(false);
+    expect(h.busy()).toBe(false);
   });
 
   it('a destination never acked holds the request and pushes the state; the ack re-plans with a fresh clipboard', async () => {
@@ -402,15 +449,36 @@ describe('the disclosure (M2-10/11 review)', () => {
     h.turns.start('r1', { kind: 'chip', chip: 'explain-clipboard' });
     await flush();
     expect(h.turnsPosted()).toEqual([]);
+    // Nothing is read before the ack (security m1): neither the clipboard nor the key.
+    expect(h.clipboard.readText).not.toHaveBeenCalled();
+    expect(h.deps.secrets.getKey).not.toHaveBeenCalled();
     expect(h.stateChanged).toHaveBeenCalled();
     expect(h.turns.start('r2', { kind: 'message', text: 'x' })).toEqual({ accepted: false, reason: 'turn-running' });
     h.clipboard.readText.mockResolvedValue('second');
     h.turns.ackPrivacy('https://api.anthropic.com');
     await flush();
     expect(h.settings().ai.disclosureAck).toBe('https://api.anthropic.com');
-    expect(h.clipboard.readText).toHaveBeenCalledTimes(2);
+    expect(h.clipboard.readText).toHaveBeenCalledTimes(1);
     expect(h.lastTurn().messages.at(-1)?.text).toContain('second');
     expect(h.lastTurn().messages.at(-1)?.text).not.toContain('first');
+  });
+
+  it('a settings change that moves the target ends the held request with a line instead of holding it', () => {
+    const h = harness({ ai: { disclosureAck: null } });
+    h.turns.start('r1', { kind: 'message', text: 'a' });
+    h.turns.settingsChanged();
+    expect(h.of('error')).toEqual([]);
+    h.deps.settings.set({
+      ai: { ...h.settings().ai, preset: 'openai-compatible', model: 'm', baseUrl: 'https://llm.example.com/v1' },
+    });
+    h.turns.settingsChanged();
+    expect(h.of('error')).toEqual([
+      { requestId: 'r1', kind: 'error', code: 'aborted', say: t('line.maid.abort'), retryAfterS: null },
+    ]);
+    expect(h.stateChanged).toHaveBeenCalled();
+    expect(h.busy()).toBe(false);
+    h.turns.ackPrivacy('https://llm.example.com');
+    expect(h.turnsPosted()).toEqual([]);
   });
 
   it('an ack for another destination writes nothing and starts nothing', () => {
@@ -491,7 +559,7 @@ describe('the stream', () => {
     expect(h.of('delta')).toEqual([]);
     expect(h.of('error')).toEqual([]);
     expect(h.of('done')).toEqual([]);
-    expect(h.turns.running).toBe(true);
+    expect(h.busy()).toBe(true);
   });
 
   it('deltas are coalesced to STREAM_COALESCE_HZ', () => {
@@ -546,8 +614,40 @@ describe('the stream', () => {
   it('a step-0 turn stopped before any usage is charged too', () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    h.reply({ type: 'step-start', step: 0 });
     h.reply({ type: 'stopped', code: 'timeout' });
     expect(h.meter.chargeUnfinished).toHaveBeenCalledOnce();
+  });
+
+  it('a text step after a tool step that times out is charged once, its input with the tool-result allowance', async () => {
+    const charged = (h: ReturnType<typeof harness>): number => {
+      const [[step]] = h.meter.chargeUnfinished.mock.calls as unknown as [[{ estimateTokens: number }]];
+      return step.estimateTokens;
+    };
+    const first = harness();
+    first.turns.start('r1', { kind: 'message', text: 'a' });
+    first.reply({ type: 'step-start', step: 0 });
+    first.reply({ type: 'stopped', code: 'timeout' });
+    const h = harness();
+    h.turns.start('r1', { kind: 'message', text: 'a' });
+    const usage = { inputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 20, reasoningTokens: 0 };
+    h.reply({ type: 'step-start', step: 0 });
+    h.reply({ type: 'tool-call', callId: 'c1', step: 0, name: 'get_network_status', args: {} });
+    await flush();
+    h.reply({ type: 'usage', step: 0, usage });
+    h.reply({ type: 'step-start', step: 1 });
+    h.reply({ type: 'delta', text: 'Інтернет є' });
+    h.reply({ type: 'stopped', code: 'timeout' });
+    expect(h.meter.chargeUnfinished).toHaveBeenCalledOnce();
+    expect(charged(first)).toBeGreaterThan(STABLE_PREFIX_TOKENS_EST);
+    expect(charged(h) - charged(first)).toBe(STEP_TOOL_RESULTS_TOKENS_EST);
+  });
+
+  it('a turn aborted before any step started is not charged', () => {
+    const h = harness();
+    h.turns.start('r1', { kind: 'message', text: 'a' });
+    h.turns.abort('r1');
+    expect(h.meter.chargeUnfinished).not.toHaveBeenCalled();
   });
 });
 
@@ -594,7 +694,11 @@ describe('ends', () => {
     expect(h.of('error')).toEqual([
       { requestId: 'r1', kind: 'error', code: 'busy', say: t('line.maid.busy'), retryAfterS: 20 },
     ]);
-    expect(h.body.at(-1)).toEqual({ phase: 'done', action: null });
+    expect(h.body).toEqual([
+      { phase: 'thinking' },
+      { phase: 'talking', emotion: null },
+      { phase: 'done', action: null },
+    ]);
     // The user row is stored (the trim drops it from the next prompt), the reply is not.
     expect(h.messages.map((m) => m.role)).toEqual(['user']);
   });
@@ -608,14 +712,42 @@ describe('ends', () => {
     expect(h.of('error')).toEqual([
       { requestId: 'r1', kind: 'error', code: 'aborted', say: t('line.maid.abort'), retryAfterS: null },
     ]);
-    expect(h.turns.running).toBe(false);
+    expect(h.busy()).toBe(false);
+  });
+
+  it('a worker that never confirms the abort within MAIN_DEADLINE_GRACE_MS is recycled', () => {
+    const h = harness();
+    h.turns.start('r1', { kind: 'message', text: 'a' });
+    h.turns.abort('r1');
+    vi.advanceTimersByTime(MAIN_DEADLINE_GRACE_MS - 1);
+    expect(h.worker.recycle).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(h.worker.recycle).toHaveBeenCalledOnce();
+    const confirmed = harness();
+    confirmed.turns.start('r1', { kind: 'message', text: 'a' });
+    confirmed.turns.abort('r1');
+    confirmed.reply({ type: 'stopped', code: 'aborted' });
+    vi.advanceTimersByTime(MAIN_DEADLINE_GRACE_MS);
+    expect(confirmed.worker.recycle).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('an abort with no worker running posts nothing (it would fork one) and arms no drain', () => {
+    const h = harness();
+    h.turns.start('r1', { kind: 'message', text: 'a' });
+    h.worker.running = false;
+    const before = h.posted.length;
+    h.turns.abort('r1');
+    expect(h.posted).toHaveLength(before);
+    vi.advanceTimersByTime(MAIN_DEADLINE_GRACE_MS);
+    expect(h.worker.recycle).not.toHaveBeenCalled();
   });
 
   it('abort of another request id does nothing', () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'a' });
     h.turns.abort('r2');
-    expect(h.turns.running).toBe(true);
+    expect(h.busy()).toBe(true);
   });
 
   it('main’s deadline aborts, recycles the worker and ends as timeout', () => {
@@ -641,7 +773,7 @@ describe('ends', () => {
     const h = harness({ post: false });
     h.turns.start('r1', { kind: 'message', text: 'a' });
     expect(h.of('error')[0]).toMatchObject({ code: 'provider' });
-    expect(h.turns.running).toBe(false);
+    expect(h.busy()).toBe(false);
   });
 
   it('dispose clears every timer', () => {
@@ -686,6 +818,13 @@ describe('ai:test probes', () => {
     const slow = h.turns.probe();
     vi.advanceTimersByTime(PROBE_TIMEOUT_MS + MAIN_DEADLINE_GRACE_MS);
     expect(await slow).toEqual({ ok: false, code: 'timeout' });
+  });
+
+  it('dispose answers a pending probe with provider', async () => {
+    const h = harness();
+    const pending = h.turns.probe();
+    h.turns.dispose();
+    expect(await pending).toEqual({ ok: false, code: 'provider' });
   });
 
   it('a local preset without a model answers no-provider without a worker', async () => {

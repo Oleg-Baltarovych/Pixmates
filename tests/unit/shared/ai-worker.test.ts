@@ -61,6 +61,7 @@ describe('parseWorkerToMain (worker messages are untrusted for main)', () => {
         name: 'get_top_processes',
         args: { by: 'cpu', limit: 5 },
       },
+      { type: 'step-start', id: ID, step: 0 },
       { type: 'tool-call', id: ID, callId: 'c-3', step: 0, name: 'get_disk_usage', args: {} },
       { type: 'tool-call', id: ID, callId: 'c-2', step: 1, name: 'remember_fact', args: { text: 'likes tea' } },
       {
@@ -110,6 +111,8 @@ describe('parseWorkerToMain (worker messages are untrusted for main)', () => {
     ['an unknown emotion', { type: 'emotion', id: ID, emotion: 'walk' }],
     ['an unknown tool', { type: 'tool-call', id: ID, callId: 'c', step: 0, name: 'run_shell', args: {} }],
     ['a step beyond the cap', { type: 'tool-call', id: ID, callId: 'c', step: 6, name: 'get_disk_usage', args: {} }],
+    ['a step-start beyond the cap', { type: 'step-start', id: ID, step: 6 }],
+    ['a step-start with an extra field', { type: 'step-start', id: ID, step: 0, text: 'x' }],
     ['array args', { type: 'tool-call', id: ID, callId: 'c', step: 0, name: 'get_disk_usage', args: [] }],
     [
       'a fact over the text cap',

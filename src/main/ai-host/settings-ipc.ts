@@ -6,7 +6,8 @@
 // only. The custom endpoint's key names the destination the user saw; it is stored only while that is still the stored
 // custom endpoint (M2-17 review).
 // `ai:set` (M2-17 review) merges the change into the stored settings and normalises the result for its preset
-// (`applyAiChange`); `memory:clear` is one DB statement.
+// (`applyAiChange`) and tells the chat (`changed`: `chat:state` again, a held request whose target moved ends);
+// `memory:clear` is one DB statement.
 // `ai:test` checks main's own preconditions, then the injected `probe` (the chat turns' worker probe, M2-18: one
 // free request through `probeProvider` in the AI worker).
 // Stubs until their step (stated, and shaped so the UI shows «not yet available»):
@@ -36,6 +37,8 @@ export interface AiSettingsDeps {
   readonly clock: () => number;
   /** The provider check with a free request (`ChatTurns.probe`: the worker's `probeProvider`). */
   readonly probe: () => Promise<ResponseOf<'ai:test'>>;
+  /** A change was written (`ChatTurns.settingsChanged`): the bubble's state, a request held for the disclosure. */
+  readonly changed: () => void;
 }
 
 type AiSettings = Settings['ai'];
@@ -119,6 +122,7 @@ export function registerAiSettingsIpc(ipc: IpcRouter, deps: AiSettingsDeps): voi
       const next = applyAiChange(settings.get().ai, change);
       if (next === undefined) return { ok: false, code: 'invalid' };
       settings.set({ ai: next });
+      deps.changed();
       return { ok: true, view: view() };
     },
     writes,
