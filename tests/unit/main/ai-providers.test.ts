@@ -17,6 +17,7 @@ import {
   type ModelMessage,
   type SystemModelMessage,
 } from 'ai';
+import { MockLanguageModelV4 } from 'ai/test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   anthropicProviderOptions,
@@ -687,5 +688,43 @@ describe('failureOfError', () => {
       rec.fetch,
     )('https://evil.example.com/').catch((e: unknown) => e);
     expect(refused).toBeInstanceOf(PixmatesRefusal);
+  });
+});
+
+describe('the eval seam (`inner`, M2-25): the call guard still wraps the replaced model', () => {
+  const fn = (description: string) =>
+    tool({ description, inputSchema: jsonSchema({ type: 'object', properties: {} }), execute: () => 'x' });
+
+  it('the inner model gets the guarded call; a tool not offered is refused before it', async () => {
+    const rec = recorder();
+    const inner = new MockLanguageModelV4({
+      doGenerate: {
+        content: [{ type: 'text', text: 'ok' }],
+        finishReason: { unified: 'stop', raw: undefined },
+        usage: {
+          inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
+          outputTokens: { total: 1, text: 1, reasoning: undefined },
+        },
+        warnings: [],
+      },
+    });
+    const result = buildModel({ ...HAIKU, tools: ['get_disk_usage'] }, KEY, { fetch: rec.fetch, inner: () => inner });
+    if (!result.ok) throw new Error('not built');
+    await generateText({
+      model: result.model,
+      prompt: 'hi',
+      maxRetries: 0,
+      temperature: 0.9,
+      tools: { get_disk_usage: fn('disk') },
+    });
+    const call = only(inner.doGenerateCalls);
+    expect(call.temperature).toBeUndefined();
+    expect(call.maxOutputTokens).toBe(STEP_OUTPUT_TOKENS_MAX);
+    expect((call.tools ?? []).map((t) => (t.type === 'function' ? t.name : t.id))).toEqual(['get_disk_usage']);
+    await expect(
+      generateText({ model: result.model, prompt: 'hi', maxRetries: 0, tools: { remember_fact: fn('x') } }),
+    ).rejects.toThrow(/tool/);
+    expect(inner.doGenerateCalls).toHaveLength(1);
+    expect(rec.sent).toEqual([]);
   });
 });

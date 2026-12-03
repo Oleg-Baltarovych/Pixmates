@@ -1,6 +1,6 @@
 // The message keys of the locale files, without i18next: what `src/shared` contracts may name (no free text crosses
 // into a page). Both locales have the same keys (tests/unit/main/services.test.ts), so `uk` is the key set.
-import uk from './locales/uk.json';
+import uk from './locales/uk.json' with { type: 'json' };
 
 export type MessageKey = keyof typeof uk;
 

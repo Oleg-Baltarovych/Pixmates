@@ -63,6 +63,11 @@ export type BuiltModel =
 export interface ProviderDeps {
   /** The network; tests pass a recorder. Default: the global `fetch`. */
   readonly fetch?: typeof fetch;
+  /**
+   * The eval seam (`tools/eval.ts`, M2-25): gets the preset's SDK model and returns the model the call guard wraps — a
+   * scripted mock, or the same model behind a recorder. Default: the SDK model. The worker entry never passes it.
+   */
+  readonly inner?: (model: ModelInstance) => ModelInstance;
 }
 
 /**
@@ -305,7 +310,10 @@ export function buildModel(request: ProviderRequest, key: string | undefined, de
   }
   return {
     ok: true,
-    model: wrapLanguageModel({ model, middleware: callGuard(request.tools, providerOptions) }),
+    model: wrapLanguageModel({
+      model: deps.inner === undefined ? model : deps.inner(model),
+      middleware: callGuard(request.tools, providerOptions),
+    }),
     structured: structuredMode(request.preset, request.modelId),
   };
 }

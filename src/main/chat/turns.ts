@@ -208,7 +208,8 @@ interface Held {
   readonly destination: string;
 }
 
-const CHIP_TEXT: Record<ChatChip, MessageKey> = {
+/** The user text a chip sends (also the eval's, `tools/lib/eval-run.ts`). */
+export const CHIP_TEXT: Record<ChatChip, MessageKey> = {
   slow: 'chat.chip.slow',
   disk: 'chat.chip.disk',
   'explain-clipboard': 'chat.chip.explain',

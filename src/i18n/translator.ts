@@ -3,8 +3,8 @@
 // Flat keys (`keySeparator: false`) so `tray.size` and `tray.size.s` can both be strings.
 import i18next, { type TFunction } from 'i18next';
 import type { MessageKey, PluralKey } from './keys.ts';
-import en from './locales/en.json';
-import uk from './locales/uk.json';
+import en from './locales/en.json' with { type: 'json' };
+import uk from './locales/uk.json' with { type: 'json' };
 
 export { isMessageKey, type MessageKey, type PluralKey } from './keys.ts';
 export type Locale = 'uk' | 'en';
