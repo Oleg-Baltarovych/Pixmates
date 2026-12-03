@@ -81,8 +81,8 @@ export const LIMITS = {
   codeBlocksMax: 32,
   /** Trace lines per turn; main stops tracing past it (built-in caps are far lower, `BUILTIN_TOOL_TURN_CAPS`). */
   tracesMax: 64,
-  /** A provider's `retry-after` the bubble shows (`busy`), whole seconds; main drops a larger one. */
-  retryAfterMaxS: 3_600,
+  /** A provider's `retry-after` the bubble shows (`busy`), whole seconds: the worker port's bound. */
+  retryAfterMaxS: AI_WORKER_LIMITS.retryAfterMaxS,
 } as const;
 
 /** Built-in atlases only come from the `app://characters` host under a real pack id (plan M-ART MA-10). */
@@ -327,12 +327,9 @@ export const CHAT_REFUSALS = ['turn-running', 'disabled'] as const;
  * keys, empty clipboard, budget). A template end carries the character's line in `say`.
  */
 export const CHAT_END_CODES = [...TURN_END_CODES, 'no-provider', 'no-secrets', 'empty-clipboard', 'budget'] as const;
-/**
- * What `ai:test` can answer: a provider failure, main's own precondition (no preset, no key, unreadable keys), or
- * `not-ready` — the check is not available in this build yet (stub until M2-18 connects the worker's probe; the UI shows
- * «not yet available», never a provider error).
- */
-export const AI_TEST_CODES = [...TURN_FAILURES, 'no-provider', 'no-key', 'no-secrets', 'not-ready'] as const;
+/** What `ai:test` can answer: a provider failure (the worker's probe), or main's own precondition (no preset — or a
+ * local / custom one without model or URL —, no key, unreadable keys). */
+export const AI_TEST_CODES = [...TURN_FAILURES, 'no-provider', 'no-key', 'no-secrets'] as const;
 /**
  * `storage/secrets.ts` `SetKeyResult` codes (type test) plus main's `stale-destination`: the custom endpoint the user
  * saw is no longer the stored one (the key is bound to the endpoint shown, never to whatever is stored meanwhile).

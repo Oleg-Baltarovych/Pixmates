@@ -1,11 +1,30 @@
-// Window lifecycle (SPEC §3.1, rules/main.md): stage always alive, chat lazy and hidden on close, settings and the
-// radial menu (ADR 015) created and destroyed each time. All windows come from the hardened factory in secure.ts.
+// Window lifecycle (SPEC §3.1, rules/main.md): stage always alive; the chat bubble (ADR 017) created lazily, hidden on
+// close and destroyed by its controller (`chat/controller.ts`) after `CHAT_KEEP_HIDDEN_MS`; settings and the radial
+// menu (ADR 015) created and destroyed each time. All windows come from the hardened factory in secure.ts.
 import type { BrowserWindow, BrowserWindowConstructorOptions } from 'electron';
 import type { WindowRole } from '../../shared/windows.ts';
 import type { PathContext } from './paths.ts';
 import { createSecureWindow } from './secure.ts';
 
-const CHAT_WINDOW = { width: 360, height: 480, title: 'Pixmates', autoHideMenuBar: true } as const;
+/**
+ * The chat bubble (ADR 017 §1): transparent, frameless, out of the taskbar, fixed where its controller puts it, always
+ * on top, focusable (it has a text field). Bounds come from `chat/placement.ts`.
+ */
+export const CHAT_WINDOW_OPTIONS = {
+  transparent: true,
+  backgroundColor: '#00000000',
+  frame: false,
+  resizable: false,
+  movable: false,
+  minimizable: false,
+  maximizable: false,
+  fullscreenable: false,
+  skipTaskbar: true,
+  hasShadow: false,
+  alwaysOnTop: true,
+  focusable: true,
+  title: 'Pixmates',
+} as const satisfies BrowserWindowConstructorOptions;
 const SETTINGS_WINDOW = { width: 640, height: 520, title: 'Pixmates', autoHideMenuBar: true } as const;
 /**
  * The radial menu (ADR 015): transparent, frameless, out of the taskbar, fixed in place, always on top; focusable
@@ -32,6 +51,16 @@ export interface MenuBounds {
   readonly y: number;
   readonly width: number;
   readonly height: number;
+}
+
+/** What the chat window's owner (`chat/controller.ts`) hears about it. */
+export interface ChatHooks {
+  readonly onReady: () => void;
+  readonly onLoad: () => void;
+  /** Alt+F4, the system close, or Esc before the page loaded: the owner hides it (the close itself is prevented). */
+  readonly onCloseRequest: () => void;
+  /** Destroyed, for whatever reason; once per window. */
+  readonly onClosed: () => void;
 }
 
 /** What the menu window's owner (`main/menu/service.ts`) hears about it. */
@@ -94,28 +123,70 @@ export class WindowManager {
     return win;
   }
 
+  /**
+   * Creates the hidden chat bubble at `bounds` (screen DIP); false while one exists. Its owner shows, moves, hides and
+   * destroys it. The close is always turned into a request (the owner hides) except at quit; Esc is main's only until
+   * the page loads (then the page owns it, M2-21); a crashed or hung page is destroyed (a transparent topmost window
+   * would keep taking clicks).
+   */
+  createChat(bounds: MenuBounds, hooks: ChatHooks): boolean {
+    if (this.windowOf('chat')) return false;
+    const win = createSecureWindow({ role: 'chat', paths: this.#paths, window: { ...CHAT_WINDOW_OPTIONS, ...bounds } });
+    win.once('ready-to-show', () => {
+      // Bounds again: at 125 % the constructor rounds the DIP size to whole physical px (as the menu does).
+      win.setBounds(bounds);
+      hooks.onReady();
+    });
+    win.on('close', (event) => {
+      if (this.#quitting) return;
+      event.preventDefault();
+      hooks.onCloseRequest();
+    });
+    let pageLoaded = false;
+    win.webContents.on('before-input-event', (event, input) => {
+      if (pageLoaded || input.type !== 'keyDown' || input.key !== 'Escape') return;
+      event.preventDefault();
+      hooks.onCloseRequest();
+    });
+    win.webContents.on('did-finish-load', () => {
+      pageLoaded = true;
+      hooks.onLoad();
+    });
+    win.webContents.on('render-process-gone', () => {
+      win.destroy();
+    });
+    win.on('unresponsive', () => {
+      win.destroy();
+    });
+    win.on('closed', () => {
+      if (this.#chat === win) this.#chat = undefined;
+      hooks.onClosed();
+    });
+    this.#chat = win;
+    return true;
+  }
+
+  /** Shows the chat bubble above the stage and focuses it. */
   showChat(): void {
-    let win = this.windowOf('chat');
-    if (!win) {
-      win = createSecureWindow({ role: 'chat', paths: this.#paths, window: CHAT_WINDOW });
-      const created = win;
-      created.on('close', (event) => {
-        // Lazy and kept: closing only hides it, except when the app quits.
-        if (this.#quitting) return;
-        event.preventDefault();
-        created.hide();
-      });
-      created.on('closed', () => {
-        this.#chat = undefined;
-      });
-      created.once('ready-to-show', () => {
-        created.show();
-      });
-      this.#chat = created;
-      return;
-    }
+    const win = this.windowOf('chat');
+    if (!win) return;
+    win.setAlwaysOnTop(true, 'screen-saver');
     win.show();
+    win.moveTop();
     win.focus();
+  }
+
+  /** Moves the chat bubble (screen DIP). */
+  placeChat(bounds: MenuBounds): void {
+    this.windowOf('chat')?.setBounds(bounds);
+  }
+
+  hideChat(): void {
+    this.windowOf('chat')?.hide();
+  }
+
+  destroyChat(): void {
+    this.windowOf('chat')?.destroy();
   }
 
   showSettings(): void {

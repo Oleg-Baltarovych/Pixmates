@@ -16,7 +16,7 @@ import {
 } from '../../../src/content/ai.ts';
 import { registerAiSettingsIpc, type AiSettingsDeps } from '../../../src/main/ai-host/settings-ipc.ts';
 import { registerOpenLinkIpc } from '../../../src/main/app/open-link-ipc.ts';
-import { chatIpcStubs, registerChatIpc, type ChatIpcHandlers } from '../../../src/main/chat/ipc.ts';
+import { registerChatIpc, type ChatIpcHandlers } from '../../../src/main/chat/ipc.ts';
 import { IpcRouter, type IpcMainLike, type SenderRegistry } from '../../../src/main/ipc/handle.ts';
 import type { StoredFact, UsageRow } from '../../../src/main/storage/db.ts';
 import { openSecrets, type SafeStorageLike, type SecretsStore } from '../../../src/main/storage/secrets.ts';
@@ -158,15 +158,24 @@ function rig(
     now: () => Date.UTC(2026, 11, 2, 12),
     tzOffsetMin: () => 0,
     clock: () => ms,
+    probe: () => Promise.resolve({ ok: true }),
     ...overrides,
   });
+  // Inert handlers (the controller's behaviour is tested in chat-controller / chat-turns tests); undo is recorded.
   registerChatIpc(
     router,
     {
-      ...chatIpcStubs((factId) => {
+      send: () => ({ accepted: false, reason: 'disabled' }),
+      chip: () => ({ accepted: false, reason: 'disabled' }),
+      abort: () => undefined,
+      newChat: () => undefined,
+      copy: () => ({ copied: false }),
+      undoFact: (factId) => {
         undone.push(factId);
         return factId === 7;
-      }),
+      },
+      ackPrivacy: () => undefined,
+      close: () => undefined,
       getState: () => CHAT_STATE,
       ...chat,
     },
@@ -452,7 +461,7 @@ describe('ai:set: the merged settings are normalised per preset (M2-17 review)',
   });
 });
 
-describe('ai:test (main preconditions; the probe is M2-18)', () => {
+describe('ai:test (main preconditions, then the worker probe)', () => {
   it('the custom endpoint needs no saved key (keyless / loopback endpoints): it goes to the probe', async () => {
     const custom = fakeSettings({ preset: 'openai-compatible', baseUrl: 'http://127.0.0.1:1234/v1' });
     const probed = rig({ probe: () => Promise.resolve({ ok: false, code: 'auth' }) }, custom);
@@ -464,9 +473,12 @@ describe('ai:test (main preconditions; the probe is M2-18)', () => {
     });
   });
 
-  it('[stub until M2-18] without a probe it answers not-ready, never a provider failure', async () => {
-    const { call } = rig({}, fakeSettings({ preset: 'ollama', baseUrl: 'http://127.0.0.1:11434' }));
-    expect(await call(CHANNEL.aiTest, {})).toEqual({ ok: true, data: { ok: false, code: 'not-ready' } });
+  it('passes the probe answer through', async () => {
+    const { call } = rig(
+      { probe: () => Promise.resolve({ ok: false, code: 'local-down' }) },
+      fakeSettings({ preset: 'ollama', baseUrl: 'http://127.0.0.1:11434' }),
+    );
+    expect(await call(CHANNEL.aiTest, {})).toEqual({ ok: true, data: { ok: false, code: 'local-down' } });
   });
 
   it.each([

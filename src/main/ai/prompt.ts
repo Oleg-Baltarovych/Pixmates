@@ -97,6 +97,11 @@ export interface PromptEstimate {
 }
 
 export interface AssembledPrompt {
+  /**
+   * The taint of the history the prompt replays (`unionTaint` over the kept rows' `messages.taint`; an unreadable one
+   * reads `external`): `planTurn`'s `historyTaint` (D-43; a new conversation has none).
+   */
+  readonly historyTaint: readonly TaintSource[];
   readonly system: string;
   readonly messages: readonly PromptMessage[];
   readonly estimate: PromptEstimate;
@@ -212,22 +217,29 @@ function historyMessage(row: HistoryRow, replyMode: ReplyMode): PromptMessage {
 export function trimHistory(
   rows: readonly HistoryRow[],
   replyMode: ReplyMode,
-): { messages: PromptMessage[]; tokens: number } {
+): { messages: PromptMessage[]; tokens: number; taint: TaintSource[] } {
   const answered = rows.slice(0, rows.findLastIndex((row) => row.role === 'assistant') + 1);
-  const kept: { message: PromptMessage; tokens: number }[] = [];
+  const kept: { message: PromptMessage; tokens: number; taint: readonly TaintSource[] }[] = [];
   let tokens = 0;
   for (const row of answered.slice(-HISTORY_ROWS_MAX).reverse()) {
     const message = historyMessage(row, replyMode);
     const cost = tokensOf(message.text.length);
     if (tokens + cost > HISTORY_MAX_TOKENS) break;
-    kept.unshift({ message, tokens: cost });
+    kept.unshift({ message, tokens: cost, taint: row.taint });
     tokens += cost;
   }
   while (kept[0] !== undefined && kept[0].message.role !== 'user') {
     tokens -= kept[0].tokens;
     kept.shift();
   }
-  return { messages: kept.map((k) => k.message), tokens };
+  return { messages: kept.map((k) => k.message), tokens, taint: unionTaint(kept.map((k) => k.taint)) };
+}
+
+/** The sources of every list, each once (by value), in first-seen order: the history window's taint (D-43). */
+export function unionTaint(lists: readonly (readonly TaintSource[])[]): TaintSource[] {
+  const seen = new Map<string, TaintSource>();
+  for (const list of lists) for (const source of list) seen.set(JSON.stringify(source), source);
+  return [...seen.values()];
 }
 
 // --- The latest user message ---
@@ -301,6 +313,7 @@ export function assemblePrompt(input: PromptInput): AssembledPrompt {
   const history = trimHistory(input.history, input.replyMode);
   const latest = buildUserMessage(input);
   return {
+    historyTaint: history.taint,
     system: buildInstructions(input),
     messages: [...history.messages, { role: 'user', text: latest.text }],
     estimate: {

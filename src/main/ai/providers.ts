@@ -31,12 +31,18 @@ import {
 } from '../../content/ai.ts';
 import {
   PROVIDER_PRESETS,
+  modelKeys,
+  structuredMode,
   type AnthropicOptions,
   type LocalPreset,
   type OllamaThink,
   type PresetId,
 } from '../../content/providers.ts';
 import { apiKeySchema, baseUrlSchema, destinationOf, isLoopbackDestination } from '../../shared/ai-worker.ts';
+import { AI_WORKER_LIMITS } from '../../shared/limits.ts';
+
+// Moved to content (M2-18: main picks the reply mode for the prompt without loading this module); re-exported here.
+export { structuredMode };
 
 /** A provider model instance (the `LanguageModel` union minus its string form). */
 export type ModelInstance = Exclude<LanguageModel, string>;
@@ -115,24 +121,6 @@ export function anthropicProviderOptions(options: AnthropicOptions) {
     // list 4096 tokens for the 4.5 models; 5.5 unverified, M2-27). See `AnthropicOptions.cache` for the prompt layout.
     ...(options.cache ? { cacheControl: { type: 'ephemeral' as const } } : {}),
   };
-}
-
-/** The lowercased model id and its family (the part before `:`), the two keys a per-model content entry may use. */
-function modelKeys(modelId: string): readonly [id: string, family: string] {
-  const id = modelId.toLowerCase();
-  return [id, id.split(':')[0] ?? id];
-}
-
-/** Structured output or the `[emotion]` tag: Ollama is native only for a model (or family) in `nativeModels`. */
-export function structuredMode(
-  preset: PresetId,
-  modelId: string,
-  nativeModels: readonly string[] = PROVIDER_PRESETS.ollama.nativeModels,
-): 'native' | 'tag' {
-  const config = PROVIDER_PRESETS[preset];
-  if (config.kind !== 'local') return config.structured;
-  const [id, family] = modelKeys(modelId);
-  return nativeModels.some((entry) => entry === id || entry === family) ? 'native' : config.structured;
 }
 
 /** Ollama's `think` for a model: its exact-id entry, else its family's, else the default. */
@@ -412,6 +400,24 @@ export function failureOfError(error: unknown, where: FailureContext, signal?: A
   const network = (APICallError.isInstance(error) || error instanceof TypeError) && !isRedirectRefusal(error);
   if (!network) return 'provider';
   return where.local ? 'local-down' : 'offline';
+}
+
+/** A `retry-after` header in whole seconds: digits only (an HTTP date is ignored). */
+const RETRY_AFTER_SECONDS = /^\d{1,6}$/;
+
+/**
+ * The provider's `retry-after` of a failed request, in whole seconds within 1…`AI_WORKER_LIMITS.retryAfterMaxS`, or
+ * undefined (no header, an HTTP date, out of bounds: dropped, never clamped). A `RetryError` reads its last error. The
+ * caller passes it on only for a `busy` end (M2-14 review: the bubble shows the wait, nothing resends).
+ */
+export function retryAfterOf(error: unknown): number | undefined {
+  if (RetryError.isInstance(error)) return retryAfterOf(error.lastError);
+  if (!APICallError.isInstance(error)) return undefined;
+  const header = Object.entries(error.responseHeaders ?? {}).find(([name]) => name.toLowerCase() === 'retry-after');
+  const value = header?.[1]?.trim();
+  if (value === undefined || !RETRY_AFTER_SECONDS.test(value)) return undefined;
+  const seconds = Number(value);
+  return seconds >= 1 && seconds <= AI_WORKER_LIMITS.retryAfterMaxS ? seconds : undefined;
 }
 
 export type ProbeResult = { readonly ok: true } | { readonly ok: false; readonly code: TurnFailure };

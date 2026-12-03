@@ -5,6 +5,7 @@
   "tray.character": "Персонаж",
   "tray.character.next": "Наступний персонаж",
   "tray.chat": "Чат",
+  "tray.explain": "Поясни скопійоване",
   "tray.settings": "Налаштування",
   "tray.layer": "Шар",
   "tray.layer.onTop": "Поверх усіх вікон",
@@ -172,5 +173,8 @@
   "menu.quiet.soon": "З’явиться пізніше",
   "menu.gallery": "Обрати персонажа",
   "menu.pack.loading": "Завантажуємо: {{name}}…",
-  "menu.pack.failed": "Не вдалося завантажити: {{name}}"
+  "menu.pack.failed": "Не вдалося завантажити: {{name}}",
+  "chat.chip.slow": "Що гальмує?",
+  "chat.chip.disk": "Скільки місця на диску?",
+  "chat.chip.explain": "Поясни скопійоване"
 }

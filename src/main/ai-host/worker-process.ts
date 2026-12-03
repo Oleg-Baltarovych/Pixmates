@@ -85,13 +85,14 @@ export function startPerfAiLoad({ fork, now, log }: PerfAiLoadDeps): { dispose: 
           errorLogged = true;
           log(`[ai] worker error: ${message.code}`);
           return;
-        // The perf run sends no turn, so no turn stream can arrive; the chat controller (M2-18) handles these.
+        // The perf run sends no turn or probe, so none of their messages arrive; the chat controller handles these.
         case 'emotion':
         case 'delta':
         case 'tool-call':
         case 'usage':
         case 'done':
         case 'stopped':
+        case 'probe-result':
           return;
         default: {
           // Exhaustive: a new worker→main message type fails the typecheck here until it is handled.

@@ -143,4 +143,6 @@ export const AI_WORKER_LIMITS = {
   stepMax: STEP_CAP.mcp - 1,
   /** Tokens one step may report per counter: a sanity cap far above any context window. */
   tokensMax: 10_000_000,
+  /** A provider's `retry-after` on a `busy` end, whole seconds (a larger one is dropped, never clamped; M2-18). */
+  retryAfterMaxS: 3_600,
 } as const;

@@ -31,7 +31,10 @@ export interface TrayActions {
   toggleStage(): void;
   switchTo(id: CharacterId): void;
   nextCharacter(): void;
+  /** Opens the chat bubble (`chat/controller.ts`). */
   showChat(): void;
+  /** Opens the chat and explains the copied text: the only tray path that reads the clipboard (D-39). */
+  explainClipboard(): void;
   showSettings(): void;
   setLayer(layer: LayerMode): void;
   setPreset(preset: SizePreset): void;
@@ -115,8 +118,15 @@ export function trayTemplate(state: TrayState, t: Translate, actions: TrayAction
     characters,
     {
       label: t('tray.chat'),
+      ...hint('chat'),
       click: () => {
         actions.showChat();
+      },
+    },
+    {
+      label: t('tray.explain'),
+      click: () => {
+        actions.explainClipboard();
       },
     },
     {

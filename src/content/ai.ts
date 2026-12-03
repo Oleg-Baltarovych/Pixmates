@@ -69,6 +69,12 @@ export const BUILTIN_TOOL_TURN_CAPS = { calls: 8, remember: 2 } as const;
  * confirmation is pending, the approval has its own expiry).
  */
 export const TURN_TIMEOUT_MS = 60_000;
+/**
+ * Main's own turn and `ai:test` deadline runs this much past the worker's (`TURN_TIMEOUT_MS` / `PROBE_TIMEOUT_MS`), ms:
+ * the worker normally ends a slow turn itself (`stopped{timeout}`); main's timer only catches a worker that stopped
+ * answering (a cold start that never says `ready`, a runner that never settles), then aborts and recycles it (M2-18).
+ */
+export const MAIN_DEADLINE_GRACE_MS = 5_000;
 /** Tool-loop step cap (SPEC §6.4, ADR 013): 4 with built-in tools only, 6 once MCP tools are offered. */
 export const STEP_CAP = { builtin: 4, mcp: 6 } as const;
 /**

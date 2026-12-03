@@ -403,9 +403,28 @@ describe('history', () => {
   it('drops trailing user rows that got no reply', () => {
     const rows = [row('user', 'a'), row('assistant', 'b'), row('user', 'lost'), row('user', 'lost again')];
     expect(trimHistory(rows, 'native').messages.map((m) => m.text)).toEqual(['a', 'b']);
-    expect(trimHistory([row('user', 'only')], 'native')).toEqual({ messages: [], tokens: 0 });
+    expect(trimHistory([row('user', 'only')], 'native')).toEqual({ messages: [], tokens: 0, taint: [] });
     const p = assemblePrompt(input({ history: rows }));
     expect(p.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+  });
+
+  // M2-18 (D-43): the turn's history taint = the union of the taints of the rows the trimmed window keeps.
+  it('reports the union of the kept rows taint, deduplicated; trimmed-away rows do not count', () => {
+    const mcp = { kind: 'history', serverId: 's1' } as const;
+    const old = [row('user', long(0), [mcp]), row('assistant', long(1), [mcp])];
+    const recent = [
+      row('user', 'a', [{ kind: 'external' }]),
+      row('assistant', 'b', [{ kind: 'external' }]),
+      row('user', 'c', [{ kind: 'external' }, mcp]),
+      row('assistant', 'd'),
+    ];
+    const kept = trimHistory(recent, 'native');
+    expect(kept.taint).toEqual([{ kind: 'external' }, mcp]);
+    const filler = Array.from({ length: 20 }, (_, i) => row(i % 2 === 0 ? 'user' : 'assistant', long(i)));
+    const trimmed = trimHistory([...old, ...filler, row('user', 'x'), row('assistant', 'y')], 'native');
+    expect(trimmed.messages.length).toBeLessThan(old.length + filler.length + 2);
+    expect(trimmed.taint).toEqual([]);
+    expect(assemblePrompt(input({ history: recent })).historyTaint).toEqual([{ kind: 'external' }, mcp]);
   });
 
   it('a short conversation is kept whole', () => {

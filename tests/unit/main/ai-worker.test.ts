@@ -440,3 +440,105 @@ describe('createWorkerLoop turns', () => {
     expect(posted).toEqual([{ type: 'stopped', id: 't1', code: 'provider' }]);
   });
 });
+
+// M2-18: a `busy` end carries the provider's retry-after (bounded), and `ai:test` runs as a `probe` beside the turns
+// (its key only for that probe, its answer a code).
+describe('createWorkerLoop retry-after and probes', () => {
+  const PROBE_KEY = 'sk-ant-api03-PROBE_value-456';
+  const probeMessage = (id: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({
+    type: 'probe',
+    id,
+    preset: 'haiku',
+    modelId: 'claude-haiku-5-5',
+    key: PROBE_KEY,
+    ...over,
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it('a busy end posts its retry-after; any other end drops it', async () => {
+    const posted: unknown[] = [];
+    let outcome: TurnOutcome = { kind: 'stopped', code: 'busy', retryAfterS: 30 };
+    const worker = createWorkerLoop({
+      post: (m) => posted.push(m),
+      now: () => 0,
+      build: () => [],
+      runTurn: () => ({ ended: Promise.resolve(outcome), toolResult: () => undefined }),
+    });
+    const turn = (id: string) => ({
+      type: 'turn',
+      id,
+      preset: 'haiku',
+      modelId: 'claude-haiku-5-5',
+      key: PROBE_KEY,
+      system: 's',
+      messages: [{ role: 'user', text: 'Hi' }],
+      tools: [],
+      taint: [],
+      maxSteps: 4,
+    });
+    worker.onMessage(turn('t1'));
+    await settle();
+    outcome = { kind: 'stopped', code: 'timeout', retryAfterS: 30 };
+    worker.onMessage(turn('t2'));
+    await settle();
+    expect(posted).toEqual([
+      { type: 'stopped', id: 't1', code: 'busy', retryAfterS: 30 },
+      { type: 'stopped', id: 't2', code: 'timeout' },
+    ]);
+  });
+
+  it('a probe runs with its key and answers with a code', async () => {
+    const posted: unknown[] = [];
+    const probe = vi.fn(() => Promise.resolve('auth' as const));
+    const worker = createWorkerLoop({
+      post: (m) => posted.push(m),
+      now: () => 0,
+      build: () => [],
+      runTurn: refuseTurns,
+      probe,
+    });
+    worker.onMessage(probeMessage('p1'));
+    await settle();
+    expect(probe).toHaveBeenCalledWith({ preset: 'haiku', modelId: 'claude-haiku-5-5' }, PROBE_KEY);
+    expect(posted).toEqual([{ type: 'probe-result', id: 'p1', code: 'auth' }]);
+  });
+
+  it('a probe that throws or answers outside the codes is provider; one outside the contract never runs', async () => {
+    const posted: unknown[] = [];
+    let answer: () => Promise<unknown> = () => Promise.reject(new Error(`bad ${PROBE_KEY}`));
+    const probe = vi.fn(() => answer() as Promise<'ok'>);
+    const worker = createWorkerLoop({
+      post: (m) => posted.push(m),
+      now: () => 0,
+      build: () => [],
+      runTurn: refuseTurns,
+      probe,
+    });
+    worker.onMessage(probeMessage('p1'));
+    await settle();
+    answer = () => Promise.resolve('teapot');
+    worker.onMessage(probeMessage('p2'));
+    await settle();
+    worker.onMessage(probeMessage('p3', { baseUrl: 'https://api.example.com' }));
+    await settle();
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(posted).toEqual([
+      { type: 'probe-result', id: 'p1', code: 'provider' },
+      { type: 'probe-result', id: 'p2', code: 'provider' },
+    ]);
+    expect(JSON.stringify(posted)).not.toContain(PROBE_KEY);
+  });
+
+  it('without a probe runner every probe is provider', async () => {
+    const posted: unknown[] = [];
+    const worker = createWorkerLoop({
+      post: (m) => posted.push(m),
+      now: () => 0,
+      build: () => [],
+      runTurn: refuseTurns,
+    });
+    worker.onMessage(probeMessage('p1'));
+    await settle();
+    expect(posted).toEqual([{ type: 'probe-result', id: 'p1', code: 'provider' }]);
+  });
+});

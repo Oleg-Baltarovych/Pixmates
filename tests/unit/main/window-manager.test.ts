@@ -85,6 +85,8 @@ const paths = { mainDir: '', dev: false, devServerUrl: undefined };
 const bounds = { x: 100, y: 200, width: 490, height: 490 };
 const hooks = () => ({ onReady: vi.fn(), onLoad: vi.fn(), onClosed: vi.fn() });
 const menuWindow = () => created.find((w) => w.role === 'menu' && !w.destroyed);
+const chatHooks = () => ({ onReady: vi.fn(), onLoad: vi.fn(), onCloseRequest: vi.fn(), onClosed: vi.fn() });
+const chatWindow = () => created.find((w) => w.role === 'chat' && !w.destroyed);
 
 beforeEach(() => {
   created.length = 0;
@@ -259,7 +261,7 @@ describe('WindowManager menu window (M1-25)', () => {
   it('destroyAll destroys every window it created, the menu included', () => {
     const windows = new WindowManager(paths, () => ({}));
     windows.createStage();
-    windows.showChat();
+    windows.createChat(bounds, chatHooks());
     windows.showSettings();
     const h = hooks();
     windows.openMenu(bounds, h);
@@ -271,5 +273,82 @@ describe('WindowManager menu window (M1-25)', () => {
       ['menu', true],
     ]);
     expect(h.onClosed).toHaveBeenCalledTimes(1);
+  });
+});
+
+// M2-18 (ADR 017 §1): the chat bubble window — created hidden with the bubble shape, its close turned into a request
+// (the owner hides), Esc main's only until the page loads, a dead page destroyed; shown above the stage.
+describe('WindowManager chat bubble (M2-18)', () => {
+  it('creates one hidden transparent bubble at the bounds; a second create is refused', () => {
+    const windows = new WindowManager(paths, () => ({}));
+    expect(windows.createChat(bounds, chatHooks())).toBe(true);
+    expect(windows.createChat(bounds, chatHooks())).toBe(false);
+    expect(chatWindow()?.options).toMatchObject({
+      ...bounds,
+      transparent: true,
+      frame: false,
+      skipTaskbar: true,
+      focusable: true,
+      alwaysOnTop: true,
+    });
+    expect(chatWindow()?.calls).toEqual([]);
+  });
+
+  it('ready-to-show re-applies the bounds and reports; show raises it above the stage and focuses it', () => {
+    const windows = new WindowManager(paths, () => ({}));
+    const h = chatHooks();
+    windows.createChat(bounds, h);
+    chatWindow()?.emit('ready-to-show');
+    expect(h.onReady).toHaveBeenCalledOnce();
+    windows.showChat();
+    expect(chatWindow()?.calls).toEqual([
+      'bounds:100,200,490,490',
+      'top:true:screen-saver',
+      'show',
+      'moveTop',
+      'focus',
+    ]);
+  });
+
+  it('a close is prevented and handed to the owner, except at quit', () => {
+    const windows = new WindowManager(paths, () => ({}));
+    const h = chatHooks();
+    windows.createChat(bounds, h);
+    const event = { preventDefault: vi.fn() };
+    chatWindow()?.emit('close', event);
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    expect(h.onCloseRequest).toHaveBeenCalledOnce();
+    windows.destroyAll();
+    expect(h.onClosed).toHaveBeenCalledOnce();
+  });
+
+  it('Esc is main’s until the page loads; then the page owns it', () => {
+    const windows = new WindowManager(paths, () => ({}));
+    const h = chatHooks();
+    windows.createChat(bounds, h);
+    const chat = chatWindow();
+    const esc = { preventDefault: vi.fn() };
+    chat?.emitContents('before-input-event', esc, { type: 'keyDown', key: 'Escape' });
+    expect(h.onCloseRequest).toHaveBeenCalledOnce();
+    chat?.emitContents('did-finish-load');
+    expect(h.onLoad).toHaveBeenCalledOnce();
+    chat?.emitContents('before-input-event', { preventDefault: vi.fn() }, { type: 'keyDown', key: 'Escape' });
+    expect(h.onCloseRequest).toHaveBeenCalledOnce();
+  });
+
+  it('a crashed or hung page is destroyed; hide / destroy act on the live bubble only', () => {
+    const windows = new WindowManager(paths, () => ({}));
+    const h = chatHooks();
+    windows.createChat(bounds, h);
+    windows.hideChat();
+    expect(chatWindow()?.calls).toEqual(['hide']);
+    chatWindow()?.emitContents('render-process-gone');
+    expect(h.onClosed).toHaveBeenCalledOnce();
+    expect(windows.windowOf('chat')).toBeUndefined();
+    windows.hideChat();
+    windows.destroyChat();
+    windows.createChat(bounds, chatHooks());
+    chatWindow()?.emit('unresponsive');
+    expect(windows.windowOf('chat')).toBeUndefined();
   });
 });

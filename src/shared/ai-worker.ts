@@ -1,13 +1,15 @@
 // AI worker port contract (ADR 017 §2, plan M2 Design → Shared): every message between main and the `ai-worker`
 // utility process is a zod contract, validated on both sides (worker messages are untrusted for main). Every object is
 // strict (an unknown field is refused) and every string, array and number is bounded (`AI_WORKER_LIMITS`).
-// - main → worker: `turn` (the only message carrying an API key, for that turn only: the worker keeps none after it
-//   ends, `main/ai/worker.ts`), `abort{id}`, `tool-result{id, callId, ok, text}` (M-MCP may add `taint`), and
+// - main → worker: `turn` (carries the API key for that turn only: the worker keeps none after it ends,
+//   `main/ai/worker.ts`), `abort{id}`, `tool-result{id, callId, ok, text}` (M-MCP may add `taint`), `probe` (`ai:test`,
+//   M2-18: one free request, with the key for that probe only), and
 //   `perf-load` — the measurement path of `pnpm perf --ai-load` (M2-20), sent only under the production switch
 //   `--perf-ai-load` that nothing in the product sets (`ai-host/worker-process.ts`).
 // - worker → main: `ready`, `perf-loaded`, `error{code}` (the worker itself failed), and per turn `emotion`, `delta`,
 //   `tool-call{step, name, args}` (AI SDK step index, D-43; args per tool, `tools.ts`), `usage`, then exactly one end: `done{reply}` or
-//   `stopped{code: TurnFailure | 'aborted'}`. Codes only, never SDK text (it can echo a key, a base URL or a header).
+//   `stopped{code: TurnFailure | 'aborted', retryAfterS?}` (`retryAfterS` only on `busy`, M2-18); `probe-result{id,
+//   code}` answers a `probe`. Codes only, never SDK text (it can echo a key, a base URL or a header).
 // Shared must not import core values: the taint schema mirrors `core/tools/policy.ts` `TaintSource` (checked by type).
 import { z } from 'zod';
 import { CHAT_EMOTIONS } from '../content/ai-actions.ts';
@@ -20,6 +22,10 @@ import { safeReplySchema } from './reply.ts';
 import { BUILTIN_TOOL_ARGS } from './tools.ts';
 
 const ms = z.number().min(0).max(LIMITS.msMax);
+
+/** What a `probe` (`ai:test`) found: the provider answered, or the failure it met. */
+export const PROBE_CODES = ['ok', ...TURN_FAILURES] as const;
+export type ProbeCode = (typeof PROBE_CODES)[number];
 
 /** Why the worker itself failed (not a turn). */
 export const WORKER_ERROR_CODES = ['build-failed'] as const;
@@ -193,10 +199,37 @@ const workerToMain = z.discriminatedUnion('type', [
   /** One step's tokens (main counts the budget and the cost from these). */
   z.object({ type: z.literal('usage'), id, step, usage }).strict(),
   z.object({ type: z.literal('done'), id, reply: safeReplySchema }).strict(),
-  z.object({ type: z.literal('stopped'), id, code: z.enum(TURN_END_CODES) }).strict(),
+  /** The turn ended without an answer; a `busy` end may carry the provider's `retry-after` (whole seconds). */
+  z
+    .object({
+      type: z.literal('stopped'),
+      id,
+      code: z.enum(TURN_END_CODES),
+      retryAfterS: z.int().min(1).max(LIMITS.retryAfterMaxS).optional(),
+    })
+    .strict()
+    .refine((m) => m.retryAfterS === undefined || m.code === 'busy', { message: 'retry-after only when busy' }),
+  /** A `probe` answered: `ok`, or the failure it met. */
+  z.object({ type: z.literal('probe-result'), id, code: z.enum(PROBE_CODES) }).strict(),
 ]);
 
 const presetKind = (preset: PresetId): 'cloud' | 'local' | 'custom' => PROVIDER_PRESETS[preset].kind;
+
+/** The preset's key / base URL rule, shared by `turn` and `probe` (see `turn`). */
+function keyAndUrlFit(t: {
+  readonly preset: PresetId;
+  readonly baseUrl?: string | undefined;
+  readonly key?: string | undefined;
+}): boolean {
+  switch (presetKind(t.preset)) {
+    case 'cloud':
+      return t.key !== undefined && t.baseUrl === undefined;
+    case 'local':
+      return t.key === undefined && t.baseUrl !== undefined && isLoopbackUrl(t.baseUrl);
+    case 'custom':
+      return t.baseUrl !== undefined && !(t.key !== undefined && isPlainHttp(t.baseUrl));
+  }
+}
 
 /**
  * One chat turn. The key goes only where it is needed: a cloud preset must have one and no base URL (the SDK's own
@@ -232,19 +265,23 @@ const turn = z
       .max(LIMITS.stepMax + 1),
   })
   .strict()
-  .refine(
-    (t) => {
-      switch (presetKind(t.preset)) {
-        case 'cloud':
-          return t.key !== undefined && t.baseUrl === undefined;
-        case 'local':
-          return t.key === undefined && t.baseUrl !== undefined && isLoopbackUrl(t.baseUrl);
-        case 'custom':
-          return t.baseUrl !== undefined && !(t.key !== undefined && isPlainHttp(t.baseUrl));
-      }
-    },
-    { message: 'key / base URL do not match the preset' },
-  );
+  .refine(keyAndUrlFit, { message: 'key / base URL do not match the preset' });
+
+/**
+ * `ai:test` (M2-18): one free request that checks the endpoint, the key and the model (`main/ai/providers.ts`
+ * `probeProvider`), never a completion. The key rule is the turn's; the worker keeps no key after the probe ends.
+ */
+const probe = z
+  .object({
+    type: z.literal('probe'),
+    id,
+    preset: z.enum(PRESET_IDS),
+    modelId: z.string().min(1).max(LIMITS.modelIdMax),
+    baseUrl: baseUrlSchema.optional(),
+    key: apiKeySchema.optional(),
+  })
+  .strict()
+  .refine(keyAndUrlFit, { message: 'key / base URL do not match the preset' });
 
 const mainToWorker = z.union([
   z.discriminatedUnion('type', [
@@ -261,11 +298,13 @@ const mainToWorker = z.union([
       .strict(),
   ]),
   turn,
+  probe,
 ]);
 
 export type WorkerToMain = z.infer<typeof workerToMain>;
 export type MainToWorker = z.infer<typeof mainToWorker>;
 export type TurnMessage = z.infer<typeof turn>;
+export type ProbeMessage = z.infer<typeof probe>;
 
 /** `schema`'s parse of `raw`, or undefined; never throws (a hostile getter or a stack overflow is a refusal). */
 function parseOrUndefined<T>(schema: z.ZodType<T>, raw: unknown): T | undefined {

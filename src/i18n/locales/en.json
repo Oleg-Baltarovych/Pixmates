@@ -5,6 +5,7 @@
   "tray.character": "Character",
   "tray.character.next": "Next character",
   "tray.chat": "Chat",
+  "tray.explain": "Explain copied text",
   "tray.settings": "Settings",
   "tray.layer": "Layer",
   "tray.layer.onTop": "On top of all windows",
@@ -172,5 +173,8 @@
   "menu.quiet.soon": "Coming later",
   "menu.gallery": "Choose a character",
   "menu.pack.loading": "Loading {{name}}…",
-  "menu.pack.failed": "Could not load {{name}}"
+  "menu.pack.failed": "Could not load {{name}}",
+  "chat.chip.slow": "What's slowing my computer down?",
+  "chat.chip.disk": "How much disk space is left?",
+  "chat.chip.explain": "Explain what I copied"
 }

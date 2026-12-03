@@ -677,6 +677,52 @@ describe('time, abort, keys and errors', () => {
     expect(JSON.stringify(t.toMain)).not.toContain(KEY);
   });
 
+  it.each([
+    ['30', 30],
+    ['  7 ', 7],
+    ['0', undefined],
+    ['3601', undefined],
+    ['1.5', undefined],
+    ['Wed, 21 Oct 2026 07:28:00 GMT', undefined],
+  ] as const)('a busy end carries retry-after %j as %s (seconds only, bounded)', async (header, retryAfterS) => {
+    const model = new MockLanguageModelV4({
+      doStream: () => {
+        throw new APICallError({
+          message: 'rate limited',
+          url: 'https://api.anthropic.com/v1/messages',
+          requestBodyValues: {},
+          statusCode: 429,
+          responseHeaders: { 'retry-after': header },
+          isRetryable: true,
+        });
+      },
+    });
+    const t = setup({ model });
+    expect(await t.start()).toEqual({
+      type: 'stopped',
+      id: 'turn-1',
+      code: 'busy',
+      ...(retryAfterS === undefined ? {} : { retryAfterS }),
+    });
+  });
+
+  it('retry-after on a non-busy failure is dropped', async () => {
+    const model = new MockLanguageModelV4({
+      doStream: () => {
+        throw new APICallError({
+          message: 'down',
+          url: 'https://api.anthropic.com/v1/messages',
+          requestBodyValues: {},
+          statusCode: 500,
+          responseHeaders: { 'retry-after': '30' },
+          isRetryable: true,
+        });
+      },
+    });
+    const t = setup({ model });
+    expect(await t.start()).toEqual({ type: 'stopped', id: 'turn-1', code: 'provider' });
+  });
+
   it('a provider that refuses to build ends the turn as provider without a model call', async () => {
     const t = setup({ build: () => ({ ok: false, code: 'provider' }) });
     expect(await t.start()).toEqual({ type: 'stopped', id: 'turn-1', code: 'provider' });

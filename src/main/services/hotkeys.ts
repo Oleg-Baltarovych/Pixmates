@@ -1,4 +1,5 @@
-// Global hotkeys (plan M0-07, M1-23; D-9, D-27): the stage toggle and "next character", each bound by name.
+// Global hotkeys (plan M0-07, M1-23, M2-18; D-9, D-27, D-38): the stage toggle, "next character" and the chat, each
+// bound by name.
 // `globalShortcut.register` returns false when another app owns the combination; that is reported per hotkey
 // (log + tray notice), never thrown, and never stops the other hotkey from working.
 export interface ShortcutApi {
@@ -7,13 +8,14 @@ export interface ShortcutApi {
   unregisterAll(): void;
 }
 
-export const HOTKEY_NAMES = ['toggle', 'next'] as const;
+export const HOTKEY_NAMES = ['toggle', 'next', 'chat'] as const;
 export type HotkeyName = (typeof HOTKEY_NAMES)[number];
 
-/** Default accelerators: show/hide (D-9, SPEC §8) and the next character (D-27, SPEC §4.4). */
+/** Default accelerators: show/hide (D-9, SPEC §8), the next character (D-27, SPEC §4.4), the chat (D-38, SPEC §6.1). */
 export const HOTKEYS: Readonly<Record<HotkeyName, string>> = {
   toggle: 'Control+Alt+P',
   next: 'Control+Alt+N',
+  chat: 'Control+Shift+Space',
 };
 
 export type HotkeyStatus =
@@ -53,7 +55,11 @@ export class HotkeyService {
 
   /** Every hotkey's status (`idle` = never bound or disposed). */
   statuses(): HotkeyStatuses {
-    return { toggle: this.#status.get('toggle') ?? IDLE, next: this.#status.get('next') ?? IDLE };
+    return {
+      toggle: this.#status.get('toggle') ?? IDLE,
+      next: this.#status.get('next') ?? IDLE,
+      chat: this.#status.get('chat') ?? IDLE,
+    };
   }
 
   /** (Re)binds `name`; its previous binding is released first, so calling it again is safe. */

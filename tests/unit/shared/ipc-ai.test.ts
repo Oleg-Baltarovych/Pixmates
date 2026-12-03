@@ -458,17 +458,11 @@ describe('ai:test / ai:usage', () => {
     expect(accepts(t.request, {})).toBe(true);
     expect(accepts(t.request, { baseUrl: 'https://x.example' })).toBe(false);
     expect(accepts(t.response, { ok: true })).toBe(true);
-    for (const code of [
-      'auth',
-      'local-down',
-      'model-unavailable',
-      'no-provider',
-      'no-key',
-      'no-secrets',
-      'not-ready',
-    ]) {
+    for (const code of ['auth', 'local-down', 'model-unavailable', 'no-provider', 'no-key', 'no-secrets']) {
       expect(accepts(t.response, { ok: false, code }), code).toBe(true);
     }
+    // M2-18: the probe is connected; `not-ready` is gone.
+    expect(accepts(t.response, { ok: false, code: 'not-ready' })).toBe(false);
     expect(accepts(t.response, { ok: false, code: 'aborted' })).toBe(false);
     expect(accepts(t.response, { ok: false, code: 'auth', status: 401 })).toBe(false);
   });

@@ -84,7 +84,14 @@ import {
 } from '../../shared/reply.ts';
 import { BUILTIN_TOOL_ARGS, BUILTIN_TOOL_DESCRIPTIONS, TOOL_DENIED_TEXT } from '../../shared/tools.ts';
 import { toModelPrompt } from './model-prompt.ts';
-import { buildModel, failureOfError, type BuiltModel, type FailureContext, type ProviderRequest } from './providers.ts';
+import {
+  buildModel,
+  failureOfError,
+  retryAfterOf,
+  type BuiltModel,
+  type FailureContext,
+  type ProviderRequest,
+} from './providers.ts';
 import type { ToolResult, TurnOutcome, TurnRun, TurnRunner } from './worker.ts';
 
 export interface TurnRunnerDeps {
@@ -346,7 +353,11 @@ async function runTurn(run: TurnRun, { build, timeoutMs, pending }: RunContext):
     endWaits();
   }
   if (signal.aborted) return stopped('timeout');
-  if (failure !== undefined) return stopped(failureOfError(failure.error, where, signal));
+  if (failure !== undefined) {
+    const code = failureOfError(failure.error, where, signal);
+    const retryAfterS = code === 'busy' ? retryAfterOf(failure.error) : undefined;
+    return retryAfterS === undefined ? stopped(code) : { kind: 'stopped', code, retryAfterS };
+  }
   const reply = await finalReply(stepText, mode, finishReason);
   if (reply === undefined) return stopped('provider');
   return finishReason === 'length'

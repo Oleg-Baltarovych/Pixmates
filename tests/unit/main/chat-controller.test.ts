@@ -1,0 +1,291 @@
+// M2-18 (ADR 017 §1): the chat bubble's controller over a fake window, a fake stage and fake turns — open places the
+// bubble and starts the core session, close / `EndChat` abort and hide (idempotent, order-free), the hidden window is
+// destroyed after `CHAT_KEEP_HIDDEN_MS` (fake timers), it holds the worker while it exists, `chat:state` is pushed on
+// load and every open, the bubble follows the character, the tray's «explain» waits for the page, copy reads the
+// stored reply.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CHAT_KEEP_HIDDEN_MS } from '../../../src/content/ai.ts';
+import { CHAT_BUBBLE } from '../../../src/content/chat.ts';
+import {
+  ChatController,
+  codeBlocks,
+  type ChatTurnsPort,
+  type ChatWindowHooks,
+} from '../../../src/main/chat/controller.ts';
+import type { ChatCoreEvent, DipBox } from '../../../src/main/stage/controller.ts';
+import { CHANNEL } from '../../../src/shared/ipc.ts';
+
+const WORK = { x: 0, y: 0, width: 1920, height: 1032 };
+
+function harness() {
+  let hooks: ChatWindowHooks | undefined;
+  let exists = false;
+  const sent: [string, unknown][] = [];
+  const window = {
+    create: vi.fn((_bounds: unknown, h: ChatWindowHooks) => {
+      hooks = h;
+      exists = true;
+    }),
+    exists: () => exists,
+    place: vi.fn(),
+    show: vi.fn(),
+    hide: vi.fn(),
+    destroy: vi.fn(() => {
+      exists = false;
+      hooks?.onClosed();
+    }),
+    contents: () =>
+      exists
+        ? { send: (channel: string, payload: unknown) => sent.push([channel, payload]), isDestroyed: () => false }
+        : undefined,
+  };
+  const events: ChatCoreEvent[] = [];
+  const stage = {
+    active: 'pixmates.maid' as string | undefined,
+    chatting: true,
+    frame: { x: 400, y: 900, width: 136, height: 132 } as DipBox | undefined,
+    chatFrame() {
+      return this.frame;
+    },
+    /** What the core answers to an open (a refused one: `EndChat`). */
+    refuse: false,
+    chatEvent: vi.fn((event: ChatCoreEvent) => {
+      events.push(event);
+      if (event.type === 'chat' && event.op === 'open' && stage.refuse) controller.endChat();
+    }),
+  };
+  const turns = {
+    start: vi.fn((): ReturnType<ChatTurnsPort['start']> => ({ accepted: true })),
+    abort: vi.fn(),
+    newChat: vi.fn(),
+    ackPrivacy: vi.fn(),
+    status: vi.fn((): ReturnType<ChatTurnsPort['status']> => ({ kind: 'enabled', disclosure: { kind: 'none' } })),
+    history: vi.fn((): ReturnType<ChatTurnsPort['history']> => [
+      { id: 1, role: 'user', text: 'hi' },
+      { id: 2, role: 'assistant', text: 'Run:\n```sh\npnpm i\n```\nthen\n```\npnpm dev\n```' },
+    ]),
+    dispose: vi.fn(),
+  } satisfies ChatTurnsPort;
+  const holdWorker = vi.fn();
+  const writeClipboard = vi.fn();
+  const controller: ChatController = new ChatController({
+    window,
+    stage,
+    workArea: () => WORK,
+    turns,
+    holdWorker,
+    undoFact: () => true,
+    writeClipboard,
+    newId: () => 'tray-1',
+    log: () => undefined,
+  });
+  const load = (): void => {
+    hooks?.onReady();
+    hooks?.onLoad();
+  };
+  const states = () => sent.filter(([channel]) => channel === CHANNEL.chatState).map(([, p]) => p);
+  return { controller, window, stage, events, turns, holdWorker, writeClipboard, load, states, hooks: () => hooks };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('ChatController open / close', () => {
+  it('open places the bubble beside the character, opens the core session on that side and shows on ready', () => {
+    const h = harness();
+    h.controller.open();
+    expect(h.window.create).toHaveBeenCalledWith(
+      {
+        x: 400 + 136 + CHAT_BUBBLE.gapDip,
+        y: 900 + 132 - CHAT_BUBBLE.heightDip,
+        width: CHAT_BUBBLE.widthDip,
+        height: CHAT_BUBBLE.heightDip,
+      },
+      expect.anything(),
+    );
+    expect(h.events).toEqual([{ type: 'chat', op: 'open', side: 'right' }]);
+    expect(h.window.show).not.toHaveBeenCalled();
+    h.load();
+    expect(h.window.show).toHaveBeenCalledOnce();
+    expect(h.holdWorker).toHaveBeenCalledWith(true);
+    expect(h.states()).toEqual([
+      expect.objectContaining({ characterKey: 'pixmates.maid', nameKey: 'character.maid.name', side: 'right' }),
+    ]);
+  });
+
+  it('pushes chat:state on every open and on each page load', () => {
+    const h = harness();
+    h.controller.open();
+    h.load();
+    h.controller.close();
+    h.controller.open();
+    h.hooks()?.onLoad();
+    expect(h.states()).toHaveLength(3);
+    expect(h.window.create).toHaveBeenCalledOnce();
+  });
+
+  it('close aborts the request, ends the core session, hides; the window is destroyed after CHAT_KEEP_HIDDEN_MS', () => {
+    const h = harness();
+    h.controller.open();
+    h.load();
+    h.controller.close();
+    expect(h.turns.abort).toHaveBeenCalled();
+    expect(h.events.at(-1)).toEqual({ type: 'chat', op: 'close' });
+    expect(h.window.hide).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(CHAT_KEEP_HIDDEN_MS - 1);
+    expect(h.window.destroy).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(h.window.destroy).toHaveBeenCalledOnce();
+    // The window no longer holds the worker: its idle unload may start.
+    expect(h.holdWorker).toHaveBeenLastCalledWith(false);
+  });
+
+  it('reopening within CHAT_KEEP_HIDDEN_MS keeps the window', () => {
+    const h = harness();
+    h.controller.open();
+    h.load();
+    h.controller.close();
+    vi.advanceTimersByTime(CHAT_KEEP_HIDDEN_MS - 10);
+    h.controller.open();
+    vi.advanceTimersByTime(CHAT_KEEP_HIDDEN_MS * 2);
+    expect(h.window.destroy).not.toHaveBeenCalled();
+    expect(h.window.place).toHaveBeenCalled();
+  });
+
+  it('EndChat is idempotent and order-free: before any window, twice, and after the bubble closed', () => {
+    const h = harness();
+    h.controller.endChat();
+    expect(h.window.hide).not.toHaveBeenCalled();
+    h.controller.open();
+    h.load();
+    h.controller.endChat();
+    h.controller.endChat();
+    h.controller.close();
+    expect(h.window.hide).toHaveBeenCalledOnce();
+    // The core ended its session itself: EndChat sends no close back.
+    expect(h.events.filter((e) => e.type === 'chat' && e.op === 'close')).toEqual([]);
+    vi.advanceTimersByTime(CHAT_KEEP_HIDDEN_MS);
+    expect(h.window.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('an open the core refuses (EndChat during the open) creates and shows nothing', () => {
+    const h = harness();
+    h.stage.refuse = true;
+    h.controller.open();
+    expect(h.window.create).not.toHaveBeenCalled();
+    expect(h.controller.isOpen).toBe(false);
+  });
+
+  it('a window that dies while open ends the session', () => {
+    const h = harness();
+    h.controller.open();
+    h.load();
+    h.window.destroy();
+    expect(h.controller.isOpen).toBe(false);
+    expect(h.events.at(-1)).toEqual({ type: 'chat', op: 'close' });
+  });
+
+  it('Alt+F4 closes like the close button', () => {
+    const h = harness();
+    h.controller.open();
+    h.load();
+    h.hooks()?.onCloseRequest();
+    expect(h.window.hide).toHaveBeenCalledOnce();
+    expect(h.controller.isOpen).toBe(false);
+  });
+
+  it('no built-in character on stage: nothing opens', () => {
+    const h = harness();
+    h.stage.active = 'user.someone';
+    h.controller.open();
+    expect(h.window.create).not.toHaveBeenCalled();
+    expect(() => h.controller.getState()).toThrow();
+  });
+
+  it('dispose clears the destroy timer and disposes the turns', () => {
+    const h = harness();
+    h.controller.open();
+    h.load();
+    h.controller.close();
+    h.controller.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(h.turns.dispose).toHaveBeenCalled();
+  });
+});
+
+describe('ChatController follows the character', () => {
+  it('moves the bubble once the body rests somewhere new, and re-faces when the side flips', () => {
+    const h = harness();
+    h.controller.open();
+    h.load();
+    h.controller.sync();
+    expect(h.window.place).not.toHaveBeenCalled();
+    // Dragged: no move until the body is back in the chat pose.
+    h.stage.chatting = false;
+    h.stage.frame = { x: 1750, y: 500, width: 136, height: 132 };
+    h.controller.sync();
+    expect(h.window.place).not.toHaveBeenCalled();
+    h.stage.chatting = true;
+    h.controller.sync();
+    expect(h.window.place).toHaveBeenCalledOnce();
+    expect(h.events.at(-1)).toEqual({ type: 'chat', op: 'open', side: 'left' });
+    expect(h.states().at(-1)).toMatchObject({ side: 'left' });
+  });
+});
+
+describe('ChatController requests', () => {
+  it('sends and chips go to the turns only while open', () => {
+    const h = harness();
+    expect(h.controller.send({ requestId: 'r1', text: 'hi' })).toEqual({ accepted: false, reason: 'disabled' });
+    h.controller.open();
+    expect(h.controller.send({ requestId: 'r1', text: 'hi' })).toEqual({ accepted: true });
+    expect(h.controller.chip({ requestId: 'r2', chip: 'slow' })).toEqual({ accepted: true });
+    expect(h.turns.start.mock.calls).toEqual([
+      ['r1', { kind: 'message', text: 'hi' }],
+      ['r2', { kind: 'chip', chip: 'slow' }],
+    ]);
+  });
+
+  it('the tray «explain» starts the chip only once the page has loaded', () => {
+    const h = harness();
+    h.controller.explainClipboard();
+    expect(h.turns.start).not.toHaveBeenCalled();
+    h.load();
+    expect(h.turns.start).toHaveBeenCalledWith('tray-1', { kind: 'chip', chip: 'explain-clipboard' });
+    h.turns.start.mockClear();
+    h.controller.explainClipboard();
+    expect(h.turns.start).toHaveBeenCalledOnce();
+  });
+
+  it('closing before the page loads drops a pending «explain»', () => {
+    const h = harness();
+    h.controller.explainClipboard();
+    h.controller.close();
+    h.load();
+    expect(h.turns.start).not.toHaveBeenCalled();
+  });
+
+  it('copy writes a stored reply or one of its code blocks; anything else copies nothing', () => {
+    const h = harness();
+    expect(h.controller.copy({ messageId: 2 })).toEqual({ copied: true });
+    expect(h.controller.copy({ messageId: 2, block: 1 })).toEqual({ copied: true });
+    expect(h.writeClipboard.mock.calls.map(([text]) => text as string)).toEqual([
+      'Run:\n```sh\npnpm i\n```\nthen\n```\npnpm dev\n```',
+      'pnpm dev',
+    ]);
+    expect(h.controller.copy({ messageId: 2, block: 2 })).toEqual({ copied: false });
+    expect(h.controller.copy({ messageId: 1 })).toEqual({ copied: false });
+    expect(h.controller.copy({ messageId: 99 })).toEqual({ copied: false });
+  });
+});
+
+describe('codeBlocks', () => {
+  it('finds fenced blocks in order, with their language line dropped', () => {
+    expect(codeBlocks('a\n```ts\nconst x = 1;\n```\nb\n~~~\ny\n~~~')).toEqual(['const x = 1;', 'y']);
+    expect(codeBlocks('no code')).toEqual([]);
+  });
+});

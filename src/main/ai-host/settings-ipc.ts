@@ -7,9 +7,9 @@
 // custom endpoint (M2-17 review).
 // `ai:set` (M2-17 review) merges the change into the stored settings and normalises the result for its preset
 // (`applyAiChange`); `memory:clear` is one DB statement.
+// `ai:test` checks main's own preconditions, then the injected `probe` (the chat turns' worker probe, M2-18: one
+// free request through `probeProvider` in the AI worker).
 // Stubs until their step (stated, and shaped so the UI shows «not yet available»):
-//   - `ai:test` checks main's own preconditions, then the injected `probe`; without one (until M2-18 connects the
-//     worker's `probeProvider`) it answers `not-ready`;
 //   - `memory:update` answers `not-ready` (the DB has no edit yet; M2-23 adds it with the editor);
 //   - `ai:usage` `perMessage` is null (the measured cost per message needs the reply count, M2-23).
 import { AI_TEST_RATE, MEMORY_FACTS, SETTINGS_WRITE_RATE } from '../../content/ai.ts';
@@ -34,8 +34,8 @@ export interface AiSettingsDeps {
   readonly tzOffsetMin: () => number;
   /** Monotonic clock for the rate gates. */
   readonly clock: () => number;
-  /** The provider check with a free request (M2-18: the worker's `probeProvider`); absent → `not-ready`. */
-  readonly probe?: () => Promise<ResponseOf<'ai:test'>>;
+  /** The provider check with a free request (`ChatTurns.probe`: the worker's `probeProvider`). */
+  readonly probe: () => Promise<ResponseOf<'ai:test'>>;
 }
 
 type AiSettings = Settings['ai'];
@@ -146,8 +146,7 @@ export function registerAiSettingsIpc(ipc: IpcRouter, deps: AiSettingsDeps): voi
         if (secrets.state() === 'no-secrets') return { ok: false, code: 'no-secrets' };
         if (!secrets.hasKey(ai.preset)) return { ok: false, code: 'no-key' };
       }
-      // Stub until M2-18 hands in the worker's probe.
-      return deps.probe ? deps.probe() : { ok: false, code: 'not-ready' };
+      return deps.probe();
     },
     { rate: rateOf(AI_TEST_RATE, deps.clock) },
   );

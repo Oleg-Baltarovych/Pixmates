@@ -9,9 +9,12 @@
 // end) the slot stays busy (`draining`) until the runner's `ended` settles, so a runner that ignores its signal can
 // never overlap the next turn; a turn arriving meanwhile gets the busy reply (`stopped{provider}`).
 import {
+  PROBE_CODES,
   parseMainToWorker,
   parseWorkerToMain,
   type MainToWorker,
+  type ProbeCode,
+  type ProbeMessage,
   type TurnEndCode,
   type TurnMessage,
   type WorkerToMain,
@@ -31,7 +34,9 @@ export type ToolResult = Omit<Extract<MainToWorker, { type: 'tool-result' }>, 't
 
 /** How the runner ended a turn. An abort is the loop's to report (`aborted`), whatever the runner returns after it. */
 export type TurnOutcome =
-  { readonly kind: 'done'; readonly reply: Reply } | { readonly kind: 'stopped'; readonly code: TurnFailure };
+  | { readonly kind: 'done'; readonly reply: Reply }
+  /** `retryAfterS`: the provider's `retry-after` of a `busy` end (whole seconds); dropped on any other code. */
+  | { readonly kind: 'stopped'; readonly code: TurnFailure; readonly retryAfterS?: number };
 
 export interface TurnRun {
   readonly turn: TurnRequest;
@@ -52,6 +57,11 @@ export interface TurnHandle {
 
 export type TurnRunner = (run: TurnRun) => TurnHandle;
 
+/** A probe as the runner sees it: the `probe` message without its type, id and key. */
+export type ProbeRequest = Omit<ProbeMessage, 'type' | 'id' | 'key'>;
+/** `ai:test` (M2-18): one free provider request (`providers.ts` `probeProvider`); the key is for this probe only. */
+export type ProbeRunner = (request: ProbeRequest, key: string | undefined) => Promise<ProbeCode>;
+
 /** A runner that ends every turn as `provider` without reading the key (tests; the entry runs `service.ts`). */
 export const refuseTurns: TurnRunner = () => ({
   ended: Promise.resolve({ kind: 'stopped', code: 'provider' }),
@@ -65,6 +75,8 @@ export interface WorkerLoopDeps {
   /** Builds the provider model instances (`perf-load.ts`). */
   readonly build: () => readonly unknown[];
   readonly runTurn: TurnRunner;
+  /** Runs `probe` messages (the entry passes `probeProvider`'s); absent → every probe answers `provider`. */
+  readonly probe?: ProbeRunner;
 }
 
 export interface WorkerLoop {
@@ -82,7 +94,7 @@ interface ActiveTurn {
   handle?: TurnHandle;
 }
 
-export function createWorkerLoop({ post: postRaw, now, build, runTurn }: WorkerLoopDeps): WorkerLoop {
+export function createWorkerLoop({ post: postRaw, now, build, runTurn, probe }: WorkerLoopDeps): WorkerLoop {
   let active: ActiveTurn | undefined;
   /** A turn that ended early (abort, invalid output) whose runner has not settled yet: the slot stays busy. */
   let draining: ActiveTurn | undefined;
@@ -134,7 +146,14 @@ export function createWorkerLoop({ post: postRaw, now, build, runTurn }: WorkerL
     const message = parseWorkerToMain(
       outcome.kind === 'done'
         ? { type: 'done', id: turn.id, reply: outcome.reply }
-        : { type: 'stopped', id: turn.id, code: outcome.code },
+        : {
+            type: 'stopped',
+            id: turn.id,
+            code: outcome.code,
+            ...(outcome.code === 'busy' && outcome.retryAfterS !== undefined
+              ? { retryAfterS: outcome.retryAfterS }
+              : {}),
+          },
     );
     if (message?.type === 'done' || message?.type === 'stopped') end(turn, message);
     else stopped(turn, 'provider');
@@ -199,6 +218,39 @@ export function createWorkerLoop({ post: postRaw, now, build, runTurn }: WorkerL
       });
   };
 
+  /**
+   * Runs one probe beside any turn (probes are independent requests); its key goes to the runner only and is not kept.
+   * A throw or an answer outside `PROBE_CODES` is `provider` (no error text crosses the port).
+   */
+  const runProbe = (message: ProbeMessage): void => {
+    const { id, key } = message;
+    const request: ProbeRequest = {
+      preset: message.preset,
+      modelId: message.modelId,
+      ...(message.baseUrl === undefined ? {} : { baseUrl: message.baseUrl }),
+    };
+    const answer = (code: ProbeCode): void => {
+      post({ type: 'probe-result', id, code });
+    };
+    let pending: Promise<ProbeCode>;
+    try {
+      pending = probe === undefined ? Promise.resolve('provider') : probe(request, key);
+    } catch {
+      answer('provider');
+      return;
+    }
+    void pending
+      .then(
+        (code) => {
+          answer((PROBE_CODES as readonly unknown[]).includes(code) ? code : 'provider');
+        },
+        () => {
+          answer('provider');
+        },
+      )
+      .catch(() => undefined);
+  };
+
   return {
     start: () => {
       post({ type: 'ready', uptimeMs: now() });
@@ -212,6 +264,9 @@ export function createWorkerLoop({ post: postRaw, now, build, runTurn }: WorkerL
           return;
         case 'turn':
           startTurn(message);
+          return;
+        case 'probe':
+          runProbe(message);
           return;
         case 'abort': {
           const turn = active;

@@ -189,3 +189,23 @@ export const PROVIDER_PRESETS = {
     hintKey: 'preset.openaiCompatible.priceHint',
   },
 } as const satisfies Record<PresetId, ProviderPreset>;
+
+// --- Per-model rules (tiny pure helpers over the data above; main and the worker both read them, M2-18) ---
+
+/** The lowercased model id and its family (the part before `:`), the two keys a per-model content entry may use. */
+export function modelKeys(modelId: string): readonly [id: string, family: string] {
+  const id = modelId.toLowerCase();
+  return [id, id.split(':')[0] ?? id];
+}
+
+/** Structured output or the `[emotion]` tag: Ollama is native only for a model (or family) in `nativeModels`. */
+export function structuredMode(
+  preset: PresetId,
+  modelId: string,
+  nativeModels: readonly string[] = PROVIDER_PRESETS.ollama.nativeModels,
+): 'native' | 'tag' {
+  const config = PROVIDER_PRESETS[preset];
+  if (config.kind !== 'local') return config.structured;
+  const [id, family] = modelKeys(modelId);
+  return nativeModels.some((entry) => entry === id || entry === family) ? 'native' : config.structured;
+}
