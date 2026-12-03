@@ -4,6 +4,12 @@ import uk from './locales/uk.json';
 
 export type MessageKey = keyof typeof uk;
 
+/**
+ * A counted message: the base of i18next plural keys (`<base>_one`, `_few`, `_many`, `_other` in `uk`; `en` carries the
+ * same set, its rules use `_one` / `_other`). Called with `{ count }`; never concatenate a number with a noun.
+ */
+export type PluralKey = MessageKey extends infer K ? (K extends `${infer Base}_other` ? Base : never) : never;
+
 /** Whether `key` is a message key. */
 export const isMessageKey = (key: string): key is MessageKey => Object.hasOwn(uk, key);
 

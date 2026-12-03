@@ -381,7 +381,12 @@ describe('keys never leave main [security]', () => {
     expect(await shown.call(CHANNEL.aiSetKey, custom)).toEqual({ ok: true, data: { ok: true } });
     expect(secrets.hasKey('openai-compatible', CUSTOM_ORIGIN)).toBe(true);
     const view = await shown.call(CHANNEL.aiGet, {});
-    expect(view).toMatchObject({ ok: true, data: { keySaved: { 'openai-compatible': true } } });
+    // The page shows this destination and sends it back with the key (M2-23).
+    expect(view).toMatchObject({
+      ok: true,
+      data: { keyDestination: CUSTOM_ORIGIN, keySaved: { 'openai-compatible': true } },
+    });
+    expect(await local.call(CHANNEL.aiGet, {})).toMatchObject({ ok: true, data: { keyDestination: null } });
   });
 
   it('after a key is saved, no chat or settings response contains it', async () => {

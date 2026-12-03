@@ -1,0 +1,16 @@
+/* The settings window: an ordinary opaque window on the page colour; tokens and fonts are the shared UI ones (D-26). */
+@import '../shared/tokens.css';
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--page);
+  font-family: var(--font-body);
+  color: var(--ink);
+  color-scheme: light dark;
+}
+
+#root {
+  height: 100%;
+}

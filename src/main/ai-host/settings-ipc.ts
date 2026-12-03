@@ -113,6 +113,7 @@ export function registerAiSettingsIpc(ipc: IpcRouter, deps: AiSettingsDeps): voi
       dailyTokenBudget: ai.dailyTokenBudget,
       secrets: secrets.state(),
       keysLocked: secrets.locked(),
+      keyDestination: customDestination(ai) ?? null,
       keySaved: {
         haiku: secrets.hasKey('haiku'),
         opus: secrets.hasKey('opus'),

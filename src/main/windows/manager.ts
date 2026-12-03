@@ -33,7 +33,18 @@ export const CHAT_OPAQUE_OPTIONS = {
   transparent: false,
   backgroundColor: '#fffaf0',
 } as const satisfies BrowserWindowConstructorOptions;
-const SETTINGS_WINDOW = { width: 640, height: 520, title: 'Pixmates', autoHideMenuBar: true } as const;
+/**
+ * The settings window (D-37, M2-23): an ordinary framed window, sized for the 230-DIP nav + the AI section's two-column
+ * rows (UI-GUIDE §3); narrower, the rows stack.
+ */
+const SETTINGS_WINDOW = {
+  width: 920,
+  height: 720,
+  minWidth: 560,
+  minHeight: 420,
+  title: 'Pixmates',
+  autoHideMenuBar: true,
+} as const satisfies BrowserWindowConstructorOptions;
 /**
  * The radial menu (ADR 015): transparent, frameless, out of the taskbar, fixed in place, always on top; focusable
  * (unlike the stage) so Esc and focus loss reach it.

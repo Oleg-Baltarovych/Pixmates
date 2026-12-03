@@ -481,6 +481,9 @@ const aiView = z
     dailyTokenBudget,
     secrets: z.enum(['available', 'no-secrets']),
     keysLocked: z.boolean(),
+    /** The custom endpoint's destination its key is bound to (the stored base URL's origin): the page shows it and
+     * sends it back with the key (`ai:set-key`). Null for any other preset. */
+    keyDestination: destinationSchema.nullable(),
     keySaved: z.object({ haiku: z.boolean(), opus: z.boolean(), 'openai-compatible': z.boolean() }).strict(),
   })
   .strict();

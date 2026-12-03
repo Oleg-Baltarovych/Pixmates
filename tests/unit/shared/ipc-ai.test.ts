@@ -336,6 +336,7 @@ describe('ai:get / ai:set (settings ↔ main)', () => {
     dailyTokenBudget: 500_000,
     secrets: 'available',
     keysLocked: false,
+    keyDestination: null,
     keySaved: { haiku: true, opus: true, 'openai-compatible': false },
   };
 
@@ -346,6 +347,9 @@ describe('ai:get / ai:set (settings ↔ main)', () => {
     expect(accepts(g.response, view)).toBe(true);
     expect(accepts(g.response, { ...view, preset: null, secrets: 'no-secrets' })).toBe(true);
     expect(accepts(g.response, { ...view, keysLocked: true })).toBe(true);
+    expect(accepts(g.response, { ...view, keyDestination: 'https://llm.example.com' })).toBe(true);
+    // An origin exactly as `destinationOf` gives it: no path.
+    expect(accepts(g.response, { ...view, keyDestination: 'https://llm.example.com/v1' })).toBe(false);
     expect(accepts(g.response, { ...view, keysLocked: undefined })).toBe(false);
     expect(accepts(g.response, { ...view, key: KEY })).toBe(false);
     expect(accepts(g.response, { ...view, keySaved: { ...view.keySaved, haiku: KEY } })).toBe(false);

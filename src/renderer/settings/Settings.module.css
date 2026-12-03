@@ -1,0 +1,672 @@
+/* The settings window (UI-GUIDE §3 «Settings window», preset card, meters; §4 states). Pixel fonts only for chrome
+ * (headings, nav, buttons, tags, stats); Rubik for every sentence; mono for ids, URLs and keys. */
+
+.shell {
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr);
+  height: 100%;
+}
+
+/* --- nav --- */
+
+.nav {
+  background: var(--surface-2);
+  box-shadow: inset -3px 0 0 var(--edge);
+  padding: var(--sp-6) var(--sp-4);
+}
+
+.navList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.navItem {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  margin: var(--b);
+  padding: var(--sp-2) var(--sp-4);
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-head);
+  font-size: 17px;
+  line-height: 22px;
+  font-synthesis: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+.navItem[aria-current='page'] {
+  background: var(--select);
+  color: var(--select-ink);
+  box-shadow: var(--pixel-box);
+}
+
+.navItem:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 5px;
+}
+
+.navIcon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+/* --- body --- */
+
+.body {
+  overflow-y: auto;
+  padding: 22px 30px 30px 34px;
+  scrollbar-width: thin;
+}
+
+.section {
+  max-width: 760px;
+  margin-bottom: var(--sp-7);
+}
+
+.sectionTitle {
+  margin: 0 0 var(--sp-3);
+  font-family: var(--font-head);
+  font-size: 30px;
+  line-height: 33px;
+  font-weight: 400;
+  font-synthesis: none;
+}
+
+.subTitle {
+  margin: 0 0 var(--sp-3);
+  font-family: var(--font-head);
+  font-size: 20px;
+  line-height: 24px;
+  font-weight: 400;
+  font-synthesis: none;
+}
+
+.intro,
+.prose {
+  margin: 0 0 var(--sp-4);
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.prose {
+  margin: 0;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  gap: var(--sp-4) var(--sp-6);
+  padding: var(--sp-5) 0;
+  border-top: 3px dotted color-mix(in srgb, var(--ink) 25%, transparent);
+}
+
+@media (max-width: 760px) {
+  .row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.rowTitle {
+  margin: 0 0 var(--sp-1);
+  font-family: var(--font-body);
+  font-size: 15px;
+  line-height: 1.45;
+  font-weight: 600;
+}
+
+.rowDesc {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.block {
+  display: block;
+  margin-top: var(--sp-1);
+}
+
+.rowControl {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.connection {
+  display: contents;
+}
+
+/* --- provider cards --- */
+
+.provider {
+  padding: var(--sp-5) 0;
+  border-top: 3px dotted color-mix(in srgb, var(--ink) 25%, transparent);
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 14px;
+  margin-top: var(--sp-4);
+}
+
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin: var(--b);
+  padding: var(--sp-4);
+  background: var(--surface-2);
+  box-shadow: var(--pixel-box);
+  cursor: pointer;
+}
+
+.card:hover {
+  background: var(--accent-soft);
+}
+
+.cardChecked {
+  background: var(--accent-soft);
+  box-shadow:
+    0 -3px 0 0 var(--accent),
+    0 3px 0 0 var(--accent),
+    -3px 0 0 0 var(--accent),
+    3px 0 0 0 var(--accent),
+    6px 6px 0 0 var(--mustard);
+}
+
+.cardDisabled {
+  color: color-mix(in srgb, var(--ink) 40%, transparent);
+  cursor: default;
+}
+
+.cardDisabled:hover {
+  background: var(--surface-2);
+}
+
+.card:has(input:focus-visible) {
+  outline: 3px solid var(--focus);
+  outline-offset: 5px;
+}
+
+.cardName {
+  font-family: var(--font-head);
+  font-size: 20px;
+  line-height: 22px;
+  font-synthesis: none;
+}
+
+.cardDesc {
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ink-2);
+}
+
+.cardDisabled .cardDesc {
+  color: inherit;
+}
+
+.cost {
+  margin: 0;
+  font-family: var(--font-head);
+  font-size: 18px;
+  line-height: 22px;
+  font-synthesis: none;
+  color: var(--accent-text);
+}
+
+.costNote {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ink-2);
+}
+
+.cardDisabled .cost,
+.cardDisabled .costNote {
+  color: inherit;
+}
+
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  min-height: 0;
+}
+
+.tags:empty {
+  display: none;
+}
+
+.tag {
+  display: inline-block;
+  align-self: flex-start;
+  padding: 2px 6px;
+  font-family: var(--font-body);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 16px;
+  box-shadow: var(--pixel-box-2);
+}
+
+.tagRec {
+  background: var(--mustard);
+  color: #2a2238;
+}
+
+.tagFree {
+  background: var(--herb);
+  color: #ffffff;
+}
+
+.tagPricey {
+  background: #ffd6a8;
+  color: #5c2a00;
+}
+
+.advanced {
+  margin-top: var(--sp-4);
+}
+
+.summary {
+  display: inline-block;
+  padding: var(--sp-1) var(--sp-2);
+  font-family: var(--font-head);
+  font-size: 16px;
+  line-height: 20px;
+  font-synthesis: none;
+  cursor: pointer;
+}
+
+.summary:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* --- fields and buttons --- */
+
+.input {
+  box-sizing: border-box;
+  width: 100%;
+  margin: var(--b);
+  padding: var(--sp-2) var(--sp-3);
+  border: 0;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 15px;
+  line-height: 1.4;
+  box-shadow: var(--pixel-box);
+  resize: vertical;
+}
+
+.input:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 5px;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.number {
+  max-width: 14ch;
+}
+
+.fixed {
+  margin: 0;
+  padding: var(--sp-2) 0;
+  overflow-wrap: anywhere;
+}
+
+.inline {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+}
+
+.inline .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-4);
+  margin: var(--b);
+}
+
+.primary,
+.button,
+.danger,
+.small,
+.link {
+  flex: none;
+  margin: 0;
+  padding: var(--sp-1) var(--sp-4);
+  border: 0;
+  font-family: var(--font-head);
+  font-size: 16px;
+  line-height: 22px;
+  font-synthesis: none;
+  cursor: pointer;
+  box-shadow: var(--pixel-box-2);
+}
+
+.primary {
+  background: var(--primary);
+  color: var(--primary-ink);
+}
+
+.primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+
+.button,
+.small,
+.link {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.button:hover:not(:disabled),
+.small:hover,
+.link:hover {
+  background: var(--accent-soft);
+}
+
+.danger {
+  align-self: flex-start;
+  background: var(--danger);
+  color: var(--surface);
+}
+
+.small {
+  padding: 0 var(--sp-2);
+  font-size: 15px;
+  line-height: 20px;
+}
+
+.link {
+  color: var(--accent-text);
+}
+
+.primary:disabled,
+.button:disabled {
+  color: color-mix(in srgb, currentColor 40%, transparent);
+  cursor: default;
+}
+
+.primary:focus-visible,
+.button:focus-visible,
+.danger:focus-visible,
+.small:focus-visible,
+.link:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+
+.primary:active:not(:disabled),
+.button:active:not(:disabled),
+.danger:active,
+.small:active,
+.link:active {
+  transform: translate(2px, 2px);
+}
+
+/* --- notes, boxes, key state --- */
+
+.noteLine {
+  margin: 0;
+  min-height: 0;
+  color: var(--ok);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.noteLine:empty {
+  display: none;
+}
+
+.noteBad {
+  color: var(--danger);
+}
+
+.box {
+  margin: var(--sp-3) var(--b) var(--sp-4);
+  padding: var(--sp-4);
+  background: var(--accent-soft);
+  box-shadow: var(--pixel-box);
+}
+
+.boxWarn {
+  background: var(--warn-soft);
+}
+
+.boxTitle {
+  margin: 0 0 var(--sp-2);
+  font-family: var(--font-head);
+  font-size: 18px;
+  line-height: 20px;
+  font-weight: 400;
+  font-synthesis: none;
+}
+
+.boxBody {
+  margin-top: 0;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.box .boxBody {
+  margin: 0 0 var(--sp-3);
+}
+
+.keyState {
+  margin: 0;
+  font-family: var(--font-head);
+  font-size: 16px;
+  line-height: 20px;
+  font-synthesis: none;
+  color: var(--ink-2);
+}
+
+.keySaved {
+  color: var(--ok);
+}
+
+/* --- meters (UI-GUIDE §3: a 15-px pixel box, 9/3-px stepped fill) --- */
+
+.meters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--sp-5);
+}
+
+.meterBlock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.meterLabel {
+  margin: 0;
+  font-family: var(--font-head);
+  font-size: 15px;
+  line-height: 18px;
+  font-synthesis: none;
+  color: var(--ink-2);
+}
+
+.meter {
+  position: relative;
+  height: 15px;
+  margin: var(--b);
+  background: var(--surface);
+  box-shadow: var(--pixel-box);
+  overflow: hidden;
+}
+
+.meterFill {
+  display: block;
+  height: 100%;
+  background: repeating-linear-gradient(90deg, var(--herb) 0 9px, transparent 9px 12px);
+}
+
+.stat {
+  margin: 0;
+  font-family: var(--font-head);
+  font-size: 20px;
+  line-height: 24px;
+  font-synthesis: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.statNote {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ink-2);
+}
+
+/* --- memory --- */
+
+.count {
+  margin: 0 0 var(--sp-3);
+  font-family: var(--font-head);
+  font-size: 18px;
+  line-height: 22px;
+  font-synthesis: none;
+}
+
+.facts {
+  margin: 0 0 var(--sp-4);
+  padding: 0;
+  list-style: none;
+}
+
+.fact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-4);
+  padding: var(--sp-3) 0;
+  border-top: 3px dotted color-mix(in srgb, var(--ink) 25%, transparent);
+}
+
+.factText {
+  flex: 1 1 240px;
+  min-width: 0;
+  font-size: 15px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.factActions {
+  display: flex;
+  gap: var(--sp-3);
+}
+
+.factEdit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  width: 100%;
+}
+
+/* --- confirmation dialog --- */
+
+.backdrop {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: var(--sp-5);
+  background: color-mix(in srgb, var(--page) 70%, transparent);
+}
+
+.dialog {
+  max-width: 440px;
+  padding: var(--sp-5);
+  background: var(--surface);
+  box-shadow: var(--pixel-box), var(--drop);
+}
+
+.dialogTitle {
+  margin: 0 0 var(--sp-3);
+  font-family: var(--font-head);
+  font-size: 20px;
+  line-height: 24px;
+  font-weight: 400;
+  font-synthesis: none;
+}
+
+.dialogBody {
+  margin: 0 0 var(--sp-5);
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.dialogActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-4);
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .primary:active:not(:disabled),
+  .button:active:not(:disabled),
+  .danger:active,
+  .small:active,
+  .link:active {
+    transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .card,
+  .input,
+  .primary,
+  .button,
+  .danger,
+  .small,
+  .link,
+  .meter,
+  .box,
+  .dialog,
+  .tag,
+  .navItem[aria-current='page'] {
+    outline: 3px solid CanvasText;
+  }
+
+  .cardChecked {
+    outline-color: Highlight;
+  }
+
+  .meterFill {
+    background: Highlight;
+  }
+}
