@@ -1,0 +1,11 @@
+description: Model gone (404) — the modelUnavailable line pointing to settings
+character: knight
+locale: en
+mockOnly: true
+turns:
+  - text: Hello
+    mock:
+      - error: model-unavailable
+    expect:
+      end: model-unavailable
+      line: modelUnavailable

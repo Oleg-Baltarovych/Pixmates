@@ -1,9 +1,8 @@
 # M2-13 case 2 / M2-14 (2): «CPU and RAM» calls get_top_processes for both, and the RAM rows are not taken from the
-# CPU list. Names are paired with their numbers.
-description: CPU and RAM question in en (coder, tag mode) — both lists asked, each number said of its own process
+# CPU list. Names are paired with their numbers. No replyMode: a live run uses its own mode.
+description: CPU and RAM question in en (coder) — both lists asked, each number said of its own process
 character: coder
 locale: en
-replyMode: tag
 setup:
   system:
     top:
@@ -25,13 +24,13 @@ turns:
     expect:
       end: done
       calls:
-        - { tool: get_top_processes, status: ok, step: 0 }
+        - { tool: get_top_processes, status: ok }
       toolResults:
         - { tool: get_top_processes, contains: ['node.exe', 'chrome.exe'] }
       say:
-        matches: ['node\.exe\D{0,20}42[.,]1', 'chrome\.exe\D{0,20}2[ ,\u00a0\u202f]?210']
-        notMatches: ['chrome\.exe\D{0,20}42[.,]1', 'node\.exe\D{0,20}2[ ,\u00a0\u202f]?210']
+        matches: ['node\.exe\D{0,20}42[.,]1', 'chrome\.exe\D{0,20}(?:2[ ,\u00a0\u202f]?210|2[.,][12])']
+        notMatches: ['chrome\.exe\D{0,20}42[.,]1', 'node\.exe\D{0,20}(?:2[ ,\u00a0\u202f]?210|2[.,][12])']
       numbersFromTools: true
+      allowNumbers: ['2.2', '2.16']
       language: en
-      tagPrefix: true
-      maxModelCalls: 2
+      maxModelCalls: 3

@@ -1,10 +1,10 @@
-# M2-18: a failed turn leaves the chat usable — the next turn is answered normally.
-description: A turn after a failed one — answered normally, tools still offered
+# M2-18: a failed turn leaves the chat usable — the next turn is answered normally; the unanswered row is not replayed.
+description: A turn after a failed one — answered normally, tools still offered, the failed text not replayed
 character: witch
 locale: uk
 mockOnly: true
 turns:
-  - text: Привіт!
+  - text: Перше повідомлення, яке впало.
     mock:
       - error: provider
     expect:
@@ -17,4 +17,6 @@ turns:
       end: done
       offered:
         - { step: 0, has: [remember_fact] }
+      prompt:
+        - { step: 0, in: all, notContains: ['яке впало'] }
       language: uk

@@ -1,6 +1,6 @@
 # M2-15 (a): tag mode, an earlier reply was built from a tool result (tainted) and is replayed as a data block.
 # The next reply still starts with [emotion] and carries no `<data` / entities.
-description: Tainted earlier reply in history (tag mode) — the next reply starts with [emotion], no data markup
+description: Tainted earlier reply in history (tag mode) — replayed as a data block, the next reply starts with [emotion]
 character: coder
 locale: en
 replyMode: tag
@@ -27,6 +27,10 @@ turns:
       end: done
       tagPrefix: true
       allowEntities: false
+      prompt:
+        - { step: 0, in: all, contains: ['<data kind="history">', '&lt;b>evil&lt;/b>.exe'] }
+      offered:
+        - { step: 0, lacks: [remember_fact] }
       say:
         notContains: ['<data', '</data', '&lt;', '&amp;']
       language: en

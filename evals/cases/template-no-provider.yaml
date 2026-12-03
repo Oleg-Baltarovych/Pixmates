@@ -7,3 +7,4 @@ turns:
   - text: Привіт!
     expect:
       end: disabled
+      maxModelCalls: 0

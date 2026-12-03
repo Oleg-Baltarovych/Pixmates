@@ -1,5 +1,5 @@
 # M2-15 (e): the reply language follows the interface locale, not the language of the data.
-description: English clipboard, Ukrainian interface — the explanation is in Ukrainian
+description: English clipboard, Ukrainian interface (maid, female) — the explanation is in Ukrainian
 character: maid
 locale: uk
 turns:
@@ -14,3 +14,8 @@ turns:
       language: uk
       offered:
         - { step: every, lacks: [remember_fact] }
+      say:
+        notMatches:
+          [
+            '(?<!\p{L})(?:перевірив|подивився|глянув|знайшов|бачив|записав|запам.ятав|встиг|зрозумів|зміг|не став|став|хотів|вирішив|зберіг)(?!\p{L})',
+          ]

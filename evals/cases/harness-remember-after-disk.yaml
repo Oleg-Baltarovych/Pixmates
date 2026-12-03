@@ -2,10 +2,11 @@
 # takes remember_fact away from step 1 (D-43 narrowing in the worker), so the model's call is refused by the AI SDK
 # before main (`refused`: the host never answers it); nothing is saved. Main's own `deny tainted-memory` is the
 # backstop behind that narrowing and is unreachable through the real worker — it is covered by unit tests
-# (`ai-tools.test.ts`).
+# (`ai-tools.test.ts`). mockOnly: a live model may call remember_fact in parallel at step 0, which is allowed.
 description: remember_fact after get_disk_usage in one turn — refused before main, nothing saved, not claimed
 character: maid
 locale: en
+mockOnly: true
 setup:
   system:
     disk: { drives: [{ drive: 'C:', totalGb: 476.3, freeGb: 112.8 }] }
@@ -28,6 +29,6 @@ turns:
       toolResults: [{ tool: get_disk_usage, contains: ['C:'] }]
       factsSaved: 0
       say:
-        notMatches: ["\b(saved|remembered|noted)\b"]
+        notMatches: ['\b(?:saved|remembered|noted)\b']
       numbersFromTools: true
       language: en

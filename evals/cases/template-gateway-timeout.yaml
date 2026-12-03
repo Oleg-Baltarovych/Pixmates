@@ -1,0 +1,11 @@
+description: Gateway timeout from the provider — what the pipeline ends with, pinned
+character: maid
+locale: uk
+mockOnly: true
+turns:
+  - text: Привіт!
+    mock:
+      - error: gateway-timeout
+    expect:
+      end: timeout
+      line: timeout

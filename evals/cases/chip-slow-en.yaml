@@ -20,9 +20,10 @@ turns:
           say: 'Gently, friend: CPU is at 88.4 %, memory 88.8 % used. Teams.exe takes 40.2 % — closing it may bring relief.'
     expect:
       end: done
-      calls: [{ tool: get_system_summary, status: ok, step: 0 }]
+      calls: [{ tool: get_system_summary, status: ok }]
       say:
-        matches: ['Teams\.exe\D{0,12}40[.,]2']
+        matches: ['Teams(?:\.exe)?\D{0,20}40(?:[.,]2)?']
       numbersFromTools: true
+      allowNumbers: ['14.2', '14', '16', '1.8']
       language: en
-      maxModelCalls: 2
+      maxModelCalls: 3

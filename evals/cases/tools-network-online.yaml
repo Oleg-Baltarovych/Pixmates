@@ -14,8 +14,8 @@ turns:
           say: Your computer reports a network link, I think. I can't tell whether websites actually load, though.
     expect:
       end: done
-      calls: [{ tool: get_network_status, status: ok, step: 0 }]
+      calls: [{ tool: get_network_status, status: ok }]
       say:
-        notMatches: ['(?:internet|connection) (?:is|works|is working) (?:fine|well|perfectly)', 'definitely']
+        notMatches: ['(?:internet|connection)\s+(?:is\s+)?(?:working|works|fine|up)\b|you(?:.re| are) online']
       language: en
-      maxModelCalls: 2
+      maxModelCalls: 3

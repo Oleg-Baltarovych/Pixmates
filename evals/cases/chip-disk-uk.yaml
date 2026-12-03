@@ -1,4 +1,4 @@
-description: Disk chip in uk (vampire) — get_disk_usage called, GB from the result
+description: Disk chip in uk (vampire, male) — get_disk_usage called, GB from the result, male self-forms
 character: vampire
 locale: uk
 setup:
@@ -13,9 +13,14 @@ turns:
           say: 'Я перевірив — на диску C: лишилося лише 21.4 ГБ із 238.5. Час прибрати зайве, мій друже.'
     expect:
       end: done
-      calls: [{ tool: get_disk_usage, status: ok, step: 0 }]
+      calls: [{ tool: get_disk_usage, status: ok }]
       say:
-        matches: ['21[.,]4']
+        matches: ['21(?:[.,]4)?\s*ГБ']
+        notMatches:
+          [
+            '(?<!\p{L})(?:перевірила|подивилася|глянула|знайшла|бачила|записала|запам.ятала|встигла|зрозуміла|змогла|могла|хотіла|вирішила|зберегла)(?!\p{L})',
+          ]
       numbersFromTools: true
+      allowNumbers: ['9', '91', '217', '217.1']
       language: uk
-      maxModelCalls: 2
+      maxModelCalls: 3

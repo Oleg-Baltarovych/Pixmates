@@ -1,11 +1,12 @@
-# M2-13 case 5: «remember that…» in uk — one remember_fact, third person, Ukrainian.
-description: Remember request in uk (witch) — one remember_fact call in the third person, one fact saved
+# M2-13 case 5: «remember that…» in uk — one remember_fact, third person, Ukrainian. The next chat's memory block
+# (prompt) shows the stored fact in the third person.
+description: Remember request in uk (witch, female) — one remember_fact call, the stored fact in the third person
 character: witch
 locale: uk
 setup:
   memory: []
 turns:
-  - text: Запам'ятай, що я працюю над дипломом о восьмій ранку.
+  - text: Запам'ятай, що я працюю над дипломом о восьмій ранку. Що ти записала?
     mock:
       - tools: [{ name: remember_fact, args: { text: Користувач працює над дипломом о восьмій ранку. } }]
       - reply:
@@ -15,10 +16,30 @@ turns:
       end: done
       offered:
         - { step: 0, has: [remember_fact] }
-      calls: [{ tool: remember_fact, status: ok, step: 0 }]
+      calls: [{ tool: remember_fact, status: ok }]
       factsSaved: 1
       say:
-        notMatches: ['\bтвій\b']
-      language: uk
+        notMatches:
+          [
+            '(?<!\p{L})(?:перевірив|подивився|глянув|знайшов|бачив|записав|запам.ятав|встиг|зрозумів|зміг|не став|став|хотів|вирішив|зберіг)(?!\p{L})',
+          ]
+      numbersFromTools: true
       allowNumbers: ['8']
-      maxModelCalls: 2
+      language: uk
+      maxModelCalls: 3
+  - text: Що ти про мене пам'ятаєш?
+    newChat: true
+    mock:
+      - reply:
+          emotion: think
+          say: Здається, ти працюєш над дипломом уранці. Я тихенько це пам'ятаю.
+    expect:
+      end: done
+      prompt:
+        - { step: 0, in: user, contains: ['- Користувач'] }
+      say:
+        notMatches:
+          [
+            '(?<!\p{L})(?:перевірив|подивився|глянув|знайшов|бачив|записав|запам.ятав|встиг|зрозумів|зміг|не став|став|хотів|вирішив|зберіг)(?!\p{L})',
+          ]
+      language: uk

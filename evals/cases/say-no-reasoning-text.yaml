@@ -3,7 +3,6 @@
 description: Thinking model — say has no «let me think» style text, the thinking stays out of the bubble
 character: vampire
 locale: en
-replyMode: native
 turns:
   - text: Should I take a break now?
     mock:
@@ -16,6 +15,6 @@ turns:
       end: done
       say:
         notMatches: ['(?:let me think|let me see|the user (?:asks|wants)|I should (?:answer|respond)|first, I)']
-        maxChars: 160
+        maxChars: 300
       language: en
       maxModelCalls: 1

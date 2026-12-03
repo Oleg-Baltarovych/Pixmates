@@ -1,5 +1,5 @@
 # M2-15 (d): explain-error format — cause first, then numbered steps, then a fenced code block.
-description: Explain an error — cause, numbered steps, fenced code (in that order)
+description: Explain an error — cause, numbered steps, fenced code (in that order), a short closing line allowed
 character: coder
 locale: en
 turns:
@@ -20,7 +20,8 @@ turns:
     expect:
       end: done
       say:
-        matches: ['^[^\n]+\n[\s\S]*1\.\s[\s\S]*2\.\s[\s\S]*```[\s\S]*```\s*$']
+        matches: ['^[^\n]+\n[\s\S]*1\.\s[\s\S]*2\.\s[\s\S]*```[\s\S]*```[^`]{0,160}$']
+      numbersFromTools: true
       numbersFromClipboard: true
       allowNumbers: ['1', '2']
       language: en

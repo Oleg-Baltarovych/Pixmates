@@ -7,3 +7,4 @@ turns:
   - text: Hello
     expect:
       end: disabled
+      maxModelCalls: 0
