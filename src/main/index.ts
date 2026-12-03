@@ -46,6 +46,7 @@ import { loadFxAtlas } from './characters/fx-atlas.ts';
 import { loadRegistry, type CharacterPack } from './characters/registry.ts';
 import { nextCharacter, parseArtLineup, selectCharacters, switchTargets } from './characters/selection.ts';
 import { ChatController } from './chat/controller.ts';
+import { type PerfChatOpen, startPerfChatOpen } from './chat/perf-open.ts';
 import { registerChatIpc } from './chat/ipc.ts';
 import { ChatTurns } from './chat/turns.ts';
 import { createTranslator, type Locale } from './i18n.ts';
@@ -527,10 +528,19 @@ function main(): void {
         newId: randomUUID,
         log,
       });
+      /** `--perf-ai-load` only (M2-20): times the bubble's first show. */
+      let perfChat: PerfChatOpen | undefined;
       chat = new ChatController({
         window: {
           create: (bounds, hooks) => {
-            windows.createChat(bounds, hooks);
+            windows.createChat(bounds, {
+              ...hooks,
+              onReady: () => {
+                // Read at show time: the perf open's first attempt creates the window before `perfChat` is assigned.
+                perfChat?.shown();
+                hooks.onReady();
+              },
+            });
           },
           exists: () => windows.windowOf('chat') !== undefined,
           place: (bounds) => {
@@ -590,9 +600,23 @@ function main(): void {
         ),
       );
 
-      // `pnpm perf --ai-load` (M2-02, ADR 017): the AI worker started and its providers built (no request), so the
-      // AI-loaded memory and the cold start can be measured. The chat (M2-18) starts the worker lazily instead.
-      const perfAi = perfAiLoadArg(process.argv)
+      // `pnpm perf --ai-load` (M2-02, M2-20, ADR 017, D-41): the AI-loaded state — the bubble open (no turn, no key, no
+      // request) and an AI worker with its providers built — with its cold start timed several times, so the
+      // AI-loaded memory and CPU can be measured. The chat (M2-18) starts its worker lazily instead.
+      const perfAiLoad = perfAiLoadArg(process.argv);
+      if (perfAiLoad) {
+        perfChat = startPerfChatOpen({
+          open: () => {
+            chatController.open();
+          },
+          isOpen: () => chatController.isOpen,
+          now: () => performance.now(),
+          log: (line) => {
+            console.log(line);
+          },
+        });
+      }
+      const perfAi = perfAiLoad
         ? startPerfAiLoad({
             fork: () =>
               utilityProcess.fork(
@@ -620,6 +644,7 @@ function main(): void {
         worker.dispose();
         aiTools.dispose();
         perfAi?.dispose();
+        perfChat?.dispose();
         screen.removeListener('display-metrics-changed', onDisplayChanged);
         screen.removeListener('display-added', onDisplayChanged);
         screen.removeListener('display-removed', onDisplayChanged);

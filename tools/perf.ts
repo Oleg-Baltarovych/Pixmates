@@ -8,7 +8,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { runCli } from './lib/cli.ts';
-import { checkShipped, parsePerfArgs, perfAppFlags, PERF_USAGE, perfReportName } from './lib/perf-args.ts';
+import {
+  checkShipped,
+  coldStartSummary,
+  parsePerfArgs,
+  perfAppFlags,
+  PERF_USAGE,
+  perfReportName,
+} from './lib/perf-args.ts';
 
 // Memory is checked on the private-bytes sum (avg) for now; working set is reported alongside. The final metric is
 // decided in ADR 007.
@@ -107,7 +114,7 @@ async function main(): Promise<void> {
   const userData = mkdtempSync(path.join(os.tmpdir(), 'pixmates-perf-'));
   const extra = [...(character === undefined ? [] : [`--character=${character}`]), ...perfAppFlags(mode)];
   const samples: Sample[] = [];
-  /** The app's `[ai]` log lines (`--perf-ai-load` cold start), capped. */
+  /** The app's `[ai]` log lines (`--perf-ai-load` cold starts and bubble show), capped. */
   const aiLog: string[] = [];
   const totalS = warmupS + durationS;
   let app: ReturnType<typeof spawn> | undefined;
@@ -223,6 +230,7 @@ async function main(): Promise<void> {
       : `- Budget (SPEC §1): CPU < ${String(BUDGET.cpuPercent)} % (avg), memory ≤ ${String(BUDGET.memoryMb)} MB (sum of all processes)`,
     ...(aiLoad
       ? [
+          `- ${coldStartSummary(aiLog) ?? 'AI worker cold start: not logged'}`,
           `- AI worker log: ${aiLog.length > 0 ? aiLog.map((l) => `\`${l}\``).join('; ') : 'none (the worker did not report)'}`,
         ]
       : []),

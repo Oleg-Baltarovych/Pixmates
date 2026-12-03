@@ -2,7 +2,14 @@
 // silently), measures a built-in with `--character=<id>`, and names the report per character.
 import { describe, expect, it } from 'vitest';
 import { UsageError } from '../../../tools/lib/cli.ts';
-import { checkShipped, parsePerfArgs, perfAppFlags, perfReportName } from '../../../tools/lib/perf-args.ts';
+import {
+  checkShipped,
+  coldStartSummary,
+  median,
+  parsePerfArgs,
+  perfAppFlags,
+  perfReportName,
+} from '../../../tools/lib/perf-args.ts';
 
 /** The UsageError message parsePerfArgs throws for `argv` ('' when it does not throw one). */
 function usageMessage(argv: readonly string[]): string {
@@ -120,6 +127,38 @@ describe('perfAppFlags', () => {
     expect(perfAppFlags({ compat: true, walk: true })).toEqual(['--compat-mode', '--perf-walk']);
     // M2-02 (ADR 017): the AI worker started and its providers built, for the AI-loaded measurement.
     expect(perfAppFlags({ compat: false, walk: false, aiLoad: true })).toEqual(['--perf-ai-load']);
+  });
+});
+
+describe('median', () => {
+  it('is the middle value, or the mean of the middle two', () => {
+    expect(median([])).toBeUndefined();
+    expect(median([7])).toBe(7);
+    expect(median([400, 300, 350])).toBe(350);
+    expect(median([300, 400, 350, 310])).toBe(330);
+  });
+});
+
+describe('coldStartSummary', () => {
+  const sample = (n: number, ms: number): string =>
+    `[ai] perf-ai-load #${String(n)}/3: spawn 50 ms, worker ready 300 ms (worker uptime 250 ms), 3 models built in 2 ms, cold start ${String(ms)} ms`;
+
+  it('reports every cold start in order, their median and the bubble show', () => {
+    expect(
+      coldStartSummary([
+        sample(1, 420),
+        '[ai] perf-ai-load: bubble first show 180 ms (open → ready-to-show)',
+        sample(2, 340),
+        sample(3, 350),
+      ]),
+    ).toBe(
+      'AI worker cold start (fork → providers built): median **350 ms** over 3 (420, 340, 350 ms; the first is the coldest); chat bubble open → first show 180 ms',
+    );
+  });
+
+  it('is undefined with no cold start logged; other [ai] lines do not count', () => {
+    expect(coldStartSummary([])).toBeUndefined();
+    expect(coldStartSummary(['[ai] worker error: build-failed', '[ai] worker exited (code 3)'])).toBeUndefined();
   });
 });
 

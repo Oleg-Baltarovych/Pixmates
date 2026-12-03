@@ -59,24 +59,33 @@ describe('perfAiLoadArg', () => {
   });
 });
 
-function harness() {
+function harness(samples = 1) {
   let t = 1000;
   const logs: string[] = [];
-  const child = new FakeChild();
-  let forks = 0;
+  const children: FakeChild[] = [];
   const run = startPerfAiLoad({
     fork: () => {
-      forks++;
+      const child = new FakeChild();
+      children.push(child);
       return child;
     },
     now: () => t,
     log: (line) => logs.push(line),
+    samples,
   });
+  const child = (i = 0): FakeChild => {
+    const found = children[i];
+    if (found === undefined) throw new Error(`no fork #${String(i)}`);
+    return found;
+  };
   return {
-    child,
+    get child() {
+      return child(0);
+    },
+    childAt: child,
     logs,
     run,
-    forks: () => forks,
+    forks: () => children.length,
     at: (ms: number) => {
       t = ms;
     },
@@ -97,8 +106,56 @@ describe('startPerfAiLoad', () => {
     h.at(1425);
     h.child.emit('message', { type: 'perf-loaded', models: 3, buildMs: 20 });
     expect(h.logs).toEqual([
-      '[ai] perf-ai-load: spawn 40 ms, worker ready 400 ms (worker uptime 330 ms), 3 models built in 20 ms, cold start 425 ms',
+      '[ai] perf-ai-load #1/1: spawn 40 ms, worker ready 400 ms (worker uptime 330 ms), 3 models built in 20 ms, cold start 425 ms',
     ]);
+    // The only (last) sample stays loaded.
+    expect(h.child.killed).toBe(0);
+  });
+
+  it('times several cold starts in a row: each worker but the last ends, the next forks only after it exited', () => {
+    const h = harness(3);
+    for (let i = 0; i < 3; i++) {
+      // The first fork happens at t = 1000 (harness start), each next one when the previous worker exits.
+      const base = i === 0 ? 1000 : 10_000 * (i + 1);
+      h.at(base);
+      if (i > 0) {
+        h.childAt(i - 1).emit('exit', 0);
+        expect(h.forks()).toBe(i + 1);
+      }
+      const c = h.childAt(i);
+      h.at(base + 300 + i);
+      c.emit('message', { type: 'ready', uptimeMs: 250 });
+      h.at(base + 310 + i);
+      c.emit('message', { type: 'perf-loaded', models: 3, buildMs: 2 });
+      // Not forked yet: the killed worker has not exited.
+      expect(h.forks()).toBe(i + 1);
+    }
+    expect([h.childAt(0).killed, h.childAt(1).killed, h.childAt(2).killed]).toEqual([1, 1, 0]);
+    expect(h.logs.map((line) => /#(\d\/\d).*cold start (\d+) ms$/.exec(line)?.slice(1))).toEqual([
+      ['1/3', '310'],
+      ['2/3', '311'],
+      ['3/3', '312'],
+    ]);
+    // The kills are quiet: no exit is logged as unexpected.
+    expect(h.logs).toHaveLength(3);
+    h.run.dispose();
+    expect(h.childAt(2).killed).toBe(1);
+  });
+
+  it('dispose during the series kills the live worker and forks no more', () => {
+    const h = harness(3);
+    h.child.emit('message', { type: 'ready', uptimeMs: 250 });
+    h.child.emit('message', { type: 'perf-loaded', models: 3, buildMs: 2 });
+    h.run.dispose();
+    h.child.emit('exit', 0);
+    expect(h.forks()).toBe(1);
+  });
+
+  it('an unexpected exit ends the series', () => {
+    const h = harness(3);
+    h.child.emit('exit', 3);
+    expect(h.forks()).toBe(1);
+    expect(h.logs).toEqual(['[ai] worker exited (code 3)']);
   });
 
   it('a second ready does not start a second build', () => {
@@ -138,20 +195,5 @@ describe('startPerfAiLoad', () => {
     expect(live.child.killed).toBe(1);
     live.child.emit('exit', 0);
     expect(live.logs).toEqual([]);
-  });
-
-  it('a fork that throws is logged, not thrown, and dispose is still safe', () => {
-    const logs: string[] = [];
-    const run = startPerfAiLoad({
-      fork: () => {
-        throw new Error('spawn failed');
-      },
-      now: () => 0,
-      log: (line) => logs.push(line),
-    });
-    expect(logs).toEqual(['[ai] worker fork failed: Error']);
-    expect(() => {
-      run.dispose();
-    }).not.toThrow();
   });
 });

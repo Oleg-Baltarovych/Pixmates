@@ -145,3 +145,35 @@ export function checkShipped(id: string, shipped: readonly string[]): void {
     throw new UsageError(`--character=${id}: the unpacked build ships no such pack (has: ${shipped.join(', ')})`);
   }
 }
+
+const COLD_START = /^\[ai\] perf-ai-load #\d+\/\d+: .*, cold start (\d+) ms$/;
+const BUBBLE_SHOW = /^\[ai\] perf-ai-load: bubble first show (\d+) ms/;
+
+/** Median of whole numbers (the mean of the middle two for an even count); undefined for none. */
+export function median(values: readonly number[]): number | undefined {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const hi = sorted[mid];
+  if (hi === undefined) return undefined;
+  const lo = sorted.length % 2 === 0 ? sorted[mid - 1] : hi;
+  return ((lo ?? hi) + hi) / 2;
+}
+
+/**
+ * The `--perf-ai-load` cold starts from the app's `[ai]` lines (M2-20): fork → providers built, each sample in order,
+ * their median, and the bubble's open → first show. Undefined when the app logged no cold start.
+ */
+export function coldStartSummary(lines: readonly string[]): string | undefined {
+  const samples = lines.flatMap((line) => {
+    const ms = COLD_START.exec(line)?.[1];
+    return ms === undefined ? [] : [Number(ms)];
+  });
+  const mid = median(samples);
+  if (mid === undefined) return undefined;
+  const bubble = lines.map((line) => BUBBLE_SHOW.exec(line)?.[1]).find((ms) => ms !== undefined);
+  return (
+    `AI worker cold start (fork → providers built): median **${mid.toFixed(0)} ms** over ${String(samples.length)} ` +
+    `(${samples.map(String).join(', ')} ms; the first is the coldest)` +
+    (bubble === undefined ? '' : `; chat bubble open → first show ${bubble} ms`)
+  );
+}
