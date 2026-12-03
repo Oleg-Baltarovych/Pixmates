@@ -17,6 +17,7 @@ import { CHAT_KEEP_HIDDEN_MS } from '../../content/ai.ts';
 import type { ChatSide, CharacterId } from '../../core/types.ts';
 import { CHANNEL, type ChatState, type PayloadOf, type RequestOf, type ResponseOf } from '../../shared/ipc.ts';
 import { isCharacterNameKey } from '../../i18n/keys.ts';
+import { codeBlocks } from '../../shared/markdown.ts';
 import { BUILTIN_PREFIX } from '../../shared/pack.ts';
 import { sendEvent, type EventTargets, type RendererTarget } from '../ipc/handle.ts';
 import type { Rect } from '../menu/placement.ts';
@@ -81,14 +82,6 @@ export interface ChatControllerDeps {
   /** A fresh request id for main-initiated requests (the tray's «explain»). */
   readonly newId: () => string;
   readonly log: (line: string) => void;
-}
-
-/** Fenced code blocks of a reply, in order (```lang … ```): what `chat:copy{block}` copies. */
-export function codeBlocks(text: string): string[] {
-  const blocks: string[] = [];
-  const fence = /^(`{3,}|~{3,})[^\n]*\n([\s\S]*?)\n?\1[ \t]*$/gm;
-  for (let match = fence.exec(text); match !== null; match = fence.exec(text)) blocks.push(match[2] ?? '');
-  return blocks;
 }
 
 /** The frame the bubble was placed for, in whole DIPs: a sub-pixel change of the shown frame does not move it. */

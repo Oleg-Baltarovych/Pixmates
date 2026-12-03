@@ -46,6 +46,8 @@
   --tool-icon: var(--fox);
   --code-bg: #1d1830;
   --code-ink: #f4eeff;
+  /* Focus ring on the code panel (the same dark panel in both themes; 11+ : 1 on --code-bg). */
+  --focus-on-code: #ffd166;
 
   /* Type (UI-GUIDE §2.2). */
   --font-body: 'Rubik', 'Segoe UI', sans-serif;

@@ -5,7 +5,7 @@
 // while a turn runs, so a screen reader reads the final reply once, not every streamed chunk; an error end is an alert.
 // Focus: the input on show, the disclosure's ack while it is needed (nothing can be sent before it), and back to the
 // input whenever the focused control went away or turned disabled (a chip, Stop, the ack, Undo).
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, type KeyboardEvent } from 'react';
 import { useStore } from 'zustand';
 import { USER_MESSAGE_MAX } from '../../content/ai.ts';
 import { isMessageKey, type Locale, type MessageKey, type Translate } from '../../i18n/translator.ts';
@@ -15,7 +15,8 @@ import { BUILTIN_PREFIX } from '../../shared/pack.ts';
 import { Icon } from '../shared/icons.tsx';
 import styles from './Chat.module.css';
 import { Countdown } from './Countdown.tsx';
-import { MessageText } from './MessageText.tsx';
+import { CopyButton } from './CopyButton.tsx';
+import { MessageText, PlainText } from './MessageText.tsx';
 import type { Chat, ChatActions } from './store.ts';
 import {
   canSend,
@@ -118,9 +119,6 @@ const noticeKey = (notice: Notice): MessageKey => {
   }
 };
 
-/** How long «copied» replaces the copy button's label. */
-const COPY_FEEDBACK_MS = 1500;
-
 /** Class names that are set (CSS-module lookups are `string | undefined` under `noUncheckedIndexedAccess`). */
 const cx = (...names: readonly (string | false | undefined)[]): string => names.filter(Boolean).join(' ');
 
@@ -131,36 +129,13 @@ function characterLine(t: Translate, characterKey: string, moment: string | unde
   return isMessageKey(key) ? t(key) : undefined;
 }
 
-function CopyButton({ messageId, actions, t }: { messageId: number; actions: ChatActions; t: Translate }) {
-  const [result, setResult] = useState<'idle' | 'copied' | 'failed'>('idle');
-  useEffect(() => {
-    if (result === 'idle') return;
-    const timer = setTimeout(() => {
-      setResult('idle');
-    }, COPY_FEEDBACK_MS);
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [result]);
-  return (
-    <button
-      type="button"
-      className={styles.copy}
-      aria-label={result === 'idle' ? t('chat.copy') : undefined}
-      onClick={() => {
-        void actions.copy(messageId).then((copied) => {
-          setResult(copied ? 'copied' : 'failed');
-        });
-      }}
-    >
-      <Icon name="copy" className={styles.copyIcon} />
-      {/* Always present, so the result is announced when it appears. */}
-      <span aria-live="polite" className={styles.copyState}>
-        {result === 'idle' ? null : t(result === 'copied' ? 'chat.copied' : 'chat.copyFailed')}
-      </span>
-    </button>
-  );
+/** Copies a whole stored reply. */
+function ReplyCopy({ messageId, actions, t }: { messageId: number; actions: ChatActions; t: Translate }) {
+  return <CopyButton label="chat.copy" className={styles.copy} onCopy={() => actions.copy(messageId)} t={t} />;
 }
+
+/** Tool calls faster than this show «< 0,1 с» (a rounded «0,0 с» reads as nothing measured). */
+const TRACE_FAST_MS = 100;
 
 function Trace({
   line,
@@ -175,10 +150,14 @@ function Trace({
   actions: ChatActions;
   t: Translate;
 }) {
+  const ms = line.ms ?? 0;
   const seconds = new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(
-    (line.ms ?? 0) / 1000,
+    Math.max(ms, TRACE_FAST_MS) / 1000,
   );
-  const state = line.state === 'ok' ? t('chat.trace.ok', { seconds }) : t(TRACE_LABEL[line.state]);
+  const state =
+    line.state !== 'ok'
+      ? t(TRACE_LABEL[line.state])
+      : t(ms < TRACE_FAST_MS ? 'chat.trace.okFast' : 'chat.trace.ok', { seconds });
   const { factId } = line;
   return (
     <li className={cx(styles.trace, line.state === 'ok' || line.state === 'duplicate' ? styles.traceOk : undefined)}>
@@ -232,7 +211,7 @@ function TurnView({
       {asked === undefined ? null : (
         <div className={styles.user}>
           <span className={styles.visuallyHidden}>{t('chat.you')}: </span>
-          <MessageText text={asked} />
+          <PlainText text={asked} />
         </div>
       )}
       {turn.traces.length === 0 ? null : (
@@ -258,9 +237,15 @@ function TurnView({
       ) : null}
       {turn.text.length === 0 ? null : (
         <div className={cx(styles.assistant, status.kind === 'streaming' && styles.streaming)}>
-          <MessageText text={turn.text} />
+          <MessageText
+            text={turn.text}
+            messageId={status.kind === 'done' ? status.messageId : null}
+            streaming={status.kind === 'streaming'}
+            actions={actions}
+            t={t}
+          />
           {status.kind === 'done' && status.messageId !== null ? (
-            <CopyButton messageId={status.messageId} actions={actions} t={t} />
+            <ReplyCopy messageId={status.messageId} actions={actions} t={t} />
           ) : null}
         </div>
       )}
@@ -411,19 +396,19 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
         >
           {greeting === undefined ? null : (
             <div className={styles.assistant}>
-              <MessageText text={greeting} />
+              <MessageText text={greeting} actions={actions} t={t} />
             </div>
           )}
           {info.history.map((row) =>
             row.role === 'user' ? (
               <div key={row.id} className={styles.user}>
                 <span className={styles.visuallyHidden}>{t('chat.you')}: </span>
-                <MessageText text={row.text} />
+                <PlainText text={row.text} />
               </div>
             ) : (
               <div key={row.id} className={styles.assistant}>
-                <MessageText text={row.text} />
-                <CopyButton messageId={row.id} actions={actions} t={t} />
+                <MessageText text={row.text} messageId={row.id} actions={actions} t={t} />
+                <ReplyCopy messageId={row.id} actions={actions} t={t} />
               </div>
             ),
           )}

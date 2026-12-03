@@ -51,6 +51,22 @@ const HISTORY: ChatState['history'] = [
   { id: 13, role: 'user', text: 'А пам’яті вистачає?' },
 ];
 
+/** An «explain the copied error» reply (M2-22): every element of the Markdown subset, a code line wider than the bubble. */
+const EXPLAIN = [
+  '**Причина:** модуль `left-pad` не встановлено — `npm` не знайшов його в `node_modules`.',
+  '',
+  '1. Перевір, що ти в теці проєкту (там, де `package.json`).',
+  '2. Встанови пакет:',
+  '3. Запусти ще раз. Якщо не допомогло — *видали* `node_modules` і постав усе заново.',
+  '',
+  '```bash',
+  'npm install left-pad --save',
+  'npm ERR! code ENOENT npm ERR! syscall open npm ERR! path C:\\Users\\dev\\project\\package.json',
+  '```',
+  '',
+  'Більше про пакети: [ollama.com/library](https://ollama.com/library).',
+].join('\n');
+
 type Trace = Extract<Stream, { kind: 'trace' }>;
 
 const trace = (traceId: number, tool: Trace['tool'], over: Partial<Trace> = {}): Trace => ({
@@ -109,6 +125,23 @@ function shots(t: Translate): readonly Shot[] {
           action: null,
         },
       ],
+    },
+    {
+      // M2-22: an «explain» reply in the Markdown subset — cause, numbered steps, a fenced block with a long line.
+      name: 'markdown',
+      character: 'left',
+      state: (s) => s,
+      stream: [
+        start,
+        { requestId: 'cap', kind: 'done', messageId: 31, say: EXPLAIN, emotion: 'neutral', action: null },
+      ],
+    },
+    {
+      // The same reply mid-stream: the fence is still open, the caret follows the code.
+      name: 'markdown-streaming',
+      character: 'right',
+      state: (s) => s,
+      stream: [start, { requestId: 'cap', kind: 'delta', text: EXPLAIN.slice(0, EXPLAIN.indexOf('--save') + 6) }],
     },
     {
       name: 'busy',

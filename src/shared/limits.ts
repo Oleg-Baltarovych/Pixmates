@@ -109,6 +109,9 @@ export const DATA_BLOCK_RESERVE = 256;
  */
 export const PROMPT_FRAME_RESERVE = 512;
 
+/** Code blocks one assistant message may have a copy button for (`chat:copy{block}`; the chat page reads it). */
+export const CODE_BLOCKS_MAX = 32;
+
 /** AI worker port bounds (`shared/ai-worker.ts`, ADR 017 §2): worker messages are untrusted for main. */
 export const AI_WORKER_LIMITS = {
   /** Longest duration a worker may report, ms (a cold start or build beyond it is a broken worker, not a number). */

@@ -4,11 +4,12 @@
 // applies what is queued, so the order main sent stays the order the page sees.
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { ChatApi, ChatChip, ChatState, PayloadOf } from '../../shared/ipc.ts';
+import type { MessageActions } from './MessageText.tsx';
 import { canSend, disclosureNeeded, emptyView, reduce, runningTurn, type ChatView, type ViewEvent } from './view.ts';
 
 type Stream = PayloadOf<'chat:stream'>;
 
-export interface ChatActions {
+export interface ChatActions extends MessageActions {
   /** Subscribes to main and pulls the current state; returns the unsubscribe. */
   connect(): () => void;
   setDraft(text: string): void;
@@ -22,8 +23,10 @@ export interface ChatActions {
   /** Acknowledges the disclosure shown (main re-plans a held request). */
   ackPrivacy(): void;
   undoFact(requestId: string, traceId: number, factId: number): void;
-  /** Copies a stored reply; resolves whether main copied it. */
-  copy(messageId: number): Promise<boolean>;
+  /** Copies a stored reply, or its fenced code block `block`; resolves whether main copied it. */
+  copy(messageId: number, block?: number): Promise<boolean>;
+  /** Asks main to open a link (main's allow-list decides). */
+  openLink(url: string): void;
   close(): void;
 }
 
@@ -137,11 +140,14 @@ export function createChat({ api, newId, schedule }: ChatStoreDeps): Chat {
         },
       );
     },
-    copy(messageId) {
-      return api.copy(messageId).then(
+    copy(messageId, block) {
+      return api.copy(messageId, block).then(
         (result) => result.ok && result.data.copied,
         () => false,
       );
+    },
+    openLink(url) {
+      api.openLink(url);
     },
     close() {
       api.close();

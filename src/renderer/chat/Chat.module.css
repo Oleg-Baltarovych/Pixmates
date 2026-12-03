@@ -192,16 +192,153 @@
   padding-right: 0;
 }
 
-/* The streaming caret (UI-GUIDE §3), after the preview's last character. */
-.streaming .text::after {
-  content: '';
+/* The streaming caret (UI-GUIDE §3), after the preview's last character (in a code block: the code's ink). */
+.caret {
   display: inline-block;
   width: 8px;
   height: 16px;
   margin-left: 2px;
   vertical-align: -2px;
-  background: var(--ink);
+  background: currentColor;
   animation: blink 1s steps(1) infinite;
+}
+
+/* --- the character's text: Markdown subset (M2-22) --- */
+
+.markdown {
+  min-width: 0;
+  font-size: 16px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.para {
+  margin: 0;
+}
+
+.list {
+  margin-block: 0;
+  padding-left: 26px;
+}
+
+.list > li + li {
+  margin-top: var(--sp-1);
+}
+
+.list > li::marker {
+  color: var(--ink-2);
+}
+
+/* Space between blocks; after the block rules so it wins over their margin resets. */
+.markdown > * + *,
+.list > li > * + * {
+  margin-top: var(--sp-3);
+}
+
+.inlineCode {
+  padding: 0 3px;
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 18%, transparent);
+}
+
+.link {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.link:hover {
+  background: var(--accent-soft);
+}
+
+.link:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* A fenced block: a dark code panel in a 3-px box; long lines scroll inside it, never the bubble. */
+.codeBlock {
+  min-width: 0;
+  margin-inline: var(--b);
+  background: var(--code-bg);
+  color: var(--code-ink);
+  box-shadow: var(--pixel-box);
+}
+
+.markdown .codeBlock {
+  margin-top: calc(var(--sp-3) + var(--b));
+  margin-bottom: calc(var(--sp-3) + var(--b));
+}
+
+.markdown > .codeBlock:last-child {
+  margin-bottom: var(--b);
+}
+
+.codeHead {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: 28px;
+  padding: 0 0 0 var(--sp-3);
+  border-bottom: 2px dotted color-mix(in srgb, var(--code-ink) 30%, transparent);
+}
+
+.codeLang {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+  color: color-mix(in srgb, var(--code-ink) 75%, var(--code-bg));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codeCopy {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  margin: 0 0 0 auto;
+  padding: 0 var(--sp-3);
+  border: 0;
+  background: transparent;
+  color: var(--code-ink);
+  font-family: var(--font-body);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.codeCopy:hover {
+  background: color-mix(in srgb, var(--code-ink) 16%, var(--code-bg));
+}
+
+.codeCopy:focus-visible {
+  outline: 3px solid var(--focus-on-code);
+  outline-offset: -3px;
+}
+
+.pre {
+  margin: 0;
+  padding: var(--sp-3) var(--sp-4);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre;
+  overflow-wrap: normal;
+  tab-size: 2;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--code-ink) 40%, var(--code-bg)) transparent;
+}
+
+.pre:focus-visible {
+  outline: 3px solid var(--focus-on-code);
+  outline-offset: -3px;
 }
 
 .copy {
@@ -644,7 +781,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .streaming .text::after,
+  .caret,
   .dots span {
     animation: none;
   }
@@ -667,7 +804,8 @@
   .send,
   .copy,
   .undo,
-  .primary {
+  .primary,
+  .codeBlock {
     outline: 3px solid CanvasText;
   }
 
@@ -680,6 +818,9 @@
   .input:focus-visible,
   .send:focus-visible,
   .copy:focus-visible,
+  .codeCopy:focus-visible,
+  .pre:focus-visible,
+  .link:focus-visible,
   .undo:focus-visible,
   .primary:focus-visible,
   .log:focus-visible {

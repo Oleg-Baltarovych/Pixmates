@@ -1,7 +1,8 @@
 // M2-18 (M2-17 review): `app/external.ts` re-parses every link and opens only allow-listed https hosts, passing the
 // re-serialised URL, never the raw string.
 import { describe, expect, it, vi } from 'vitest';
-import { createExternalOpener, externalUrl } from '../../../src/main/app/external.ts';
+import { createExternalOpener } from '../../../src/main/app/external.ts';
+import { externalUrl } from '../../../src/shared/links.ts';
 
 describe('externalUrl', () => {
   it.each([

@@ -19,7 +19,7 @@ import { CHARACTER_NAME_KEYS } from '../i18n/keys.ts';
 import { TURN_END_CODES, apiKeySchema, baseUrlSchema, destinationSchema } from './ai-worker.ts';
 import { APP_SCHEME, CHARACTERS_HOST, FX_ATLAS_URL } from './app-scheme.ts';
 import { CHANNEL } from './ipc-channels.ts';
-import { AI_WORKER_LIMITS, COORD_MAX_DIP, MOTION_LIMITS, SCALE_MAX, capFling } from './limits.ts';
+import { AI_WORKER_LIMITS, CODE_BLOCKS_MAX, COORD_MAX_DIP, MOTION_LIMITS, SCALE_MAX, capFling } from './limits.ts';
 import type { Motion, PathSegment } from './motion.ts';
 import {
   ANIM_NAME,
@@ -78,7 +78,7 @@ export const LIMITS = {
   /** A link the chat or settings asks main to open (main allow-lists the host). */
   linkMax: 2_048,
   /** Code blocks one assistant message may have a copy button for (`chat:copy{block}`). */
-  codeBlocksMax: 32,
+  codeBlocksMax: CODE_BLOCKS_MAX,
   /** Trace lines per turn; main stops tracing past it (built-in caps are far lower, `BUILTIN_TOOL_TURN_CAPS`). */
   tracesMax: 64,
   /** A provider's `retry-after` the bubble shows (`busy`), whole seconds: the worker port's bound. */

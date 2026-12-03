@@ -6,12 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CHAT_KEEP_HIDDEN_MS, SAY_MAX } from '../../../src/content/ai.ts';
 import { CHAT_BUBBLE } from '../../../src/content/chat.ts';
-import {
-  ChatController,
-  codeBlocks,
-  type ChatTurnsPort,
-  type ChatWindowHooks,
-} from '../../../src/main/chat/controller.ts';
+import { ChatController, type ChatTurnsPort, type ChatWindowHooks } from '../../../src/main/chat/controller.ts';
 import type { ChatCoreEvent, DipBox } from '../../../src/main/stage/controller.ts';
 import { CHANNEL } from '../../../src/shared/ipc.ts';
 
@@ -333,12 +328,5 @@ describe('ChatController requests', () => {
     h.controller.close();
     expect(h.controller.copy({ messageId: 2 })).toEqual({ copied: false });
     expect(h.writeClipboard).not.toHaveBeenCalled();
-  });
-});
-
-describe('codeBlocks', () => {
-  it('finds fenced blocks in order, with their language line dropped', () => {
-    expect(codeBlocks('a\n```ts\nconst x = 1;\n```\nb\n~~~\ny\n~~~')).toEqual(['const x = 1;', 'y']);
-    expect(codeBlocks('no code')).toEqual([]);
   });
 });

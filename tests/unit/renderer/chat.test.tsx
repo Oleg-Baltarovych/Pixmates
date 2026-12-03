@@ -185,6 +185,46 @@ describe('chat bubble: load and state', () => {
     expect(feedback?.textContent).toBe('Скопійовано');
   });
 
+  it('a stored reply is Markdown: its code block copies by block index, its link opens through main', async () => {
+    const h = await setup(
+      makeState({
+        history: [
+          { id: 7, role: 'user', text: '**not bold** for the user' },
+          {
+            id: 8,
+            role: 'assistant',
+            text: 'See [models](https://ollama.com/library).\n```sh\nollama pull qwen3\n```',
+          },
+        ],
+      }),
+    );
+    // The user's own text stays plain.
+    expect(within(log()).getByText('**not bold** for the user')).toBeTruthy();
+    await h.user.click(screen.getByRole('button', { name: 'Копіювати код' }));
+    expect(h.named('copy')).toEqual([['copy', 8, 0]]);
+    await h.user.click(screen.getByRole('link', { name: 'models' }));
+    expect(h.named('link')).toEqual([['link', 'https://ollama.com/library']]);
+  });
+
+  it('a streamed reply has no code copy until it is stored', async () => {
+    const h = await setup();
+    await h.user.type(input(), 'q{Enter}');
+    const id = lastSendId(h.named);
+    h.pushStream({ requestId: id, kind: 'start' }, { requestId: id, kind: 'delta', text: '```sh\nls' });
+    expect(within(log()).getByText('ls')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Копіювати код' })).toBeNull();
+    h.pushStream({
+      requestId: id,
+      kind: 'done',
+      messageId: 30,
+      say: '```sh\nls\n```',
+      emotion: 'neutral',
+      action: null,
+    });
+    await h.user.click(screen.getByRole('button', { name: 'Копіювати код' }));
+    expect(h.named('copy')).toEqual([['copy', 30, 0]]);
+  });
+
   it('in compat mode the bubble is opaque and has no tail', async () => {
     await setup(makeState({ opaque: true }));
     expect(screen.queryByTestId('chat-tail')).toBeNull();
@@ -510,6 +550,22 @@ describe('chat bubble: tool trace', () => {
     finished.forEach((state, i) => {
       expect(lines[i + 2]?.textContent).toContain(t(`chat.trace.${state}`));
     });
+  });
+
+  it('a call under 100 ms reads «< 0,1 с», not «0,0 с»', async () => {
+    const h = await setup();
+    await h.user.type(input(), 'q{Enter}');
+    const id = lastSendId(h.named);
+    h.pushStream(
+      { requestId: id, kind: 'start' },
+      trace(id, { traceId: 0, state: 'ok', ms: 3 }),
+      trace(id, { traceId: 1, state: 'ok', ms: 99 }),
+      trace(id, { traceId: 2, state: 'ok', ms: 100 }),
+    );
+    const lines = within(log()).getAllByRole('listitem');
+    expect(lines.map((line) => line.textContent.includes('✓ < 0,1 с'))).toEqual([true, true, false]);
+    expect(lines[2]?.textContent).toContain('✓ 0,1 с');
+    expect(within(log()).queryByText(/0,0/)).toBeNull();
   });
 
   it('a saved fact has Undo: it calls main with the fact id and shows the result', async () => {
