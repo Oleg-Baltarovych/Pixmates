@@ -316,6 +316,18 @@ describe('ChatController requests', () => {
     ]);
   });
 
+  it('counts every turn asked for (send, chip, tray «explain»), for the perf unload check (M2-28)', () => {
+    const h = harness();
+    expect(h.controller.turnsRequested).toBe(0);
+    h.controller.send({ requestId: 'r0', text: 'closed' });
+    expect(h.controller.turnsRequested).toBe(1);
+    h.controller.open();
+    h.controller.chip({ requestId: 'r1', chip: 'slow' });
+    h.load();
+    h.controller.explainClipboard();
+    expect(h.controller.turnsRequested).toBe(3);
+  });
+
   it('the tray «explain» starts the chip only once the page has loaded', () => {
     const h = harness();
     h.controller.explainClipboard();

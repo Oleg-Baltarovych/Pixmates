@@ -24,14 +24,9 @@ import { APP_ID } from '../shared/app.ts';
 import { APP_ORIGIN } from '../shared/app-scheme.ts';
 import { CHANNEL } from '../shared/ipc.ts';
 import { WINDOW_ROLES } from '../shared/windows.ts';
-import {
-  AI_WORKER_FILE,
-  aiWorkerEnv,
-  aiWorkerForkOptions,
-  perfAiLoadArg,
-  startPerfAiLoad,
-} from './ai-host/worker-process.ts';
-import { perfAiUnloadArg, startPerfAiUnload } from './ai-host/perf-unload.ts';
+import { AI_WORKER_FILE, aiWorkerEnv, aiWorkerForkOptions, startPerfAiLoad } from './ai-host/worker-process.ts';
+import { PERF_SWITCH_IGNORED, perfAiSwitch } from './ai-host/perf-switch.ts';
+import { startPerfAiUnload } from './ai-host/perf-unload.ts';
 import { registerAiSettingsIpc } from './ai-host/settings-ipc.ts';
 import { createUsageMeter } from './ai-host/usage.ts';
 import { createAiWorker } from './ai-host/worker-lifecycle.ts';
@@ -636,10 +631,13 @@ function main(): void {
       // `pnpm perf --ai-load` (M2-02, M2-20, ADR 017, D-41): the AI-loaded state — the bubble open (no turn, no key, no
       // request) and an AI worker with its providers built — with its cold start timed several times, so the
       // AI-loaded memory and CPU can be measured. The chat (M2-18) starts its worker lazily instead.
-      const perfAiLoad = perfAiLoadArg(process.argv);
       // `pnpm perf --ai-unload` (M2-28): the same open bubble, but the chat's own worker loaded, then closed and left
       // to the product timers (window destroy, idle unload) — the check that unload returns the app to idle.
-      const perfAiUnload = !perfAiLoad && perfAiUnloadArg(process.argv);
+      // Both are production switches honoured only with a temp profile (`--user-data-dir`, rules/security.md).
+      const perfSwitch = perfAiSwitch(process.argv, userDataDir.kind === 'dir');
+      if (perfSwitch === 'ignored') console.warn(PERF_SWITCH_IGNORED);
+      const perfAiLoad = perfSwitch === 'load';
+      const perfAiUnload = perfSwitch === 'unload';
       if (perfAiLoad || perfAiUnload) {
         perfChat = startPerfChatOpen({
           open: () => {
@@ -666,6 +664,10 @@ function main(): void {
             },
           })
         : undefined;
+      // Ordering coupling: `startPerfChatOpen` above must run first. Its open creates the bubble window, which holds
+      // the worker (`holdWorker`), so the `perf-load` below forks a held worker and arms no idle unload. The lifecycle
+      // arms `AI_UNLOAD_IDLE_MS` on every post/hold change with nothing holding: a load before the hold (the open still
+      // retrying at startup) arms it, and the retried open's hold clears it, far inside that timeout.
       const perfUnload = perfAiUnload
         ? startPerfAiUnload({
             load: () => worker.post({ type: 'perf-load' }),
@@ -674,6 +676,8 @@ function main(): void {
             },
             chatWindow: () => windows.windowOf('chat') !== undefined,
             workerRunning: () => worker.running,
+            // A turn asked for, or the bubble no longer open (closed by hand): someone used it — never close it for them.
+            userActivity: () => chatController.turnsRequested > 0 || !chatController.isOpen,
             log: (line) => {
               console.log(line);
             },

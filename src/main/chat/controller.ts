@@ -109,6 +109,7 @@ export class ChatController implements ChatIpcHandlers {
   /** The tray's «explain» waits for the page to load. */
   #pendingExplain = false;
   #disposed = false;
+  #turnsRequested = 0;
 
   constructor(deps: ChatControllerDeps) {
     this.#deps = deps;
@@ -116,6 +117,11 @@ export class ChatController implements ChatIpcHandlers {
 
   get isOpen(): boolean {
     return this.#open;
+  }
+
+  /** Turns asked for so far (send, chip, tray «explain»), accepted or not: user activity for `--perf-ai-unload`. */
+  get turnsRequested(): number {
+    return this.#turnsRequested;
   }
 
   // --- opening and closing ---
@@ -170,6 +176,7 @@ export class ChatController implements ChatIpcHandlers {
 
   /** Tray «Поясни скопійоване»: open, then the explain chip (once the page can show it). */
   explainClipboard(): void {
+    this.#turnsRequested++;
     this.open();
     if (!this.#open) return;
     if (this.#loaded) this.#startExplain();
@@ -222,11 +229,13 @@ export class ChatController implements ChatIpcHandlers {
   // --- ChatIpcHandlers ---
 
   send(request: RequestOf<'chat:send'>): ResponseOf<'chat:send'> {
+    this.#turnsRequested++;
     if (!this.#open) return { accepted: false, reason: 'disabled' };
     return this.#deps.turns.start(request.requestId, { kind: 'message', text: request.text });
   }
 
   chip(request: RequestOf<'chat:chip'>): ResponseOf<'chat:chip'> {
+    this.#turnsRequested++;
     if (!this.#open) return { accepted: false, reason: 'disabled' };
     return this.#deps.turns.start(request.requestId, { kind: 'chip', chip: request.chip });
   }

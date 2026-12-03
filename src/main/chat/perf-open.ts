@@ -1,11 +1,18 @@
 // `--perf-ai-load` (M2-20, D-41): the AI-loaded state is the chat bubble open with its worker loaded, so the perf run
 // opens the bubble as the hotkey would (no turn, no key read, no request) and logs its first show. The stage may still
-// be loading its character at startup, so the open is retried until the session is open.
+// be loading its character at startup, so the open is retried until the session is open. `--perf-ai-unload` (M2-28)
+// opens it the same way, so the lines carry a mode-neutral `perf-chat` prefix (`tools/lib/perf-args.ts` parses them).
 
 /** How often the open is retried while the stage is not ready yet. */
 export const PERF_CHAT_OPEN_RETRY_MS = 500;
 /** Retries before giving up (30 s: inside the perf warm-up). */
 export const PERF_CHAT_OPEN_TRIES = 60;
+
+/** The lines this logs (fixed text; the show time is a whole number). */
+export const PERF_CHAT_LOG = {
+  notOpened: '[ai] perf-chat: bubble not opened',
+  firstShow: (ms: number): string => `[ai] perf-chat: bubble first show ${ms.toFixed(0)} ms (open → ready-to-show)`,
+} as const;
 
 export interface PerfChatOpenDeps {
   /** `ChatController.open` (the hotkey path). */
@@ -35,7 +42,7 @@ export function startPerfChatOpen({ open, isOpen, now, log }: PerfChatOpenDeps):
       return true;
     }
     if (tries >= PERF_CHAT_OPEN_TRIES) {
-      log('[ai] perf-ai-load: bubble not opened');
+      log(PERF_CHAT_LOG.notOpened);
       return true;
     }
     return false;
@@ -53,7 +60,7 @@ export function startPerfChatOpen({ open, isOpen, now, log }: PerfChatOpenDeps):
     shown: () => {
       if (logged || openedAt === undefined) return;
       logged = true;
-      log(`[ai] perf-ai-load: bubble first show ${(now() - openedAt).toFixed(0)} ms (open → ready-to-show)`);
+      log(PERF_CHAT_LOG.firstShow(now() - openedAt));
     },
     dispose: () => {
       clearInterval(timer);

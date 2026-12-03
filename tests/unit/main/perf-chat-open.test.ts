@@ -1,5 +1,5 @@
-// M2-20 (D-41): `--perf-ai-load` opens the chat bubble as the hotkey would, retrying while the stage is not ready, and
-// logs the open → first show once.
+// M2-20 (D-41): `--perf-ai-load` (and `--perf-ai-unload`, M2-28) open the chat bubble as the hotkey would, retrying
+// while the stage is not ready, and log the open → first show once under a mode-neutral `[ai] perf-chat:` prefix.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PERF_CHAT_OPEN_RETRY_MS, PERF_CHAT_OPEN_TRIES, startPerfChatOpen } from '../../../src/main/chat/perf-open.ts';
 
@@ -39,7 +39,7 @@ describe('startPerfChatOpen', () => {
     h.at(340);
     h.run.shown();
     h.run.shown();
-    expect(h.logs).toEqual(['[ai] perf-ai-load: bubble first show 240 ms (open → ready-to-show)']);
+    expect(h.logs).toEqual(['[ai] perf-chat: bubble first show 240 ms (open → ready-to-show)']);
     vi.advanceTimersByTime(PERF_CHAT_OPEN_RETRY_MS * 5);
     expect(h.opens()).toBe(1);
   });
@@ -56,14 +56,14 @@ describe('startPerfChatOpen', () => {
     expect(h.opens()).toBe(3);
     h.at(1300);
     h.run.shown();
-    expect(h.logs).toEqual(['[ai] perf-ai-load: bubble first show 200 ms (open → ready-to-show)']);
+    expect(h.logs).toEqual(['[ai] perf-chat: bubble first show 200 ms (open → ready-to-show)']);
   });
 
   it('gives up after the last try and says so', () => {
     const h = harness(Number.POSITIVE_INFINITY);
     vi.advanceTimersByTime(PERF_CHAT_OPEN_RETRY_MS * PERF_CHAT_OPEN_TRIES * 2);
     expect(h.opens()).toBe(PERF_CHAT_OPEN_TRIES);
-    expect(h.logs).toEqual(['[ai] perf-ai-load: bubble not opened']);
+    expect(h.logs).toEqual(['[ai] perf-chat: bubble not opened']);
   });
 
   it('dispose stops the retries', () => {
