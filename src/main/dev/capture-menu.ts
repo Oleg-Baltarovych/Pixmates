@@ -8,7 +8,7 @@
 // `did-finish-load` (ADR 015: pre-warm only if > 400 ms).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { nativeImage, nativeTheme, type BrowserWindow, type NativeImage } from 'electron';
+import { nativeImage, nativeTheme, screen, type BrowserWindow, type NativeImage } from 'electron';
 import type { PayloadOf } from '../../shared/ipc.ts';
 import { CHANNEL } from '../../shared/ipc-channels.ts';
 import { sendEvent } from '../ipc/handle.ts';
@@ -60,6 +60,23 @@ export const captureWait = (ms: number): Promise<void> =>
   new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
+
+/** The display scales (percent) the chat and settings captures shoot at (M2-24); file names end in `-<scale>`. */
+export const CAPTURE_SCALES = [100, 125] as const;
+export type CaptureScale = (typeof CAPTURE_SCALES)[number];
+
+/**
+ * Makes `win` render as on a display at `scale` % (M2-24): page zoom = scale / the display's own scale factor, isolated
+ * to this webContents (the default zoom mode would spread it to every window of the origin, the stage included).
+ * Chromium implements the device scale factor as this same zoom, so the pixels match a real display at that scale.
+ * Returns the zoom: window bounds in DIP times it keep the page's CSS size.
+ */
+export function zoomToScale(win: BrowserWindow, scale: CaptureScale): number {
+  const zoom = scale / 100 / screen.getDisplayMatching(win.getBounds()).scaleFactor;
+  win.webContents.setZoomMode('isolated');
+  win.webContents.setZoomFactor(zoom);
+  return zoom;
+}
 
 /** The whole window bitmap over a flat wallpaper colour (device px, premultiplied BGRA in, opaque PNG out). */
 export function compositeOverWallpaper(image: NativeImage, rgb: readonly [number, number, number]): Buffer {

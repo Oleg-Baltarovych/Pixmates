@@ -1,6 +1,7 @@
 // Dev-only (unpackaged + `--capture-chat=<dir>`, plan M2-21): opens the chat bubble page in a series of fixed states and
-// captures only the bubble window, composited over a light wallpaper (light Windows theme) and a dark one (dark theme),
-// so the bubble is reviewed without screenshotting the desktop. Each shot is a fresh window with the real page, the
+// captures only the bubble window, in the light and the dark Windows theme at 100 % and 125 % display scale (M2-24:
+// page zoom, `zoomToScale`), each composited over a light and a dark wallpaper, so the bubble is reviewed without
+// screenshotting the desktop. Files: `chat-<shot>-<theme>-on-<wallpaper>-<scale>.png`. Each shot is a fresh window with the real page, the
 // real preload and the bubble window options (`--compat-mode` shot: the opaque ones), placed by `bubblePlacement` for
 // a character standing on the work-area bottom. It is not the controller's window: its `chat:*` messages are refused
 // by the IPC router (an unknown sender), so no turn runs; the states and streams are pushed here. Then the app quits.
@@ -16,7 +17,13 @@ import type { Rect } from '../menu/placement.ts';
 import { CHAT_OPAQUE_OPTIONS, CHAT_WINDOW_OPTIONS } from '../windows/manager.ts';
 import type { PathContext } from '../windows/paths.ts';
 import { createSecureWindow } from '../windows/secure.ts';
-import { CAPTURE_WALLPAPERS, captureWait, compositeOverWallpaper } from './capture-menu.ts';
+import {
+  CAPTURE_SCALES,
+  CAPTURE_WALLPAPERS,
+  captureWait,
+  compositeOverWallpaper,
+  zoomToScale,
+} from './capture-menu.ts';
 
 type Stream = PayloadOf<'chat:stream'>;
 
@@ -198,37 +205,52 @@ export function captureChatForDev(deps: ChatCaptureDeps, dir: string): void {
     mkdirSync(dir, { recursive: true });
     for (const shot of shots(deps.t)) {
       for (const theme of ['light', 'dark'] as const) {
-        nativeTheme.themeSource = theme;
-        const area = deps.workArea();
-        const x = shot.character === 'left' ? area.x + 80 : area.x + area.width - 80 - FRAME.width;
-        const frame = { x, y: area.y + area.height - FRAME.height, ...FRAME };
-        const placement = bubblePlacement(frame, area);
-        const base: ChatState = {
-          status: { kind: 'enabled', disclosure: { kind: 'none' } },
-          characterKey: 'pixmates.maid',
-          nameKey: 'character.maid.name',
-          side: placement.side,
-          opaque: shot.opaque === true,
-          history: [],
-        };
-        const win = await openWindow(deps.paths, placement.bounds, shot.opaque === true);
-        // try/finally: a failed shot never leaves a topmost capture window behind.
-        try {
-          const targets = (role: string) => (role === 'chat' ? win.webContents : undefined);
-          if (!sendEvent(targets, 'chat', CHANNEL.chatState, shot.state(base)))
-            console.warn(`[dev] chat capture ${shot.name}: state refused`);
-          for (const payload of shot.stream ?? [])
-            if (!sendEvent(targets, 'chat', CHANNEL.chatStream, payload))
-              console.warn(`[dev] chat capture ${shot.name}: ${payload.kind} refused`);
-          await captureWait(SETTLE_MS);
-          const image = await win.webContents.capturePage();
-          const name = `chat-${shot.name}-${theme}`;
-          writeFileSync(join(dir, `${name}.png`), compositeOverWallpaper(image, CAPTURE_WALLPAPERS[theme]));
-          writeFileSync(join(dir, `${name}.json`), JSON.stringify({ bounds: placement.bounds, frame }, null, 2));
-        } finally {
-          win.destroy();
+        for (const scale of CAPTURE_SCALES) {
+          nativeTheme.themeSource = theme;
+          const area = deps.workArea();
+          const x = shot.character === 'left' ? area.x + 80 : area.x + area.width - 80 - FRAME.width;
+          const frame = { x, y: area.y + area.height - FRAME.height, ...FRAME };
+          const placement = bubblePlacement(frame, area);
+          const base: ChatState = {
+            status: { kind: 'enabled', disclosure: { kind: 'none' } },
+            characterKey: 'pixmates.maid',
+            nameKey: 'character.maid.name',
+            side: placement.side,
+            opaque: shot.opaque === true,
+            history: [],
+          };
+          const win = await openWindow(deps.paths, placement.bounds, shot.opaque === true);
+          // try/finally: a failed shot never leaves a topmost capture window behind.
+          try {
+            // The page keeps its CSS size; the window (DIP) shrinks or grows with the zoom.
+            const zoom = zoomToScale(win, scale);
+            const { bounds } = placement;
+            win.setBounds({
+              ...bounds,
+              width: Math.round(bounds.width * zoom),
+              height: Math.round(bounds.height * zoom),
+            });
+            const targets = (role: string) => (role === 'chat' ? win.webContents : undefined);
+            if (!sendEvent(targets, 'chat', CHANNEL.chatState, shot.state(base)))
+              console.warn(`[dev] chat capture ${shot.name}: state refused`);
+            for (const payload of shot.stream ?? [])
+              if (!sendEvent(targets, 'chat', CHANNEL.chatStream, payload))
+                console.warn(`[dev] chat capture ${shot.name}: ${payload.kind} refused`);
+            await captureWait(SETTLE_MS);
+            const image = await win.webContents.capturePage();
+            for (const wallpaper of ['light', 'dark'] as const) {
+              const name = `chat-${shot.name}-${theme}-on-${wallpaper}-${String(scale)}`;
+              writeFileSync(join(dir, `${name}.png`), compositeOverWallpaper(image, CAPTURE_WALLPAPERS[wallpaper]));
+            }
+            writeFileSync(
+              join(dir, `chat-${shot.name}-${theme}-${String(scale)}.json`),
+              JSON.stringify({ bounds: win.getBounds(), cssBounds: bounds, frame, zoom }, null, 2),
+            );
+          } finally {
+            win.destroy();
+          }
+          await captureWait(300);
         }
-        await captureWait(300);
       }
     }
     nativeTheme.themeSource = 'system';

@@ -51,6 +51,9 @@ export const DEV_MARKERS = [
   'captureWait',
   'compositeOverWallpaper',
   'captureChatForDev',
+  // Exported names of capture-menu.ts for the chat / settings scales (M2-24).
+  'CAPTURE_SCALES',
+  'zoomToScale',
   // Exported names of src/main/dev/capture-settings.ts (M2-23).
   'captureSettingsForDev',
   // Exported names of src/main/dev/capture-scenario.ts and scenarios.ts (M1-33).

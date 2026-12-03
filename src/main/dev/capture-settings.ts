@@ -1,6 +1,7 @@
 // Dev-only (unpackaged + `--capture-settings=<dir>`, plan M2-23): opens the real settings window (the manager's, so
 // the IPC router accepts its sender) in a series of fixed states, light and dark theme, and captures only that window
-// — the whole page in a tall window, plus the first screen at the normal size. The settings channels are served by the
+// — the whole page in a tall window, plus the first screen at the normal size — at 100 % and 125 % display scale (M2-24:
+// page zoom, `zoomToScale`; files end in `-<scale>`). The window is opaque, so no wallpaper is composited. The settings channels are served by the
 // real handlers (`registerAiSettingsIpc`) over fake in-memory stores whose state each shot sets: no settings file, key,
 // database or provider is touched, and no key exists (the «saved» flags are fake). index.ts then skips registering the
 // real stores. One shot opens the «Reset keys» confirmation with keyboard input (Tab to the button, Enter). Then the
@@ -16,7 +17,7 @@ import { tzOffsetMin } from '../app/time.ts';
 import type { IpcRouter } from '../ipc/handle.ts';
 import type { StoredFact, UsageRow } from '../storage/db.ts';
 import { DEFAULT_SETTINGS, type Settings } from '../storage/settings.ts';
-import { captureWait } from './capture-menu.ts';
+import { CAPTURE_SCALES, captureWait, type CaptureScale, zoomToScale } from './capture-menu.ts';
 
 const DELAY_MS = 3000;
 /** After the page's reads and the font loads. */
@@ -194,7 +195,7 @@ export function captureSettingsForDev(deps: SettingsCaptureDeps, dir: string): v
     },
   });
 
-  const openShown = async (height: number): Promise<BrowserWindow> => {
+  const openShown = async (height: number, scale: CaptureScale): Promise<BrowserWindow> => {
     deps.open();
     const win = deps.window();
     if (win === undefined) throw new Error('no settings window');
@@ -205,7 +206,10 @@ export function captureSettingsForDev(deps: SettingsCaptureDeps, dir: string): v
           resolve();
         });
     });
-    win.setBounds({ x: 0, y: 0, width: WIDTH, height });
+    // The page area (not the framed window) is WIDTH × height CSS px at any scale.
+    const zoom = zoomToScale(win, scale);
+    win.setPosition(0, 0);
+    win.setContentSize(Math.round(WIDTH * zoom), Math.round(height * zoom));
     await captureWait(SETTLE_MS);
     return win;
   };
@@ -226,31 +230,34 @@ export function captureSettingsForDev(deps: SettingsCaptureDeps, dir: string): v
     mkdirSync(dir, { recursive: true });
     for (const scenario of SCENARIOS) {
       for (const theme of ['light', 'dark'] as const) {
-        nativeTheme.themeSource = theme;
-        current = depsFor(scenario);
-        const full = await openShown(FULL_HEIGHT);
-        try {
-          await shoot(full, `settings-${scenario.name}-${theme}`);
-          if (scenario.confirm === true) {
-            full.focus();
-            // Tab: the nav item, then «Reset keys» (the first control of the section when the file is locked); Space
-            // presses it.
-            press(full, 'Tab');
-            press(full, 'Tab');
-            press(full, 'Space');
-            await captureWait(SETTLE_MS);
-            await shoot(full, `settings-${scenario.name}-confirm-${theme}`);
-          }
-        } finally {
-          await close(full);
-        }
-        if (scenario.firstScreen === true) {
+        for (const scale of CAPTURE_SCALES) {
+          nativeTheme.themeSource = theme;
+          const suffix = `${theme}-${String(scale)}`;
           current = depsFor(scenario);
-          const first = await openShown(FIRST_SCREEN_HEIGHT);
+          const full = await openShown(FULL_HEIGHT, scale);
           try {
-            await shoot(first, `settings-${scenario.name}-first-${theme}`);
+            await shoot(full, `settings-${scenario.name}-${suffix}`);
+            if (scenario.confirm === true) {
+              full.focus();
+              // Tab: the nav item, then «Reset keys» (the first control of the section when the file is locked); Space
+              // presses it.
+              press(full, 'Tab');
+              press(full, 'Tab');
+              press(full, 'Space');
+              await captureWait(SETTLE_MS);
+              await shoot(full, `settings-${scenario.name}-confirm-${suffix}`);
+            }
           } finally {
-            await close(first);
+            await close(full);
+          }
+          if (scenario.firstScreen === true) {
+            current = depsFor(scenario);
+            const first = await openShown(FIRST_SCREEN_HEIGHT, scale);
+            try {
+              await shoot(first, `settings-${scenario.name}-first-${suffix}`);
+            } finally {
+              await close(first);
+            }
           }
         }
       }
