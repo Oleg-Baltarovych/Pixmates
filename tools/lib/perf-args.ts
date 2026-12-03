@@ -5,12 +5,15 @@ import { BUILTIN_PREFIX, toBuiltinId } from '../../src/shared/pack.ts';
 import { parseCli, UsageError, wantsHelp } from './cli.ts';
 
 export const PERF_USAGE =
-  'Usage: pnpm perf [-- --character=<id>] [--skip-build] [--compat-mode] [--walk] [--ai-load] [--warmup=<s>] [--duration=<s>]\n\n' +
+  'Usage: pnpm perf [-- --character=<id>] [--skip-build] [--compat-mode] [--walk] [--ai-load | --ai-unload] [--warmup=<s>] [--duration=<s>]\n\n' +
   '  --character=<id>  built-in to measure (maid or pixmates.maid); default = the app default character\n' +
   '  --skip-build      reuse release/win-unpacked (rebuild first if it predates your change)\n' +
   '  --compat-mode     launch the app in compat mode (software rendering, ADR 007)\n' +
   "  --walk            keep the character walking across its surface (the app's --perf-walk)\n" +
   "  --ai-load         start the AI worker and build its providers, no network (the app's --perf-ai-load)\n" +
+  "  --ai-unload       unload check (the app's --perf-ai-unload): bubble open + the chat's worker loaded, bubble\n" +
+  '                    closed after 90 s, then the product timers (window destroy, worker idle unload); samples\n' +
+  '                    until the unload, then --duration more; the verdict is on the window after the unload\n' +
   '  --warmup=<s>      seconds before sampling (default 30)\n' +
   '  --duration=<s>    seconds sampled at 1 Hz (default 120)\n' +
   'Values use the = form only.';
@@ -24,6 +27,8 @@ export interface PerfArgs {
   readonly walk: boolean;
   /** App `--perf-ai-load`: the AI utility process is started and its providers built (ADR 017, M2-02). */
   readonly aiLoad: boolean;
+  /** App `--perf-ai-unload`: AI loaded through the chat's own worker, then closed and left to unload (M2-28). */
+  readonly aiUnload: boolean;
   readonly warmupS: number;
   readonly durationS: number;
   /** Built-in pack id; absent = the app's default character. */
@@ -42,6 +47,7 @@ const KNOWN_FLAGS: ReadonlySet<string> = new Set([
   '--compat-mode',
   '--walk',
   '--ai-load',
+  '--ai-unload',
   '--help',
   '-h',
 ]);
@@ -78,6 +84,7 @@ export function parsePerfArgs(argv: readonly string[]): PerfArgs {
         'compat-mode': { type: 'boolean', multiple: true },
         walk: { type: 'boolean', multiple: true },
         'ai-load': { type: 'boolean', multiple: true },
+        'ai-unload': { type: 'boolean', multiple: true },
       },
     },
     args,
@@ -92,6 +99,10 @@ export function parsePerfArgs(argv: readonly string[]): PerfArgs {
   once('compat-mode', values['compat-mode']);
   once('walk', values.walk);
   once('ai-load', values['ai-load']);
+  once('ai-unload', values['ai-unload']);
+  const aiLoad = values['ai-load']?.[0] === true;
+  const aiUnload = values['ai-unload']?.[0] === true;
+  if (aiLoad && aiUnload) throw new UsageError('use either --ai-load or --ai-unload');
   const [rawCharacter] = values.character ?? [];
   const character = rawCharacter === undefined ? undefined : toBuiltinId(rawCharacter);
   if (rawCharacter !== undefined && character === undefined) {
@@ -102,18 +113,42 @@ export function parsePerfArgs(argv: readonly string[]): PerfArgs {
     skipBuild: values['skip-build']?.[0] === true,
     compat: values['compat-mode']?.[0] === true,
     walk: values.walk?.[0] === true,
-    aiLoad: values['ai-load']?.[0] === true,
+    aiLoad,
+    aiUnload,
     warmupS: seconds('warmup', values.warmup?.[0], DEFAULTS.warmupS),
     durationS: seconds('duration', values.duration?.[0], DEFAULTS.durationS),
     ...(character === undefined ? {} : { character }),
   };
 }
 
-/** The measured mode; `aiLoad` absent = off. */
+/** The measured mode; `aiLoad` / `aiUnload` absent = off. */
 export interface PerfMode {
   readonly compat: boolean;
   readonly walk: boolean;
   readonly aiLoad?: boolean;
+  readonly aiUnload?: boolean;
+}
+
+/**
+ * SPEC §1 budgets (ADR 007): CPU avg of all processes, and the private-bytes sum avg — idle 280 MB, AI loaded (the chat
+ * bubble open with its worker, D-41) 350 MB (D-46).
+ */
+export const PERF_BUDGET = { cpuPercent: 2, idleMemoryMb: 280, aiLoadedMemoryMb: 350 } as const;
+
+/** The memory budget of a mode: AI loaded has its own; the unload check measures idle again (after the unload). */
+export const memoryBudgetMb = (mode: PerfMode): number =>
+  mode.aiLoad === true ? PERF_BUDGET.aiLoadedMemoryMb : PERF_BUDGET.idleMemoryMb;
+
+export type PerfVerdict = 'within budget' | 'OVER BUDGET';
+
+/** CPU avg strictly under the budget and the private-bytes sum avg at most the mode's memory budget. */
+export function perfVerdict(
+  measured: { readonly cpuAvg: number; readonly privAvgMb: number },
+  mode: PerfMode,
+): PerfVerdict {
+  return measured.cpuAvg < PERF_BUDGET.cpuPercent && measured.privAvgMb <= memoryBudgetMb(mode)
+    ? 'within budget'
+    : 'OVER BUDGET';
 }
 
 /**
@@ -126,16 +161,18 @@ export function perfReportName(date: string, character: string | undefined, mode
     mode?.compat === true ? '-compat' : '',
     mode?.walk === true ? '-walk' : '',
     mode?.aiLoad === true ? '-ai' : '',
+    mode?.aiUnload === true ? '-unload' : '',
   ].join('');
   return `${date}-${name}${suffix}.md`;
 }
 
 /** The app's own switches for a mode (fixed strings, nothing interpolated). */
-export function perfAppFlags({ compat, walk, aiLoad = false }: PerfMode): string[] {
+export function perfAppFlags({ compat, walk, aiLoad = false, aiUnload = false }: PerfMode): string[] {
   return [
     ...(compat ? ['--compat-mode'] : []),
     ...(walk ? ['--perf-walk'] : []),
     ...(aiLoad ? ['--perf-ai-load'] : []),
+    ...(aiUnload ? ['--perf-ai-unload'] : []),
   ];
 }
 
@@ -177,3 +214,15 @@ export function coldStartSummary(lines: readonly string[]): string | undefined {
     (bubble === undefined ? '' : `; chat bubble open → first show ${bubble} ms`)
   );
 }
+
+/** A step of the `--perf-ai-unload` timeline (M2-28), in order. */
+export type UnloadMark = 'closed' | 'window-gone' | 'unloaded';
+
+const UNLOAD_MARKS: ReadonlyMap<string, UnloadMark> = new Map([
+  ['[ai] perf-ai-unload: bubble closed', 'closed'],
+  ['[ai] perf-ai-unload: chat window destroyed', 'window-gone'],
+  ['[ai] perf-ai-unload: worker unloaded', 'unloaded'],
+]);
+
+/** The unload step an app log line marks (`main/ai-host/perf-unload.ts` logs them), or undefined. */
+export const unloadMark = (line: string): UnloadMark | undefined => UNLOAD_MARKS.get(line);

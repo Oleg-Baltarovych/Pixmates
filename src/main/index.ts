@@ -31,6 +31,7 @@ import {
   perfAiLoadArg,
   startPerfAiLoad,
 } from './ai-host/worker-process.ts';
+import { perfAiUnloadArg, startPerfAiUnload } from './ai-host/perf-unload.ts';
 import { registerAiSettingsIpc } from './ai-host/settings-ipc.ts';
 import { createUsageMeter } from './ai-host/usage.ts';
 import { createAiWorker } from './ai-host/worker-lifecycle.ts';
@@ -555,7 +556,7 @@ function main(): void {
         newId: randomUUID,
         log,
       });
-      /** `--perf-ai-load` only (M2-20): times the bubble's first show. */
+      /** `--perf-ai-load` / `--perf-ai-unload` only (M2-20, M2-28): times the bubble's first show. */
       let perfChat: PerfChatOpen | undefined;
       chat = new ChatController({
         window: {
@@ -636,7 +637,10 @@ function main(): void {
       // request) and an AI worker with its providers built — with its cold start timed several times, so the
       // AI-loaded memory and CPU can be measured. The chat (M2-18) starts its worker lazily instead.
       const perfAiLoad = perfAiLoadArg(process.argv);
-      if (perfAiLoad) {
+      // `pnpm perf --ai-unload` (M2-28): the same open bubble, but the chat's own worker loaded, then closed and left
+      // to the product timers (window destroy, idle unload) — the check that unload returns the app to idle.
+      const perfAiUnload = !perfAiLoad && perfAiUnloadArg(process.argv);
+      if (perfAiLoad || perfAiUnload) {
         perfChat = startPerfChatOpen({
           open: () => {
             chatController.open();
@@ -662,6 +666,19 @@ function main(): void {
             },
           })
         : undefined;
+      const perfUnload = perfAiUnload
+        ? startPerfAiUnload({
+            load: () => worker.post({ type: 'perf-load' }),
+            close: () => {
+              chatController.close();
+            },
+            chatWindow: () => windows.windowOf('chat') !== undefined,
+            workerRunning: () => worker.running,
+            log: (line) => {
+              console.log(line);
+            },
+          })
+        : undefined;
 
       // `pnpm perf --walk` (M1-34): keep the character crossing its surface so a walk can be measured; the core runs it.
       // Created last, right before the teardown that clears it, so no earlier throw can leave it unregistered.
@@ -676,6 +693,7 @@ function main(): void {
         worker.dispose();
         aiTools.dispose();
         perfAi?.dispose();
+        perfUnload?.dispose();
         perfChat?.dispose();
         screen.removeListener('display-metrics-changed', onDisplayChanged);
         screen.removeListener('display-added', onDisplayChanged);

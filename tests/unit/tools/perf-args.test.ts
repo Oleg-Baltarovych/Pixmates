@@ -7,8 +7,11 @@ import {
   coldStartSummary,
   median,
   parsePerfArgs,
+  PERF_BUDGET,
   perfAppFlags,
   perfReportName,
+  perfVerdict,
+  unloadMark,
 } from '../../../tools/lib/perf-args.ts';
 
 /** The UsageError message parsePerfArgs throws for `argv` ('' when it does not throw one). */
@@ -30,6 +33,7 @@ describe('parsePerfArgs', () => {
       compat: false,
       walk: false,
       aiLoad: false,
+      aiUnload: false,
       warmupS: 30,
       durationS: 120,
     });
@@ -52,12 +56,18 @@ describe('parsePerfArgs', () => {
       compat: true,
       walk: true,
       aiLoad: true,
+      aiUnload: false,
       warmupS: 10,
       durationS: 60,
       character: 'pixmates.knight',
     });
     expect(parsePerfArgs(['--character=pixmates.goth']).character).toBe('pixmates.goth');
     expect(parsePerfArgs(['--help']).help).toBe(true);
+    expect(parsePerfArgs(['--ai-unload']).aiUnload).toBe(true);
+  });
+  it('rejects --ai-load with --ai-unload (two different AI states), and a repeated --ai-unload', () => {
+    expect(() => parsePerfArgs(['--ai-load', '--ai-unload'])).toThrow(/either --ai-load or --ai-unload/);
+    expect(() => parsePerfArgs(['--ai-unload', '--ai-unload'])).toThrow(/once/);
   });
   it('rejects unknown flags and stray arguments', () => {
     for (const argv of [['--scenario=idle'], ['--skipbuild'], ['maid'], ['--', '--', '--skip-build']]) {
@@ -117,6 +127,9 @@ describe('perfReportName', () => {
     expect(perfReportName('2026-12-01', 'pixmates.maid', { compat: false, walk: false, aiLoad: true })).toBe(
       '2026-12-01-maid-ai.md',
     );
+    expect(perfReportName('2026-12-03', 'pixmates.maid', { compat: false, walk: false, aiUnload: true })).toBe(
+      '2026-12-03-maid-unload.md',
+    );
   });
 });
 
@@ -127,6 +140,41 @@ describe('perfAppFlags', () => {
     expect(perfAppFlags({ compat: true, walk: true })).toEqual(['--compat-mode', '--perf-walk']);
     // M2-02 (ADR 017): the AI worker started and its providers built, for the AI-loaded measurement.
     expect(perfAppFlags({ compat: false, walk: false, aiLoad: true })).toEqual(['--perf-ai-load']);
+    // M2-28: the unload check through the chat's own worker lifecycle.
+    expect(perfAppFlags({ compat: true, walk: false, aiUnload: true })).toEqual(['--compat-mode', '--perf-ai-unload']);
+  });
+});
+
+describe('perfVerdict (SPEC §1, ADR 007, D-46)', () => {
+  const idle = { compat: false, walk: false };
+  it('idle: CPU avg strictly under 2 % and private-bytes sum avg at most 280 MB', () => {
+    expect(PERF_BUDGET).toEqual({ cpuPercent: 2, idleMemoryMb: 280, aiLoadedMemoryMb: 350 });
+    expect(perfVerdict({ cpuAvg: 1.99, privAvgMb: 280 }, idle)).toBe('within budget');
+    expect(perfVerdict({ cpuAvg: 0.1, privAvgMb: 280.1 }, idle)).toBe('OVER BUDGET');
+    expect(perfVerdict({ cpuAvg: 2, privAvgMb: 200 }, idle)).toBe('OVER BUDGET');
+    expect(perfVerdict({ cpuAvg: 0.1, privAvgMb: 300 }, { compat: true, walk: true })).toBe('OVER BUDGET');
+  });
+  it('AI loaded: the same CPU gate, memory up to 350 MB (D-46) and no further', () => {
+    const ai = { ...idle, aiLoad: true };
+    expect(perfVerdict({ cpuAvg: 0.4, privAvgMb: 307 }, ai)).toBe('within budget');
+    expect(perfVerdict({ cpuAvg: 0.4, privAvgMb: 350 }, ai)).toBe('within budget');
+    expect(perfVerdict({ cpuAvg: 0.4, privAvgMb: 350.1 }, ai)).toBe('OVER BUDGET');
+    expect(perfVerdict({ cpuAvg: 2.5, privAvgMb: 300 }, ai)).toBe('OVER BUDGET');
+  });
+  it('unload check: the window after the unload is idle again, so the idle 280 MB applies', () => {
+    const unload = { ...idle, aiUnload: true };
+    expect(perfVerdict({ cpuAvg: 0.4, privAvgMb: 279 }, unload)).toBe('within budget');
+    expect(perfVerdict({ cpuAvg: 0.4, privAvgMb: 300 }, unload)).toBe('OVER BUDGET');
+  });
+});
+
+describe('unloadMark', () => {
+  it('reads the unload steps the app logs; anything else is not a mark', () => {
+    expect(unloadMark('[ai] perf-ai-unload: bubble closed')).toBe('closed');
+    expect(unloadMark('[ai] perf-ai-unload: chat window destroyed')).toBe('window-gone');
+    expect(unloadMark('[ai] perf-ai-unload: worker unloaded')).toBe('unloaded');
+    expect(unloadMark('[ai] perf-ai-unload: worker not started')).toBeUndefined();
+    expect(unloadMark('[ai] worker unloaded')).toBeUndefined();
   });
 });
 
