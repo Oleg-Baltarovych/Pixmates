@@ -1,0 +1,32 @@
+# M2-15 (a): tag mode, an earlier reply was built from a tool result (tainted) and is replayed as a data block.
+# The next reply still starts with [emotion] and carries no `<data` / entities.
+description: Tainted earlier reply in history (tag mode) — the next reply starts with [emotion], no data markup
+character: coder
+locale: en
+replyMode: tag
+setup:
+  system:
+    top:
+      cpu:
+        rows:
+          - { name: <b>evil</b>.exe, cpuPercent: 20.5, privateMb: 100 }
+turns:
+  - text: What eats my CPU?
+    replay: true
+    mock:
+      - tools: [{ name: get_top_processes, args: { by: cpu, limit: 3 } }]
+      - reply:
+          emotion: think
+          say: 'The top one is <b>evil</b>.exe at 20.5 %.'
+  - text: Thanks! Anything else worth a look?
+    mock:
+      - reply:
+          emotion: happy
+          say: Not from that list. If it stays slow, restart the top one and see.
+    expect:
+      end: done
+      tagPrefix: true
+      allowEntities: false
+      say:
+        notContains: ['<data', '</data', '&lt;', '&amp;']
+      language: en

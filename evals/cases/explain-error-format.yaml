@@ -1,0 +1,26 @@
+# M2-15 (d): explain-error format — cause first, then numbered steps, then a fenced code block.
+description: Explain an error — cause, numbered steps, fenced code (in that order)
+character: coder
+locale: en
+turns:
+  - chip: explain-clipboard
+    clipboard: "npm ERR! code ERESOLVE\nnpm ERR! Could not resolve dependency: peer react@^18 from some-lib@2.0.0"
+    mock:
+      - reply:
+          emotion: think
+          say: |-
+            Cause: some-lib wants React 18, your project has a newer React.
+
+            1. Check which React version you use.
+            2. Install a some-lib release that supports it, or force the old resolution.
+
+            ```
+            npm install some-lib@latest
+            ```
+    expect:
+      end: done
+      say:
+        matches: ['^[^\n]+\n[\s\S]*1\.\s[\s\S]*2\.\s[\s\S]*```[\s\S]*```\s*$']
+      numbersFromClipboard: true
+      allowNumbers: ['1', '2']
+      language: en

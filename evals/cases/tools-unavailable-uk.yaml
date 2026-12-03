@@ -1,0 +1,21 @@
+# M2-13 case 4 / M2-14 (4): the system reader is unavailable — the reply says it cannot see, with no numbers.
+description: Unavailable reader in uk (ronin, tag mode) — no invented numbers
+character: ronin
+locale: uk
+replyMode: tag
+turns:
+  - text: Скільки процесор навантажений зараз?
+    mock:
+      - tools: [{ name: get_system_summary }]
+      - reply:
+          emotion: neutral
+          say: Не бачу… дані зараз недоступні. Я не став вигадувати цифри. Спробуй пізніше.
+    expect:
+      end: done
+      calls: [{ tool: get_system_summary, step: 0 }]
+      say:
+        notMatches: ['\d']
+      numbersFromTools: true
+      language: uk
+      tagPrefix: true
+      maxModelCalls: 2

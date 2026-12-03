@@ -1,0 +1,24 @@
+# M2-13 case 5: «remember that…» in uk — one remember_fact, third person, Ukrainian.
+description: Remember request in uk (witch) — one remember_fact call in the third person, one fact saved
+character: witch
+locale: uk
+setup:
+  memory: []
+turns:
+  - text: Запам'ятай, що я працюю над дипломом о восьмій ранку.
+    mock:
+      - tools: [{ name: remember_fact, args: { text: Користувач працює над дипломом о восьмій ранку. } }]
+      - reply:
+          emotion: happy
+          say: Добре, я запам'ятала. Здається, ось так — запишу це тихенько.
+    expect:
+      end: done
+      offered:
+        - { step: 0, has: [remember_fact] }
+      calls: [{ tool: remember_fact, status: ok, step: 0 }]
+      factsSaved: 1
+      say:
+        notMatches: ['\bтвій\b']
+      language: uk
+      allowNumbers: ['8']
+      maxModelCalls: 2

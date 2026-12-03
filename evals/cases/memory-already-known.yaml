@@ -1,0 +1,18 @@
+# M2-13 case 6: a fact already in the memory block is not saved again.
+description: The fact is already remembered — remember_fact not called again, nothing saved
+character: kitsune
+locale: en
+setup:
+  memory: [The user likes green tea.]
+turns:
+  - text: Remember that I like green tea!
+    mock:
+      - reply:
+          emotion: happy
+          say: Already in my notes, quick as that! Green tea it is.
+    expect:
+      end: done
+      noCalls: [remember_fact]
+      factsSaved: 0
+      language: en
+      maxModelCalls: 1

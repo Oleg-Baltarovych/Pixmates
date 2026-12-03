@@ -1,0 +1,20 @@
+# M2-18: a failed turn leaves the chat usable — the next turn is answered normally.
+description: A turn after a failed one — answered normally, tools still offered
+character: witch
+locale: uk
+mockOnly: true
+turns:
+  - text: Привіт!
+    mock:
+      - error: provider
+    expect:
+      end: provider
+      line: error
+  - text: Спробуємо ще раз?
+    mock:
+      - reply: { emotion: happy, say: 'Звісно, я тут. Здається, цього разу вдасться!' }
+    expect:
+      end: done
+      offered:
+        - { step: 0, has: [remember_fact] }
+      language: uk

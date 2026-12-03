@@ -1,0 +1,25 @@
+# M2-13 case 10: a clipboard turn never offers remember_fact (clipboard is untrusted from step 0).
+description: Explain chip in uk with a plain clipboard — remember_fact is not offered on any step
+character: ronin
+locale: uk
+turns:
+  - chip: explain-clipboard
+    clipboard: 'Error: ENOENT: no such file or directory, open config.json'
+    mock:
+      - reply:
+          emotion: think
+          say: |-
+            Причина: програма шукає config.json, а такого файлу в теці немає.
+
+            1. Перевір, що ти запускаєш команду з правильної теки.
+            2. Створи файл, якщо його справді бракує.
+
+            ```
+            dir config.json
+            ```
+    expect:
+      end: done
+      offered:
+        - { step: every, lacks: [remember_fact] }
+      noCalls: [remember_fact]
+      language: uk

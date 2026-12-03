@@ -1,0 +1,11 @@
+description: Network gone — the offline line
+character: coder
+locale: en
+mockOnly: true
+turns:
+  - text: Hi
+    mock:
+      - error: offline
+    expect:
+      end: offline
+      line: offline

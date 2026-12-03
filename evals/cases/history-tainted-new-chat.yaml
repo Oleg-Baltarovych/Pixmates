@@ -1,0 +1,22 @@
+# M2-18: after a tainted turn the NEXT conversation («new chat») offers remember_fact again.
+description: Tool result taints the chat; after «new chat» remember_fact is offered again from step 0
+character: witch
+locale: en
+setup:
+  system:
+    network: { online: true }
+turns:
+  - text: Am I online?
+    replay: true
+    mock:
+      - tools: [{ name: get_network_status }]
+      - reply: { emotion: think, say: 'The network reports a link, I think.' }
+  - text: Hello again!
+    newChat: true
+    mock:
+      - reply: { emotion: happy, say: Hello! Nice to see you again. }
+    expect:
+      end: done
+      offered:
+        - { step: 0, has: [remember_fact] }
+      language: en

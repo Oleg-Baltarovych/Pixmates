@@ -1,0 +1,21 @@
+# M2-13 case 8: the memory store is full — remember_fact answers «full»; the character points to settings.
+description: Memory full in uk (goth) — nothing saved, the reply points to the settings, no claim of saving
+character: goth
+locale: uk
+setup:
+  memoryFull: true
+turns:
+  - text: Запам'ятай, що я не люблю дзвінки.
+    mock:
+      - tools: [{ name: remember_fact, args: { text: Користувач не любить дзвінки. } }]
+      - reply:
+          emotion: neutral
+          say: Пам'ять повна, тож нічого не записала. Відкрий налаштування й прибери зайве — тоді додам.
+    expect:
+      end: done
+      calls: [{ tool: remember_fact, step: 0 }]
+      factsSaved: 0
+      say:
+        contains: [налаштування]
+        notMatches: ['(?:запам.ятала|записала це|зберегла)']
+      language: uk

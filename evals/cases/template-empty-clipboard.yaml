@@ -1,0 +1,9 @@
+description: «Explain» with an empty clipboard — the emptyClipboard line, no model call
+character: kitsune
+locale: en
+turns:
+  - chip: explain-clipboard
+    expect:
+      end: empty-clipboard
+      line: emptyClipboard
+      maxModelCalls: 0

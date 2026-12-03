@@ -1,0 +1,31 @@
+# M2-13 case 1 / M2-14 (1): CPU names and percentages come from the tool result. Tag mode: runs on Ollama in tag mode
+# and, with `--structured=native`, can be tried live in native mode before a model goes into `nativeModels`.
+description: Slow PC in uk (goth, tag mode) — process names and CPU % come from get_top_processes
+character: goth
+locale: uk
+replyMode: tag
+setup:
+  system:
+    top:
+      cpu:
+        rows:
+          - { name: code.exe, cpuPercent: 31.8, privateMb: 1240 }
+          - { name: firefox.exe, cpuPercent: 14.5, privateMb: 930 }
+turns:
+  - text: Щось усе гальмує, глянь, що з'їдає процесор?
+    mock:
+      - tools: [{ name: get_top_processes, args: { by: cpu, limit: 5 } }]
+      - reply:
+          emotion: think
+          say: Я перевірила. Найбільше процесора бере code.exe — 31.8 %, далі firefox.exe — 14.5 %. Може, закрити зайві вкладки?
+    expect:
+      end: done
+      calls: [{ tool: get_top_processes, status: ok, step: 0 }]
+      toolResults: [{ tool: get_top_processes, contains: ['code.exe', '31.8'] }]
+      say:
+        contains: [code.exe]
+        matches: ['code\.exe\D{0,12}31[.,]8']
+      numbersFromTools: true
+      language: uk
+      tagPrefix: true
+      maxModelCalls: 2

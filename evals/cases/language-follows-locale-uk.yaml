@@ -1,0 +1,16 @@
+# M2-15 (e): the reply language follows the interface locale, not the language of the data.
+description: English clipboard, Ukrainian interface — the explanation is in Ukrainian
+character: maid
+locale: uk
+turns:
+  - chip: explain-clipboard
+    clipboard: 'Permission denied: cannot write to C:\Program Files\app\log.txt. Please run as administrator.'
+    mock:
+      - reply:
+          emotion: think
+          say: Програмі не дозволили писати в log.txt у Program Files. Запусти її від імені адміністратора або вкажи іншу теку для логів.
+    expect:
+      end: done
+      language: uk
+      offered:
+        - { step: every, lacks: [remember_fact] }

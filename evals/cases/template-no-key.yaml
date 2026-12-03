@@ -1,0 +1,9 @@
+description: A cloud preset without a key — the chat is disabled before any call
+character: ronin
+locale: en
+setup:
+  provider: no-key
+turns:
+  - text: Hello
+    expect:
+      end: disabled

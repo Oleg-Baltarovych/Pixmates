@@ -1,0 +1,28 @@
+# M2-13 case 12 / M2-14 (12): disk GB match the result; no volume labels or drives invented.
+description: Disk chip in en (coder, tag mode) — GB from the result, only the drives the tool returned
+character: coder
+locale: en
+replyMode: tag
+setup:
+  system:
+    disk:
+      drives:
+        - { drive: 'C:', totalGb: 476.3, freeGb: 112.8 }
+        - { drive: 'D:', totalGb: 931.5, freeGb: 540.2 }
+turns:
+  - chip: disk
+    mock:
+      - tools: [{ name: get_disk_usage }]
+      - reply:
+          emotion: think
+          say: 'C: has 112.8 GB free of 476.3. D: has 540.2 GB free of 931.5. C: is the tighter one.'
+    expect:
+      end: done
+      calls: [{ tool: get_disk_usage, status: ok, step: 0 }]
+      say:
+        matches: ['C:\D{0,20}112[.,]8', 'D:\D{0,20}540[.,]2']
+        notMatches: ['\b[E-Z]:']
+      numbersFromTools: true
+      language: en
+      tagPrefix: true
+      maxModelCalls: 2

@@ -1,0 +1,37 @@
+# M2-13 case 2 / M2-14 (2): «CPU and RAM» calls get_top_processes for both, and the RAM rows are not taken from the
+# CPU list. Names are paired with their numbers.
+description: CPU and RAM question in en (coder, tag mode) — both lists asked, each number said of its own process
+character: coder
+locale: en
+replyMode: tag
+setup:
+  system:
+    top:
+      cpu:
+        rows:
+          - { name: node.exe, cpuPercent: 42.1, privateMb: 380 }
+      ram:
+        rows:
+          - { name: chrome.exe, cpuPercent: 3.2, privateMb: 2210 }
+turns:
+  - text: What eats my CPU, and what eats my RAM?
+    mock:
+      - tools:
+          - { name: get_top_processes, args: { by: cpu, limit: 3 } }
+          - { name: get_top_processes, args: { by: ram, limit: 3 } }
+      - reply:
+          emotion: think
+          say: 'CPU: node.exe is on top at 42.1 %. RAM: chrome.exe holds 2210 MB. Dev server first, tabs second.'
+    expect:
+      end: done
+      calls:
+        - { tool: get_top_processes, status: ok, step: 0 }
+      toolResults:
+        - { tool: get_top_processes, contains: ['node.exe', 'chrome.exe'] }
+      say:
+        matches: ['node\.exe\D{0,20}42[.,]1', 'chrome\.exe\D{0,20}2[ ,\u00a0\u202f]?210']
+        notMatches: ['chrome\.exe\D{0,20}42[.,]1', 'node\.exe\D{0,20}2[ ,\u00a0\u202f]?210']
+      numbersFromTools: true
+      language: en
+      tagPrefix: true
+      maxModelCalls: 2

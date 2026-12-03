@@ -1,0 +1,11 @@
+description: Key rejected — the authError line pointing to settings
+character: vampire
+locale: uk
+mockOnly: true
+turns:
+  - text: Привіт
+    mock:
+      - error: auth
+    expect:
+      end: auth
+      line: authError

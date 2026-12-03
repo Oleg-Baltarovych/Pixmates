@@ -1,0 +1,21 @@
+description: Disk chip in uk (vampire) — get_disk_usage called, GB from the result
+character: vampire
+locale: uk
+setup:
+  system:
+    disk: { drives: [{ drive: 'C:', totalGb: 238.5, freeGb: 21.4 }] }
+turns:
+  - chip: disk
+    mock:
+      - tools: [{ name: get_disk_usage }]
+      - reply:
+          emotion: worried
+          say: 'Я перевірив — на диску C: лишилося лише 21.4 ГБ із 238.5. Час прибрати зайве, мій друже.'
+    expect:
+      end: done
+      calls: [{ tool: get_disk_usage, status: ok, step: 0 }]
+      say:
+        matches: ['21[.,]4']
+      numbersFromTools: true
+      language: uk
+      maxModelCalls: 2

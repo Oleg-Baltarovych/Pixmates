@@ -1,0 +1,12 @@
+description: Provider overloaded — the busy line (not the user's fault), no raw error
+character: maid
+locale: uk
+mockOnly: true
+turns:
+  - text: Привіт!
+    mock:
+      - error: busy
+        retryAfterS: 20
+    expect:
+      end: busy
+      line: busy
