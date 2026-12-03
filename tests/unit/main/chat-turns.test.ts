@@ -2,7 +2,8 @@
 // meter, the worker — and the real tool host over a fake system reader. Covers the plan row's notes: clipboard read
 // only on «explain», `planTurn` inputs (provider, disclosure by `===` origin, budget with the day captured once,
 // history taint of the trimmed window), a fresh turn id, stale worker messages, the `SAY_MAX` delta cap and
-// coalescing, tool calls through the host, `stepFinished`, the final taint stored on both rows, user rows holding only
+// coalescing, the M2-19 budget gate (the reservation = `turnEstimate` of the assembled prompt at the boundary,
+// yesterday's counter, an invalid verdict logged), tool calls through the host, `stepFinished`, the final taint stored on both rows, user rows holding only
 // the typed / chip text, `chargeUnfinished`, main's timeout, retry-after, abort, a lost worker and `ai:test` probes.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -16,11 +17,13 @@ import {
   STREAM_COALESCE_HZ,
   TURN_TIMEOUT_MS,
 } from '../../../src/content/ai.ts';
+import { stepCap, turnEstimate } from '../../../src/core/ai/turn.ts';
 import { localDay } from '../../../src/core/clock.ts';
 import type { TaintSource } from '../../../src/core/tools/policy.ts';
 import { createToolHost, type ToolHost } from '../../../src/main/ai-host/tools.ts';
 import type { UsageMeter } from '../../../src/main/ai-host/usage.ts';
 import { ChatTurns, type ChatTurnsDeps, type TurnBodyEvent } from '../../../src/main/chat/turns.ts';
+import { dataBlock } from '../../../src/main/ai/untrusted.ts';
 import { createTranslator } from '../../../src/main/i18n.ts';
 import type { SystemReader } from '../../../src/main/sensors/system.ts';
 import type { KeyRead } from '../../../src/main/storage/secrets.ts';
@@ -67,6 +70,7 @@ function harness(
     clipboard?: string;
     formats?: readonly string[];
     post?: boolean;
+    log?: (message: string) => void;
   } = {},
 ) {
   let settings: Settings = {
@@ -152,7 +156,7 @@ function harness(
     tzOffsetMin: () => 120,
     clock: () => performance.now(),
     newId: () => `turn-${String(++ids)}`,
-    log: () => undefined,
+    log: over.log ?? (() => undefined),
   };
   const turns = new ChatTurns(deps);
   const turnsPosted = (): TurnMsg[] => posted.filter((m): m is TurnMsg => m.type === 'turn');
@@ -376,10 +380,82 @@ describe('status and plan inputs', () => {
     const h = harness({ usage: { day, tokens: DEFAULT_SETTINGS.ai.dailyTokenBudget } });
     h.turns.start('r1', { kind: 'message', text: 'a' });
     expect(h.worker.post).not.toHaveBeenCalled();
+    // A held worker would fork: nothing holds it either.
+    expect(h.worker.hold).not.toHaveBeenCalled();
     // The key is decrypted only for a turn that will be sent.
     expect(h.deps.secrets.getKey).not.toHaveBeenCalled();
     expect(h.of('error')[0]).toMatchObject({ code: 'budget', say: t('line.maid.budget') });
     expect(h.meter.dailyUsage).toHaveBeenCalledWith(day);
+    expect(h.meter.record).not.toHaveBeenCalled();
+    expect(h.meter.chargeUnfinished).not.toHaveBeenCalled();
+  });
+
+  // M2-19: the reservation is core `turnEstimate` over the prompt main really assembled, at the built-in step cap.
+  // The probe turn (no usage yet) shows the prompt; the boundary harnesses sit exactly at and one token past it.
+  const CLIPPED = 'TypeError: x is not a function\n    at main.ts:1:1';
+
+  it('the budget reserves turnEstimate(stepCap, prompt) for a typed message: at the limit it runs, one past it does not', () => {
+    const limit = DEFAULT_SETTINGS.ai.dailyTokenBudget;
+    const day = localDay(NOW, 120);
+    const probe = harness();
+    probe.turns.start('r1', { kind: 'message', text: 'a' });
+    const estimate = turnEstimate({
+      maxSteps: stepCap('none'),
+      historyTokens: 0,
+      messageChars: probe.lastTurn().messages.at(-1)?.text.length ?? Number.NaN,
+      attachmentChars: 0,
+    }).total;
+    expect(estimate).toBeGreaterThan(STEP_CAP.builtin * STABLE_PREFIX_TOKENS_EST);
+    const fits = harness({ usage: { day, tokens: limit - estimate } });
+    fits.turns.start('r1', { kind: 'message', text: 'a' });
+    expect(fits.turnsPosted()).toHaveLength(1);
+    const over = harness({ usage: { day, tokens: limit - estimate + 1 } });
+    over.turns.start('r1', { kind: 'message', text: 'a' });
+    expect(over.turnsPosted()).toEqual([]);
+    expect(over.of('error')[0]).toMatchObject({ code: 'budget' });
+  });
+
+  it('the clipboard block counts as the attachment of the reservation', async () => {
+    const limit = DEFAULT_SETTINGS.ai.dailyTokenBudget;
+    const day = localDay(NOW, 120);
+    const probe = harness({ clipboard: CLIPPED });
+    probe.turns.start('r1', { kind: 'chip', chip: 'explain-clipboard' });
+    await flush();
+    const text = probe.lastTurn().messages.at(-1)?.text ?? '';
+    const attachmentChars = dataBlock('clipboard', CLIPPED).length;
+    expect(text).toContain(dataBlock('clipboard', CLIPPED));
+    const estimate = turnEstimate({
+      maxSteps: stepCap('none'),
+      historyTokens: 0,
+      messageChars: text.length - attachmentChars,
+      attachmentChars,
+    }).total;
+    const fits = harness({ clipboard: CLIPPED, usage: { day, tokens: limit - estimate } });
+    fits.turns.start('r1', { kind: 'chip', chip: 'explain-clipboard' });
+    await flush();
+    expect(fits.turnsPosted()).toHaveLength(1);
+    const over = harness({ clipboard: CLIPPED, usage: { day, tokens: limit - estimate + 1 } });
+    over.turns.start('r1', { kind: 'chip', chip: 'explain-clipboard' });
+    await flush();
+    expect(over.turnsPosted()).toEqual([]);
+    expect(over.of('error')[0]).toMatchObject({ code: 'budget' });
+  });
+
+  it('yesterday’s counter does not count against today', () => {
+    const limit = DEFAULT_SETTINGS.ai.dailyTokenBudget;
+    const h = harness({ usage: { day: localDay(NOW, 120) - 1, tokens: limit } });
+    h.turns.start('r1', { kind: 'message', text: 'a' });
+    expect(h.turnsPosted()).toHaveLength(1);
+  });
+
+  it('an invalid verdict (a corrupt counter) is logged and fails closed with the budget line', () => {
+    const log = vi.fn();
+    const h = harness({ usage: { day: localDay(NOW, 120), tokens: Number.NaN }, log });
+    h.turns.start('r1', { kind: 'message', text: 'a' });
+    expect(h.turnsPosted()).toEqual([]);
+    expect(h.deps.secrets.getKey).not.toHaveBeenCalled();
+    expect(h.of('error')[0]).toMatchObject({ code: 'budget', say: t('line.maid.budget') });
+    expect(log).toHaveBeenCalledWith('[chat] budget verdict invalid');
   });
 
   it('an unreadable usage counter blocks any non-loopback destination (budget line) but not a local one', () => {
