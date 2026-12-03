@@ -1,0 +1,508 @@
+// The chat bubble page (ADR 017 §1, UI-GUIDE §3, plan M2-21). It draws the store (`store.ts`: `chat:state` +
+// `chat:stream`) and calls the typed preload API through the store's actions; main decides everything else (whether a
+// turn runs, what is stored, the disclosure, the copy text). Keyboard: Enter sends, Shift+Enter adds a line, Esc closes
+// (the page owns Esc once loaded: `chat:close`). The message list is a `log` (polite live region) that is `aria-busy`
+// while a turn runs, so a screen reader reads the final reply once, not every streamed chunk.
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useStore } from 'zustand';
+import { USER_MESSAGE_MAX } from '../../content/ai.ts';
+import { isMessageKey, type Locale, type MessageKey, type Translate } from '../../i18n/translator.ts';
+import type { ChatChip, ChatState } from '../../shared/ipc.ts';
+import { CHAT_CHIPS } from '../../shared/ipc.ts';
+import { BUILTIN_PREFIX } from '../../shared/pack.ts';
+import { Icon } from '../shared/icons.tsx';
+import styles from './Chat.module.css';
+import { Countdown } from './Countdown.tsx';
+import { MessageText } from './MessageText.tsx';
+import type { Chat, ChatActions } from './store.ts';
+import {
+  canSend,
+  disclosureNeeded,
+  heldForDisclosure,
+  isRunning,
+  runningTurn,
+  type Notice,
+  type TraceLine,
+  type Turn,
+  type TurnStatus,
+} from './view.ts';
+
+type EndCode = Extract<TurnStatus, { kind: 'error' }>['code'];
+type DisabledReason = Extract<ChatState['status'], { kind: 'disabled' }>['reason'];
+
+const CHIP_LABEL: Record<ChatChip, MessageKey> = {
+  slow: 'chat.chip.slow',
+  disk: 'chat.chip.disk',
+  'explain-clipboard': 'chat.chip.explain',
+};
+
+const END_LABEL: Record<EndCode, MessageKey> = {
+  provider: 'chat.end.provider',
+  auth: 'chat.end.auth',
+  'local-down': 'chat.end.local-down',
+  offline: 'chat.end.offline',
+  timeout: 'chat.end.timeout',
+  busy: 'chat.end.busy',
+  'model-unavailable': 'chat.end.model-unavailable',
+  aborted: 'chat.end.aborted',
+  'no-provider': 'chat.end.no-provider',
+  'no-secrets': 'chat.end.no-secrets',
+  'empty-clipboard': 'chat.end.empty-clipboard',
+  budget: 'chat.end.budget',
+};
+
+const DISABLED_LABEL: Record<DisabledReason, MessageKey> = {
+  'no-provider': 'chat.disabled.no-provider',
+  'no-key': 'chat.disabled.no-key',
+  'no-secrets': 'chat.disabled.no-secrets',
+};
+
+/** The character's own line for a disabled reason (no `noKey` moment yet: persona-designer follow-up). */
+const DISABLED_MOMENT: Record<DisabledReason, string | undefined> = {
+  'no-provider': 'noProvider',
+  'no-key': undefined,
+  'no-secrets': 'noSecrets',
+};
+
+const TRACE_LABEL: Record<Exclude<TraceLine['state'], 'ok'>, MessageKey> = {
+  running: 'chat.trace.running',
+  denied: 'chat.trace.denied',
+  unavailable: 'chat.trace.unavailable',
+  duplicate: 'chat.trace.duplicate',
+  secret: 'chat.trace.secret',
+  full: 'chat.trace.full',
+  'not-stored': 'chat.trace.not-stored',
+};
+
+const UNDO_LABEL: Record<Exclude<TraceLine['undo'], 'none'>, MessageKey> = {
+  pending: 'chat.trace.undoing',
+  undone: 'chat.trace.undone',
+  failed: 'chat.trace.undoFailed',
+};
+
+const noticeKey = (notice: Notice): MessageKey => {
+  switch (notice.reason) {
+    case 'turn-running':
+    case 'disabled':
+    case 'rate-limited':
+      return `chat.refused.${notice.reason}`;
+    default:
+      return 'chat.refused.failed';
+  }
+};
+
+/** How long «copied» replaces the copy button's label. */
+const COPY_FEEDBACK_MS = 1500;
+
+/** Class names that are set (CSS-module lookups are `string | undefined` under `noUncheckedIndexedAccess`). */
+const cx = (...names: readonly (string | false | undefined)[]): string => names.filter(Boolean).join(' ');
+
+/** The character's line `line.<id>.<moment>`, when the locales carry it (built-ins only). */
+function characterLine(t: Translate, characterKey: string, moment: string | undefined): string | undefined {
+  if (moment === undefined || !characterKey.startsWith(BUILTIN_PREFIX)) return undefined;
+  const key = `line.${characterKey.slice(BUILTIN_PREFIX.length)}.${moment}`;
+  return isMessageKey(key) ? t(key) : undefined;
+}
+
+function CopyButton({ messageId, actions, t }: { messageId: number; actions: ChatActions; t: Translate }) {
+  const [result, setResult] = useState<'idle' | 'copied' | 'failed'>('idle');
+  useEffect(() => {
+    if (result === 'idle') return;
+    const timer = setTimeout(() => {
+      setResult('idle');
+    }, COPY_FEEDBACK_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [result]);
+  return (
+    <button
+      type="button"
+      className={styles.copy}
+      aria-label={result === 'idle' ? t('chat.copy') : undefined}
+      onClick={() => {
+        void actions.copy(messageId).then((copied) => {
+          setResult(copied ? 'copied' : 'failed');
+        });
+      }}
+    >
+      <Icon name="copy" className={styles.copyIcon} />
+      {result === 'idle' ? null : <span>{t(result === 'copied' ? 'chat.copied' : 'chat.copyFailed')}</span>}
+    </button>
+  );
+}
+
+function Trace({
+  line,
+  requestId,
+  locale,
+  actions,
+  t,
+}: {
+  line: TraceLine;
+  requestId: string;
+  locale: Locale;
+  actions: ChatActions;
+  t: Translate;
+}) {
+  const seconds = new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(
+    (line.ms ?? 0) / 1000,
+  );
+  const state = line.state === 'ok' ? t('chat.trace.ok', { seconds }) : t(TRACE_LABEL[line.state]);
+  const { factId } = line;
+  return (
+    <li className={cx(styles.trace, line.state === 'ok' || line.state === 'duplicate' ? styles.traceOk : undefined)}>
+      <Icon name="gear" className={styles.traceIcon} />
+      <span className={styles.visuallyHidden}>{t('chat.trace.source.builtin')}</span>
+      <code className={styles.tool}>{line.tool}</code>
+      <span aria-hidden="true">·</span>
+      <span className={cx(styles.traceState, line.state !== 'ok' && line.state !== 'running' && styles.traceBad)}>
+        {state}
+      </span>
+      {factId === null ? null : line.undo === 'none' ? (
+        <button
+          type="button"
+          className={styles.undo}
+          onClick={() => {
+            actions.undoFact(requestId, line.traceId, factId);
+          }}
+        >
+          {t('chat.trace.undo')}
+        </button>
+      ) : (
+        <span className={styles.undoState}>{t(UNDO_LABEL[line.undo])}</span>
+      )}
+    </li>
+  );
+}
+
+function TurnView({
+  turn,
+  held,
+  locale,
+  actions,
+  t,
+}: {
+  turn: Turn;
+  held: boolean;
+  locale: Locale;
+  actions: ChatActions;
+  t: Translate;
+}) {
+  const { prompt, status } = turn;
+  const asked = prompt.kind === 'text' ? prompt.text : prompt.kind === 'chip' ? t(CHIP_LABEL[prompt.chip]) : undefined;
+  const waiting = (status.kind === 'sending' || status.kind === 'thinking') && turn.text.length === 0;
+  return (
+    <>
+      {asked === undefined ? null : (
+        <div className={styles.user}>
+          <span className={styles.visuallyHidden}>{t('chat.you')}: </span>
+          <MessageText text={asked} />
+        </div>
+      )}
+      {turn.traces.length === 0 ? null : (
+        <ul className={styles.traces}>
+          {turn.traces.map((line) => (
+            <Trace key={line.traceId} line={line} requestId={turn.requestId} locale={locale} actions={actions} t={t} />
+          ))}
+        </ul>
+      )}
+      {waiting ? (
+        held ? (
+          <p className={styles.note}>{t('chat.disclosure.held')}</p>
+        ) : (
+          <p className={styles.thinking}>
+            <span className={styles.visuallyHidden}>{t('chat.thinking')}</span>
+            <span className={styles.dots} aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </span>
+          </p>
+        )
+      ) : null}
+      {turn.text.length === 0 ? null : (
+        <div className={cx(styles.assistant, status.kind === 'streaming' && styles.streaming)}>
+          <MessageText text={turn.text} />
+          {status.kind === 'done' && status.messageId !== null ? (
+            <CopyButton messageId={status.messageId} actions={actions} t={t} />
+          ) : null}
+        </div>
+      )}
+      {status.kind === 'error' ? (
+        <p className={styles.end}>
+          <span>{t(END_LABEL[status.code])}</span>
+          {status.code === 'aborted' ? null : (
+            <span className={styles.code}>
+              {t('chat.end.code')}: <code>{status.code}</code>
+            </span>
+          )}
+          {status.retryAfterS === null ? null : <Countdown seconds={status.retryAfterS} t={t} />}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: Translate; readonly locale: Locale }) {
+  const { store, actions } = chat;
+  const info = useStore(store, (v) => v.info);
+  const turns = useStore(store, (v) => v.turns);
+  const notice = useStore(store, (v) => v.notice);
+  const draft = useStore(store, (v) => v.draft);
+  const sendable = useStore(store, canSend);
+  const running = useStore(store, runningTurn);
+  const destination = useStore(store, disclosureNeeded);
+  const held = useStore(store, heldForDisclosure);
+  const logRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => actions.connect(), [actions]);
+
+  // Esc closes the bubble (main hides it and ends the session); one listener for the page's life.
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      actions.close();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [actions]);
+
+  const shown = info !== undefined;
+  useEffect(() => {
+    if (shown) inputRef.current?.focus();
+  }, [shown]);
+
+  // Keep the newest message in view, again once the web fonts have loaded (they change the line heights).
+  useLayoutEffect(() => {
+    const toBottom = (): void => {
+      const log = logRef.current;
+      if (log) log.scrollTop = log.scrollHeight;
+    };
+    toBottom();
+    void document.fonts.ready.then(toBottom);
+  }, [turns, info?.history]);
+
+  if (!info) return null;
+
+  const enabled = info.status.kind === 'enabled';
+  const name = t(info.nameKey);
+  const tag =
+    running === undefined
+      ? undefined
+      : running.status.kind === 'streaming'
+        ? t('chat.status.talking')
+        : t('chat.status.thinking');
+  const greeting =
+    info.history.length === 0 && turns.length === 0 ? characterLine(t, info.characterKey, 'greeting') : undefined;
+  const blank = draft.trim().length === 0;
+  const disclosureLine = characterLine(t, info.characterKey, 'disclosure');
+  const disabledLine =
+    info.status.kind === 'disabled'
+      ? characterLine(t, info.characterKey, DISABLED_MOMENT[info.status.reason])
+      : undefined;
+
+  const onInputKey = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    actions.send();
+  };
+
+  return (
+    <div
+      className={cx(
+        styles.root,
+        info.opaque ? styles.opaque : info.side === 'right' ? styles.tailLeft : styles.tailRight,
+      )}
+    >
+      <section className={styles.bubble} aria-label={t('chat.label')}>
+        <header className={styles.head}>
+          <h1 className={styles.name}>{name}</h1>
+          {tag === undefined ? null : <span className={styles.tag}>{tag}</span>}
+          <span className={styles.spacer} />
+          <button
+            type="button"
+            className={styles.headButton}
+            aria-label={t('chat.new')}
+            title={t('chat.new')}
+            onClick={() => {
+              actions.newChat();
+            }}
+          >
+            <Icon name="plus" />
+          </button>
+          <button
+            type="button"
+            className={styles.headButton}
+            aria-label={t('chat.close')}
+            title={t('chat.close')}
+            onClick={() => {
+              actions.close();
+            }}
+          >
+            <Icon name="cross" />
+          </button>
+        </header>
+
+        <div
+          ref={logRef}
+          role="log"
+          aria-live="polite"
+          aria-label={t('chat.log')}
+          aria-busy={running === undefined ? undefined : true}
+          className={styles.log}
+          tabIndex={0}
+        >
+          {greeting === undefined ? null : (
+            <div className={styles.assistant}>
+              <MessageText text={greeting} />
+            </div>
+          )}
+          {info.history.map((row) =>
+            row.role === 'user' ? (
+              <div key={row.id} className={styles.user}>
+                <span className={styles.visuallyHidden}>{t('chat.you')}: </span>
+                <MessageText text={row.text} />
+              </div>
+            ) : (
+              <div key={row.id} className={styles.assistant}>
+                <MessageText text={row.text} />
+                <CopyButton messageId={row.id} actions={actions} t={t} />
+              </div>
+            ),
+          )}
+          {turns.map((turn) => (
+            <TurnView
+              key={turn.requestId}
+              turn={turn}
+              held={held && isRunning(turn)}
+              locale={locale}
+              actions={actions}
+              t={t}
+            />
+          ))}
+        </div>
+
+        {destination === undefined ? null : (
+          <div className={styles.card} role="group" aria-labelledby="chat-disclosure-title">
+            <h2 id="chat-disclosure-title" className={styles.cardTitle}>
+              {t('chat.disclosure.title')}
+            </h2>
+            {disclosureLine === undefined ? null : <p className={styles.cardLine}>{disclosureLine}</p>}
+            <p className={styles.cardBody}>{t('chat.disclosure.body')}</p>
+            <p className={styles.destination}>
+              <code>{destination}</code>
+            </p>
+            <button
+              type="button"
+              className={styles.primary}
+              onClick={() => {
+                actions.ackPrivacy();
+              }}
+            >
+              {t('chat.disclosure.ack')}
+            </button>
+          </div>
+        )}
+
+        {info.status.kind === 'disabled' ? (
+          <div className={cx(styles.card, styles.cardWarn)} role="group" aria-labelledby="chat-disabled-title">
+            <h2 id="chat-disabled-title" className={styles.cardBody}>
+              {t(DISABLED_LABEL[info.status.reason])}
+            </h2>
+            {disabledLine === undefined ? null : <p className={styles.cardLine}>{disabledLine}</p>}
+            <p className={styles.cardBody}>{t('chat.disabled.hint')}</p>
+          </div>
+        ) : null}
+
+        <p role="status" className={styles.notice}>
+          {notice === undefined ? null : t(noticeKey(notice))}
+        </p>
+
+        <div role="group" aria-label={t('chat.chips')} className={styles.chips}>
+          {CHAT_CHIPS.map((chip) => (
+            <button
+              key={chip}
+              type="button"
+              className={styles.chip}
+              disabled={!sendable}
+              onClick={() => {
+                actions.chip(chip);
+              }}
+            >
+              {t(CHIP_LABEL[chip])}
+            </button>
+          ))}
+        </div>
+
+        <form
+          className={styles.composer}
+          onSubmit={(event) => {
+            event.preventDefault();
+            actions.send();
+          }}
+        >
+          <textarea
+            ref={inputRef}
+            className={styles.input}
+            aria-label={t('chat.input')}
+            aria-describedby="chat-hint"
+            placeholder={t('chat.input.placeholder')}
+            rows={2}
+            maxLength={USER_MESSAGE_MAX}
+            disabled={!enabled}
+            value={draft}
+            onChange={(event) => {
+              actions.setDraft(event.target.value);
+            }}
+            onKeyDown={onInputKey}
+          />
+          {running === undefined ? (
+            <button
+              type="submit"
+              className={styles.send}
+              aria-label={t('chat.send')}
+              title={t('chat.send')}
+              disabled={!sendable || blank}
+            >
+              <Icon name="send" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={styles.send}
+              aria-label={t('chat.stop')}
+              title={t('chat.stop')}
+              onClick={() => {
+                actions.abort();
+              }}
+            >
+              <Icon name="stop" />
+            </button>
+          )}
+          <p id="chat-hint" className={styles.hint}>
+            <kbd>Enter</kbd> {t('chat.hint.send')} · <kbd>Shift+Enter</kbd> {t('chat.hint.newline')}
+          </p>
+        </form>
+      </section>
+      {info.opaque ? null : (
+        <svg
+          className={styles.tail}
+          data-testid="chat-tail"
+          viewBox="0 0 27 24"
+          shapeRendering="crispEdges"
+          aria-hidden="true"
+        >
+          {/* 6-px steps pointing down and out, drawn for the left side (mirrored by CSS for the right); the fill covers
+              the bubble's 3-px edge where the tail joins it. */}
+          <path className={styles.tailEdge} d="M18 0H27V24H0V18H6V12H12V6H18Z" />
+          <path className={styles.tailFill} d="M21 3H27V21H9V15H15V9H21Z" />
+        </svg>
+      )}
+    </div>
+  );
+}

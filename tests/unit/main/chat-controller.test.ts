@@ -78,6 +78,7 @@ function harness() {
     window,
     stage,
     workArea: () => WORK,
+    opaque: false,
     turns,
     holdWorker,
     undoFact: () => true,
@@ -119,7 +120,12 @@ describe('ChatController open / close', () => {
     expect(h.window.show).toHaveBeenCalledOnce();
     expect(h.holdWorker).toHaveBeenCalledWith(true);
     expect(h.states()).toEqual([
-      expect.objectContaining({ characterKey: 'pixmates.maid', nameKey: 'character.maid.name', side: 'right' }),
+      expect.objectContaining({
+        characterKey: 'pixmates.maid',
+        nameKey: 'character.maid.name',
+        side: 'right',
+        opaque: false,
+      }),
     ]);
   });
 

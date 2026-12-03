@@ -1,18 +1,26 @@
-// Chat bubble placeholder (ADR 017): the window, its placement and the channels are main's (M2-18); the bubble UI is
-// M2-21. Until then the page only answers the ping and owns Esc as the bubble will (Esc → `chat:close`).
+// Chat bubble page entry (ADR 017 §1, plan M2-21). The window is created on the first open and hidden on close; main
+// pushes `chat:state` on every load and open, and the page pulls it once on connect.
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Placeholder } from '../shared/Placeholder.tsx';
+import { createTranslator, type Locale } from '../../i18n/translator.ts';
 import { chatWindowApi } from '../shared/window-api.ts';
+import { ChatApp } from './ChatApp.tsx';
+import { createChat } from './store.ts';
 
-window.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') chatWindowApi().chat.close();
+// `uk` until the language setting lands (M5), like the menu and main's tray.
+const locale: Locale = 'uk';
+const t = createTranslator(locale);
+const chat = createChat({
+  api: chatWindowApi().chat,
+  newId: () => crypto.randomUUID(),
+  schedule: (flush) => {
+    requestAnimationFrame(flush);
+  },
 });
-
 const root = document.getElementById('root');
 if (root)
   createRoot(root).render(
     <StrictMode>
-      <Placeholder title="Chat" />
+      <ChatApp chat={chat} t={t} locale={locale} />
     </StrictMode>,
   );

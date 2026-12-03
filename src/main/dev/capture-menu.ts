@@ -23,7 +23,7 @@ type MenuState = PayloadOf<'menu:state'>;
 const DELAY_MS = 4000;
 /** After the state push (and the gallery key): the 220-ms open animation and the font loads are over. */
 const SETTLE_MS = 900;
-const WALLPAPERS = { light: [236, 240, 244], dark: [27, 31, 42] } as const;
+export const CAPTURE_WALLPAPERS = { light: [236, 240, 244], dark: [27, 31, 42] } as const;
 /** Right-click point above the work-area bottom for a character on the taskbar (on its body, DIP). */
 const ON_TASKBAR_DIP = 45;
 const CORNER_X_DIP = 40;
@@ -56,13 +56,13 @@ export interface MenuCaptureDeps {
   readonly state: (anchor: MenuState['anchor'], switching: MenuSwitching) => MenuState | undefined;
 }
 
-const wait = (ms: number): Promise<void> =>
+export const captureWait = (ms: number): Promise<void> =>
   new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
 
 /** The whole window bitmap over a flat wallpaper colour (device px, premultiplied BGRA in, opaque PNG out). */
-function composite(image: NativeImage, rgb: readonly [number, number, number]): Buffer {
+export function compositeOverWallpaper(image: NativeImage, rgb: readonly [number, number, number]): Buffer {
   const scaleFactor = image.getScaleFactors()[0] ?? 1;
   const bgra = image.toBitmap({ scaleFactor });
   const height = Math.round(image.getSize().height * scaleFactor);
@@ -150,17 +150,17 @@ export function captureMenuForDev(deps: MenuCaptureDeps, dir: string): void {
             // As a user gets there: the gallery opens from the enabled switch item (Enter, as a key would), then the
             // switch it started loads or fails.
             push(probe ?? state);
-            await wait(SETTLE_MS);
+            await captureWait(SETTLE_MS);
             win.webContents.focus();
             win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
             win.webContents.sendInputEvent({ type: 'char', keyCode: '\r' });
             win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
-            await wait(SETTLE_MS);
+            await captureWait(SETTLE_MS);
           }
           push(state);
-          await wait(SETTLE_MS);
+          await captureWait(SETTLE_MS);
           const image = await win.webContents.capturePage();
-          writeFileSync(join(dir, `${name}.png`), composite(image, WALLPAPERS[theme]));
+          writeFileSync(join(dir, `${name}.png`), compositeOverWallpaper(image, CAPTURE_WALLPAPERS[theme]));
           writeFileSync(
             join(dir, `${name}.json`),
             JSON.stringify({ bounds: placement.bounds, anchor: placement.anchor, workArea: area, switching }, null, 2),
@@ -168,7 +168,7 @@ export function captureMenuForDev(deps: MenuCaptureDeps, dir: string): void {
         } finally {
           win.destroy();
         }
-        await wait(300);
+        await captureWait(300);
       }
     }
     nativeTheme.themeSource = 'system';

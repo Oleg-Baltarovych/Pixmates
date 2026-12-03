@@ -1,0 +1,662 @@
+/*
+ * Chat bubble (UI-GUIDE §3, D-26 spike `a-pixel.html`, ADR 017 §1): a floating pixel box (3-px edge + hard drop) inside
+ * the transparent window, a stepped 24-px tail toward the character on the side `chat:state.side` names (the bubble is
+ * right of the character → the tail is on its left), an accent header bar (name Tiny5 19, status tag Press Start 8 on
+ * mustard, 30-px icon buttons), a scrolling message log (Rubik 16), trace lines (mono 13), chips (Tiny5 15) and the
+ * composer. `.opaque` (`--compat-mode`): the window has no transparency, so the bubble fills it, without tail or drop.
+ */
+.root {
+  --tail-w: 27px;
+  --tail-bottom: 54px;
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  /* Room for the 3-px edge (outside the box) and the 6/9-px drop shadow. */
+  padding: var(--b) calc(var(--b) + 6px) calc(var(--b) + 9px) var(--b);
+}
+
+.tailLeft {
+  padding-left: var(--tail-w);
+}
+
+/* The tail sits over the drop shadow on this side. */
+.tailRight {
+  padding-right: var(--tail-w);
+}
+
+.opaque {
+  padding: 0;
+}
+
+.bubble {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--pixel-box), var(--drop);
+  font-family: var(--font-body);
+}
+
+.opaque .bubble {
+  box-shadow: inset 0 0 0 var(--b) var(--edge);
+  padding: var(--b);
+}
+
+.tail {
+  position: absolute;
+  bottom: var(--tail-bottom);
+  width: var(--tail-w);
+  height: 24px;
+  z-index: 1;
+}
+
+.tailLeft .tail {
+  left: 0;
+}
+
+.tailRight .tail {
+  right: 0;
+  transform: scaleX(-1);
+}
+
+.tailEdge {
+  fill: var(--edge);
+}
+
+.tailFill {
+  fill: var(--surface);
+}
+
+/* --- header --- */
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex: none;
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4);
+  background: var(--accent);
+  color: var(--accent-ink);
+  box-shadow: 0 var(--b) 0 var(--line);
+  margin-bottom: var(--b);
+}
+
+.name {
+  margin: 0;
+  font-family: var(--font-head);
+  font-size: 19px;
+  line-height: 22px;
+  font-weight: 400;
+  font-synthesis: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tag {
+  flex: none;
+  padding: 3px 5px;
+  background: var(--mustard);
+  color: var(--select-ink);
+  font-family: var(--font-tiny);
+  font-size: 8px;
+  line-height: 11px;
+  text-transform: uppercase;
+  font-synthesis: none;
+  box-shadow: var(--pixel-box-2);
+}
+
+.spacer {
+  flex: 1;
+}
+
+.headButton {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent-ink);
+  cursor: pointer;
+}
+
+.headButton svg {
+  width: 14px;
+  height: 14px;
+}
+
+.headButton:hover {
+  background: color-mix(in srgb, var(--accent-ink) 18%, transparent);
+}
+
+.headButton:focus-visible {
+  outline: 3px solid var(--focus-on-accent);
+  outline-offset: -3px;
+}
+
+.headButton:active {
+  transform: translate(2px, 2px);
+}
+
+/* --- messages --- */
+
+.log {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-4) var(--sp-4) var(--sp-3);
+  scrollbar-width: thin;
+}
+
+.log:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: -3px;
+}
+
+.text {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.user {
+  align-self: flex-end;
+  max-width: 80%;
+  margin: var(--b);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--surface-3);
+  box-shadow: var(--pixel-box);
+}
+
+.assistant {
+  position: relative;
+  align-self: stretch;
+  padding-right: 34px;
+}
+
+.streaming {
+  padding-right: 0;
+}
+
+/* The streaming caret (UI-GUIDE §3), after the preview's last character. */
+.streaming .text::after {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 16px;
+  margin-left: 2px;
+  vertical-align: -2px;
+  background: var(--ink);
+  animation: blink 1s steps(1) infinite;
+}
+
+.copy {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 28px;
+  height: 28px;
+  margin: 0;
+  padding: 0 7px;
+  border: 0;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-family: var(--font-body);
+  font-size: 13px;
+  cursor: pointer;
+  box-shadow: var(--pixel-box-2);
+}
+
+.copy:hover {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.copy:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.copyIcon {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.thinking {
+  margin: 0;
+  height: 22px;
+  display: flex;
+  align-items: center;
+}
+
+.dots {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.dots span {
+  width: 6px;
+  height: 6px;
+  background: var(--ink-2);
+  animation: hop 900ms steps(2) infinite;
+}
+
+.dots span:nth-child(2) {
+  animation-delay: 150ms;
+}
+
+.dots span:nth-child(3) {
+  animation-delay: 300ms;
+}
+
+.note {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--accent-soft);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.end {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-3);
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--warn-soft);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.code {
+  color: var(--ink-2);
+}
+
+.code code {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.retry {
+  flex-basis: 100%;
+  font-weight: 500;
+}
+
+/* --- tool trace (UI-GUIDE §3) --- */
+
+.traces {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.trace {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+  padding: var(--sp-1) var(--sp-3);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.traceIcon {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--fox);
+}
+
+.tool {
+  font-family: var(--font-mono);
+  color: var(--ink);
+}
+
+.traceOk .traceState {
+  color: var(--ok);
+}
+
+.traceBad {
+  color: var(--danger);
+}
+
+.undo {
+  margin: 0 0 0 auto;
+  padding: 0 var(--sp-2);
+  border: 0;
+  background: var(--surface);
+  color: var(--accent-text);
+  font-family: var(--font-head);
+  font-size: 15px;
+  line-height: 20px;
+  font-synthesis: none;
+  cursor: pointer;
+  box-shadow: var(--pixel-box-2);
+}
+
+.undo:hover {
+  background: var(--accent-soft);
+}
+
+.undo:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.undoState {
+  margin-left: auto;
+  font-family: var(--font-body);
+}
+
+/* --- cards (disclosure, disabled) --- */
+
+.card {
+  flex: none;
+  margin: 0 var(--sp-4) var(--sp-3);
+  padding: var(--sp-4);
+  background: var(--accent-soft);
+  box-shadow: var(--pixel-box);
+}
+
+.cardWarn {
+  background: var(--warn-soft);
+}
+
+.cardTitle {
+  margin: 0 0 var(--sp-2);
+  font-family: var(--font-head);
+  font-size: 18px;
+  line-height: 20px;
+  font-weight: 400;
+  font-synthesis: none;
+}
+
+.cardLine {
+  margin: 0 0 var(--sp-2);
+  font-size: 15px;
+  line-height: 1.45;
+  font-style: italic;
+}
+
+.cardBody {
+  margin: 0 0 var(--sp-2);
+  font-family: var(--font-body);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+
+h2.cardBody {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.destination {
+  margin: 0 0 var(--sp-3);
+}
+
+.destination code {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.primary {
+  margin: 0;
+  padding: var(--sp-1) var(--sp-4);
+  border: 0;
+  background: var(--herb);
+  color: #fff;
+  font-family: var(--font-head);
+  font-size: 16px;
+  line-height: 22px;
+  font-synthesis: none;
+  cursor: pointer;
+  box-shadow: var(--pixel-box-2);
+}
+
+.primary:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+
+.primary:active {
+  transform: translate(2px, 2px);
+}
+
+.notice {
+  flex: none;
+  margin: 0 var(--sp-4);
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.notice:empty {
+  display: none;
+}
+
+/* --- chips + composer --- */
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  flex: none;
+  gap: var(--sp-2) var(--sp-3);
+  padding: var(--sp-3) var(--sp-4) 0;
+}
+
+.chip {
+  margin: 2px;
+  padding: 3px 8px;
+  border: 0;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: var(--font-head);
+  font-size: 15px;
+  line-height: 18px;
+  font-synthesis: none;
+  cursor: pointer;
+  box-shadow: var(--pixel-box-2);
+}
+
+.chip:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+.chip:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.chip:active:not(:disabled) {
+  background: var(--mustard);
+  color: var(--select-ink);
+  transform: translate(2px, 2px);
+}
+
+.chip:disabled {
+  color: color-mix(in srgb, var(--ink) 40%, var(--surface-2));
+  cursor: default;
+}
+
+.composer {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: var(--sp-2) var(--sp-3);
+  flex: none;
+  padding: var(--sp-3) var(--sp-4) var(--sp-3);
+}
+
+.input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 52px;
+  max-height: 104px;
+  margin: var(--b);
+  padding: var(--sp-2) var(--sp-3);
+  border: 0;
+  resize: none;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 15px;
+  line-height: 1.4;
+  box-shadow: var(--pixel-box);
+  width: calc(100% - 2 * var(--b));
+}
+
+.input::placeholder {
+  color: var(--ink-2);
+}
+
+.input:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 5px;
+}
+
+.input:disabled {
+  opacity: 0.6;
+}
+
+.send {
+  align-self: center;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin: var(--b);
+  padding: 0;
+  border: 0;
+  background: var(--accent);
+  color: var(--accent-ink);
+  cursor: pointer;
+  box-shadow: var(--pixel-box);
+}
+
+.send svg {
+  width: 18px;
+  height: 18px;
+}
+
+.send:disabled {
+  background: var(--surface-3);
+  color: color-mix(in srgb, var(--ink) 40%, var(--surface-3));
+  cursor: default;
+}
+
+.send:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 4px;
+}
+
+.send:active:not(:disabled) {
+  transform: translate(2px, 2px);
+}
+
+.hint {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.hint kbd {
+  padding: 1px 4px;
+  background: var(--surface-2);
+  font-family: var(--font-tiny);
+  font-size: 8px;
+  line-height: 11px;
+  box-shadow: var(--pixel-box-2);
+  margin: 0 2px;
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+@keyframes hop {
+  50% {
+    transform: translateY(-3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .streaming .text::after,
+  .dots span {
+    animation: none;
+  }
+
+  .headButton:active,
+  .chip:active:not(:disabled),
+  .send:active:not(:disabled),
+  .primary:active {
+    transform: none;
+  }
+}
+
+/* Windows contrast themes: shadows are not drawn, so boxes get outlines and focus uses Highlight. */
+@media (forced-colors: active) {
+  .bubble,
+  .user,
+  .card,
+  .chip,
+  .input,
+  .send,
+  .copy,
+  .undo,
+  .primary {
+    outline: 3px solid CanvasText;
+  }
+
+  .tail {
+    display: none;
+  }
+
+  .headButton:focus-visible,
+  .chip:focus-visible,
+  .input:focus-visible,
+  .send:focus-visible,
+  .copy:focus-visible,
+  .undo:focus-visible,
+  .primary:focus-visible,
+  .log:focus-visible {
+    outline-color: Highlight;
+  }
+}

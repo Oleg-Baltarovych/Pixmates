@@ -10,7 +10,7 @@ import { MENU_GALLERY } from '../../content/menu.ts';
 import type { Translate } from '../../i18n/translator.ts';
 import type { MenuAction, MenuApi, PayloadOf } from '../../shared/ipc.ts';
 import { galleryPanel, radialLayout, type Size } from '../../shared/radial-layout.ts';
-import { Icon, type IconName } from './icons.tsx';
+import { Icon, type IconName } from '../shared/icons.tsx';
 import styles from './Menu.module.css';
 
 type MenuState = PayloadOf<'menu:state'>;

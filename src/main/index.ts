@@ -121,7 +121,8 @@ function main(): void {
   };
   const stored = settings.get();
   // Compat mode (S3, ADR 007): software compositing for GPUs that show black instead of transparency. Before ready.
-  if (process.argv.includes('--compat-mode')) app.disableHardwareAcceleration();
+  const compatMode = process.argv.includes('--compat-mode');
+  if (compatMode) app.disableHardwareAcceleration();
   app.setAppUserModelId(APP_ID);
   // Must happen before ready: pages load from app://renderer/<role>/index.html, not file://.
   protocol.registerSchemesAsPrivileged([APP_SCHEME_PRIVILEGES]);
@@ -432,6 +433,13 @@ function main(): void {
           if (argValue('capture-scenario') !== undefined)
             console.warn('[dev] --capture-scenario does nothing without --capture-stage=<dir>');
         }
+        // `--capture-chat=<dir>` (M2-21): the chat bubble page in fixed states, light + dark.
+        const chatCaptureDir = argValue('capture-chat');
+        if (chatCaptureDir !== undefined) {
+          void import('./dev/capture-chat.ts').then(({ captureChatForDev }) => {
+            captureChatForDev({ paths, workArea: () => displayForStage().workArea, t }, chatCaptureDir);
+          });
+        }
         // `--capture-menu=<dir>` (M1-31): the radial menu page in fixed states, light + dark, and its open latency.
         const menuCaptureDir = argValue('capture-menu');
         if (menuCaptureDir !== undefined) {
@@ -533,7 +541,7 @@ function main(): void {
       chat = new ChatController({
         window: {
           create: (bounds, hooks) => {
-            windows.createChat(bounds, {
+            windows.createChat(bounds, compatMode, {
               ...hooks,
               onReady: () => {
                 // Read at show time: the perf open's first attempt creates the window before `perfChat` is assigned.
@@ -559,6 +567,7 @@ function main(): void {
         },
         stage,
         workArea: () => displayForStage().workArea,
+        opaque: compatMode,
         turns,
         holdWorker: (held) => {
           worker.hold('window', held);

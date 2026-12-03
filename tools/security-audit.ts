@@ -17,7 +17,7 @@ import { parseCli, runCli, wantsHelp } from './lib/cli.ts';
 
 const USAGE = `Usage: pnpm security
 
-Audits the production dependencies, the renderer-bundled devDependencies (pixi.js, react, react-dom, fonts) and the
+Audits the production dependencies, the renderer-bundled devDependencies (pixi.js, react, react-dom, zustand, fonts) and the
 Electron runtime with pnpm audit; exits 1 on any high or critical advisory that ships (an audit path from a shipped
 root, or the module@version in the shipped dependency tree from pnpm ls).`;
 

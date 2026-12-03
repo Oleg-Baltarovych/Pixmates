@@ -463,6 +463,8 @@ const chatState = z
     characterKey: packKey,
     nameKey: z.enum(CHARACTER_NAME_KEYS),
     side: z.enum(CHAT_SIDE_VALUES),
+    /** `--compat-mode` (ADR 017 §1): the window is opaque, so the bubble fills it and draws no tail. */
+    opaque: z.boolean(),
     history: z.array(chatHistoryRow).max(HISTORY_ROWS_MAX),
   })
   .strict();

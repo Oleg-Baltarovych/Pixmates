@@ -16,7 +16,7 @@ pure behavior core in `src/core` · Zustand (renderer view state) · zod (IPC, m
 
 ## Commands
 > Keep in sync with `package.json` (`/sync-context`). Planned (not wired yet): `pnpm sprites` (M-ART), `pnpm eval` (M2), `pnpm dist` NSIS + `pnpm e2e` (M6).
-- `pnpm dev` — `pnpm sprites` then `electron-vite dev --` (app flags after `pnpm dev --`; quote comma lists in PowerShell) (HMR for renderers, main restarts); dev-only switches `--dev-windows`, `--capture-stage` (+ `--capture-poses`, `--dev-switches=<1..16>`), `--capture-menu=<dir>`, `--capture-scenario=<walk|sit|fling|sleep|switch>` (with `--capture-stage=<root>`: all 8 on the real core, then quits), `--art-lineup=<ids>` (≤ 4 built-ins side by side). App flag `--compat-mode` (any build) = software rendering for GPUs that show black instead of transparency
+- `pnpm dev` — `pnpm sprites` then `electron-vite dev --` (app flags after `pnpm dev --`; quote comma lists in PowerShell) (HMR for renderers, main restarts); dev-only switches `--dev-windows`, `--capture-stage` (+ `--capture-poses`, `--dev-switches=<1..16>`), `--capture-menu=<dir>`, `--capture-chat=<dir>` (bubble states light + dark, then quits), `--capture-scenario=<walk|sit|fling|sleep|switch>` (with `--capture-stage=<root>`: all 8 on the real core, then quits), `--art-lineup=<ids>` (≤ 4 built-ins side by side). App flag `--compat-mode` (any build) = software rendering for GPUs that show black instead of transparency
 - `pnpm check` — typecheck → test → lint → format:check, stops at the first failure; must be green before reporting a task done (typecheck = 6 TS projects: core, main, preload, renderer, tools, tests)
 - `pnpm test:coverage` — Vitest + v8 coverage (core ≥ 90%)
 - `pnpm format` — Prettier write
@@ -26,7 +26,7 @@ pure behavior core in `src/core` · Zustand (renderer view state) · zod (IPC, m
 - `pnpm sprites:lock` — rewrite the committed sprite fingerprint `assets-src/sprites.lock.json` after an intended pack change (`pnpm test` fails when a pack drifts from it)
 - `pnpm sprites:compare <id> [--base <git-ref>] [--frames anim[:frame],…]` — before/after review sheets of one pack (base default HEAD, built from a temp git export; working tree untouched) → `reports/sprites/<id>-compare-x1|x4|x10.png`, rows old/new on white then dark
 - `pnpm showcase` — `pnpm sprites`, then the README media from the packs (atlases must match the lock) → `docs/media/` (`cast.png`, `cast-dark.png` ×4, `cast.gif` ×2, `<id>.gif` ×4: idle → walk → happy, `<id>-walk.gif` ×4: turn → walk → mirrored walk back at the true travel speed; own GIF encoder `tools/lib/gif.ts`, deterministic). Rerun and commit after an intended pack change
-- `pnpm security` — `tools/security-audit.ts`: `pnpm audit --json` + `pnpm ls --depth Infinity --json`, fails on high/critical advisories that ship — reachable from `dependencies`, the renderer-bundled packages (pixi.js, react, react-dom, fonts) or `electron`, by audit path or by module@version in the shipped tree
+- `pnpm security` — `tools/security-audit.ts`: `pnpm audit --json` + `pnpm ls --depth Infinity --json`, fails on high/critical advisories that ship — reachable from `dependencies`, the renderer-bundled packages (pixi.js, react, react-dom, zustand, fonts) or `electron`, by audit path or by module@version in the shipped tree
 
 ## Non-negotiable rules
 - If a task conflicts with the SPEC — stop and ask. Behaviour/architecture changes go into `docs/SPEC.md` + an ADR (`/adr`).

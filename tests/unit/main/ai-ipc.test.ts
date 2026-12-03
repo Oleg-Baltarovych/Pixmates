@@ -138,6 +138,7 @@ const CHAT_STATE: ResponseOf<'chat:get-state'> = {
   characterKey: 'pixmates.maid',
   nameKey: 'character.maid.name',
   side: 'left',
+  opaque: false,
   history: [],
 };
 

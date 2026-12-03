@@ -12,6 +12,7 @@ export const RENDERER_BUNDLED: readonly string[] = [
   'pixi.js',
   'react',
   'react-dom',
+  'zustand',
   '@fontsource/tiny5',
   '@fontsource-variable/rubik',
 ];

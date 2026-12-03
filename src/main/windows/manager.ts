@@ -25,6 +25,14 @@ export const CHAT_WINDOW_OPTIONS = {
   focusable: true,
   title: 'Pixmates',
 } as const satisfies BrowserWindowConstructorOptions;
+/**
+ * `--compat-mode` (ADR 017 §1): GPUs that draw black instead of transparency get an opaque bubble window (the page fills
+ * it and drops the tail, `chat:state.opaque`); the colour shows only before the first paint.
+ */
+export const CHAT_OPAQUE_OPTIONS = {
+  transparent: false,
+  backgroundColor: '#fffaf0',
+} as const satisfies BrowserWindowConstructorOptions;
 const SETTINGS_WINDOW = { width: 640, height: 520, title: 'Pixmates', autoHideMenuBar: true } as const;
 /**
  * The radial menu (ADR 015): transparent, frameless, out of the taskbar, fixed in place, always on top; focusable
@@ -129,9 +137,10 @@ export class WindowManager {
    * the page loads (then the page owns it, M2-21); a crashed or hung page is destroyed (a transparent topmost window
    * would keep taking clicks).
    */
-  createChat(bounds: MenuBounds, hooks: ChatHooks): boolean {
+  createChat(bounds: MenuBounds, opaque: boolean, hooks: ChatHooks): boolean {
     if (this.windowOf('chat')) return false;
-    const win = createSecureWindow({ role: 'chat', paths: this.#paths, window: { ...CHAT_WINDOW_OPTIONS, ...bounds } });
+    const options = opaque ? { ...CHAT_WINDOW_OPTIONS, ...CHAT_OPAQUE_OPTIONS } : CHAT_WINDOW_OPTIONS;
+    const win = createSecureWindow({ role: 'chat', paths: this.#paths, window: { ...options, ...bounds } });
     win.once('ready-to-show', () => {
       // Bounds again: at 125 % the constructor rounds the DIP size to whole physical px (as the menu does).
       win.setBounds(bounds);

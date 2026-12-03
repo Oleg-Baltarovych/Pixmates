@@ -1,0 +1,147 @@
+// The chat bubble's Zustand store (plan M2-21, rules/ui.md): the view reducer (`view.ts`) fed only by `chat:state` /
+// `chat:stream` (and `chat:get-state` once on connect) plus the user's actions, which call the typed preload API.
+// Stream messages are queued and applied once per animation frame (no re-render per chunk); a `chat:state` first
+// applies what is queued, so the order main sent stays the order the page sees.
+import { createStore, type StoreApi } from 'zustand/vanilla';
+import type { ChatApi, ChatChip, ChatState, PayloadOf } from '../../shared/ipc.ts';
+import { canSend, disclosureNeeded, emptyView, reduce, runningTurn, type ChatView, type ViewEvent } from './view.ts';
+
+type Stream = PayloadOf<'chat:stream'>;
+
+export interface ChatActions {
+  /** Subscribes to main and pulls the current state; returns the unsubscribe. */
+  connect(): () => void;
+  setDraft(text: string): void;
+  /** Sends the draft (only when the chat can send and the draft is not blank). */
+  send(): void;
+  chip(chip: ChatChip): void;
+  /** Stops the running turn (main ends its stream with `error{aborted}`). */
+  abort(): void;
+  newChat(): void;
+  /** Acknowledges the disclosure shown (main re-plans a held request). */
+  ackPrivacy(): void;
+  undoFact(requestId: string, traceId: number, factId: number): void;
+  /** Copies a stored reply; resolves whether main copied it. */
+  copy(messageId: number): Promise<boolean>;
+  close(): void;
+}
+
+export interface ChatStoreDeps {
+  readonly api: ChatApi;
+  /** A fresh request id (a UUID). */
+  readonly newId: () => string;
+  /** Runs `flush` before the next paint (`requestAnimationFrame`). */
+  readonly schedule: (flush: () => void) => void;
+}
+
+export interface Chat {
+  readonly store: StoreApi<ChatView>;
+  readonly actions: ChatActions;
+}
+
+export function createChat({ api, newId, schedule }: ChatStoreDeps): Chat {
+  const store = createStore<ChatView>()(() => emptyView());
+  const dispatch = (event: ViewEvent): void => {
+    store.setState((view) => reduce(view, event), true);
+  };
+  let queue: Stream[] = [];
+  let scheduled = false;
+  const flush = (): void => {
+    scheduled = false;
+    if (queue.length === 0) return;
+    const batch = queue;
+    queue = [];
+    store.setState((view) => batch.reduce((v, payload) => reduce(v, { type: 'stream', payload }), view), true);
+  };
+  const onStream = (payload: Stream): void => {
+    queue.push(payload);
+    if (scheduled) return;
+    scheduled = true;
+    schedule(flush);
+  };
+  const onState = (state: ChatState): void => {
+    flush();
+    dispatch({ type: 'state', state });
+  };
+
+  const start = (requestId: string, call: Promise<Awaited<ReturnType<ChatApi['sendMessage']>>>): void => {
+    call.then(
+      (result) => {
+        if (!result.ok) dispatch({ type: 'refused', requestId, reason: result.code });
+        else if (!result.data.accepted) dispatch({ type: 'refused', requestId, reason: result.data.reason });
+      },
+      () => {
+        dispatch({ type: 'refused', requestId, reason: 'internal' });
+      },
+    );
+  };
+
+  const actions: ChatActions = {
+    connect() {
+      const offState = api.onState(onState);
+      const offStream = api.onStream(onStream);
+      // The pull only fills a page that no push reached yet (a push is never older than the pull).
+      api.getState().then(
+        (result) => {
+          if (result.ok && store.getState().info === undefined) onState(result.data);
+        },
+        () => undefined,
+      );
+      return () => {
+        offState();
+        offStream();
+      };
+    },
+    setDraft(text) {
+      dispatch({ type: 'draft', text });
+    },
+    send() {
+      const view = store.getState();
+      const text = view.draft;
+      if (!canSend(view) || text.trim().length === 0) return;
+      const requestId = newId();
+      dispatch({ type: 'sent', requestId, prompt: { kind: 'text', text } });
+      start(requestId, api.sendMessage(requestId, text));
+    },
+    chip(chip) {
+      if (!canSend(store.getState())) return;
+      const requestId = newId();
+      dispatch({ type: 'sent', requestId, prompt: { kind: 'chip', chip } });
+      start(requestId, api.chip(requestId, chip));
+    },
+    abort() {
+      const turn = runningTurn(store.getState());
+      if (turn) api.abort(turn.requestId);
+    },
+    newChat() {
+      flush();
+      api.newChat();
+      dispatch({ type: 'new-chat' });
+    },
+    ackPrivacy() {
+      const destination = disclosureNeeded(store.getState());
+      if (destination !== undefined) api.ackPrivacy(destination);
+    },
+    undoFact(requestId, traceId, factId) {
+      dispatch({ type: 'undo', requestId, traceId, undo: 'pending' });
+      api.undoFact(factId).then(
+        (result) => {
+          dispatch({ type: 'undo', requestId, traceId, undo: result.ok && result.data.undone ? 'undone' : 'failed' });
+        },
+        () => {
+          dispatch({ type: 'undo', requestId, traceId, undo: 'failed' });
+        },
+      );
+    },
+    copy(messageId) {
+      return api.copy(messageId).then(
+        (result) => result.ok && result.data.copied,
+        () => false,
+      );
+    },
+    close() {
+      api.close();
+    },
+  };
+  return { store, actions };
+}

@@ -261,7 +261,7 @@ describe('WindowManager menu window (M1-25)', () => {
   it('destroyAll destroys every window it created, the menu included', () => {
     const windows = new WindowManager(paths, () => ({}));
     windows.createStage();
-    windows.createChat(bounds, chatHooks());
+    windows.createChat(bounds, false, chatHooks());
     windows.showSettings();
     const h = hooks();
     windows.openMenu(bounds, h);
@@ -281,8 +281,8 @@ describe('WindowManager menu window (M1-25)', () => {
 describe('WindowManager chat bubble (M2-18)', () => {
   it('creates one hidden transparent bubble at the bounds; a second create is refused', () => {
     const windows = new WindowManager(paths, () => ({}));
-    expect(windows.createChat(bounds, chatHooks())).toBe(true);
-    expect(windows.createChat(bounds, chatHooks())).toBe(false);
+    expect(windows.createChat(bounds, false, chatHooks())).toBe(true);
+    expect(windows.createChat(bounds, false, chatHooks())).toBe(false);
     expect(chatWindow()?.options).toMatchObject({
       ...bounds,
       transparent: true,
@@ -294,10 +294,17 @@ describe('WindowManager chat bubble (M2-18)', () => {
     expect(chatWindow()?.calls).toEqual([]);
   });
 
+  it('in compat mode the bubble window is opaque (ADR 017 §1)', () => {
+    const windows = new WindowManager(paths, () => ({}));
+    windows.createChat(bounds, true, chatHooks());
+    expect(chatWindow()?.options).toMatchObject({ ...bounds, transparent: false, frame: false, focusable: true });
+    expect(chatWindow()?.options['backgroundColor']).toMatch(/^#[0-9a-f]{6}$/);
+  });
+
   it('ready-to-show re-applies the bounds and reports; show raises it above the stage and focuses it', () => {
     const windows = new WindowManager(paths, () => ({}));
     const h = chatHooks();
-    windows.createChat(bounds, h);
+    windows.createChat(bounds, false, h);
     chatWindow()?.emit('ready-to-show');
     expect(h.onReady).toHaveBeenCalledOnce();
     windows.showChat();
@@ -313,7 +320,7 @@ describe('WindowManager chat bubble (M2-18)', () => {
   it('a close is prevented and handed to the owner, except at quit', () => {
     const windows = new WindowManager(paths, () => ({}));
     const h = chatHooks();
-    windows.createChat(bounds, h);
+    windows.createChat(bounds, false, h);
     const event = { preventDefault: vi.fn() };
     chatWindow()?.emit('close', event);
     expect(event.preventDefault).toHaveBeenCalledOnce();
@@ -325,7 +332,7 @@ describe('WindowManager chat bubble (M2-18)', () => {
   it('Esc is main’s until the page loads; then the page owns it', () => {
     const windows = new WindowManager(paths, () => ({}));
     const h = chatHooks();
-    windows.createChat(bounds, h);
+    windows.createChat(bounds, false, h);
     const chat = chatWindow();
     const esc = { preventDefault: vi.fn() };
     chat?.emitContents('before-input-event', esc, { type: 'keyDown', key: 'Escape' });
@@ -339,7 +346,7 @@ describe('WindowManager chat bubble (M2-18)', () => {
   it('a crashed or hung page is destroyed; hide / destroy act on the live bubble only', () => {
     const windows = new WindowManager(paths, () => ({}));
     const h = chatHooks();
-    windows.createChat(bounds, h);
+    windows.createChat(bounds, false, h);
     windows.hideChat();
     expect(chatWindow()?.calls).toEqual(['hide']);
     chatWindow()?.emitContents('render-process-gone');
@@ -347,7 +354,7 @@ describe('WindowManager chat bubble (M2-18)', () => {
     expect(windows.windowOf('chat')).toBeUndefined();
     windows.hideChat();
     windows.destroyChat();
-    windows.createChat(bounds, chatHooks());
+    windows.createChat(bounds, false, chatHooks());
     chatWindow()?.emit('unresponsive');
     expect(windows.windowOf('chat')).toBeUndefined();
   });

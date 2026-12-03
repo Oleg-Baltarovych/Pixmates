@@ -36,6 +36,7 @@ export const DEV_MARKERS = [
   'dev-switches',
   'capture-menu',
   'capture-scenario',
+  'capture-chat',
   // Exported names of src/main/dev/capture.ts.
   'captureStageForDev',
   'captureSwitchesForDev',
@@ -43,8 +44,12 @@ export const DEV_MARKERS = [
   'devSwitchCount',
   'composeShot',
   'CAPTURE_BACKDROPS',
-  // Exported name of src/main/dev/capture-menu.ts (M1-31).
+  // Exported names of src/main/dev/capture-menu.ts (M1-31) and capture-chat.ts (M2-21).
   'captureMenuForDev',
+  'CAPTURE_WALLPAPERS',
+  'captureWait',
+  'compositeOverWallpaper',
+  'captureChatForDev',
   // Exported names of src/main/dev/capture-scenario.ts and scenarios.ts (M1-33).
   'captureScenarioForDev',
   'CAPTURE_SCENARIOS',

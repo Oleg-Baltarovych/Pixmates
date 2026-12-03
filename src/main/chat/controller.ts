@@ -68,6 +68,8 @@ export interface ChatControllerDeps {
   readonly window: ChatWindowPort;
   readonly stage: ChatStagePort;
   readonly workArea: () => Rect;
+  /** `--compat-mode`: the window is opaque (no transparency), so the page draws the bubble without its tail. */
+  readonly opaque: boolean;
   /** The requests (`turns.ts`), built with sinks that call this controller's `stream` / `stateChanged`. */
   readonly turns: ChatTurnsPort;
   /** The worker stays loaded while the bubble window exists. */
@@ -323,6 +325,7 @@ export class ChatController implements ChatIpcHandlers {
       characterKey: active,
       nameKey,
       side: this.#side,
+      opaque: this.#deps.opaque,
       history: this.#deps.turns.history(),
     };
   }

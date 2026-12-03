@@ -276,6 +276,7 @@ describe('chat:state (main → chat)', () => {
     characterKey: 'pixmates.maid',
     nameKey: 'character.maid.name',
     side: 'left',
+    opaque: false,
     history: [
       { id: 1, role: 'user', text: 'x'.repeat(USER_MESSAGE_MAX) },
       { id: 2, role: 'assistant', text: 'x'.repeat(SAY_MAX) },
