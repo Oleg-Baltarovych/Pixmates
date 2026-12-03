@@ -318,7 +318,7 @@
   "settings.keys.locked.desc": "Він пошкоджений або з новішої версії, тому ключі не можна ні прочитати, ні змінити. Скидання збереже його як secrets.json.bak, і ключі можна буде ввести знову.",
   "settings.keys.reset": "Скинути ключі",
   "settings.keys.resetConfirm.title": "Скинути ключі?",
-  "settings.keys.resetConfirm.body": "Поточний файл ключів буде перейменовано на secrets.json.bak. Усі ключі доведеться ввести знову.",
+  "settings.keys.resetConfirm.body": "Поточний файл ключів залишиться на диску як secrets.json.bak, а Pixmates почне з порожнього. Усі ключі доведеться ввести знову. Щоб старі ключі більше не діяли, відклич їх у кабінеті провайдера.",
   "settings.keys.resetConfirm.confirm": "Скинути",
   "settings.keys.resetDone": "Ключі скинуто. Встав ключ знову.",
   "settings.keys.resetFailed": "Не вдалося перемістити файл ключів.",
@@ -394,7 +394,11 @@
   "settings.memory.clearConfirm.confirm": "Очистити",
   "chat.openSettings": "Налаштування",
   "chat.trace.openMemory": "Відкрити пам’ять",
-  "settings.memory.editFact": "Змінити: {{text}}",
-  "settings.memory.deleteFact": "Видалити: {{text}}",
-  "settings.billing.title": "Оплата"
+  "settings.billing.title": "Оплата",
+  "settings.memory.deleteConfirm.title": "Видалити факт?",
+  "settings.memory.deleteConfirm.body": "«{{text}}» зникне з пам’яті персонажа. Цю дію не скасувати.",
+  "settings.memory.deleteConfirm.confirm": "Видалити",
+  "settings.provider.cloudUnavailable": "Цей хмарний варіант зараз не працює: Windows не може зашифрувати ключ. Обери Ollama або OpenAI-сумісний сервер.",
+  "settings.key.lockedHint": "Спершу скинь ключі вище: поточний файл ключів не читається.",
+  "settings.provider.advancedGroup": "Додаткові провайдери"
 }

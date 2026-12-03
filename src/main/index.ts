@@ -598,8 +598,8 @@ function main(): void {
           });
         },
         newId: randomUUID,
-        openSettings: () => {
-          windows.showSettings();
+        openSettings: (section) => {
+          windows.showSettings(section);
         },
         log,
       });

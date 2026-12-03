@@ -15,7 +15,14 @@
 //   must exist to show the stream); the clipboard is read only then, inside the turn (D-39).
 import { CHAT_KEEP_HIDDEN_MS } from '../../content/ai.ts';
 import type { ChatSide, CharacterId } from '../../core/types.ts';
-import { CHANNEL, type ChatState, type PayloadOf, type RequestOf, type ResponseOf } from '../../shared/ipc.ts';
+import {
+  CHANNEL,
+  type ChatState,
+  type PayloadOf,
+  type RequestOf,
+  type ResponseOf,
+  type SettingsSection,
+} from '../../shared/ipc.ts';
 import { isCharacterNameKey } from '../../i18n/keys.ts';
 import { codeBlocks } from '../../shared/markdown.ts';
 import { BUILTIN_PREFIX } from '../../shared/pack.ts';
@@ -82,7 +89,7 @@ export interface ChatControllerDeps {
   /** A fresh request id for main-initiated requests (the tray's «explain»). */
   readonly newId: () => string;
   /** `chat:open-settings` (M2-23): opens or focuses the settings window (`WindowManager.showSettings`). */
-  readonly openSettings: () => void;
+  readonly openSettings: (section?: SettingsSection) => void;
   readonly log: (line: string) => void;
 }
 
@@ -170,9 +177,9 @@ export class ChatController implements ChatIpcHandlers {
   }
 
   /** The bubble's close / Esc (`chat:close`) and Alt+F4: abort, end the session, hide. Nothing after `dispose`. */
-  openSettings(): void {
+  openSettings(section?: SettingsSection): void {
     if (this.#disposed) return;
-    this.#deps.openSettings();
+    this.#deps.openSettings(section);
   }
 
   close(): void {

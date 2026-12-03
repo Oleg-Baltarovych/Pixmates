@@ -197,7 +197,7 @@ function Trace({
           type="button"
           className={styles.undo}
           onClick={() => {
-            actions.openSettings();
+            actions.openSettings('memory');
           }}
         >
           {t('chat.trace.openMemory')}

@@ -36,7 +36,10 @@ export const runsAt = (now: number, at: number, ms: number): boolean => now >= a
 export const localDay = (now: number, tzOffsetMin: number): number =>
   Math.floor((now + tzOffsetMin * MS_PER_MINUTE) / MS_PER_DAY);
 
-/** The wall-clock stamp of `day`'s local midnight (`localDay` inverted: `localDay(localDayStart(d, tz), tz) === d`). */
+/**
+ * The wall-clock stamp of `day`'s local midnight (`localDay` inverted: `localDay(localDayStart(d, tz), tz) === d`).
+ * One offset for the whole span: a month start across a DST change is off by the shift (≤ 1 h; accepted, M2-23).
+ */
 export const localDayStart = (day: number, tzOffsetMin: number): number =>
   day * MS_PER_DAY - tzOffsetMin * MS_PER_MINUTE;
 

@@ -28,8 +28,8 @@ const chat: ChatApi = {
     ipcRenderer.send(CHANNEL.chatClose, {});
   },
   getState: () => ipcRenderer.invoke(CHANNEL.chatGetState, {}),
-  openSettings: () => {
-    ipcRenderer.send(CHANNEL.chatOpenSettings, {});
+  openSettings: (section) => {
+    ipcRenderer.send(CHANNEL.chatOpenSettings, section === undefined ? {} : { section });
   },
   onStream: (listener) => subscribe(CHANNEL.chatStream, listener),
   onState: (listener) => subscribe(CHANNEL.chatState, listener),

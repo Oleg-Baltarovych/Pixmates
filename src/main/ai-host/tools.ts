@@ -149,9 +149,14 @@ const SECRET_PATTERNS = [
   /\b[0-9a-fA-F]{32,}\b/u,
 ] as const;
 const LONG_RUN = /[A-Za-z0-9+/=_-]{32,}/gu;
-export const looksLikeSecret = (text: string): boolean =>
-  SECRET_PATTERNS.some((pattern) => pattern.test(text)) ||
-  [...text.matchAll(LONG_RUN)].some(([run]) => /[0-9]/u.test(run) && /[A-Za-z]/u.test(run));
+/** Checked on the NFKC form, so full-width or other compatibility look-alikes (`ｓｋ－ａｎｔ－…`) fold to ASCII first. */
+export const looksLikeSecret = (raw: string): boolean => {
+  const text = raw.normalize('NFKC');
+  return (
+    SECRET_PATTERNS.some((pattern) => pattern.test(text)) ||
+    [...text.matchAll(LONG_RUN)].some(([run]) => /[0-9]/u.test(run) && /[A-Za-z]/u.test(run))
+  );
+};
 
 type RunResult = {
   readonly ok: boolean;

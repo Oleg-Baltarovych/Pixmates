@@ -121,8 +121,8 @@ describe('ChatController open settings (M2-23)', () => {
     const h = harness();
     h.controller.open();
     h.load();
-    h.controller.openSettings();
-    expect(h.openSettings).toHaveBeenCalledOnce();
+    h.controller.openSettings('memory');
+    expect(h.openSettings).toHaveBeenCalledExactlyOnceWith('memory');
     expect(h.controller.isOpen).toBe(true);
     expect(h.window.hide).not.toHaveBeenCalled();
     h.controller.dispose();

@@ -141,7 +141,11 @@ function depsFor(scenario: Scenario): AiSettingsDeps {
       clearMemoryFacts: () => facts.length,
       loadUsage: (from, to) =>
         scenario.usage === 'unreadable' ? undefined : usage.filter((r) => r.day >= from && r.day <= to),
-      countReplies: () => scenario.replies ?? 0,
+      // The replies hold every token of the month (no failed turns in the shots).
+      measuredReplies: () => ({
+        replies: scenario.replies ?? 0,
+        tokens: usage.reduce((sum, r) => sum + r.input + r.output, 0),
+      }),
     },
     now: () => Date.now(),
     tzOffsetMin: () => tzOffsetMin(),
@@ -179,7 +183,7 @@ export function captureSettingsForDev(deps: SettingsCaptureDeps, dir: string): v
       deleteMemoryFact: (id) => current.db.deleteMemoryFact(id),
       clearMemoryFacts: () => current.db.clearMemoryFacts(),
       loadUsage: (from, to) => current.db.loadUsage(from, to),
-      countReplies: (from) => current.db.countReplies(from),
+      measuredReplies: (from) => current.db.measuredReplies(from),
     },
     now: () => current.now(),
     tzOffsetMin: () => current.tzOffsetMin(),

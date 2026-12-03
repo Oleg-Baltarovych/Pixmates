@@ -350,6 +350,9 @@ export const AI_SET_CODES = ['invalid'] as const;
 export const MEMORY_UPDATE_CODES = ['not-found', 'duplicate', 'secret', 'not-stored'] as const;
 
 const empty = z.object({}).strict();
+/** Settings sections a link from another window may open at (M2-23 review: the chat's «Open memory»). */
+export const SETTINGS_SECTIONS = ['memory'] as const;
+const settingsSection = z.enum(SETTINGS_SECTIONS);
 const rowId = z.int().min(1).max(Number.MAX_SAFE_INTEGER);
 const count = z.int().min(0).max(Number.MAX_SAFE_INTEGER);
 const stamp = z.int().min(0).max(Number.MAX_SAFE_INTEGER);
@@ -697,8 +700,21 @@ export const IPC = {
   [CHANNEL.chatState]: { kind: 'event', payload: chatState, windows: ['chat'] },
   /** The bubble pulls the current state (on mount); main also pushes it on `did-finish-load` and every open (M2-18). */
   [CHANNEL.chatGetState]: { kind: 'invoke', request: empty, response: chatState, windows: ['chat'] },
-  /** The «Settings» button on the disabled card and on the end lines that need a settings change (M2-23). */
-  [CHANNEL.chatOpenSettings]: { kind: 'send', request: empty, windows: ['chat'] },
+  /**
+   * The «Settings» button on the disabled card and on the end lines that need a settings change (M2-23); `section`
+   * (M2-23 review): the trace's «Open memory» asks for the memory editor.
+   */
+  [CHANNEL.chatOpenSettings]: {
+    kind: 'send',
+    request: z.object({ section: settingsSection.optional() }).strict(),
+    windows: ['chat'],
+  },
+  /** Main → settings: bring `section` into view and focus its heading (after `chat:open-settings` with a section). */
+  [CHANNEL.settingsShowSection]: {
+    kind: 'event',
+    payload: z.object({ section: settingsSection }).strict(),
+    windows: ['settings'],
+  },
   /**
    * A link in a reply or in settings (billing note, provider pages): one channel and one rate budget for both windows.
    * Main re-parses it and opens it only if the host is on its allow-list (`app/external.ts`, M2-18).
@@ -878,6 +894,7 @@ export interface PingApi {
 
 type Invoke<K extends InvokeChannelName> = Promise<IpcResult<ResponseOf<K>>>;
 export type ChatChip = (typeof CHAT_CHIPS)[number];
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 export type KeyedPreset = (typeof KEYED_PRESETS)[number];
 export type AiSettingsChange = RequestOf<'ai:set'>;
 /** What the settings page passes to `setKey` (the key before trimming; main's parse trims it). */
@@ -902,8 +919,8 @@ export interface ChatApi {
   close(): void;
   /** Pulls the current `chat:state` (the same payload `onState` delivers). */
   getState(): Invoke<'chat:get-state'>;
-  /** `chat:open-settings`: main opens or focuses the settings window. */
-  openSettings(): void;
+  /** `chat:open-settings`: main opens or focuses the settings window (at `section` when given). */
+  openSettings(section?: SettingsSection): void;
   onStream(listener: (payload: PayloadOf<'chat:stream'>) => void): () => void;
   onState(listener: (payload: PayloadOf<'chat:state'>) => void): () => void;
 }
@@ -925,6 +942,8 @@ export interface SettingsApi {
   clearMemory(): Invoke<'memory:clear'>;
   /** `app:open-link` (shared with the chat). */
   openLink(url: string): void;
+  /** `settings:show-section`: main asks to bring a section into view (a link from the chat). */
+  onShowSection(listener: (payload: PayloadOf<'settings:show-section'>) => void): () => void;
 }
 
 /**

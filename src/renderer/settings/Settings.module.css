@@ -184,12 +184,25 @@
 }
 
 .cardDisabled {
-  color: color-mix(in srgb, var(--ink) 40%, transparent);
   cursor: default;
 }
 
 .cardDisabled:hover {
   background: var(--surface-2);
+}
+
+/* Disabled: only the name and the price are dimmed; the description and notes stay readable (ink-2). */
+.cardDisabled .cardName,
+.cardDisabled .cost {
+  color: color-mix(in srgb, var(--ink) 55%, transparent);
+}
+
+/* Stored but unusable now (no safeStorage / locked keys): never drawn as the active choice. */
+.cardChecked.cardDisabled {
+  background: var(--surface-2);
+  box-shadow: var(--pixel-box);
+  outline: 3px dashed var(--ink-2);
+  outline-offset: -9px;
 }
 
 .card:has(input:focus-visible) {
@@ -210,10 +223,6 @@
   color: var(--ink-2);
 }
 
-.cardDisabled .cardDesc {
-  color: inherit;
-}
-
 .cost {
   margin: 0;
   font-family: var(--font-head);
@@ -228,11 +237,6 @@
   font-size: 13px;
   line-height: 1.4;
   color: var(--ink-2);
-}
-
-.cardDisabled .cost,
-.cardDisabled .costNote {
-  color: inherit;
 }
 
 .tags {
@@ -258,18 +262,18 @@
 }
 
 .tagRec {
-  background: var(--mustard);
-  color: #2a2238;
+  background: var(--tag-rec);
+  color: var(--tag-rec-ink);
 }
 
 .tagFree {
-  background: var(--herb);
-  color: #ffffff;
+  background: var(--tag-free);
+  color: var(--tag-free-ink);
 }
 
 .tagPricey {
-  background: #ffd6a8;
-  color: #5c2a00;
+  background: var(--tag-pricey);
+  color: var(--tag-pricey-ink);
 }
 
 .advanced {
@@ -594,7 +598,7 @@
   display: grid;
   place-items: center;
   padding: var(--sp-5);
-  background: color-mix(in srgb, var(--page) 70%, transparent);
+  background: var(--scrim);
 }
 
 .dialog {
@@ -666,6 +670,13 @@
   .cardChecked {
     outline-color: Highlight;
   }
+
+  .cardChecked.cardDisabled {
+    outline: 3px dashed GrayText;
+    outline-offset: 0;
+  }
+
+  /* Forced colours map the scrim to Canvas (its alpha kept); the dialog keeps its own CanvasText outline. */
 
   .meterFill {
     background: Highlight;

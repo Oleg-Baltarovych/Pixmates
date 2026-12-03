@@ -318,7 +318,7 @@
   "settings.keys.locked.desc": "It is damaged or from a newer version, so keys can't be read or changed. A reset keeps it as secrets.json.bak, and you can enter the keys again.",
   "settings.keys.reset": "Reset keys",
   "settings.keys.resetConfirm.title": "Reset the keys?",
-  "settings.keys.resetConfirm.body": "The current keys file is renamed to secrets.json.bak. You will need to enter every key again.",
+  "settings.keys.resetConfirm.body": "The current keys file stays on disk as secrets.json.bak and Pixmates starts empty. You will need to enter every key again. To make the old keys stop working, revoke them in your provider’s console.",
   "settings.keys.resetConfirm.confirm": "Reset",
   "settings.keys.resetDone": "Keys reset. Paste your key again.",
   "settings.keys.resetFailed": "Couldn't move the keys file.",
@@ -394,7 +394,11 @@
   "settings.memory.clearConfirm.confirm": "Clear",
   "chat.openSettings": "Settings",
   "chat.trace.openMemory": "Open memory",
-  "settings.memory.editFact": "Edit: {{text}}",
-  "settings.memory.deleteFact": "Delete: {{text}}",
-  "settings.billing.title": "Billing"
+  "settings.billing.title": "Billing",
+  "settings.memory.deleteConfirm.title": "Delete the fact?",
+  "settings.memory.deleteConfirm.body": "“{{text}}” is removed from the character’s memory. This cannot be undone.",
+  "settings.memory.deleteConfirm.confirm": "Delete",
+  "settings.provider.cloudUnavailable": "This cloud option does not work right now: Windows cannot encrypt the key. Choose Ollama or an OpenAI-compatible server.",
+  "settings.key.lockedHint": "Reset the keys above first: the current keys file cannot be read.",
+  "settings.provider.advancedGroup": "More providers"
 }

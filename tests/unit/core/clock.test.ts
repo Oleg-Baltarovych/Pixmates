@@ -2,9 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { localDay, localDayStart, localMinuteOfDay, localMonthStart, localWeekday } from '../../../src/core/clock.ts';
 
 describe('localDayStart (M2-23: the measured replies of the month)', () => {
+  /** 2025-11-30 00:00 UTC (a whole UTC day) and an arbitrary mid-day stamp on 2025-11-30. */
+  const UTC_MIDNIGHT_2025_11_30 = Date.UTC(2025, 10, 30);
+  const MIDDAY_2025_11_30 = Date.UTC(2025, 10, 30, 11, 8, 43, 456);
+
   it('is the first ms of the local day: one ms earlier is the day before', () => {
     for (const tz of [-600, -60, 0, 120, 345, 840]) {
-      for (const now of [0, 1_764_460_800_000, 1_764_500_123_456]) {
+      for (const now of [0, UTC_MIDNIGHT_2025_11_30, MIDDAY_2025_11_30]) {
         const day = localDay(now, tz);
         const start = localDayStart(day, tz);
         expect(localDay(start, tz)).toBe(day);
@@ -12,6 +16,14 @@ describe('localDayStart (M2-23: the measured replies of the month)', () => {
         expect(start).toBeLessThanOrEqual(now);
       }
     }
+  });
+
+  it('day 0 is the local midnight of 1970-01-01; a negative day lies before the epoch', () => {
+    expect(localDayStart(0, 0)).toBe(0);
+    expect(localDayStart(0, 120)).toBe(-120 * MINUTE_MS);
+    expect(localDayStart(0, -300)).toBe(300 * MINUTE_MS);
+    expect(localDayStart(-1, 0)).toBe(-DAY_MS);
+    expect(localDay(localDayStart(-1, 120), 120)).toBe(-1);
   });
 });
 

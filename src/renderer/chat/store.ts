@@ -3,7 +3,7 @@
 // Stream messages are queued and applied once per animation frame (no re-render per chunk); a `chat:state` first
 // applies what is queued, so the order main sent stays the order the page sees.
 import { createStore, type StoreApi } from 'zustand/vanilla';
-import type { ChatApi, ChatChip, ChatState, PayloadOf } from '../../shared/ipc.ts';
+import type { ChatApi, ChatChip, ChatState, PayloadOf, SettingsSection } from '../../shared/ipc.ts';
 import type { MessageActions } from './MessageText.tsx';
 import { canSend, disclosureNeeded, emptyView, reduce, runningTurn, type ChatView, type ViewEvent } from './view.ts';
 
@@ -28,8 +28,8 @@ export interface ChatActions extends MessageActions {
   /** Asks main to open a link (main's allow-list decides). */
   openLink(url: string): void;
   close(): void;
-  /** Opens (or focuses) the settings window (`chat:open-settings`, M2-23); the bubble stays. */
-  openSettings(): void;
+  /** Opens (or focuses) the settings window (`chat:open-settings`, M2-23), at `section` when given; the bubble stays. */
+  openSettings(section?: SettingsSection): void;
 }
 
 export interface ChatStoreDeps {
@@ -154,8 +154,9 @@ export function createChat({ api, newId, schedule }: ChatStoreDeps): Chat {
     close() {
       api.close();
     },
-    openSettings() {
-      api.openSettings();
+    openSettings(section) {
+      if (section === undefined) api.openSettings();
+      else api.openSettings(section);
     },
   };
   return { store, actions };

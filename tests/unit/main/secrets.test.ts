@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -351,6 +351,46 @@ describe('reset (M2-23: the «Reset keys» recovery for a locked file)', () => {
     const again = open().secrets;
     expect(again.hasKey('haiku')).toBe(false);
     expect(fileText()).not.toContain(blobOf(KEY));
+  });
+
+  it('the main move fails: the older .bak is restored, the locked file stays, still locked; a later reset works', () => {
+    writeFileSync(backupFile(), 'old backup');
+    writeFileSync(file(), 'not json');
+    const log = newLog();
+    let failMain = true;
+    const moves: [string, string][] = [];
+    const secrets = openSecrets({
+      dir,
+      log,
+      safeStorage: safe,
+      renameSync: (from, to) => {
+        moves.push([from, to]);
+        if (failMain && from === file()) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+        renameSync(from, to);
+      },
+    });
+    expect(secrets.reset()).toEqual({ ok: false, code: 'write-failed' });
+    expect(secrets.locked()).toBe(true);
+    expect(readFileSync(backupFile(), 'utf8')).toBe('old backup');
+    expect(fileText()).toBe('not json');
+    // The old backup was moved aside first, never deleted before the main move.
+    expect(moves[0]?.[0]).toBe(backupFile());
+    expect(readdirSync(dir).sort()).toEqual([SECRETS_FILE, `${SECRETS_FILE}.bak`]);
+    expect(secrets.setKey('haiku', KEY).ok).toBe(false);
+    failMain = false;
+    expect(secrets.reset()).toEqual({ ok: true });
+    expect(secrets.locked()).toBe(false);
+    expect(readFileSync(backupFile(), 'utf8')).toBe('not json');
+    expect(readdirSync(dir)).toEqual([`${SECRETS_FILE}.bak`]);
+    expect(secrets.setKey('haiku', KEY)).toEqual({ ok: true });
+    expectClean(log);
+  });
+
+  it('no older .bak: the locked file moves; nothing else is left behind', () => {
+    writeFileSync(file(), 'not json');
+    const { secrets } = open();
+    expect(secrets.reset()).toEqual({ ok: true });
+    expect(readdirSync(dir)).toEqual([`${SECRETS_FILE}.bak`]);
   });
 
   it('a file that cannot be moved (a directory in its place, a directory as .bak) → write-failed, still locked', () => {

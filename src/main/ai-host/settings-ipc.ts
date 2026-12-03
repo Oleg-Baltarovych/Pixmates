@@ -12,8 +12,12 @@
 // free request through `probeProvider` in the AI worker).
 // M2-23: `ai:reset-keys` (the page confirms first) recovers a keys file this version cannot use (`keysLocked`);
 // `memory:update` edits a fact (secret-like text refused as `remember_fact` does; the fact becomes the user's);
-// `ai:usage.perMessage` = this month's cost ÷ this month's model replies, once `MEASURED_HINT_MIN_MESSAGES` exist (all
-// providers together: the messages table has no provider column).
+// `ai:usage.perMessage` (`measuredPerMessage`) = this month's cost per token × the tokens of this month's model replies
+// ÷ their count, once `MEASURED_HINT_MIN_MESSAGES` replies exist. The messages table has no provider column, so the
+// figure is shown only while this month's usage rows all belong to one provider and that is the selected preset
+// (accepted limitation: switching presets mid-month hides it until the next month). Weighting by the replies' tokens
+// keeps the estimated input charged for failed or aborted turns (`chargeUnfinished`; they store no assistant row) out
+// of it. `ai:test` probes are free GETs and record no usage.
 import { AI_TEST_RATE, MEASURED_HINT_MIN_MESSAGES, MEMORY_FACTS, SETTINGS_WRITE_RATE } from '../../content/ai.ts';
 import { PROVIDER_PRESETS } from '../../content/providers.ts';
 import { localDay, localDayStart, localMonthStart } from '../../core/clock.ts';
@@ -21,7 +25,8 @@ import { looksLikeSecret } from './tools.ts';
 import { destinationOf, isLoopbackDestination } from '../../shared/ai-worker.ts';
 import { CHANNEL, type AiSettingsChange, type ResponseOf, type UsageTally } from '../../shared/ipc.ts';
 import { rateOf, type IpcRouter } from '../ipc/handle.ts';
-import type { Db, UsageRow } from '../storage/db.ts';
+import type { Db, MeasuredReplies, UsageRow } from '../storage/db.ts';
+import type { PresetId } from '../../content/providers.ts';
 import type { SecretsStore } from '../storage/secrets.ts';
 import type { Settings, SettingsStore } from '../storage/settings.ts';
 
@@ -33,7 +38,7 @@ export interface AiSettingsDeps {
   readonly secrets: SettingsSecrets;
   readonly db: Pick<
     Db,
-    'loadMemoryFacts' | 'updateMemoryFact' | 'deleteMemoryFact' | 'clearMemoryFacts' | 'loadUsage' | 'countReplies'
+    'loadMemoryFacts' | 'updateMemoryFact' | 'deleteMemoryFact' | 'clearMemoryFacts' | 'loadUsage' | 'measuredReplies'
   >;
   /** Wall clock (ms) and the local time zone, for the usage days. */
   readonly now: () => number;
@@ -47,6 +52,7 @@ export interface AiSettingsDeps {
 }
 
 type AiSettings = Settings['ai'];
+type PerMessage = NonNullable<Extract<ResponseOf<'ai:usage'>, { kind: 'ok' }>['perMessage']>;
 
 /** The stored custom endpoint's destination (its key is bound to it); undefined for any other preset. */
 const customDestination = (ai: AiSettings): string | undefined =>
@@ -99,6 +105,24 @@ const tally = (rows: readonly UsageRow[]): UsageTally => ({
   costMicroUsd: rows.reduce((sum, row) => sum + row.costMicroUsd, 0),
   requests: rows.reduce((sum, row) => sum + row.requests, 0),
 });
+
+/**
+ * The measured cost per reply this month, or null: fewer than `MEASURED_HINT_MIN_MESSAGES` replies, no tokens, or a
+ * month whose usage is not all the selected preset's (the replies cannot be told apart by provider). The month cost is
+ * scaled by the replies' share of its tokens, so input charged for turns without a reply does not count.
+ */
+export function measuredPerMessage(
+  rows: readonly UsageRow[],
+  measured: MeasuredReplies | undefined,
+  preset: PresetId | null,
+): PerMessage | null {
+  if (measured === undefined || measured.replies < MEASURED_HINT_MIN_MESSAGES) return null;
+  if (preset === null || rows.length === 0 || rows.some((row) => row.provider !== preset)) return null;
+  const month = tally(rows);
+  if (month.tokens <= 0) return null;
+  const share = Math.min(1, measured.tokens / month.tokens);
+  return { costMicroUsd: Math.round((month.costMicroUsd * share) / measured.replies), messages: measured.replies };
+}
 
 export function registerAiSettingsIpc(ipc: IpcRouter, deps: AiSettingsDeps): void {
   const { settings, secrets, db } = deps;
@@ -178,16 +202,13 @@ export function registerAiSettingsIpc(ipc: IpcRouter, deps: AiSettingsDeps): voi
     const rows = db.loadUsage(monthStart, today);
     if (rows === undefined) return { kind: 'unavailable' };
     const month = tally(rows);
-    const replies = db.countReplies(Math.max(0, localDayStart(monthStart, deps.tzOffsetMin())));
+    const measured = db.measuredReplies(Math.max(0, localDayStart(monthStart, deps.tzOffsetMin())));
     return {
       kind: 'ok',
       day: tally(rows.filter((row) => row.day === today)),
       month,
       dailyTokenBudget: settings.get().ai.dailyTokenBudget,
-      perMessage:
-        replies !== undefined && replies >= MEASURED_HINT_MIN_MESSAGES
-          ? { costMicroUsd: Math.round(month.costMicroUsd / replies), messages: replies }
-          : null,
+      perMessage: measuredPerMessage(rows, measured, settings.get().ai.preset),
     };
   });
 

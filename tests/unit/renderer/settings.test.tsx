@@ -70,10 +70,26 @@ function fakeApi(initial: { view?: AiView; usage?: Usage; facts?: Fact[] } = {})
     resetAnswer: { ok: true } as ResponseOf<'ai:reset-keys'>,
   };
   const calls: unknown[][] = [];
+  const sectionListeners = new Set<(payload: { section: 'memory' }) => void>();
+  /** When set, `listMemory` / `usage` / `getAi` answers wait for `release()` (out-of-order answers). */
+  const held: { release: () => void }[] = [];
+  let hold = false;
+  const later = <T,>(answer: () => T): Promise<IpcResult<T>> => {
+    if (!hold) return ok(answer());
+    return new Promise((resolve) => {
+      // The answer is read when the request is sent (main's state at that time).
+      const data = answer();
+      held.push({
+        release: () => {
+          resolve({ ok: true, data });
+        },
+      });
+    });
+  };
   const api: SettingsApi = {
     getAi: () => {
       calls.push(['getAi']);
-      return state.getFails ? Promise.resolve({ ok: false, code: 'internal' }) : ok(state.view);
+      return state.getFails ? Promise.resolve({ ok: false, code: 'internal' }) : later(() => state.view);
     },
     setAi: (change) => {
       calls.push(['setAi', change]);
@@ -106,11 +122,11 @@ function fakeApi(initial: { view?: AiView; usage?: Usage; facts?: Fact[] } = {})
     },
     usage: () => {
       calls.push(['usage']);
-      return ok(state.usage);
+      return later(() => state.usage);
     },
     listMemory: () => {
       calls.push(['listMemory']);
-      return ok({ facts: state.facts });
+      return later(() => ({ facts: state.facts }));
     },
     updateMemory: (id, text) => {
       calls.push(['updateMemory', id, text]);
@@ -131,8 +147,24 @@ function fakeApi(initial: { view?: AiView; usage?: Usage; facts?: Fact[] } = {})
     openLink: (url) => {
       calls.push(['openLink', url]);
     },
+    onShowSection: (listener) => {
+      sectionListeners.add(listener);
+      return () => sectionListeners.delete(listener);
+    },
   };
-  return { api, state, calls, named: (name: string) => calls.filter((c) => c[0] === name) };
+  return {
+    api,
+    state,
+    calls,
+    named: (name: string) => calls.filter((c) => c[0] === name),
+    showSection: (section: 'memory') => {
+      for (const listener of sectionListeners) listener({ section });
+    },
+    holdAnswers: (on: boolean) => {
+      hold = on;
+    },
+    held,
+  };
 }
 
 async function setup(initial: Parameters<typeof fakeApi>[0] = {}) {
@@ -206,8 +238,34 @@ describe('settings: provider', () => {
     expect(radio('Claude Haiku').disabled).toBe(true);
     expect(radio('Claude Opus').disabled).toBe(true);
     expect(radio('Ollama').disabled).toBe(false);
-    const reason = screen.getByText(t('settings.provider.cloudDisabled'));
-    expect(radio('Claude Haiku').getAttribute('aria-describedby')).toContain(reason.id);
+    expect(screen.getByText(t('settings.provider.cloudDisabled'))).toBeTruthy();
+  });
+
+  it('a stored cloud preset without safeStorage shows only a notice: no model, key or check rows; not drawn as active', async () => {
+    await setup({ view: makeView({ preset: 'opus', secrets: 'no-secrets' }) });
+    expect(screen.getByText(t('settings.provider.cloudUnavailable'))).toBeTruthy();
+    expect(screen.queryByText('claude-opus-5-5')).toBeNull();
+    expect(screen.queryByLabelText(t('settings.key.label'))).toBeNull();
+    expect(screen.queryByRole('button', { name: t('settings.test.run') })).toBeNull();
+    const card = radio('Claude Opus').closest('label') as HTMLElement;
+    expect(card.className).toMatch(/cardDisabled/u);
+  });
+
+  it('the advanced cards are their own radio group with their own label', async () => {
+    await setup();
+    const groups = screen.getAllByRole('radiogroup');
+    expect(groups).toHaveLength(2);
+    expect(screen.getByRole('radiogroup', { name: t('settings.provider.title') })).toBeTruthy();
+    expect(screen.getByRole('radiogroup', { name: t('settings.provider.advancedGroup') })).toBeTruthy();
+  });
+
+  it('a locked keys file: the key row points to «Reset keys» instead of a field that would be refused', async () => {
+    await setup({
+      view: makeView({ preset: 'haiku', keysLocked: true }),
+    });
+    expect(screen.getByText(t('settings.key.lockedHint'))).toBeTruthy();
+    expect(screen.queryByLabelText(t('settings.key.label'))).toBeNull();
+    expect(screen.queryByRole('button', { name: t('settings.test.run') })).toBeNull();
   });
 
   it('the custom endpoint is saved with its address and model together; invalid shows the refusal', async () => {
@@ -239,6 +297,22 @@ describe('settings: provider', () => {
       'setAi',
       { preset: 'ollama', model: 'qwen3:8b', baseUrl: 'http://127.0.0.1:11434' },
     ]);
+  });
+
+  it('a saved connection keeps its form: the «saved» note and focus stay, the fields show the stored values', async () => {
+    const h = await setup();
+    await h.user.click(screen.getByText(t('settings.provider.advanced')));
+    await h.user.click(radio('OpenAI-сумісний'));
+    await h.user.type(screen.getByLabelText(t('settings.endpoint.desc.custom')), CUSTOM_URL);
+    await h.user.type(screen.getByLabelText(t('settings.model.desc.custom')), 'my-model');
+    const save = saveOf(screen.getByLabelText(t('settings.model.desc.custom')));
+    await h.user.click(save);
+    expect(h.state.view.preset).toBe('openai-compatible');
+    const form = save.closest('form') as HTMLElement;
+    expect(within(form).getByText(t('settings.saved'))).toBeTruthy();
+    expect(save.isConnected).toBe(true);
+    expect(document.activeElement).toBe(save);
+    expect(screen.getByLabelText<HTMLInputElement>(t('settings.model.desc.custom')).value).toBe('my-model');
   });
 });
 
@@ -306,8 +380,23 @@ describe('settings: the key is write-only', () => {
     expect(document.activeElement).toBe(remove);
     expect(h.named('clearKey')).toEqual([]);
     await h.user.click(remove);
+    h.state.view = makeView({ preset: 'haiku' });
     await h.user.click(screen.getByRole('button', { name: t('settings.key.clearConfirm.confirm') }));
     expect(h.named('clearKey')).toEqual([['clearKey', 'haiku']]);
+    // «Remove key» is gone with the key: focus goes to the key field.
+    expect(screen.queryByRole('button', { name: t('settings.key.clear') })).toBeNull();
+    expect(document.activeElement).toBe(keyField());
+  });
+
+  it('the opener is captured on the request: Esc returns focus to it even though the page turned inert', async () => {
+    const h = await setup({ facts: [fact(3, 'Любить чай')] });
+    const clear = screen.getByRole('button', { name: t('settings.memory.clear') });
+    clear.focus();
+    await h.user.keyboard('{Enter}');
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
+    expect(screen.getByRole('alertdialog').parentElement?.className).toMatch(/backdrop/u);
+    await h.user.keyboard('{Escape}');
+    expect(document.activeElement).toBe(clear);
   });
 });
 
@@ -321,6 +410,8 @@ describe('settings: reset keys (a keys file this version cannot use)', () => {
     expect(h.named('resetKeys')).toHaveLength(1);
     expect(screen.getByText(t('settings.keys.resetDone'))).toBeTruthy();
     expect(screen.queryByRole('button', { name: t('settings.keys.reset') })).toBeNull();
+    // The reset box is gone: focus lands on the provider heading.
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: t('settings.provider.title') }));
   });
 
   it('a failed reset says so', async () => {
@@ -368,6 +459,34 @@ describe('settings: daily limit', () => {
     await h.user.keyboard('{Enter}');
     expect(h.named('setAi')).toEqual([['setAi', { dailyTokenBudget: 120_000 }]]);
     expect(screen.getByText(t('settings.saved'))).toBeTruthy();
+    // A new value clears the old answer.
+    await h.user.type(field, '0');
+    expect(screen.queryByText(t('settings.saved'))).toBeNull();
+  });
+
+  it('Save is off while a limit is being saved (no double submit)', async () => {
+    const h = await setup();
+    const field = screen.getByLabelText<HTMLInputElement>(/Перевіряється перед кожним запитом/u);
+    let answer: (() => void) | undefined;
+    const setAi = h.api.setAi.bind(h.api);
+    h.api.setAi = (change) =>
+      new Promise((resolve) => {
+        answer = () => {
+          void setAi(change).then(resolve);
+        };
+      });
+    await h.user.clear(field);
+    await h.user.type(field, '120000');
+    await h.user.keyboard('{Enter}');
+    const save = saveOf(field);
+    expect(save).toHaveProperty('disabled', true);
+    await h.user.keyboard('{Enter}');
+    await act(async () => {
+      answer?.();
+      await Promise.resolve();
+    });
+    expect(h.named('setAi')).toHaveLength(1);
+    expect(save).toHaveProperty('disabled', false);
   });
 });
 
@@ -429,7 +548,7 @@ describe('settings: memory editor', () => {
 
   it('edit sends the new text; a refused edit (secret) shows why and keeps the field open', async () => {
     const h = await setup({ facts: [fact(3, 'Любить чай')] });
-    await h.user.click(screen.getByRole('button', { name: 'Змінити: Любить чай' }));
+    await h.user.click(screen.getByRole('button', { name: t('settings.memory.edit') }));
     const field = screen.getByLabelText<HTMLTextAreaElement>(t('settings.memory.editLabel'));
     expect(document.activeElement).toBe(field);
     h.state.updateAnswer = { ok: false, code: 'secret' };
@@ -448,11 +567,43 @@ describe('settings: memory editor', () => {
     expect(screen.queryByLabelText(t('settings.memory.editLabel'))).toBeNull();
   });
 
-  it('delete removes one fact', async () => {
+  it('delete asks first; confirmed → the fact goes and focus moves to the next row, then the heading', async () => {
     const h = await setup({ facts: [fact(3, 'Любить чай'), fact(2, 'Має кота')] });
-    await h.user.click(screen.getByRole('button', { name: 'Видалити: Має кота' }));
-    expect(h.named('deleteMemory')).toEqual([['deleteMemory', 2]]);
-    expect(screen.queryByText('Має кота')).toBeNull();
+    const deletes = () => screen.getAllByRole('button', { name: t('settings.memory.delete') });
+    // Named «Delete», described by the fact (the full text is not in the name).
+    expect(deletes()[0]?.getAttribute('aria-describedby')).toBe(screen.getByText('Любить чай').id);
+    await h.user.click(deletes()[0] as HTMLElement);
+    const dialog = screen.getByRole('alertdialog', { name: t('settings.memory.deleteConfirm.title') });
+    expect(dialog.textContent).toContain('Любить чай');
+    await h.user.keyboard('{Escape}');
+    expect(h.named('deleteMemory')).toEqual([]);
+    await h.user.click(deletes()[0] as HTMLElement);
+    await h.user.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: t('settings.memory.deleteConfirm.confirm') }),
+    );
+    expect(h.named('deleteMemory')).toEqual([['deleteMemory', 3]]);
+    expect(screen.queryByText('Любить чай')).toBeNull();
+    expect(document.activeElement).toBe(deletes()[0]);
+    await h.user.click(deletes()[0] as HTMLElement);
+    await h.user.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: t('settings.memory.deleteConfirm.confirm') }),
+    );
+    expect(screen.getByText(t('settings.memory.empty'))).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: t('settings.memory.title') }));
+  });
+
+  it('a refresh while a fact is being edited keeps the draft', async () => {
+    const h = await setup({ facts: [fact(3, 'Любить чай')] });
+    await h.user.click(screen.getByRole('button', { name: t('settings.memory.edit') }));
+    const field = screen.getByLabelText<HTMLTextAreaElement>(t('settings.memory.editLabel'));
+    await h.user.type(field, ' і каву');
+    // The chat touched the same fact meanwhile (a new stamp).
+    h.state.facts = [{ ...fact(3, 'Любить чай'), updatedAt: 99 }];
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+    });
+    expect(screen.getByLabelText<HTMLTextAreaElement>(t('settings.memory.editLabel')).value).toBe('Любить чай і каву');
   });
 
   it('clear all asks first (focus trapped, Esc cancels); confirmed → cleared with the count', async () => {
@@ -472,6 +623,7 @@ describe('settings: memory editor', () => {
     expect(h.named('clearMemory')).toHaveLength(1);
     expect(screen.getByText('Видалено 2 факти.')).toBeTruthy();
     expect(screen.getByText(t('settings.memory.empty'))).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: t('settings.memory.title') }));
   });
 
   it('a clear the DB refused shows not-stored and keeps the facts', async () => {
@@ -481,6 +633,53 @@ describe('settings: memory editor', () => {
     await h.user.click(screen.getByRole('button', { name: t('settings.memory.clearConfirm.confirm') }));
     expect(screen.getByText(t('settings.memory.result.not-stored'))).toBeTruthy();
     expect(screen.getByText('Любить чай')).toBeTruthy();
+  });
+
+  it('an older answer that arrives after a newer one is dropped (per slice)', async () => {
+    const h = await setup({ facts: [fact(1, 'Старий')] });
+    h.holdAnswers(true);
+    const focus = async () => {
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        await Promise.resolve();
+      });
+    };
+    h.state.facts = [fact(1, 'Перший')];
+    await focus();
+    h.state.facts = [fact(1, 'Другий')];
+    await focus();
+    const [first, second] = h.held.filter((_, i) => i % 2 === 1);
+    // Usage and memory each sent twice; the memory answers come second in each pair.
+    await act(async () => {
+      second?.release();
+      await Promise.resolve();
+    });
+    expect(screen.getByText('Другий')).toBeTruthy();
+    await act(async () => {
+      first?.release();
+      await Promise.resolve();
+    });
+    expect(screen.getByText('Другий')).toBeTruthy();
+    expect(screen.queryByText('Перший')).toBeNull();
+  });
+
+  it('settings:show-section memory focuses the memory heading (the chat «Open memory»)', async () => {
+    const h = await setup({ facts: [fact(1, 'Має кота')] });
+    act(() => {
+      h.showSection('memory');
+    });
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: t('settings.memory.title') }));
+  });
+
+  it('a show-section that arrives before the page has loaded is applied once the memory is shown', async () => {
+    const fake = fakeApi({ facts: [fact(1, 'Має кота')] });
+    const settings = createSettings(fake.api);
+    fake.showSection('memory');
+    render(<SettingsApp settings={settings} t={t} locale="uk" />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: t('settings.memory.title') }));
   });
 
   it('window focus re-reads the usage and the memory (a chat turn may have changed them)', async () => {

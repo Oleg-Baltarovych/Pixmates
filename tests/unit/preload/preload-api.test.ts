@@ -96,7 +96,7 @@ const SAMPLE_ARGS: Record<string, unknown[]> = {
   openLink: ['https://platform.claude.com/settings/billing'],
   close: [],
   getState: [],
-  openSettings: [],
+  openSettings: ['memory'],
   // settings (M2-17)
   getAi: [],
   setAi: [{ preset: 'haiku' }],
@@ -202,6 +202,7 @@ describe('preload API shape [security]', () => {
       'deleteMemory',
       'getAi',
       'listMemory',
+      'onShowSection',
       'openLink',
       'resetKeys',
       'setAi',

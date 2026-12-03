@@ -4,6 +4,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { SettingsApi, SettingsWindowApi } from '../shared/ipc.ts';
 import { CHANNEL } from '../shared/ipc-channels.ts';
+import { subscribe } from './subscribe.ts';
 
 const settings: SettingsApi = {
   getAi: () => ipcRenderer.invoke(CHANNEL.aiGet, {}),
@@ -20,6 +21,7 @@ const settings: SettingsApi = {
   openLink: (url) => {
     ipcRenderer.send(CHANNEL.openLink, { url });
   },
+  onShowSection: (listener) => subscribe(CHANNEL.settingsShowSection, listener),
 };
 
 const api: SettingsWindowApi = {

@@ -4,8 +4,12 @@
 // say); the page only shows the answers. Every action resolves to an outcome the component turns into a message:
 // a code from main, `rate-limited`, or `failed` (an IPC refusal or a rejected promise). Keys go one way: `setKey`
 // sends the pasted key (trimmed here too) and gets back a code, never the key.
+// Answers can arrive out of order (a focus refresh racing a save): each slice (AI view, usage, memory) counts its
+// requests and keeps only the answer to the latest one (M2-23 review).
+// `settings:show-section` (the chat's «Open memory») is subscribed here, before the page renders, and kept as a
+// request the page acts on once the section exists.
 import { createStore, type StoreApi } from 'zustand/vanilla';
-import type { IpcResult, KeyedPreset, ResponseOf, SettingsApi } from '../../shared/ipc.ts';
+import type { IpcResult, KeyedPreset, ResponseOf, SettingsApi, SettingsSection } from '../../shared/ipc.ts';
 
 export type AiView = ResponseOf<'ai:get'>;
 export type AiChange = Parameters<SettingsApi['setAi']>[0];
@@ -39,6 +43,8 @@ export interface SettingsView {
   readonly usage: Usage | undefined;
   /** Undefined until read (or when the read failed). */
   readonly facts: readonly MemoryFact[] | undefined;
+  /** The latest «show this section» from main; `seq` grows per request, so the same section can be asked again. */
+  readonly showSection: { readonly section: SettingsSection; readonly seq: number } | undefined;
 }
 
 export interface SettingsActions {
@@ -76,20 +82,40 @@ async function call<T>(promise: Promise<IpcResult<T>>): Promise<IpcResult<T> | u
 }
 
 export function createSettings(api: SettingsApi): Settings {
-  const store = createStore<SettingsView>(() => ({ ai: { kind: 'loading' }, usage: undefined, facts: undefined }));
+  const store = createStore<SettingsView>(() => ({
+    ai: { kind: 'loading' },
+    usage: undefined,
+    facts: undefined,
+    showSection: undefined,
+  }));
+  api.onShowSection(({ section }) => {
+    store.setState({ showSection: { section, seq: (store.getState().showSection?.seq ?? 0) + 1 } });
+  });
+
+  /** Per-slice request counters: an answer is applied only if no later request of its slice was sent. */
+  const latest = { ai: 0, usage: 0, memory: 0 };
+  const ticket = (slice: keyof typeof latest): (() => boolean) => {
+    latest[slice] += 1;
+    const mine = latest[slice];
+    return () => latest[slice] === mine;
+  };
 
   const readAi = async (): Promise<void> => {
+    const current = ticket('ai');
     const result = await call(api.getAi());
+    if (!current()) return;
     if (result?.ok === true) store.setState({ ai: { kind: 'ready', view: result.data } });
     else if (store.getState().ai.kind === 'loading') store.setState({ ai: { kind: 'failed' } });
   };
   const readUsage = async (): Promise<void> => {
+    const current = ticket('usage');
     const result = await call(api.usage());
-    if (result?.ok === true) store.setState({ usage: result.data });
+    if (current() && result?.ok === true) store.setState({ usage: result.data });
   };
   const readMemory = async (): Promise<void> => {
+    const current = ticket('memory');
     const result = await call(api.listMemory());
-    if (result?.ok === true) store.setState({ facts: result.data.facts });
+    if (current() && result?.ok === true) store.setState({ facts: result.data.facts });
   };
   const view = (): AiView | undefined => {
     const { ai } = store.getState();
@@ -104,10 +130,12 @@ export function createSettings(api: SettingsApi): Settings {
       await Promise.all([readUsage(), readMemory()]);
     },
     async setAi(change) {
+      const current = ticket('ai');
       const result = await call(api.setAi(change));
       if (result?.ok !== true) return failure(result);
       if (!result.data.ok) return result.data.code;
-      store.setState({ ai: { kind: 'ready', view: result.data.view } });
+      // A later read or save of the view answered meanwhile: that one is newer.
+      if (current()) store.setState({ ai: { kind: 'ready', view: result.data.view } });
       // A new budget changes the meter's limit.
       if (change.dailyTokenBudget !== undefined) await readUsage();
       return 'ok';

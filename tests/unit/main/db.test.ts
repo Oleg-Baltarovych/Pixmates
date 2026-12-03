@@ -1034,6 +1034,42 @@ describe('memory fact edit (M2-23)', () => {
     expect(db.loadMemoryFacts(10).map((f) => f.text)).toEqual(['Has a cat.', 'LIKES TEA.']);
   });
 
+  it('a duplicate differing only in spacing or case is refused and leaves both facts as they were', () => {
+    const { db } = open();
+    const a = db.addMemoryFact(fact('Likes green tea.', null));
+    const b = db.addMemoryFact(fact('Has a cat.', null));
+    if (!a.ok || !b.ok) throw new Error('the facts must be stored');
+    expect(db.updateMemoryFact(b.id, '\tLIKES  green TEA. ', NOW + 5)).toEqual({ ok: false, code: 'duplicate' });
+    expect(db.loadMemoryFacts(10)).toEqual([
+      expect.objectContaining({ id: b.id, text: 'Has a cat.', source: 'model', updatedAt: NOW }),
+      expect.objectContaining({ id: a.id, text: 'Likes green tea.', source: 'model', updatedAt: NOW }),
+    ]);
+  });
+
+  it('saving a fact with its own text (once cleaned) is a no-op success: source and updatedAt stay', () => {
+    const { db } = open();
+    const a = db.addMemoryFact(fact('Likes tea.', null));
+    if (!a.ok) throw new Error('the fact must be stored');
+    expect(db.updateMemoryFact(a.id, '  Likes tea.​ ', NOW + 5)).toEqual({ ok: true });
+    expect(db.loadMemoryFacts(10)).toEqual([
+      expect.objectContaining({ id: a.id, text: 'Likes tea.', source: 'model', updatedAt: NOW }),
+    ]);
+    // Still the model's own untouched fact: remember_fact's guarded undo may remove it.
+    expect(db.deleteMemoryFact(a.id, { source: 'model', createdAt: NOW })).toBe(true);
+  });
+
+  it('a real edit makes a model fact the user own; a missing id is not-found and changes nothing', () => {
+    const { db } = open();
+    const a = db.addMemoryFact(fact('Likes tea.', null));
+    if (!a.ok) throw new Error('the fact must be stored');
+    expect(db.updateMemoryFact(a.id + 1, 'Likes coffee.', NOW + 1)).toEqual({ ok: false, code: 'not-found' });
+    expect(db.loadMemoryFacts(10)).toEqual([expect.objectContaining({ text: 'Likes tea.', source: 'model' })]);
+    expect(db.updateMemoryFact(a.id, 'Likes coffee.', NOW + 1)).toEqual({ ok: true });
+    expect(db.loadMemoryFacts(10)).toEqual([
+      expect.objectContaining({ id: a.id, text: 'Likes coffee.', source: 'user', updatedAt: NOW + 1 }),
+    ]);
+  });
+
   it('a text outside the schema (empty once cleaned, over the cap) or a bad id / stamp is a caller bug', () => {
     const { db } = open();
     const a = db.addMemoryFact(fact('Likes tea.', null));
@@ -1058,23 +1094,27 @@ describe('measured replies (M2-23)', () => {
     taint: [],
   });
 
-  it('counts model replies (with token counts) from a stamp on; template lines and user rows do not count', () => {
+  it('counts model replies (with token counts) from a stamp on and sums their tokens; template lines, user rows and aborted turns do not count', () => {
     const { db } = open();
     const id = db.startConversation('pixmates.maid', NOW - DAY_MS);
     if (id === undefined) throw new Error('the conversation must be stored');
     db.addMessage(reply(id, NOW - DAY_MS, 10));
     db.addMessage(reply(id, NOW, 10));
+    // A template line (no model call): no token counts.
     db.addMessage(reply(id, NOW + 1, null));
+    // The user row of every turn, also of an aborted / failed one (which stores no assistant row).
     db.addMessage({ ...reply(id, NOW + 2, null), role: 'user', emotion: null });
+    db.addMessage({ ...reply(id, NOW + 2, 7), role: 'user', emotion: null });
     db.addMessage(reply(id, NOW + 3, 0));
-    expect(db.countReplies(NOW)).toBe(2);
-    expect(db.countReplies(NOW - DAY_MS)).toBe(3);
-    expect(() => db.countReplies(-1)).toThrow(TypeError);
+    expect(db.measuredReplies(NOW)).toEqual({ replies: 2, tokens: 20 });
+    expect(db.measuredReplies(NOW - DAY_MS)).toEqual({ replies: 3, tokens: 40 });
+    expect(db.measuredReplies(NOW + 4)).toEqual({ replies: 0, tokens: 0 });
+    expect(() => db.measuredReplies(-1)).toThrow(TypeError);
   });
 
   it('an unreadable database → undefined', () => {
     mkdirSync(file());
-    expect(open().db.countReplies(NOW)).toBeUndefined();
+    expect(open().db.measuredReplies(NOW)).toBeUndefined();
   });
 });
 

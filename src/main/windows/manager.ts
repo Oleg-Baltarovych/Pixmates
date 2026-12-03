@@ -2,7 +2,9 @@
 // close and destroyed by its controller (`chat/controller.ts`) after `CHAT_KEEP_HIDDEN_MS`; settings and the radial
 // menu (ADR 015) created and destroyed each time. All windows come from the hardened factory in secure.ts.
 import type { BrowserWindow, BrowserWindowConstructorOptions } from 'electron';
+import { CHANNEL, type SettingsSection } from '../../shared/ipc.ts';
 import type { WindowRole } from '../../shared/windows.ts';
+import { sendEvent } from '../ipc/handle.ts';
 import type { PathContext } from './paths.ts';
 import { createSecureWindow } from './secure.ts';
 
@@ -98,6 +100,10 @@ export class WindowManager {
   #stage: BrowserWindow | undefined;
   #chat: BrowserWindow | undefined;
   #settings: BrowserWindow | undefined;
+  /** The settings page finished loading (its `settings:show-section` listener is up). */
+  #settingsLoaded = false;
+  /** A section asked for before the settings page loaded. */
+  #pendingSection: SettingsSection | undefined;
   #menu: BrowserWindow | undefined;
   #quitting = false;
 
@@ -209,21 +215,43 @@ export class WindowManager {
     this.windowOf('chat')?.destroy();
   }
 
-  showSettings(): void {
+  /**
+   * Opens or focuses the settings window; `section` (M2-23 review, the chat's «Open memory») is pushed as
+   * `settings:show-section` once the page has loaded (at once when it already has).
+   */
+  showSettings(section?: SettingsSection): void {
     const existing = this.windowOf('settings');
     if (existing) {
       existing.show();
       existing.focus();
+      if (section !== undefined) {
+        if (this.#settingsLoaded) this.#showSection(section);
+        else this.#pendingSection = section;
+      }
       return;
     }
     const win = createSecureWindow({ role: 'settings', paths: this.#paths, window: SETTINGS_WINDOW });
+    this.#settingsLoaded = false;
+    this.#pendingSection = section;
     win.once('ready-to-show', () => {
       win.show();
     });
+    win.webContents.on('did-finish-load', () => {
+      this.#settingsLoaded = true;
+      const pending = this.#pendingSection;
+      this.#pendingSection = undefined;
+      if (pending !== undefined) this.#showSection(pending);
+    });
     win.on('closed', () => {
       this.#settings = undefined;
+      this.#settingsLoaded = false;
+      this.#pendingSection = undefined;
     });
     this.#settings = win;
+  }
+
+  #showSection(section: SettingsSection): void {
+    sendEvent((role) => this.windowOf(role)?.webContents, 'settings', CHANNEL.settingsShowSection, { section });
   }
 
   /**

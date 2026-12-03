@@ -117,7 +117,22 @@ describe('the other chat → main messages', () => {
     expect(accepts(s, { requestId: REQUEST_ID, x: 1 })).toBe(false);
   });
 
-  it.each([CHANNEL.chatNew, CHANNEL.chatClose, CHANNEL.chatOpenSettings])('%s takes an empty object', (channel) => {
+  it('open-settings takes nothing or a known section (strict); settings:show-section names one', () => {
+    const s = IPC[CHANNEL.chatOpenSettings].request;
+    expect(accepts(s, {})).toBe(true);
+    expect(accepts(s, { section: 'memory' })).toBe(true);
+    expect(accepts(s, { section: 'ai' })).toBe(false);
+    expect(accepts(s, { section: 'memory', x: 1 })).toBe(false);
+    expect(accepts(s, { x: 1 })).toBe(false);
+    expect(accepts(s, undefined)).toBe(false);
+    const e = IPC[CHANNEL.settingsShowSection].payload;
+    expect(accepts(e, { section: 'memory' })).toBe(true);
+    expect(accepts(e, {})).toBe(false);
+    expect(accepts(e, { section: '#memory' })).toBe(false);
+    expect(accepts(e, { section: 'memory', x: 1 })).toBe(false);
+  });
+
+  it.each([CHANNEL.chatNew, CHANNEL.chatClose])('%s takes an empty object', (channel) => {
     const s = IPC[channel].request;
     expect(accepts(s, {})).toBe(true);
     expect(accepts(s, { x: 1 })).toBe(false);
@@ -566,6 +581,7 @@ describe('directions and window roles (M2-17)', () => {
     [CHANNEL.memoryUpdate, 'invoke'],
     [CHANNEL.memoryDelete, 'invoke'],
     [CHANNEL.memoryClear, 'invoke'],
+    [CHANNEL.settingsShowSection, 'event'],
   ] as const;
 
   it.each(CHAT)('%s is a %s channel of the chat window only', (channel, kind) => {

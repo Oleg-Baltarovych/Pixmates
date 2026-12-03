@@ -48,6 +48,14 @@
   --code-ink: #f4eeff;
   /* Focus ring on the code panel (the same dark panel in both themes; 11+ : 1 on --code-bg). */
   --focus-on-code: #ffd166;
+  /* Settings tags (≥ 4.5 : 1 ink on fill in both themes) and the modal scrim. */
+  --tag-rec: var(--mustard);
+  --tag-rec-ink: #2a2238;
+  --tag-free: var(--herb);
+  --tag-free-ink: #ffffff;
+  --tag-pricey: #ffd6a8;
+  --tag-pricey-ink: #5c2a00;
+  --scrim: rgba(42, 34, 56, 0.45);
 
   /* Type (UI-GUIDE §2.2). */
   --font-body: 'Rubik', 'Segoe UI', sans-serif;
@@ -98,5 +106,12 @@
     --primary-ink: #10210e;
     --primary-hover: #95dc90;
     --tool-icon: #8fb4ff;
+    --tag-rec: #5a4312;
+    --tag-rec-ink: #ffe2a0;
+    --tag-free: #23452a;
+    --tag-free-ink: #b9f0b4;
+    --tag-pricey: #5a2a10;
+    --tag-pricey-ink: #ffd6a8;
+    --scrim: rgba(0, 0, 0, 0.6);
   }
 }

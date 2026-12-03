@@ -103,7 +103,8 @@ export interface SecretsStore {
   /** The file is there but this version cannot use it (`setKey` / `clearKey` refuse): «Reset keys» is the way out. */
   locked(): boolean;
   /**
-   * «Reset keys» (M2-23, the user confirmed): a locked file is moved to `SECRETS_BACKUP_FILE` (replacing an older one)
+   * «Reset keys» (M2-23, the user confirmed): a locked file is moved to `SECRETS_BACKUP_FILE` (replacing an older one,
+   * which is restored when the move fails)
    * and the store starts empty; a readable file has every key removed (a readable key is never copied aside).
    */
   reset(): ResetResult;
@@ -115,6 +116,8 @@ export interface SecretsOptions {
   readonly log: (message: string) => void;
   /** Electron's `safeStorage` (usable after `app` ready), a fake in tests. */
   readonly safeStorage: SafeStorageLike;
+  /** `fs.renameSync`; tests inject a failing one for `reset`'s recovery path. */
+  readonly renameSync?: (from: string, to: string) => void;
 }
 
 const blobSchema = z.base64().min(1).max(BLOB_MAX_CHARS);
@@ -142,7 +145,7 @@ type FileRead =
   /** Unreadable or unknown: no keys, never overwritten. */
   | { readonly kind: 'locked'; readonly refusal: WriteRefusal };
 
-export function openSecrets({ dir, log, safeStorage }: SecretsOptions): SecretsStore {
+export function openSecrets({ dir, log, safeStorage, renameSync: rename = renameSync }: SecretsOptions): SecretsStore {
   const path = join(dir, SECRETS_FILE);
   const report = (why: string): void => {
     log(`[secrets] ${SECRETS_FILE} ${why}`);
@@ -259,13 +262,36 @@ export function openSecrets({ dir, log, safeStorage }: SecretsOptions): SecretsS
         report('reset: every key removed');
         return { ok: true };
       }
+      // The older backup is moved aside (never deleted first), the locked file takes its name, then the aside copy
+      // goes; a failed main move puts the older backup back. Only a file is replaced: a directory as the backup fails.
+      const backup = join(dir, SECRETS_BACKUP_FILE);
+      const aside = `${backup}.old`;
+      let movedAside = false;
       try {
-        // Only a file is replaced: a directory named like the backup makes `rmSync` (no `recursive`) throw.
-        rmSync(join(dir, SECRETS_BACKUP_FILE), { force: true });
-        renameSync(path, join(dir, SECRETS_BACKUP_FILE));
+        if (exists(backup)) {
+          if (!statSync(backup).isFile()) throw Object.assign(new Error('backup is not a file'), { code: 'EISDIR' });
+          rmSync(aside, { force: true });
+          rename(backup, aside);
+          movedAside = true;
+        }
+        rename(path, backup);
       } catch (error) {
+        if (movedAside) {
+          try {
+            rename(aside, backup);
+          } catch (restore) {
+            report(`older backup left as ${SECRETS_BACKUP_FILE}.old (${errorCode(restore)})`);
+          }
+        }
         report(`not reset (${errorCode(error)}): kept as it is`);
         return { ok: false, code: 'write-failed' };
+      }
+      if (movedAside) {
+        try {
+          rmSync(aside, { force: true });
+        } catch (error) {
+          report(`older backup not removed (${errorCode(error)})`);
+        }
       }
       entries = {};
       locked = undefined;
@@ -274,6 +300,16 @@ export function openSecrets({ dir, log, safeStorage }: SecretsOptions): SecretsS
       return { ok: true };
     },
   };
+}
+
+/** Something (a file or not) is at `target`. */
+function exists(target: string): boolean {
+  try {
+    statSync(target);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The stored entries (empty when missing), or `locked` (logged): the file is there but this version cannot use it. */

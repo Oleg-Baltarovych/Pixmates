@@ -1,7 +1,11 @@
 // The memory editor (plan M2-23, D-40, SPEC §6.5): every saved fact with who saved it, edit (the fact becomes the
 // user's; main cleans the text and refuses a duplicate or secret-like text), delete, and «clear all» behind a
 // confirmation. The count against `MEMORY_FACTS.storedMax` shows why `remember_fact` may answer «memory is full» (no
-// eviction: the user decides what goes). The chat's «memory is full» trace line opens settings here.
+// eviction: the user decides what goes). The chat's «memory is full» trace line opens settings here
+// (`settings:show-section` focuses `MEMORY_HEADING_ID`). Deleting one fact asks first too (rules/ui.md); focus then
+// goes to the next row's «Delete», or the heading when none is left. Row buttons are named «Edit» / «Delete» and
+// described by the fact's text (no full fact in the accessible name). Rows are keyed by id, so a refresh while a row
+// is being edited keeps the draft.
 import { useEffect, useId, useRef, useState, type SubmitEvent } from 'react';
 import { useStore } from 'zustand';
 import { MEMORY_FACTS } from '../../content/ai.ts';
@@ -23,17 +27,23 @@ const failureNote = (outcome: 'rate-limited' | 'failed'): Note => ({
   tone: 'bad',
 });
 
+/** The memory heading: `settings:show-section` and the focus fallbacks land here (tabIndex -1). */
+export const MEMORY_HEADING_ID = 'settings-memory-title';
+
 function FactItem({
   fact,
   settings,
   t,
   onNote,
+  onDelete,
 }: {
   readonly fact: MemoryFact;
   readonly settings: Settings;
   readonly t: Translate;
   readonly onNote: (note: Note) => void;
+  readonly onDelete: (fact: MemoryFact) => void;
 }) {
+  const textId = useId();
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(fact.text);
   const editId = useId();
@@ -109,7 +119,9 @@ function FactItem({
 
   return (
     <li className={styles.fact}>
-      <span className={styles.factText}>{fact.text}</span>
+      <span id={textId} className={styles.factText}>
+        {fact.text}
+      </span>
       <span className={cx(styles.tag, fact.source === 'user' ? styles.tagFree : styles.tagRec)}>
         {t(fact.source === 'user' ? 'settings.memory.source.user' : 'settings.memory.source.model')}
       </span>
@@ -118,7 +130,7 @@ function FactItem({
           type="button"
           ref={editButtonRef}
           className={styles.small}
-          aria-label={t('settings.memory.editFact', { text: fact.text })}
+          aria-describedby={textId}
           onClick={() => {
             setText(fact.text);
             setEditing(true);
@@ -129,12 +141,10 @@ function FactItem({
         <button
           type="button"
           className={styles.small}
-          aria-label={t('settings.memory.deleteFact', { text: fact.text })}
+          data-fact-delete=""
+          aria-describedby={textId}
           onClick={() => {
-            void settings.actions.deleteFact(fact.id).then((outcome) => {
-              if (outcome === 'rate-limited' || outcome === 'failed') onNote(failureNote(outcome));
-              else if (outcome === 'gone') onNote({ key: 'settings.memory.deleteFailed', tone: 'bad' });
-            });
+            onDelete(fact);
           }}
         >
           {t('settings.memory.delete')}
@@ -155,6 +165,7 @@ export function MemoryEditor({
 }) {
   const facts = useStore(settings.store, (s) => s.facts);
   const [note, setNote] = useState<Note>();
+  const listRef = useRef<HTMLUListElement>(null);
   if (facts === undefined) return null;
   const full = facts.length >= MEMORY_FACTS.storedMax;
 
@@ -163,20 +174,41 @@ export function MemoryEditor({
       title: 'settings.memory.clearConfirm.title',
       body: 'settings.memory.clearConfirm.body',
       confirm: 'settings.memory.clearConfirm.confirm',
-      onConfirm: () => {
-        void settings.actions.clearMemory().then((outcome) => {
-          if (outcome.kind === 'ok')
-            setNote({ key: 'settings.memory.cleared', values: { count: outcome.deleted }, tone: 'ok' });
-          else if (outcome.kind === 'not-stored') setNote({ key: 'settings.memory.result.not-stored', tone: 'bad' });
-          else setNote(failureNote(outcome.kind));
-        });
+      onConfirm: async () => {
+        const outcome = await settings.actions.clearMemory();
+        if (outcome.kind === 'ok')
+          setNote({ key: 'settings.memory.cleared', values: { count: outcome.deleted }, tone: 'ok' });
+        else if (outcome.kind === 'not-stored') setNote({ key: 'settings.memory.result.not-stored', tone: 'bad' });
+        else setNote(failureNote(outcome.kind));
       },
+      // «Clear all» is gone once the list is empty.
+      fallbackFocus: () => document.getElementById(MEMORY_HEADING_ID),
+    });
+  };
+
+  const heading = (): HTMLElement | null => document.getElementById(MEMORY_HEADING_ID);
+
+  const remove = (fact: MemoryFact): void => {
+    const index = facts.findIndex((f) => f.id === fact.id);
+    confirm({
+      title: 'settings.memory.deleteConfirm.title',
+      body: 'settings.memory.deleteConfirm.body',
+      bodyValues: { text: fact.text },
+      confirm: 'settings.memory.deleteConfirm.confirm',
+      onConfirm: async () => {
+        const outcome = await settings.actions.deleteFact(fact.id);
+        if (outcome === 'rate-limited' || outcome === 'failed') setNote(failureNote(outcome));
+        else if (outcome === 'gone') setNote({ key: 'settings.memory.deleteFailed', tone: 'bad' });
+      },
+      // The row is gone: the next row (now at the same place) takes focus, else the heading.
+      fallbackFocus: () =>
+        listRef.current?.querySelectorAll<HTMLButtonElement>('button[data-fact-delete]')[index] ?? heading(),
     });
   };
 
   return (
-    <section id="memory" className={styles.section} aria-labelledby="settings-memory-title">
-      <h2 id="settings-memory-title" className={styles.subTitle}>
+    <section id="memory" className={styles.section} aria-labelledby={MEMORY_HEADING_ID}>
+      <h2 id={MEMORY_HEADING_ID} className={styles.subTitle} tabIndex={-1}>
         {t('settings.memory.title')}
       </h2>
       <p className={styles.intro}>{t('settings.memory.desc')}</p>
@@ -185,15 +217,9 @@ export function MemoryEditor({
       {facts.length === 0 ? (
         <p className={styles.prose}>{t('settings.memory.empty')}</p>
       ) : (
-        <ul className={styles.facts} aria-label={t('settings.memory.list')}>
+        <ul ref={listRef} className={styles.facts} aria-label={t('settings.memory.list')}>
           {facts.map((fact) => (
-            <FactItem
-              key={`${String(fact.id)}:${String(fact.updatedAt)}`}
-              fact={fact}
-              settings={settings}
-              t={t}
-              onNote={setNote}
-            />
+            <FactItem key={fact.id} fact={fact} settings={settings} t={t} onNote={setNote} onDelete={remove} />
           ))}
         </ul>
       )}

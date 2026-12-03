@@ -474,7 +474,7 @@ describe('chat bubble: the way to settings (M2-23, chat:open-settings)', () => {
   it('the disabled card has a «Settings» button', async () => {
     const h = await setup(makeState({ status: { kind: 'disabled', reason: 'no-key' } }));
     await h.user.click(screen.getByRole('button', { name: t('chat.openSettings') }));
-    expect(h.named('settings')).toHaveLength(1);
+    expect(h.named('settings')).toEqual([['settings']]);
   });
 
   it('ends a settings change fixes carry the button; transient or self-made ends do not', async () => {
@@ -514,7 +514,7 @@ describe('chat bubble: the way to settings (M2-23, chat:open-settings)', () => {
       },
     );
     await h.user.click(within(log()).getByRole('button', { name: t('chat.trace.openMemory') }));
-    expect(h.named('settings')).toHaveLength(1);
+    expect(h.named('settings')).toEqual([['settings', 'memory']]);
   });
 });
 

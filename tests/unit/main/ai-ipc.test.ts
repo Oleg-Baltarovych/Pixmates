@@ -19,10 +19,10 @@ import { registerAiSettingsIpc, type AiSettingsDeps } from '../../../src/main/ai
 import { registerOpenLinkIpc } from '../../../src/main/app/open-link-ipc.ts';
 import { registerChatIpc, type ChatIpcHandlers } from '../../../src/main/chat/ipc.ts';
 import { IpcRouter, type IpcMainLike, type SenderRegistry } from '../../../src/main/ipc/handle.ts';
-import type { StoredFact, UpdateFactResult, UsageRow } from '../../../src/main/storage/db.ts';
+import type { MeasuredReplies, StoredFact, UpdateFactResult, UsageRow } from '../../../src/main/storage/db.ts';
 import { openSecrets, type SafeStorageLike, type SecretsStore } from '../../../src/main/storage/secrets.ts';
 import { DEFAULT_SETTINGS, type Settings } from '../../../src/main/storage/settings.ts';
-import { CHANNEL, IPC, type ResponseOf } from '../../../src/shared/ipc.ts';
+import { CHANNEL, IPC, type ResponseOf, type SettingsSection } from '../../../src/shared/ipc.ts';
 import { WINDOW_ROLES, type WindowRole } from '../../../src/shared/windows.ts';
 
 /** Fake keys only. */
@@ -85,7 +85,7 @@ function fakeDb(
   facts: StoredFact[] = [],
   usage: readonly UsageRow[] | 'unreadable' = [],
   writable = true,
-  replies: number | undefined = 0,
+  measured: MeasuredReplies | undefined = { replies: 0, tokens: 0 },
 ) {
   const rows = [...facts];
   return {
@@ -119,9 +119,9 @@ function fakeDb(
       if (old) rows[at] = { ...old, text, source: 'user', updatedAt };
       return { ok: true };
     },
-    countReplies(fromMs: number) {
+    measuredReplies(fromMs: number) {
       this.replyQueries.push(fromMs);
-      return replies;
+      return measured;
     },
     loadUsage(from: number, to: number) {
       this.usageQueries.push([from, to]);
@@ -174,7 +174,7 @@ function rig(
   const router = new IpcRouter(fake.ipcMain, registry);
   const undone: number[] = [];
   const opened: string[] = [];
-  let settingsOpened = 0;
+  const settingsOpened: (SettingsSection | undefined)[] = [];
   registerAiSettingsIpc(router, {
     settings,
     secrets,
@@ -202,8 +202,8 @@ function rig(
       ackPrivacy: () => undefined,
       close: () => undefined,
       getState: () => CHAT_STATE,
-      openSettings: () => {
-        settingsOpened += 1;
+      openSettings: (section) => {
+        settingsOpened.push(section);
       },
       ...chat,
     },
@@ -214,7 +214,7 @@ function rig(
     (url) => opened.push(url),
     () => ms,
   );
-  return { ...fake, router, settings, db, undone, opened, settingsOpened: () => settingsOpened };
+  return { ...fake, router, settings, db, undone, opened, settingsOpened };
 }
 
 const SETTINGS_SAMPLES: Record<string, unknown> = {
@@ -458,14 +458,16 @@ describe('ai:reset-keys (M2-23: «Reset keys» for a keys file this version cann
 });
 
 describe('chat:open-settings (M2-23)', () => {
-  it('the chat window asks main to open settings; any other window is refused', async () => {
+  it('the chat window asks main to open settings (at a section when given); other windows and bad sections are refused', async () => {
     const { call, settingsOpened } = rig();
     await call(CHANNEL.chatOpenSettings, {}, 'chat');
-    expect(settingsOpened()).toBe(1);
+    await call(CHANNEL.chatOpenSettings, { section: 'memory' }, 'chat');
+    expect(settingsOpened).toEqual([undefined, 'memory']);
     await call(CHANNEL.chatOpenSettings, {}, 'settings');
-    await call(CHANNEL.chatOpenSettings, {}, 'stage');
+    await call(CHANNEL.chatOpenSettings, { section: 'memory' }, 'stage');
     await call(CHANNEL.chatOpenSettings, { x: 1 }, 'chat');
-    expect(settingsOpened()).toBe(1);
+    await call(CHANNEL.chatOpenSettings, { section: 'keys' }, 'chat');
+    expect(settingsOpened).toEqual([undefined, 'memory']);
   });
 });
 
@@ -695,25 +697,48 @@ describe('usage and memory', () => {
     expect(db.usageQueries).toEqual([[monthStart, today]]);
   });
 
-  it('ai:usage: the measured cost per message = month cost ÷ model replies this month, once enough replies exist', async () => {
+  it('ai:usage: the measured cost per message = month cost per token × tokens per model reply, once enough replies exist', async () => {
+    // 165 tokens cost 33 µUSD this month; the replies hold all of them.
     const usage = [row(monthStart, 100, 50, 30), row(today, 10, 5, 3)];
-    const ask = async (replies: number | undefined) => {
-      const db = fakeDb([], usage, true, replies);
-      const answer = await rig({}, fakeSettings(), db).call(CHANNEL.aiUsage, {});
+    const ask = async (measured: MeasuredReplies | undefined, preset: Settings['ai']['preset'] = 'haiku') => {
+      const db = fakeDb([], usage, true, measured);
+      const answer = await rig({}, fakeSettings({ preset }), db).call(CHANNEL.aiUsage, {});
       return { answer, db };
     };
-    const enough = await ask(MEASURED_HINT_MIN_MESSAGES);
+    const n = MEASURED_HINT_MIN_MESSAGES;
+    const enough = await ask({ replies: n, tokens: 165 });
     expect(enough.answer).toMatchObject({
       ok: true,
-      data: {
-        perMessage: { costMicroUsd: Math.round(33 / MEASURED_HINT_MIN_MESSAGES), messages: MEASURED_HINT_MIN_MESSAGES },
-      },
+      data: { perMessage: { costMicroUsd: Math.round(33 / n), messages: n } },
     });
     // From the local month start (UTC here, tz 0).
     expect(enough.db.replyQueries).toEqual([monthStart * DAY_MS]);
-    for (const replies of [MEASURED_HINT_MIN_MESSAGES - 1, 0, undefined]) {
-      expect((await ask(replies)).answer).toMatchObject({ ok: true, data: { perMessage: null } });
+    for (const measured of [{ replies: n - 1, tokens: 165 }, { replies: 0, tokens: 0 }, undefined]) {
+      expect((await ask(measured)).answer).toMatchObject({ ok: true, data: { perMessage: null } });
     }
+    // Another preset is selected now: this month's figure is not its cost.
+    expect((await ask({ replies: n, tokens: 165 }, 'opus')).answer).toMatchObject({ data: { perMessage: null } });
+    expect((await ask({ replies: n, tokens: 165 }, null)).answer).toMatchObject({ data: { perMessage: null } });
+  });
+
+  it('ai:usage: a month with usage of two providers has no measured cost per message', async () => {
+    const opus: UsageRow = { ...row(today, 10, 5, 300), provider: 'opus', model: 'claude-opus-5-5' };
+    const db = fakeDb([], [row(monthStart, 100, 50, 30), opus], true, {
+      replies: MEASURED_HINT_MIN_MESSAGES,
+      tokens: 165,
+    });
+    const answer = await rig({}, fakeSettings({ preset: 'haiku' }), db).call(CHANNEL.aiUsage, {});
+    expect(answer).toMatchObject({ ok: true, data: { kind: 'ok', perMessage: null } });
+  });
+
+  it('ai:usage: tokens charged for failed or aborted turns (no reply row) do not raise the cost per message', async () => {
+    // 150 tokens of replies + 150 tokens charged for unfinished steps; 60 µUSD in all.
+    const usage = [row(monthStart, 200, 100, 60)];
+    const n = MEASURED_HINT_MIN_MESSAGES;
+    const db = fakeDb([], usage, true, { replies: n, tokens: 150 });
+    const answer = await rig({}, fakeSettings({ preset: 'haiku' }), db).call(CHANNEL.aiUsage, {});
+    // Only the replies' share: 60 × 150/300 = 30 µUSD over n replies (not 60 / n).
+    expect(answer).toMatchObject({ data: { perMessage: { costMicroUsd: Math.round(30 / n), messages: n } } });
   });
 
   it('ai:usage: an unreadable table → unavailable', async () => {
@@ -783,6 +808,13 @@ describe('usage and memory', () => {
   it('memory:update refuses text that looks like a secret (as remember_fact does); the fact is unchanged', async () => {
     const db = fakeDb([fact(3, 'likes tea')]);
     expect(await rig({}, fakeSettings(), db).call(CHANNEL.memoryUpdate, { id: 3, text: `my key ${KEY}` })).toEqual({
+      ok: true,
+      data: { ok: false, code: 'secret' },
+    });
+    expect(db.rows.map((f) => f.text)).toEqual(['likes tea']);
+    // Full-width «ｓｋ－ａｎｔ－…» folds to a key under NFKC.
+    const wide = 'my key ｓｋ－ａｎｔ－ａｐｉ０３Ａｂｃｄｅｆ';
+    expect(await rig({}, fakeSettings(), db).call(CHANNEL.memoryUpdate, { id: 3, text: wide })).toEqual({
       ok: true,
       data: { ok: false, code: 'secret' },
     });

@@ -130,16 +130,18 @@ export interface Db {
    * The memory editor's edit (M2-23): the text cleaned and bounded as in `addMemoryFact`, the fact becomes the user's
    * (`source = 'user'`) with `updated_at = updatedAt`, so `remember_fact`'s guarded undo no longer touches it.
    * `not-found`: no such row; `duplicate`: ANOTHER fact has the same text (the same fact may change case or spacing);
+   * the fact's own text again (once cleaned) is a no-op success (source and stamp stay);
    * `not-stored`: read-only, unavailable or a failed write. Throws on an id, text or stamp outside the schema or after
    * `close`.
    */
   updateMemoryFact(id: number, text: string, updatedAt: number): UpdateFactResult;
   /**
-   * How many model replies (assistant rows with token counts: template lines have none) were stored at or after
-   * `fromMs` — the divisor of the measured cost per message (`ai:usage`, M2-23). Undefined when the table cannot be
-   * read. Throws on a stamp outside the schema or after `close`.
+   * The model replies (assistant rows with token counts: template lines have none; a failed or aborted turn stores
+   * no assistant row) stored at or after `fromMs`, and their summed input + output tokens — the measured cost per
+   * message (`ai:usage`, M2-23). Undefined when the table cannot be read. Throws on a stamp outside the schema or
+   * after `close`.
    */
-  countReplies(fromMs: number): number | undefined;
+  measuredReplies(fromMs: number): MeasuredReplies | undefined;
   /**
    * Adds one model call (one AI SDK step) to its `usage_daily` row (day × preset × model): `requests` + 1 and the
    * step's counts and cost. True when stored; false when nothing is written (read-only, unavailable or a failed write).
@@ -178,6 +180,12 @@ export interface UsageStep {
 }
 
 /** A `usage_daily` row: the sums of one day × preset × model. */
+/** `measuredReplies`: how many model replies, and their tokens. */
+export interface MeasuredReplies {
+  readonly replies: number;
+  readonly tokens: number;
+}
+
 export interface UsageRow {
   readonly day: number;
   readonly provider: PresetId;
@@ -301,6 +309,7 @@ const factGuardSchema = z.object({ source: factFields.source, createdAt: stamp }
 /** A stored fact (the SELECT aliases the columns), its text capped as on write. */
 const factRowSchema = z.object({ ...factFields, id: rowId, updatedAt: stamp });
 const factLimit = z.int().min(0).max(MEMORY_FACTS.storedMax);
+const measuredSchema = z.object({ replies: z.int().min(0), tokens: z.int().min(0) });
 /** A local day (`core/clock.ts` `localDay`, whole days since 1970-01-01). */
 const daySchema = z.int().min(0);
 const stepTokens = z.int().min(0).max(AI_WORKER_LIMITS.tokensMax);
@@ -632,7 +641,10 @@ export function openDb({ dir, log, now }: DbOptions): Db {
       const e = parsed.data;
       const result = write((writer): UpdateFactResult => {
         const stored = writer.prepare('SELECT id, text FROM memory_facts').all();
-        if (!stored.some((row) => row['id'] === e.id)) return { ok: false, code: 'not-found' };
+        const own = stored.find((row) => row['id'] === e.id);
+        if (own === undefined) return { ok: false, code: 'not-found' };
+        // Saved unchanged: nothing to write (the fact keeps its source and stamp).
+        if (own['text'] === e.text) return { ok: true };
         const key = factKey(e.text);
         if (
           stored.some((row) => row['id'] !== e.id && typeof row['text'] === 'string' && factKey(row['text']) === key)
@@ -646,20 +658,21 @@ export function openDb({ dir, log, now }: DbOptions): Db {
       });
       return result ?? { ok: false, code: 'not-stored' };
     },
-    countReplies(fromMs) {
-      if (closed) throw new Error('[db] countReplies after close');
+    measuredReplies(fromMs) {
+      if (closed) throw new Error('[db] measuredReplies after close');
       const from = stamp.safeParse(fromMs);
       if (!from.success) throw new TypeError('[db] a reply count outside the schema');
       if (db === undefined) return undefined;
       try {
         const row = db
           .prepare(
-            `SELECT COUNT(*) AS n FROM messages
+            `SELECT COUNT(*) AS replies, COALESCE(SUM(input_tokens + COALESCE(output_tokens, 0)), 0) AS tokens
+             FROM messages
              WHERE role = 'assistant' AND input_tokens IS NOT NULL AND created_at >= ?`,
           )
           .get(from.data);
-        const n = z.int().min(0).safeParse(row?.['n']);
-        return n.success ? n.data : undefined;
+        const parsed = measuredSchema.safeParse(row);
+        return parsed.success ? parsed.data : undefined;
       } catch (error) {
         report(`replies not counted (${errorCode(error)})`);
         return undefined;

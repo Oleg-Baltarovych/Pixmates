@@ -4,7 +4,7 @@
 // bound to the destination shown), the free provider check, the daily token limit (never under `DAILY_BUDGET_MIN`, no
 // off switch), the usage meters, «Reset keys» for a keys file this version cannot use, what the AI receives, and the
 // billing links. Every change goes to main, which normalises and answers; the page shows the answer.
-import { useEffect, useId, useState, type SubmitEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type SubmitEvent, type ReactNode } from 'react';
 import { useStore } from 'zustand';
 import { DAILY_BUDGET_MIN } from '../../content/ai.ts';
 import { PRESET_IDS, PROVIDER_PRESETS, type PresetId } from '../../content/providers.ts';
@@ -164,7 +164,6 @@ function PresetCard({
   preset,
   checked,
   disabled,
-  reasonId,
   usage,
   locale,
   t,
@@ -173,7 +172,6 @@ function PresetCard({
   readonly preset: PresetId;
   readonly checked: boolean;
   readonly disabled: boolean;
-  readonly reasonId: string | undefined;
   readonly usage: Usage | undefined;
   readonly locale: Locale;
   readonly t: Translate;
@@ -190,7 +188,7 @@ function PresetCard({
         className={styles.visuallyHidden}
         checked={checked}
         disabled={disabled}
-        aria-describedby={cx(descId, reasonId)}
+        aria-describedby={descId}
         onChange={() => {
           onPick(preset);
         }}
@@ -235,6 +233,12 @@ function ConnectionRows({
   const [busy, setBusy] = useState(false);
   const modelId = useId();
   const urlId = useId();
+  // Keyed by the preset only (a save keeps the form, its «saved» note and focus): the stored values come back here.
+  useEffect(() => {
+    if (!stored) return;
+    setModel(view.model ?? '');
+    setBaseUrl(view.baseUrl ?? '');
+  }, [stored, view.model, view.baseUrl]);
 
   const submit = async (event: SubmitEvent): Promise<void> => {
     event.preventDefault();
@@ -328,12 +332,14 @@ function KeyRow({
   const [pasted, setPasted] = useState('');
   const [note, setNote] = useState<Note>();
   const [busy, setBusy] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
   const inputId = useId();
   const statusId = useId();
   const custom = preset === 'openai-compatible';
   // The custom key is bound to the stored endpoint's destination (main gives it); without one there is nothing to bind.
   const destination = custom ? view.keyDestination : null;
   const blocked = custom && destination === null;
+  const locked = view.keysLocked;
   const saved = view.keySaved[preset];
 
   const submit = async (event: SubmitEvent): Promise<void> => {
@@ -356,14 +362,14 @@ function KeyRow({
       title: 'settings.key.clearConfirm.title',
       body: 'settings.key.clearConfirm.body',
       confirm: 'settings.key.clearConfirm.confirm',
-      onConfirm: () => {
-        void settings.actions.clearKey(preset).then((outcome) => {
-          if (outcome === 'ok') setNote({ key: 'settings.key.cleared', tone: 'ok' });
-          else if (outcome === 'rate-limited') setNote({ key: 'settings.error.rate', tone: 'bad' });
-          else if (outcome === 'failed') setNote({ key: 'settings.error.failed', tone: 'bad' });
-          else setNote({ key: KEY_RESULT[outcome], tone: 'bad' });
-        });
+      onConfirm: async () => {
+        const outcome = await settings.actions.clearKey(preset);
+        if (outcome === 'ok') setNote({ key: 'settings.key.cleared', tone: 'ok' });
+        else if (outcome === 'rate-limited') setNote({ key: 'settings.error.rate', tone: 'bad' });
+        else if (outcome === 'failed') setNote({ key: 'settings.error.failed', tone: 'bad' });
+        else setNote({ key: KEY_RESULT[outcome], tone: 'bad' });
       },
+      fallbackFocus: () => inputRef.current,
     });
   };
 
@@ -391,7 +397,9 @@ function KeyRow({
           t('settings.key.none')
         )}
       </p>
-      {blocked ? (
+      {locked ? (
+        <p className={styles.noteLine}>{t('settings.key.lockedHint')}</p>
+      ) : blocked ? (
         <p className={styles.noteLine}>{t('settings.key.needEndpoint')}</p>
       ) : (
         <form
@@ -402,6 +410,7 @@ function KeyRow({
         >
           <input
             id={inputId}
+            ref={inputRef}
             type="password"
             className={cx(styles.input, styles.mono)}
             aria-label={t('settings.key.label')}
@@ -420,7 +429,7 @@ function KeyRow({
           </button>
         </form>
       )}
-      {saved ? (
+      {saved && !locked ? (
         <div className={styles.actions}>
           <button type="button" className={styles.button} onClick={clear}>
             {t('settings.key.clear')}
@@ -476,6 +485,7 @@ function BudgetRow({
 }) {
   const [value, setValue] = useState(String(view.dailyTokenBudget));
   const [note, setNote] = useState<Note>();
+  const [busy, setBusy] = useState(false);
   const inputId = useId();
   const noteId = useId();
   useEffect(() => {
@@ -485,12 +495,15 @@ function BudgetRow({
 
   const submit = async (event: SubmitEvent): Promise<void> => {
     event.preventDefault();
+    if (busy) return;
     const n = Number(value.replace(/[\s  ]/gu, ''));
     if (!Number.isInteger(n) || n < DAILY_BUDGET_MIN) {
       setNote({ key: 'settings.budget.tooLow', values: { min }, tone: 'bad' });
       return;
     }
+    setBusy(true);
     const outcome = await settings.actions.setAi({ dailyTokenBudget: n });
+    setBusy(false);
     setNote(saveNote(outcome));
   };
 
@@ -518,9 +531,10 @@ function BudgetRow({
           value={value}
           onChange={(event) => {
             setValue(event.target.value);
+            setNote(undefined);
           }}
         />
-        <button type="submit" className={styles.primary}>
+        <button type="submit" className={styles.primary} disabled={busy}>
           {t('settings.save')}
         </button>
       </form>
@@ -620,7 +634,7 @@ export function AiSection({
   const [picked, setPicked] = useState<PresetId>();
   const [note, setNote] = useState<Note>();
   const [keysNote, setKeysNote] = useState<Note>();
-  const reasonId = useId();
+  const providerHeadingRef = useRef<HTMLHeadingElement>(null);
   const providerId = useId();
 
   if (view === undefined) return null;
@@ -646,17 +660,17 @@ export function AiSection({
       title: 'settings.keys.resetConfirm.title',
       body: 'settings.keys.resetConfirm.body',
       confirm: 'settings.keys.resetConfirm.confirm',
-      onConfirm: () => {
-        void settings.actions.resetKeys().then((outcome) => {
-          setKeysNote(
-            outcome === 'ok'
-              ? { key: 'settings.keys.resetDone', tone: 'ok' }
-              : outcome === 'rate-limited'
-                ? { key: 'settings.error.rate', tone: 'bad' }
-                : { key: 'settings.keys.resetFailed', tone: 'bad' },
-          );
-        });
+      onConfirm: async () => {
+        const outcome = await settings.actions.resetKeys();
+        setKeysNote(
+          outcome === 'ok'
+            ? { key: 'settings.keys.resetDone', tone: 'ok' }
+            : outcome === 'rate-limited'
+              ? { key: 'settings.error.rate', tone: 'bad' }
+              : { key: 'settings.keys.resetFailed', tone: 'bad' },
+        );
       },
+      fallbackFocus: () => providerHeadingRef.current,
     });
   };
 
@@ -670,7 +684,6 @@ export function AiSection({
         preset={preset}
         checked={chosen === preset}
         disabled={off}
-        reasonId={off ? reasonId : undefined}
         usage={usage}
         locale={locale}
         t={t}
@@ -679,6 +692,8 @@ export function AiSection({
     );
   };
   const chosenDef = chosen === undefined ? undefined : PROVIDER_PRESETS[chosen];
+  // Stored before `safeStorage` went away: nothing below can work for it.
+  const chosenOff = cloudOff && chosenDef?.kind === 'cloud';
 
   return (
     <section className={styles.section} aria-labelledby="settings-ai-title">
@@ -701,28 +716,28 @@ export function AiSection({
       <NoteLine note={keysNote} t={t} />
 
       <div className={styles.provider}>
-        <h3 id={providerId} className={styles.rowTitle}>
+        <h3 id={providerId} ref={providerHeadingRef} className={styles.rowTitle} tabIndex={-1}>
           {t('settings.provider.title')}
         </h3>
         {chosen === undefined ? <p className={styles.rowDesc}>{t('settings.provider.none')}</p> : null}
         {cloudOff ? (
-          <p id={reasonId} className={cx(styles.box, styles.boxWarn, styles.boxBody)}>
-            {t('settings.provider.cloudDisabled')}
-          </p>
+          <p className={cx(styles.box, styles.boxWarn, styles.boxBody)}>{t('settings.provider.cloudDisabled')}</p>
         ) : null}
         <div role="radiogroup" aria-labelledby={providerId} className={styles.cards}>
           {main.map(card)}
         </div>
         <details className={styles.advanced} open={advanced.some((id) => id === chosen)}>
           <summary className={styles.summary}>{t('settings.provider.advanced')}</summary>
-          <div role="radiogroup" aria-labelledby={providerId} className={styles.cards}>
+          <div role="radiogroup" aria-label={t('settings.provider.advancedGroup')} className={styles.cards}>
             {advanced.map(card)}
           </div>
         </details>
         <NoteLine note={note} t={t} />
       </div>
 
-      {chosen === undefined || chosenDef === undefined ? null : (
+      {chosen === undefined || chosenDef === undefined ? null : chosenOff ? (
+        <p className={cx(styles.box, styles.boxWarn, styles.boxBody)}>{t('settings.provider.cloudUnavailable')}</p>
+      ) : (
         <>
           {chosenDef.kind === 'cloud' ? (
             <Row title={t('settings.model.title')} desc={t('settings.model.desc.cloud')}>
@@ -730,7 +745,7 @@ export function AiSection({
             </Row>
           ) : chosen === 'ollama' || chosen === 'openai-compatible' ? (
             <ConnectionRows
-              key={`${chosen}|${view.preset ?? ''}|${view.baseUrl ?? ''}|${view.model ?? ''}`}
+              key={chosen}
               preset={chosen}
               view={view}
               settings={settings}
@@ -740,10 +755,13 @@ export function AiSection({
               }}
             />
           ) : null}
-          {isKeyed(chosen) && !(cloudOff && chosenDef.kind === 'cloud') ? (
+          {isKeyed(chosen) ? (
             <KeyRow key={chosen} preset={chosen} view={view} settings={settings} t={t} confirm={confirm} />
           ) : null}
-          {picked === undefined ? <TestRow settings={settings} t={t} /> : null}
+          {/* A locked keys file has no readable key: the check would only say «no key». */}
+          {picked === undefined && !(view.keysLocked && chosenDef.kind === 'cloud') ? (
+            <TestRow settings={settings} t={t} />
+          ) : null}
         </>
       )}
 

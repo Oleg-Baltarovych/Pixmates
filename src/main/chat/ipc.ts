@@ -8,7 +8,7 @@
 // the state pull are not limited (each is idempotent, and a dropped abort or close would leave a turn running or the
 // bubble open).
 import { CHAT_ACTION_RATE, CHAT_SEND_RATE } from '../../content/ai.ts';
-import { CHANNEL, type RequestOf, type ResponseOf } from '../../shared/ipc.ts';
+import { CHANNEL, type RequestOf, type ResponseOf, type SettingsSection } from '../../shared/ipc.ts';
 import { rateOf, type IpcRouter } from '../ipc/handle.ts';
 
 type Answer<T> = T | Promise<T>;
@@ -24,8 +24,8 @@ export interface ChatIpcHandlers {
   ackPrivacy(destination: string): void;
   close(): void;
   getState(): ResponseOf<'chat:get-state'>;
-  /** Opens (or focuses) the settings window; the bubble stays as it is. */
-  openSettings(): void;
+  /** Opens (or focuses) the settings window, at `section` when given; the bubble stays as it is. */
+  openSettings(section?: SettingsSection): void;
 }
 
 export function registerChatIpc(ipc: IpcRouter, handlers: ChatIpcHandlers, clock: () => number): void {
@@ -54,8 +54,8 @@ export function registerChatIpc(ipc: IpcRouter, handlers: ChatIpcHandlers, clock
   ipc.handle(CHANNEL.chatGetState, () => handlers.getState());
   ipc.on(
     CHANNEL.chatOpenSettings,
-    () => {
-      handlers.openSettings();
+    ({ section }) => {
+      handlers.openSettings(section);
     },
     actions,
   );

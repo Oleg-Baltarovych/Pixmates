@@ -315,6 +315,8 @@ describe('remember_fact and main’s own taint snapshot', () => {
     'slack xoxb-1234-5678-abcdef',
     'hash 3f786850e387550fdab836ed7e6dc881de23001b',
     'aGVsbG8gd29ybGQgdGhpcyBpcyBhIHNlY3JldCBrZXk9',
+    // Full-width forms fold to ASCII under NFKC.
+    'key ｓｋ－ａｎｔ－ａｐｉ０３Ａｂｃｄｅｆ',
   ])('secret-like text is not saved (%s)', async (text) => {
     const { host, m, call } = setup();
     const handled = answered(await host.handle(call('remember_fact', { text })));
