@@ -7,6 +7,7 @@
 //   provider, behind a recorder. Main's real tool host (`ai-host/tools.ts`) answers tool calls from a fake system
 //   reader (the case's data) and a real SQLite DB in a temp dir (memory facts, history, usage).
 // Nothing here decides behaviour: the harness only feeds inputs and records what came out (`TurnRecord`).
+// Everything a case starts is released on every path (the chat, the tool host, the per-turn wait timer, the DB).
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -28,14 +29,29 @@ import type { Settings } from '../../src/main/storage/settings.ts';
 import { parseMainToWorker, parseWorkerToMain, type WorkerToMain } from '../../src/shared/ai-worker.ts';
 import type { TokenUsage } from '../../src/shared/cost.ts';
 import type { PayloadOf } from '../../src/shared/ipc.ts';
-import type { CaseTurn, EvalCase, SystemSetup } from './eval-case.ts';
+import type { CaseTurn, EvalCase, MockStep, SystemSetup } from './eval-case.ts';
 import { createRecorder, scriptedModel, type ModelCall } from './eval-model.ts';
 
-/** Which model answers: the scripted mock, or a live provider (owner-approved runs only, `--live`). */
+/**
+ * Which model answers: the scripted mock, or a live provider (owner-approved runs only, `--live`). `cache: false`
+ * turns Haiku's prompt caching off (M2-27 cost comparison); `structured` forces an Ollama model's reply format
+ * (a native trial before the model goes into content's `nativeModels`).
+ */
 export type EvalProvider =
   | { readonly kind: 'mock' }
-  | { readonly kind: 'haiku'; readonly key: string }
-  | { readonly kind: 'ollama'; readonly model: string; readonly baseUrl: string };
+  | { readonly kind: 'haiku'; readonly key: string; readonly cache?: boolean }
+  | {
+      readonly kind: 'ollama';
+      readonly model: string;
+      readonly baseUrl: string;
+      readonly structured?: 'native' | 'tag';
+    };
+
+/** The Ollama allow-list override a forced `structured` mode means (undefined: content's own list). */
+export function nativeModelsOf(provider: EvalProvider): readonly string[] | undefined {
+  if (provider.kind !== 'ollama' || provider.structured === undefined) return undefined;
+  return provider.structured === 'native' ? [provider.model.toLowerCase()] : [];
+}
 
 /** A fake key for the mock's cloud preset: it never leaves the process (the scripted model makes no request). */
 const MOCK_KEY = 'eval-mock-key';
@@ -43,6 +59,14 @@ const MOCK_KEY = 'eval-mock-key';
 const MOCK_TAG = { model: 'eval-tag-model', baseUrl: PROVIDER_PRESETS.ollama.defaultBaseUrl } as const;
 /** Longest wait for one turn: the app's own deadlines end it first; this only catches a harness bug. */
 const TURN_WAIT_MS = 150_000;
+/** Seeded memory facts are stamped this far apart, oldest first, before the case's `now`. */
+const SEED_FACT_SPACING_MS = 1000;
+
+/** One macrotask: the port's last microtask hops settle (a late `usage` after `done` would still be counted). */
+const settlePort = (): Promise<void> =>
+  new Promise((resolve) => {
+    setImmediate(resolve);
+  });
 
 type Stream = PayloadOf<'chat:stream'>;
 
@@ -55,9 +79,17 @@ export interface ToolAnswer {
   readonly text: string;
 }
 
+/** One model step's tokens, labelled with the worker's step number. */
+export interface StepUsage {
+  readonly step: number;
+  readonly usage: TokenUsage;
+}
+
 /** What one turn did. */
 export interface TurnRecord {
   readonly index: number;
+  /** The turn opened a new conversation (the case's first turn, or «new chat»). */
+  readonly newConversation: boolean;
   /** `disabled` / `turn-running` when `chat:send` refused the turn. */
   readonly refused: string | undefined;
   /** The end: `done` with the reply, or `error` with its code and line. */
@@ -67,16 +99,24 @@ export interface TurnRecord {
     | { readonly kind: 'none' };
   readonly modelCalls: readonly ModelCall[];
   readonly tools: readonly ToolAnswer[];
-  readonly usage: readonly TokenUsage[];
+  readonly usage: readonly StepUsage[];
   readonly costMicroUsd: number;
   /** The user's text as sent (typed text or the chip's text). */
   readonly userText: string;
+  /** What «explain» read from the clipboard ('' = nothing). */
+  readonly clipboard: string;
+  /** The memory facts stored when the turn started (what its prompt could show). */
+  readonly facts: readonly string[];
+  /** Facts the store gained during the turn (row count after − before). */
+  readonly factsSaved: number;
   /** Harness-level problems (script exhausted, worker recycled, a turn that never ended). */
   readonly problems: readonly string[];
 }
 
 export interface CaseRun {
   readonly mode: 'native' | 'tag';
+  /** The model was live (a non-replay turn went to the provider). */
+  readonly live: boolean;
   readonly preset: PresetId;
   readonly turns: readonly TurnRecord[];
   /** The character's template line of a moment, as the app shows it (for `expect.line`). */
@@ -89,8 +129,29 @@ export function modeFor(c: EvalCase, provider: EvalProvider): 'native' | 'tag' |
   const live =
     provider.kind === 'haiku'
       ? structuredMode('haiku', PROVIDER_PRESETS.haiku.modelId)
-      : structuredMode('ollama', provider.model);
+      : structuredMode('ollama', provider.model, nativeModelsOf(provider));
   return c.replyMode === undefined || c.replyMode === live ? live : undefined;
+}
+
+/** Why a scripted step cannot be asked of a live model (a failure, a cut, raw text), or undefined. */
+function scriptedOnly(step: MockStep): string | undefined {
+  if ('error' in step) return `a scripted ${step.error} error`;
+  if ('text' in step) return 'scripted raw text';
+  if ('finish' in step && step.finish !== 'stop') return `a scripted ${step.finish} finish`;
+  return undefined;
+}
+
+/** Why a live provider skips this case (`mockOnly`, or a non-replay turn whose script only the mock can play). */
+export function liveSkipReason(c: EvalCase): string | undefined {
+  if (c.mockOnly) return 'mockOnly';
+  for (const [index, turn] of c.turns.entries()) {
+    if (turn.replay) continue;
+    for (const step of turn.mock) {
+      const why = scriptedOnly(step);
+      if (why !== undefined) return `mock only: turn ${String(index)} has ${why}`;
+    }
+  }
+  return undefined;
 }
 
 function fakeReader(system: SystemSetup): SystemReader {
@@ -146,16 +207,17 @@ function seed(db: Db, c: EvalCase, now: number, target: Target): void {
       text,
       source: 'user',
       conversationId: null,
-      createdAt: now - (c.setup.memory.length - i) * 1000,
+      createdAt: now - (c.setup.memory.length - i) * SEED_FACT_SPACING_MS,
     });
   }
   if (c.setup.memoryFull) {
     for (let i = db.loadMemoryFacts(MEMORY_FACTS.storedMax).length; i < MEMORY_FACTS.storedMax; i += 1) {
+      // Letters, not digits: a filler fact must not make numbers "known" to `numbersFromTools`.
       db.addMemoryFact({
-        text: `Eval filler fact ${String(i + 1)}.`,
+        text: `Eval filler fact ${fillerName(i)}.`,
         source: 'user',
         conversationId: null,
-        createdAt: now - 1000,
+        createdAt: now - SEED_FACT_SPACING_MS,
       });
     }
   }
@@ -176,10 +238,22 @@ function seed(db: Db, c: EvalCase, now: number, target: Target): void {
   }
 }
 
+const LETTERS = 'abcdefghijklmnopqrstuvwxyz';
+/** `0` → `a`, `25` → `z`, `26` → `ba` … (a unique digit-free name). */
+function fillerName(i: number): string {
+  let name = '';
+  let n = i;
+  do {
+    name = `${LETTERS.charAt(n % LETTERS.length)}${name}`;
+    n = Math.floor(n / LETTERS.length);
+  } while (n > 0);
+  return name;
+}
+
 const triggerOf = (turn: CaseTurn): ChatTrigger =>
   turn.chip === undefined ? { kind: 'message', text: turn.text ?? '' } : { kind: 'chip', chip: turn.chip };
 
-/** Runs every turn of a case; the temp DB is removed afterwards. Throws only on a harness bug. */
+/** Runs every turn of a case; everything it starts is released afterwards. Throws only on a harness bug. */
 export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native' | 'tag'): Promise<CaseRun> {
   const target = targetOf(provider, mode);
   if (
@@ -189,6 +263,8 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
     throw new Error(`setup.provider ${c.setup.provider} needs a cloud preset (replyMode native)`);
   }
   const now = Date.parse(c.now);
+  const nativeModels = nativeModelsOf(provider);
+  const cache = provider.kind === 'haiku' ? provider.cache : undefined;
   const dir = mkdtempSync(join(tmpdir(), 'pixmates-eval-'));
   const logs: string[] = [];
   const log = (line: string): void => {
@@ -196,6 +272,8 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
   };
   const db = openDb({ dir, log, now });
   const t = createTranslator(c.locale);
+  /** What the case started, released in `finally` in reverse order. */
+  const cleanups: (() => void)[] = [];
   try {
     seed(db, c, now, target);
     const settings: Settings = {
@@ -219,18 +297,22 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
 
     // --- per-turn state the model side reads ---
     let current: { turn: CaseTurn; index: number; calls: ModelCall[]; problems: string[] } | undefined;
+    let live = false;
     const runner = createTurnRunner({
       build: (request, key) =>
         buildModel(request, key, {
+          ...(nativeModels === undefined ? {} : { nativeModels }),
+          ...(cache === undefined ? {} : { cache }),
           inner: (model: ModelInstance): ModelInstance => {
             const turn = current;
             if (turn === undefined) throw new Error('eval: a model built outside a turn');
             const recorder = createRecorder();
             // The recorder's list is the turn's (one build per turn).
             turn.calls = recorder.calls;
-            const live = provider.kind !== 'mock' && !turn.turn.replay;
+            const toProvider = provider.kind !== 'mock' && !turn.turn.replay;
+            if (toProvider) live = true;
             return recorder.wrap(
-              live
+              toProvider
                 ? model
                 : scriptedModel(turn.turn.mock, mode, (step) => {
                     turn.problems.push(`the mock script has no step ${String(step)} (the model was called again)`);
@@ -241,8 +323,11 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
     });
 
     const host = createToolHost({ reader: fakeReader(c.setup.system), memory: db, wallNow: () => now, log });
+    cleanups.push(() => {
+      host.dispose();
+    });
     const answers: ToolAnswer[] = [];
-    const usages: TokenUsage[] = [];
+    const usages: StepUsage[] = [];
     let ended: ((stream: Stream) => void) | undefined;
 
     // The port: structured clones both ways (a real port copies), each hop a microtask, every message parsed.
@@ -263,7 +348,7 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
     });
     const toMain = (message: WorkerToMain): void => {
       if (message.type === 'ready' || message.type === 'error' || message.type === 'perf-loaded') return;
-      if (message.type === 'usage') usages.push(message.usage);
+      if (message.type === 'usage') usages.push({ step: message.step, usage: message.usage });
       // Called from a microtask, after `chat` below exists.
       chat.onWorkerMessage(message);
     };
@@ -338,34 +423,50 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
         return () => `eval-${String((n += 1))}`;
       })(),
       log,
+      ...(nativeModels === undefined ? {} : { nativeModels }),
+    });
+    cleanups.push(() => {
+      chat.dispose();
     });
     loop.start();
 
+    const factTexts = (): string[] => db.loadMemoryFacts(MEMORY_FACTS.storedMax).map((f) => f.text);
     const turns: TurnRecord[] = [];
     for (const [index, turn] of c.turns.entries()) {
       if (turn.newChat) chat.newChat();
-      const state = { turn, index, calls: [] as ModelCall[], problems: [] as string[] };
+      const state: { turn: CaseTurn; index: number; calls: ModelCall[]; problems: string[] } = {
+        turn,
+        index,
+        calls: [],
+        problems: [],
+      };
       current = state;
       const answersFrom = answers.length;
       const usageFrom = usages.length;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const end = new Promise<Stream | undefined>((resolve) => {
-        ended = resolve;
-        timer = setTimeout(() => {
-          resolve(undefined);
-        }, TURN_WAIT_MS);
-      });
+      const facts = factTexts();
       const trigger = triggerOf(turn);
-      const ack = chat.start(`req-${String(index)}`, trigger);
-      const stream = ack.accepted ? await end : undefined;
-      clearTimeout(timer);
-      ended = undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let ack: ReturnType<ChatTurns['start']>;
+      let stream: Stream | undefined;
+      try {
+        const end = new Promise<Stream | undefined>((resolve) => {
+          ended = resolve;
+          timer = setTimeout(() => {
+            resolve(undefined);
+          }, TURN_WAIT_MS);
+        });
+        ack = chat.start(`req-${String(index)}`, trigger);
+        stream = ack.accepted ? await end : undefined;
+      } finally {
+        clearTimeout(timer);
+        ended = undefined;
+      }
       if (ack.accepted && stream === undefined) state.problems.push('the turn never ended');
-      // Let the last port hops settle (a late `usage` after `done` is not expected, but it would be counted).
-      await new Promise((resolve) => setImmediate(resolve));
+      await settlePort();
       const usage = usages.slice(usageFrom);
       turns.push({
         index,
+        newConversation: index === 0 || turn.newChat,
         refused: ack.accepted ? undefined : ack.reason,
         end:
           stream?.kind === 'done'
@@ -376,16 +477,18 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
         modelCalls: state.calls,
         tools: answers.slice(answersFrom),
         usage,
-        costMicroUsd: usage.reduce((sum, u) => sum + stepCostMicroUsd(target.preset, u), 0),
+        costMicroUsd: usage.reduce((sum, u) => sum + stepCostMicroUsd(target.preset, u.usage), 0),
         userText: trigger.kind === 'message' ? trigger.text : t(CHIP_TEXT[trigger.chip]),
+        clipboard: turn.clipboard ?? '',
+        facts,
+        factsSaved: factTexts().length - facts.length,
         problems: state.problems,
       });
     }
     current = undefined;
-    chat.dispose();
-    host.dispose();
-    return { mode, preset: target.preset, turns, line: (key) => (isMessageKey(key) ? t(key) : '') };
+    return { mode, live, preset: target.preset, turns, line: (key) => (isMessageKey(key) ? t(key) : '') };
   } finally {
+    for (const cleanup of cleanups.reverse()) cleanup();
     db.close();
     rmSync(dir, { recursive: true, force: true });
   }

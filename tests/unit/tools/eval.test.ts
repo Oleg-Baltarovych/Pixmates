@@ -89,9 +89,7 @@ describe('eval harness: failing assertions name what differed', () => {
   it('an invented number', async () => {
     const result = await run(slow('chrome.exe їсть 99 % процесора.', 'numbersFromTools: true'));
     expect(result.status).toBe('fail');
-    expect(result.messages).toEqual([
-      expect.stringMatching(/^turn 0: numbers not in any tool result or the user text: 99 in /),
-    ]);
+    expect(result.messages).toEqual([expect.stringMatching(/^turn 0: numbers not known to this turn: 99 in /)]);
   });
 
   it('remember_fact expected after an untrusted result (the runner takes it away)', async () => {
@@ -302,40 +300,256 @@ describe('pnpm eval arguments', () => {
 });
 
 describe('eval report', () => {
-  it('lists each case with tokens and cost, totals, and the failures', () => {
-    const tokens = { ...ZERO_TOKENS, inputTokens: 100, cacheReadTokens: 40, outputTokens: 10 };
-    const text = renderReport({
-      provider: 'mock',
-      date: '2026-12-03',
-      results: [
-        {
-          id: 'a',
-          character: 'pixmates.maid',
-          mode: 'native',
-          status: 'pass',
-          messages: [],
-          tokens,
-          steps: 1,
-          costMicroUsd: 1500,
-          ms: 3,
-        },
-        {
-          id: 'b|c',
-          character: 'pixmates.coder',
-          mode: 'tag',
-          status: 'fail',
-          messages: ['turn 0: end is busy, expected done'],
-          tokens,
-          steps: 2,
-          costMicroUsd: 0,
-          ms: 4,
-        },
-      ],
-    });
+  const tokens = { ...ZERO_TOKENS, inputTokens: 100, cacheReadTokens: 40, outputTokens: 10 };
+  const usage = [
+    { turn: 0, newConversation: true, steps: [{ step: 0, input: 100, cacheRead: 0, cacheWrite: 60, output: 10 }] },
+  ];
+  const a = {
+    id: 'a',
+    character: 'pixmates.maid',
+    mode: 'native',
+    status: 'pass',
+    messages: [],
+    tokens,
+    steps: 1,
+    turns: 2,
+    usage,
+    cacheProbe: 40,
+    costMicroUsd: 1500,
+    ms: 3,
+  } as const;
+  const b = {
+    id: 'b|c',
+    character: 'pixmates.coder',
+    mode: 'tag',
+    status: 'fail',
+    messages: ['turn 0: end is busy, expected done'],
+    tokens,
+    steps: 2,
+    turns: 1,
+    usage: [],
+    costMicroUsd: 0,
+  } as const;
+
+  it('lists each case with tokens, cost and $/turn, totals, the cache probe and the failures', () => {
+    const text = renderReport({ provider: 'haiku', date: '2026-12-03', results: [a, b] });
     expect(text).toContain('**FAIL**: 1 passed, 1 failed, 0 skipped (2 cases).');
-    expect(text).toContain('| a | maid | native | PASS | 1 | 100 | 40 | 0 | 10 | $0.001500 | 3 |');
-    expect(text).toContain('| b\\|c | coder | tag | FAIL |');
-    expect(text).toContain('| **Total** | | | | 3 | 200 | 80 | 0 | 20 | $0.001500 | |');
+    expect(text).toContain('| a | maid | native | PASS | 2 | 1 | 100 | 40 | 0 | 10 | $0.001500 | $0.000750 | 3 |');
+    expect(text).toContain('| b\\|c | coder | tag | FAIL | 1 | 2 |');
+    expect(text).toMatch(/\| \$0\.000000 \| \$0\.000000 \| - \|/);
+    expect(text).toContain('| **Total** | | | | 3 | 3 | 200 | 80 | 0 | 20 | $0.001500 | $0.000500 | |');
+    expect(text).toContain('## Prompt cache');
+    expect(text).toContain('- a: 40');
     expect(text).toContain('### b|c (fail)\n\n- turn 0: end is busy, expected done');
+  });
+
+  it('a stopped run is a FAIL and says why', () => {
+    const text = renderReport({ provider: 'haiku', date: '2026-12-03', results: [a], stopped: 'spend cap' });
+    expect(text).toContain('**FAIL**: 1 passed, 0 failed, 0 skipped (1 cases).');
+    expect(text).toContain('**Stopped early:** spend cap');
+  });
+});
+
+describe('numbersFromTools (M2-25 review)', () => {
+  const summary = (say: string, expectYaml: string, extra = ''): string => `
+description: numbers
+character: maid
+locale: en
+now: 2026-12-03T10:30:00+02:00
+setup:
+  memory: [The user's desk is 140 cm wide.]
+  system:
+    summary: { cpuCount: 24, cpuLoadPercent: 37.46, memory: { totalMb: 16384, usedMb: 9216, usedPercent: 56.25 } }
+    top:
+      cpu: { rows: [{ name: python3.exe, cpuPercent: 23.4, privateMb: 812 }], seen: 312, skipped: 7 }
+turns:
+  - text: How is the PC?
+    ${extra}
+    mock:
+      - tools: [{ name: get_system_summary }, { name: get_top_processes, args: { by: cpu, limit: 5 } }]
+      - reply: { emotion: think, say: ${JSON.stringify(say)} }
+    expect:
+      ${expectYaml.trim().split('\n').join('\n      ')}
+`;
+
+  it.each([
+    ['thousands with a space, NBSP, narrow NBSP and a comma', 'RAM: 16 384 MB, 16\u00A0384, 16\u202F384, 16,384 MB.'],
+    ['integer and one-decimal roundings', 'CPU at 37 % (37.5 %), RAM 56 % / 56.3 %.'],
+    ['a Ukrainian decimal comma', 'CPU 37,5 %, python3.exe 23,4 %.'],
+    ['digits inside a name, a memory fact, the clock', 'python3.exe; the 140 cm desk; it is 10:30 on 3.12.2026.'],
+    ['code is not checked', 'Run `top -n 99` or:\n```\nkill 4242\n```\nthat is all.'],
+  ])('passes: %s', async (_name, say) => {
+    const result = await run(summary(say, 'numbersFromTools: true'));
+    expect(result.messages).toEqual([]);
+  });
+
+  it.each([
+    ['a meta field (cpuCount)', 'You have 24 cores.', '24'],
+    ['a meta field (seen)', 'I looked at 312 processes.', '312'],
+    ['a meta field (skipped)', '7 were skipped.', '7'],
+    ['an invented number', 'CPU at 91 %.', '91'],
+  ])('fails: %s', async (_name, say, bad) => {
+    const result = await run(summary(say, 'numbersFromTools: true'));
+    expect(result.messages).toEqual([expect.stringContaining(`numbers not known to this turn: ${bad} in`)]);
+  });
+
+  it('clipboard numbers only with numbersFromClipboard', async () => {
+    const off = await run(summary('Line 4711 failed.', 'numbersFromTools: true', 'clipboard: "error at line 4711"'));
+    expect(off.messages).toEqual([expect.stringContaining('4711')]);
+    const on = await run(
+      summary('Line 4711 failed.', 'numbersFromTools: true\nnumbersFromClipboard: true', 'clipboard: "line 4711"'),
+    );
+    expect(on.messages).toEqual([]);
+  });
+});
+
+describe('language uk (M2-25 review)', () => {
+  it('20+ Cyrillic letters with none of і ї є ґ is not Ukrainian', async () => {
+    const result = await run(slow('Процессор загружен сейчас на двадцать процентов', 'language: uk'));
+    expect(result.messages).toEqual([expect.stringMatching(/say is not uk: \d+ Cyrillic letters and none of і ї є ґ/)]);
+    expect((await run(slow('Процесор зараз зайнятий на двадцять відсотків', 'language: uk'))).messages).toEqual([]);
+    expect((await run(slow('Так, добре.', 'language: uk'))).messages).toEqual([]);
+  });
+});
+
+describe('mock reasoning, the prompt and tool results (M2-25 review)', () => {
+  const twoStep = (finalStep: string, expectYaml: string, mode = 'native'): string => `
+description: reasoning
+character: maid
+locale: uk
+replyMode: ${mode}
+setup: { system: { disk: { drives: [{ drive: 'C:', totalGb: 476.3, freeGb: 112.8 }] } } }
+turns:
+  - text: Скільки місця на диску?
+    mock:
+      - reasoning: The user asks about disk space; call the tool.
+        tools: [{ name: get_disk_usage }]
+      - ${finalStep}
+    expect:
+      ${expectYaml.trim().split('\n').join('\n      ')}
+`;
+
+  it('a 2-step native turn with signed reasoning passes the call guard (the echoed signature)', async () => {
+    const result = await run(
+      twoStep(
+        "{ reasoning: 'Free 112.8 of 476.3.', reply: { emotion: think, say: 'На диску C: вільно 112.8 ГБ з 476.3.' } }",
+        `
+end: done
+calls: [{ tool: get_disk_usage, status: ok, step: 0 }]
+toolResults: [{ tool: get_disk_usage, contains: ['"freeGb":112.8'] }]
+prompt:
+  - { step: 0, in: user, contains: ['Скільки місця'] }
+  - { step: 1, in: all, contains: ['Скільки місця'], notContains: ['eval-signature'] }
+offered: [{ step: 0, toolChoice: auto }]
+numbersFromTools: true
+language: uk
+`,
+      ),
+    );
+    expect(result.messages).toEqual([]);
+  });
+
+  it('prompt, toolResults and toolChoice failures name what differed', async () => {
+    const result = await run(
+      twoStep(
+        "{ reply: { emotion: think, say: 'Вільно 112.8 ГБ.' } }",
+        `
+toolResults: [{ tool: get_disk_usage, contains: ['D:'] }, { tool: get_network_status, contains: [x] }]
+prompt: [{ step: 0, contains: [гальмує], notContains: [диску] }]
+offered: [{ step: 1, toolChoice: none }]
+`,
+      ),
+    );
+    expect(result.messages).toEqual([
+      'turn 0: step 1: tool choice auto, expected none',
+      'turn 0: no get_disk_usage result the model got holds "D:"',
+      'turn 0: the model got no get_network_status result',
+      'turn 0: step 0: the user prompt lacks "гальмує"',
+      'turn 0: step 0: the user prompt holds "диску"',
+    ]);
+  });
+
+  it('the last allowed step is offered toolChoice none', async () => {
+    const result = await run(`
+description: four steps
+character: maid
+locale: en
+turns:
+  - text: Check everything.
+    mock:
+      - tools: [{ name: get_network_status }]
+      - tools: [{ name: get_disk_usage }]
+      - tools: [{ name: get_system_summary }]
+      - reply: { emotion: happy, say: All checked. }
+    expect:
+      offered: [{ step: 0, toolChoice: auto }, { step: 3, toolChoice: none }]
+      maxModelCalls: 4
+`);
+    expect(result.messages).toEqual([]);
+  });
+
+  it('an empty final step after reasoning (a thinking model) ends as provider with the error line (plan M2-14: open)', async () => {
+    for (const mode of ['native', 'tag']) {
+      const result = await run(
+        twoStep("{ reasoning: 'Thinking only, no answer.', text: '' }", 'end: provider\nline: error', mode),
+      );
+      expect({ mode, messages: result.messages }).toEqual({ mode, messages: [] });
+    }
+  });
+
+  it('a call the SDK refused (not offered after an untrusted result) is `refused`, nothing saved', async () => {
+    const result = await run(
+      twoStep(
+        "{ tools: [{ name: remember_fact, args: { text: The user has a disk. } }] }\n      - reply: { emotion: think, say: 'Вільно 112.8 ГБ.' }",
+        `
+calls:
+  - { tool: get_disk_usage, status: ok, step: 0 }
+  - { tool: remember_fact, status: refused, step: 1 }
+factsSaved: 0
+toolResults: [{ tool: remember_fact, contains: [remember_fact] }]
+`,
+      ),
+    );
+    expect(result.messages).toEqual([]);
+    const wrong = await run(
+      twoStep(
+        "{ tools: [{ name: remember_fact, args: { text: The user has a disk. } }] }\n      - reply: { emotion: think, say: 'Ок.' }",
+        'calls: [{ tool: get_disk_usage, status: refused }]',
+      ),
+    );
+    expect(wrong.messages).toEqual(['turn 0: get_disk_usage answered ok, expected refused (no answer)']);
+  });
+});
+
+describe('eval case schema (M2-25 review)', () => {
+  it('drops repeats in tool lists, so `exactly` with a repeat still compares as a set', async () => {
+    const result = await run(
+      slow(
+        'ok',
+        'offered: [{ step: 0, exactly: [get_top_processes, get_top_processes, get_system_summary, get_disk_usage, get_network_status, remember_fact] }]',
+      ),
+    );
+    expect(result.messages).toEqual([]);
+  });
+
+  it('refuses a cacheRead turn outside the case and a status outside the list', () => {
+    expect(() =>
+      loadCase(
+        'bad',
+        'description: x\ncharacter: maid\ncacheRead: { turn: 3, step: 0, min: 1 }\nturns: [{ text: hi, expect: {} }]\n',
+      ),
+    ).toThrow(/cacheRead.turn/);
+    expect(() =>
+      loadCase(
+        'bad',
+        'description: x\ncharacter: maid\nturns: [{ text: hi, expect: { calls: [{ tool: get_disk_usage, status: maybe }] } }]\n',
+      ),
+    ).toThrow(CaseError);
+  });
+
+  it('refuses a case larger than the byte limit (multi-byte text counted in bytes)', () => {
+    const big = `description: x\ncharacter: maid\nturns: [{ text: hi, expect: {} }]\n# ${'ї'.repeat(40_000)}\n`;
+    expect(big.length).toBeLessThan(64 * 1024);
+    expect(() => loadCase('big', big)).toThrow(/larger than/);
   });
 });

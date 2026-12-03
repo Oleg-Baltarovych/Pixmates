@@ -1,0 +1,23 @@
+# Harness sample (M2-25 review): a thinking model (Ollama, tag mode) calls a tool, then thinks and writes nothing.
+# Today the empty final step ends as `provider` with the character's `error` line — no raw text, no crash. The plan's
+# M2-14 note says it should degrade "via toSafeReply into a neutral reply"; that needs a decision (no text to show:
+# toSafeReply returns nothing for ''), so this case pins the current behaviour until the architect rules on it.
+description: Empty final step after thinking (tag mode) — ends with the error line, never raw or empty text
+character: witch
+locale: en
+replyMode: tag
+setup:
+  system:
+    network: { online: true }
+turns:
+  - text: Am I online?
+    mock:
+      - reasoning: Check the network first.
+        tools: [{ name: get_network_status }]
+      - reasoning: The status says online. I should answer... (the model stops here)
+        text: ''
+    expect:
+      end: provider
+      line: error
+      calls: [{ tool: get_network_status, status: ok, step: 0 }]
+      maxModelCalls: 2

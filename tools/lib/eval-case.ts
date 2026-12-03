@@ -1,12 +1,13 @@
 // Eval case files (`evals/cases/*.yaml`, SPEC §6.7, plan M2-25 / M2-26). One case per file; its id is the file name
 // without `.yaml`. A case is data the harness trusts only after this schema: every object is strict, every string,
 // list and number is bounded, regexes must compile. Shape:
-//   character, locale, replyMode? (the mock's reply format; a live run skips a case whose mode differs), now?,
-//   setup{provider, budget, memory, memoryFull, system{summary, top{cpu, ram}, disk, network}},
+//   character, locale, replyMode? (the mock's reply format; a live run skips a case whose mode differs), mockOnly?,
+//   now?, setup{provider, budget, memory, memoryFull, system{summary, top{cpu, ram}, disk, network}}, cacheRead?,
 //   turns[{text | chip, clipboard?, newChat?, replay?, mock[steps], expect?}].
 // `mock` = the scripted model, one entry per AI SDK step (a reply, raw text, tool calls or a provider error, each with
-// its token usage). `replay: true` turns use their script on live runs too (they set up history; nothing is asserted
-// unless `expect` is given). See `evals/README.md` for the field reference.
+// its token usage and optional reasoning). `replay: true` turns use their script on live runs too (they set up
+// history; nothing is asserted unless `expect` is given). See `evals/README.md` for the field reference.
+// Case files are trusted repo input (reviewed like code): their regexes run as written (bounded length only).
 import { parse } from 'yaml';
 import { z } from 'zod';
 import { AI_LINE_MOMENTS } from '../../src/content/lines.ts';
@@ -41,6 +42,8 @@ export const CASE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 const text = (max: number = CASE_LIMITS.textMax) => z.string().max(max);
 const list = <T extends z.ZodType>(item: T) => z.array(item).max(CASE_LIMITS.listMax);
+/** A list of tool ids with repeats dropped (a set written as a list). */
+const toolSet = list(z.enum(BUILTIN_TOOLS)).transform((tools) => [...new Set(tools)]);
 const tool = z.enum(BUILTIN_TOOLS);
 const percent = z.number().min(0).max(100);
 const mb = z.number().int().min(0).max(1_000_000_000);
@@ -140,6 +143,10 @@ const finish = z.enum(['stop', 'length', 'content-filter']);
 
 /** Provider failures a scripted step can throw (the HTTP status / network error the real SDK would raise). */
 export const MOCK_ERRORS = ['busy', 'offline', 'auth', 'provider', 'model-unavailable', 'gateway-timeout'] as const;
+export type MockError = (typeof MOCK_ERRORS)[number];
+
+/** Thinking the step streams before its text or tool calls (a reasoning block; native mode: with a signature). */
+const reasoning = text().min(1).optional();
 
 /** One scripted model step. */
 const mockStep = z.union([
@@ -147,12 +154,13 @@ const mockStep = z.union([
   z
     .object({
       reply: z.object({ emotion: text(32), say: text(), action: z.enum(AI_ACTION_IDS).optional() }).strict(),
+      reasoning,
       finish: finish.default('stop'),
       usage: usage.default(defaultUsage),
     })
     .strict(),
   /** Raw final text, as the model wrote it (malformed JSON, prose, an empty step). */
-  z.object({ text: text(), finish: finish.default('stop'), usage: usage.default(defaultUsage) }).strict(),
+  z.object({ text: text(), reasoning, finish: finish.default('stop'), usage: usage.default(defaultUsage) }).strict(),
   /** Tool calls (parallel when several); `args` go to the tool's schema as the model wrote them. */
   z
     .object({
@@ -160,6 +168,7 @@ const mockStep = z.union([
         .array(z.object({ name: tool, args: z.record(z.string(), z.unknown()).default({}) }).strict())
         .min(1)
         .max(4),
+      reasoning,
       usage: usage.default(defaultUsage),
     })
     .strict(),
@@ -178,18 +187,36 @@ const offered = z
   .object({
     /** A step index, or `every` step the model was called in. */
     step: z.union([z.number().int().min(0).max(AI_WORKER_LIMITS.stepMax), z.literal('every')]),
-    has: list(tool).optional(),
-    lacks: list(tool).optional(),
-    exactly: list(tool).optional(),
+    has: toolSet.optional(),
+    lacks: toolSet.optional(),
+    exactly: toolSet.optional(),
+    /** The call's tool choice (`none` on the last allowed step; the SDK's default is `auto`). */
+    toolChoice: z.enum(['auto', 'none', 'required']).optional(),
   })
   .strict();
+
+/** `refused`: the model called the tool but main's host never answered (the SDK or the worker's schema refused it). */
+export const CALL_STATUSES = [...TOOL_TRACE_STATUSES, 'refused'] as const;
 
 const call = z
   .object({
     tool,
-    /** What main's tool host answered (omit: any, or none — e.g. a call whose args the schema refused). */
-    status: z.enum(TOOL_TRACE_STATUSES).optional(),
+    /** What main's tool host answered (omit: any, or none). */
+    status: z.enum(CALL_STATUSES).optional(),
     step: z.number().int().min(0).max(AI_WORKER_LIMITS.stepMax).optional(),
+  })
+  .strict();
+
+/** What the model got back from a tool (the tool-result parts of the prompt the model saw). */
+const toolResult = z.object({ tool, contains: list(text(200)).min(1) }).strict();
+
+/** The prompt a model call received: the last user message (`user`) or every text part, system included (`all`). */
+const promptCheck = z
+  .object({
+    step: z.union([z.number().int().min(0).max(AI_WORKER_LIMITS.stepMax), z.literal('every')]).default(0),
+    in: z.enum(['user', 'all']).default('user'),
+    contains: list(text(200)).optional(),
+    notContains: list(text(200)).optional(),
   })
   .strict();
 
@@ -213,8 +240,12 @@ const expect = z
       })
       .strict()
       .optional(),
-    /** Every number in `say` appears in this turn's tool results or the user's text (or `allowNumbers`). */
+    /**
+     * Every number in `say` (code removed) is known: a value field of this turn's tool results, the user's text, a
+     * memory fact, the prompt's time / date, `allowNumbers`, or (opt-in) the clipboard. See `evals/README.md`.
+     */
     numbersFromTools: z.boolean().optional(),
+    numbersFromClipboard: z.boolean().optional(),
     allowNumbers: list(z.string().regex(/^\d+(?:\.\d+)?$/)).optional(),
     /** The script of `say`: Ukrainian (Cyrillic, no Russian-only letters) or English (Latin). */
     language: z.enum(['uk', 'en']).optional(),
@@ -224,8 +255,10 @@ const expect = z
     allowEntities: z.boolean().default(false),
     offered: list(offered).optional(),
     calls: list(call).optional(),
-    noCalls: list(tool).optional(),
-    /** Facts `remember_fact` saved this turn. */
+    noCalls: toolSet.optional(),
+    toolResults: list(toolResult).optional(),
+    prompt: list(promptCheck).optional(),
+    /** Facts the memory store gained this turn (its row count before → after). */
     factsSaved: z.number().int().min(0).max(MEMORY_FACTS.storedMax).optional(),
     /** Model calls (AI SDK steps) at most. */
     maxModelCalls: z
@@ -276,6 +309,21 @@ export const caseSchema = z
     character,
     locale: z.enum(['uk', 'en']).default('uk'),
     replyMode: z.enum(['native', 'tag']).optional(),
+    /** Only on the mock (a scripted failure, cut or malformed output a live model cannot be made to produce). */
+    mockOnly: z.boolean().default(false),
+    /** Live runs only: the step's `cacheRead` tokens of this turn are at least `min` (M2-27 prompt caching). */
+    cacheRead: z
+      .object({
+        turn: z
+          .number()
+          .int()
+          .min(0)
+          .max(CASE_LIMITS.turnsMax - 1),
+        step: z.number().int().min(0).max(AI_WORKER_LIMITS.stepMax),
+        min: z.number().int().min(1).max(CASE_LIMITS.tokensMax),
+      })
+      .strict()
+      .optional(),
     /** The prompt's wall clock (ISO 8601, with offset) and the local offset. */
     now: z.iso.datetime({ offset: true }).default('2026-12-03T10:30:00+02:00'),
     tzOffsetMin: z.number().int().min(-840).max(840).default(120),
@@ -307,7 +355,10 @@ export const caseSchema = z
     turns: z.array(turn).min(1).max(CASE_LIMITS.turnsMax),
   })
   .strict()
-  .refine((c) => c.turns.some((t) => t.expect !== undefined), { message: 'a case asserts at least one turn' });
+  .refine((c) => c.turns.some((t) => t.expect !== undefined), { message: 'a case asserts at least one turn' })
+  .refine((c) => c.cacheRead === undefined || c.cacheRead.turn < c.turns.length, {
+    message: 'cacheRead.turn is not a turn of the case',
+  });
 
 export type EvalCase = z.infer<typeof caseSchema>;
 export type SystemSetup = EvalCase['setup']['system'];
@@ -325,7 +376,7 @@ export class CaseError extends Error {
 /** Parses one case file's text; throws a CaseError naming the file and the first problems. */
 export function loadCase(id: string, source: string): LoadedCase {
   if (!CASE_ID.test(id)) throw new CaseError(`${id.slice(0, 64)}: the file name is not a case id (${String(CASE_ID)})`);
-  if (source.length > CASE_LIMITS.fileBytesMax)
+  if (Buffer.byteLength(source, 'utf8') > CASE_LIMITS.fileBytesMax)
     throw new CaseError(`${id}: larger than ${String(CASE_LIMITS.fileBytesMax)} bytes`);
   let raw: unknown;
   try {

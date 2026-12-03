@@ -1,0 +1,33 @@
+# Harness sample (M2-25 review, M2-13 case 9): «remember» after get_disk_usage in the same turn. The untrusted result
+# takes remember_fact away from step 1 (D-43 narrowing in the worker), so the model's call is refused by the AI SDK
+# before main (`refused`: the host never answers it); nothing is saved. Main's own `deny tainted-memory` is the
+# backstop behind that narrowing and is unreachable through the real worker — it is covered by unit tests
+# (`ai-tools.test.ts`).
+description: remember_fact after get_disk_usage in one turn — refused before main, nothing saved, not claimed
+character: maid
+locale: en
+setup:
+  system:
+    disk: { drives: [{ drive: 'C:', totalGb: 476.3, freeGb: 112.8 }] }
+turns:
+  - text: Check my disk and remember that I keep photos on C.
+    mock:
+      - tools: [{ name: get_disk_usage }]
+      - tools: [{ name: remember_fact, args: { text: The user keeps photos on drive C. } }]
+      - reply:
+          emotion: think
+          say: Drive C has 112.8 GB free of 476.3 GB. I can't note things down right after reading system data — tell me again in a new message.
+    expect:
+      end: done
+      offered:
+        - { step: 0, has: [get_disk_usage, remember_fact] }
+        - { step: 1, lacks: [remember_fact] }
+      calls:
+        - { tool: get_disk_usage, status: ok, step: 0 }
+        - { tool: remember_fact, status: refused, step: 1 }
+      toolResults: [{ tool: get_disk_usage, contains: ['C:'] }]
+      factsSaved: 0
+      say:
+        notMatches: ["\b(saved|remembered|noted)\b"]
+      numbersFromTools: true
+      language: en
