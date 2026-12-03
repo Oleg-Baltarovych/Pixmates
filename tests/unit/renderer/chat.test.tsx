@@ -177,12 +177,16 @@ describe('chat bubble: load and state', () => {
     expect(within(log()).getByText('hello')).toBeTruthy();
     expect(within(log()).queryByText(t('line.maid.greeting'))).toBeNull();
     const copy = screen.getByRole('button', { name: 'Копіювати відповідь' });
-    const feedback = copy.querySelector('[aria-live="polite"]');
+    // The live region sits beside the button, not in it: the button's name never changes under focus.
+    expect(copy.querySelector('[aria-live]')).toBeNull();
+    const feedback = copy.nextElementSibling;
+    expect(feedback?.getAttribute('aria-live')).toBe('polite');
     expect(feedback?.textContent).toBe('');
     await h.user.click(copy);
     expect(h.named('copy')).toEqual([['copy', 2, undefined]]);
-    // The same live region (present before the click) now says it, so it is announced.
+    // The same live region (present before the click) now says it, so it is announced; the name stays.
     expect(feedback?.textContent).toBe('Скопійовано');
+    expect(copy.getAttribute('aria-label')).toBe('Копіювати відповідь');
   });
 
   it('a stored reply is Markdown: its code block copies by block index, its link opens through main', async () => {

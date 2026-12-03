@@ -3,7 +3,7 @@
 // as text (no element, attribute or URL from it), links open only through main and only when the allow-list would,
 // fenced code blocks scroll on their own and copy through `chat:copy{messageId, block}`, a streaming preview grows
 // in place (an unterminated fence is an open block).
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTranslator } from '../../../src/i18n/translator.ts';
@@ -68,6 +68,8 @@ function riskyAttributes(root: HTMLElement): string[] {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('MessageText: structure', () => {
@@ -89,9 +91,12 @@ describe('MessageText: structure', () => {
         .map((li) => li.textContent),
     ).toEqual(['Відкрий', 'Закрий']);
     expect(bullets?.tagName).toBe('UL');
-    const code = screen.getByRole('group', { name: 'Код: ts' });
-    expect(code.querySelector('pre > code')?.textContent).toBe('const x = 1;');
-    expect(within(code).getByText('ts')).toBeTruthy();
+    // The pre is the named region (one name, no wrapper group); the visible label sits in its head.
+    const code = screen.getByRole('region', { name: 'Код: ts' });
+    expect(code.tagName).toBe('PRE');
+    expect(code.querySelector('code')?.textContent).toBe('const x = 1;');
+    expect(screen.queryByRole('group')).toBeNull();
+    expect(code.parentElement?.textContent).toContain('ts');
   });
 
   it('keeps an ordered list’s first number', () => {
@@ -99,10 +104,35 @@ describe('MessageText: structure', () => {
     expect(container.querySelector('ol')?.getAttribute('start')).toBe('3');
   });
 
-  it('makes a long code line scroll inside its block: the pre is focusable for the keyboard', () => {
-    const { container } = show(`\`\`\`\n${'x'.repeat(400)}\n\`\`\``);
-    const pre = container.querySelector('pre');
-    expect(pre?.tabIndex).toBe(0);
+  it('without ResizeObserver (cannot measure) the pre stays focusable for the keyboard', () => {
+    vi.stubGlobal('ResizeObserver', undefined);
+    show('```\nx\n```');
+    expect(screen.getByRole('region').getAttribute('tabindex')).toBe('0');
+  });
+
+  it('the pre is focusable only while its line overflows (measured, view state only)', () => {
+    let observed: (() => void) | undefined;
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          observed = callback;
+        }
+        observe(): void {}
+        disconnect(): void {}
+      },
+    );
+    let wide = 0;
+    vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(() => wide);
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => 200);
+    show('```\nx\n```');
+    const pre = screen.getByRole('region');
+    expect(pre.hasAttribute('tabindex')).toBe(false);
+    wide = 600;
+    act(() => {
+      observed?.();
+    });
+    expect(pre.getAttribute('tabindex')).toBe('0');
   });
 });
 
@@ -196,14 +226,18 @@ describe('MessageText: code copy', () => {
     const user = userEvent.setup();
     await user.click(buttons[1] as HTMLElement);
     expect(copy).toHaveBeenCalledWith(9, 1);
-    expect(await screen.findByText('Скопійовано')).toBeTruthy();
+    // Announced by the live region beside the button; the button keeps its name.
+    const live = (buttons[1] as HTMLElement).nextElementSibling;
+    expect(live?.getAttribute('aria-live')).toBe('polite');
+    expect(live?.textContent).toBe('Скопійовано');
+    expect(buttons[1]?.getAttribute('aria-label')).toBe('Копіювати код');
   });
 
   it('shows «not copied» when main refuses', async () => {
     const { copy } = show('```\nx\n```', { messageId: 9 });
     copy.mockResolvedValueOnce(false);
     await userEvent.setup().click(screen.getByRole('button', { name: 'Копіювати код' }));
-    expect(await screen.findByText('Не скопійовано')).toBeTruthy();
+    expect((await screen.findAllByText('Не скопійовано')).length).toBeGreaterThan(0);
   });
 
   it('has no copy button before the reply is stored, nor for an empty block', () => {
@@ -217,7 +251,15 @@ describe('MessageText: code copy', () => {
   it('labels the controls in English too', () => {
     show('```py\nx\n```', { messageId: 1, t: en });
     expect(screen.getByRole('button', { name: 'Copy code' })).toBeTruthy();
-    expect(screen.getByRole('group', { name: 'Code: py' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Code: py' })).toBeTruthy();
+  });
+
+  it('a code language is shown as written, never read as an i18n key or variable', () => {
+    for (const lang of ['$t(chat.copyCode)', '{{lang}}']) {
+      show(`\`\`\`${lang}\nx\n\`\`\``, { messageId: 1, t: en });
+      expect(screen.getByRole('region', { name: `Code: ${lang}` })).toBeTruthy();
+      cleanup();
+    }
   });
 });
 

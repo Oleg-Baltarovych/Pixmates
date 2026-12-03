@@ -63,7 +63,13 @@ function harness() {
     ]),
     /** The stored rows' full text (the history above is the bubble's cut view). */
     replyText: vi.fn((id: number): string | undefined =>
-      id === 2 ? 'Run:\n```sh\npnpm i\n```\nthen\n```\npnpm dev\n```' : id === 3 ? LONG_REPLY : undefined,
+      id === 2
+        ? 'Run:\n```sh\npnpm i\n```\nthen\n```\npnpm dev\n```'
+        : id === 3
+          ? LONG_REPLY
+          : id === 4
+            ? `${'x'.repeat(SAY_MAX)}\n\`\`\`\nhidden\n\`\`\``
+            : undefined,
     ),
     dispose: vi.fn(),
   } satisfies ChatTurnsPort;
@@ -319,6 +325,13 @@ describe('ChatController requests', () => {
     h.controller.open();
     expect(h.controller.copy({ messageId: 3 })).toEqual({ copied: true });
     expect(h.writeClipboard).toHaveBeenCalledWith(LONG_REPLY);
+  });
+
+  it('copy numbers code blocks over the bubble’s SAY_MAX view: a block past it is not there', () => {
+    const h = harness();
+    h.controller.open();
+    expect(h.controller.copy({ messageId: 4, block: 0 })).toEqual({ copied: false });
+    expect(h.writeClipboard).not.toHaveBeenCalled();
   });
 
   it('copy while the bubble is closed copies nothing', () => {

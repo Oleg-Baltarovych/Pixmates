@@ -4,7 +4,14 @@
 // copy button and main's copy agree by construction. An unterminated fence (streaming, or a cut) is an open block.
 import { describe, expect, it } from 'vitest';
 import { SAY_MAX } from '../../../src/content/ai.ts';
-import { codeBlocks, MD_DEPTH_MAX, parseMarkdown, type MdBlock, type MdInline } from '../../../src/shared/markdown.ts';
+import {
+  codeBlocks,
+  MD_DEPTH_MAX,
+  MD_INPUT_MAX,
+  parseMarkdown,
+  type MdBlock,
+  type MdInline,
+} from '../../../src/shared/markdown.ts';
 import { capSay } from '../../../src/shared/reply.ts';
 
 const text = (value: string): MdInline => ({ kind: 'text', text: value });
@@ -275,5 +282,34 @@ describe('parseMarkdown: hostile text stays text', () => {
     const tree = parseMarkdown(raw);
     expect(performance.now() - started).toBeLessThan(500);
     expect(shown(tree).length).toBeGreaterThan(0);
+  });
+
+  it('reads at most MD_INPUT_MAX (= SAY_MAX) characters: the tail is not parsed', () => {
+    expect(MD_INPUT_MAX).toBe(SAY_MAX);
+    expect(shown(parseMarkdown('a'.repeat(MD_INPUT_MAX + 500)))).toBe('a'.repeat(MD_INPUT_MAX));
+    // A block past the bound does not exist for the page nor for main's copy.
+    expect(codeBlocks(`${'a'.repeat(MD_INPUT_MAX)}\n\`\`\`\nsecret\n\`\`\``)).toEqual([]);
+  });
+
+  it('finishes pathological 100 KB input fast, with bounded output', () => {
+    const size = 100_000;
+    const ladder = Array.from({ length: 450 }, (_, i) => '`'.repeat(i + 1)).join('a');
+    const cases = [
+      '*a '.repeat(size / 3),
+      '['.repeat(size),
+      '**'.repeat(size / 2),
+      ladder,
+      `- a${'\n'.repeat(size)}b`,
+      `- a${'\n\n- b'.repeat(size / 5)}`,
+      '[a]('.repeat(size / 4),
+      'https://a'.repeat(size / 9),
+    ];
+    for (const raw of cases) {
+      const started = performance.now();
+      const tree = parseMarkdown(raw);
+      expect(performance.now() - started).toBeLessThan(200);
+      // Link targets aside (`shown` appends them), nothing past the bound is shown.
+      expect(shown(tree).replace(/<[^>]*>/g, '').length).toBeLessThanOrEqual(MD_INPUT_MAX);
+    }
   });
 });

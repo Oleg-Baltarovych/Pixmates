@@ -221,6 +221,11 @@
   padding-left: 26px;
 }
 
+/* Numbers up to two digits plus the dot fit in the gutter. */
+ol.list {
+  padding-left: 2.2em;
+}
+
 .list > li + li {
   margin-top: var(--sp-1);
 }
@@ -299,9 +304,12 @@
   white-space: nowrap;
 }
 
+/* Wide enough for the longest result («Не скопійовано»), so the head row does not shift when it shows. */
 .codeCopy {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
+  min-width: 9.5em;
   height: 28px;
   margin: 0 0 0 auto;
   padding: 0 var(--sp-3);
@@ -811,6 +819,10 @@
 
   .tail {
     display: none;
+  }
+
+  .inlineCode {
+    border: 1px solid CanvasText;
   }
 
   .headButton:focus-visible,

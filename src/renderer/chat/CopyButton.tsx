@@ -1,11 +1,13 @@
 // A copy button (plan M2-21 reply copy, M2-22 code block copy): main copies the stored text (`chat:copy`), the page
-// only shows the result for `COPY_FEEDBACK_MS` in an always-present polite live region.
+// only shows the result for `COPY_FEEDBACK_MS`. The button keeps its name (`aria-label`) while the result shows; the
+// result is drawn in the button (hidden from assistive tech there) and announced by an always-present, visually
+// hidden polite live region beside it, outside the button (a name that changes under focus is read inconsistently).
 import { useEffect, useState } from 'react';
 import type { MessageKey, Translate } from '../../i18n/translator.ts';
 import { Icon } from '../shared/icons.tsx';
 import styles from './Chat.module.css';
 
-/** How long «copied» replaces the copy button's label. */
+/** How long the copy result shows beside the button's icon. */
 const COPY_FEEDBACK_MS = 1500;
 
 export function CopyButton({
@@ -14,7 +16,7 @@ export function CopyButton({
   onCopy,
   t,
 }: {
-  /** The button's accessible name while idle. */
+  /** The button's accessible name. */
   readonly label: MessageKey;
   readonly className: string | undefined;
   /** Asks main to copy; resolves whether it did. */
@@ -31,23 +33,28 @@ export function CopyButton({
       clearTimeout(timer);
     };
   }, [result]);
+  const shown = result === 'idle' ? null : t(result === 'copied' ? 'chat.copied' : 'chat.copyFailed');
   return (
-    <button
-      type="button"
-      className={className}
-      aria-label={result === 'idle' ? t(label) : undefined}
-      title={t(label)}
-      onClick={() => {
-        void onCopy().then((copied) => {
-          setResult(copied ? 'copied' : 'failed');
-        });
-      }}
-    >
-      <Icon name="copy" className={styles.copyIcon} />
-      {/* Always present, so the result is announced when it appears. */}
-      <span aria-live="polite" className={styles.copyState}>
-        {result === 'idle' ? null : t(result === 'copied' ? 'chat.copied' : 'chat.copyFailed')}
+    <>
+      <button
+        type="button"
+        className={className}
+        aria-label={t(label)}
+        title={t(label)}
+        onClick={() => {
+          void onCopy().then((copied) => {
+            setResult(copied ? 'copied' : 'failed');
+          });
+        }}
+      >
+        <Icon name="copy" className={styles.copyIcon} />
+        <span aria-hidden="true" className={styles.copyState}>
+          {shown}
+        </span>
+      </button>
+      <span aria-live="polite" className={styles.visuallyHidden}>
+        {shown}
       </span>
-    </button>
+    </>
   );
 }

@@ -281,7 +281,8 @@ export class ChatTurns {
 
   /**
    * `chat:copy`: the full stored text of an assistant row of the current conversation (not the bubble's `SAY_MAX` cut),
-   * or undefined.
+   * or undefined. Code blocks are numbered over the cut view (`codeBlocks` bounds itself to `MD_INPUT_MAX` = `SAY_MAX`,
+   * the same `cutText` prefix `history()` sends), so the page's copy buttons and main agree.
    */
   replyText(messageId: number): string | undefined {
     const id = this.#conversationFor(this.#deps.character()?.id);

@@ -3,12 +3,15 @@
 // label, **bold**, *italic*, `inline code`, `[label](url)` links and bare `https://` URLs. Nothing else: no raw HTML,
 // no images (`![alt](src)` stays text), no tables, no entities. The parser builds a tree of plain strings only; the
 // page renders every string as a text node (React escapes it) and decides per link whether it may open (only
-// `https` hosts on main's allow-list, `links.ts`; main checks again). Pure, deterministic and linear-ish on `SAY_MAX`
-// text: every marker is decided once, never backtracked; inline nesting is bounded.
+// `https` hosts on main's allow-list, `links.ts`; main checks again). Pure and deterministic. Its cost is bounded by
+// the input bound, not linear: `parseMarkdown` reads at most `MD_INPUT_MAX` characters (the tail is dropped), and an
+// emphasis opener or a backtick run that never closes scans to the end of its paragraph, so the worst case is
+// quadratic in that bound (times `INLINE_DEPTH_MAX`): a few milliseconds.
 //
 // Fenced code blocks are numbered in document order (`index`): `chat:copy{block}` copies `codeBlocks(text)[block]`
 // from the stored text, so the page's copy button and main's copy use this one parser. An unterminated fence
 // (streaming, a cut) is an open block (`closed: false`) running to the end of its container.
+import { SAY_MAX } from '../content/ai.ts';
 import { cutText } from './text.ts';
 
 export type MdInline =
@@ -41,6 +44,8 @@ export type MdBlock =
       readonly items: readonly (readonly MdBlock[])[];
     };
 
+/** The most text `parseMarkdown` reads: a reply's bubble view (`SAY_MAX`); anything longer is cut first. */
+export const MD_INPUT_MAX = SAY_MAX;
 /** Lists nested deeper than this are read as text. */
 export const MD_DEPTH_MAX = 4;
 /** Emphasis / link nesting deeper than this is read as text. */
@@ -200,14 +205,16 @@ function parseList(
         continue;
       }
       if (BLANK.test(line)) {
-        // A blank line: the list goes on only if an indented line or another item of its kind follows.
+        // A run of blank lines, decided once: the list goes on only if an indented line or another item of its kind
+        // follows.
         let j = i + 1;
         while (j < lines.length && BLANK.test(lines[j] ?? '')) j += 1;
         const after = lines[j];
         if (after === undefined) break;
         const sibling = itemOf(after);
         if (indentOf(after) >= item.contentIndent || (sibling !== undefined && sibling.ordered === item.ordered)) {
-          own.push('');
+          for (; i < j; i += 1) own.push('');
+          i -= 1; // the loop's step lands on `after`
           continue;
         }
         break;
@@ -234,10 +241,16 @@ const PUNCT = /[!-/:-@[-`{-~]/;
 /** What a bare URL may follow: a line start, whitespace or an opening parenthesis (not `src="https…`). */
 const AUTOLINK_AFTER = /[\s(]/;
 /** A bare `https://` URL; trailing sentence punctuation is not part of it. */
-const BARE_URL = /^https:\/\/[^\s<>()[\]{}"'`]+/;
+const BARE_URL = /https:\/\/[^\s<>()[\]{}"'`]+/y;
 const TRAILING = /[.,;:!?*_~]+$/;
 /** `(url)` after a link label: no spaces; one level of balanced parentheses (`…/Foo_(bar)`). */
-const LINK_TARGET = /^\(([^\s()<>]*(?:\([^\s()<>]*\)[^\s()<>]*)*)\)/;
+const LINK_TARGET = /\(([^\s()<>]*(?:\([^\s()<>]*\)[^\s()<>]*)*)\)/y;
+
+/** A sticky (`/y`) `pattern`'s match starting exactly at `src[at]`, without copying `src`. */
+function matchAt(pattern: RegExp, src: string, at: number): RegExpExecArray | null {
+  pattern.lastIndex = at;
+  return pattern.exec(src);
+}
 
 const isSpace = (ch: string | undefined): boolean => ch === undefined || /\s/.test(ch);
 
@@ -347,7 +360,7 @@ export function parseInline(src: string, links = true, depth = 0): MdInline[] {
     if (ch === '!' && src[i + 1] === '[') {
       // An image is never shown: its whole source stays text (no link to its target either).
       const close = labelClose(src, i + 1);
-      const target = close < 0 ? null : LINK_TARGET.exec(src.slice(close + 1));
+      const target = close < 0 ? null : matchAt(LINK_TARGET, src, close + 1);
       if (target !== null) {
         const end = close + 1 + target[0].length;
         text += src.slice(i, end);
@@ -357,7 +370,7 @@ export function parseInline(src: string, links = true, depth = 0): MdInline[] {
     }
     if (ch === '[' && links && deeper) {
       const close = labelClose(src, i);
-      const target = close < 0 ? null : LINK_TARGET.exec(src.slice(close + 1));
+      const target = close < 0 ? null : matchAt(LINK_TARGET, src, close + 1);
       if (target !== null && close > i + 1) {
         push({ kind: 'link', url: target[1] ?? '', children: parseInline(src.slice(i + 1, close), false, depth + 1) });
         i = close + 1 + target[0].length;
@@ -382,7 +395,7 @@ export function parseInline(src: string, links = true, depth = 0): MdInline[] {
       continue;
     }
     if (ch === 'h' && links && AUTOLINK_AFTER.test(src.charAt(i - 1) || ' ')) {
-      const bare = BARE_URL.exec(src.slice(i));
+      const bare = matchAt(BARE_URL, src, i);
       if (bare !== null) {
         const url = bare[0].replace(TRAILING, '');
         if (url.length > 'https://'.length) {
@@ -399,9 +412,10 @@ export function parseInline(src: string, links = true, depth = 0): MdInline[] {
   return out;
 }
 
-/** `text` (CRLF or LF) as blocks. */
+/** `text` (CRLF or LF) as blocks; only its first `MD_INPUT_MAX` characters are read. */
 export function parseMarkdown(text: string): MdBlock[] {
-  return parseBlocks(text.replace(/\r\n?/g, '\n').split('\n'), 0, { codeIndex: 0 });
+  // The bound lives here, not in callers: the page and main's copy (`codeBlocks`) read the same `SAY_MAX` view.
+  return parseBlocks(cutText(text, MD_INPUT_MAX).replace(/\r\n?/g, '\n').split('\n'), 0, { codeIndex: 0 });
 }
 
 /** The text of every fenced code block in `text`, by `index` (what `chat:copy{block}` copies). */

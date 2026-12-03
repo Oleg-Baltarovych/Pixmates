@@ -18,7 +18,9 @@ export function createTranslator(lng: Locale): (key: MessageKey, values?: Record
     keySeparator: false,
     nsSeparator: false,
     initAsync: false,
-    interpolation: { escapeValue: false }, // native menus, or React text nodes (React escapes)
+    // escapeValue false: native menus, or React text nodes (React escapes). skipOnVariables: a value is inserted as
+    // is, never read again for `{{…}}` or `$t(…)` (a code block's language comes from model text).
+    interpolation: { escapeValue: false, skipOnVariables: true },
     returnNull: false,
   });
   const t: TFunction = instance.t;

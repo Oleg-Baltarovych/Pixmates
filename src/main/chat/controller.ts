@@ -225,7 +225,11 @@ export class ChatController implements ChatIpcHandlers {
     this.#deps.turns.newChat();
   }
 
-  /** `chat:copy`: only while the bubble is open, from the stored row (the full reply, not the bubble's cut view). */
+  /**
+   * `chat:copy`: only while the bubble is open, from the stored row: the whole reply in full (not the bubble's cut
+   * view); a code block by its number in the bubble's view, since `codeBlocks` parses the same `cutText(…, SAY_MAX)`
+   * prefix the page does (`MD_INPUT_MAX`), so a block past the cut is not there for either.
+   */
   copy({ messageId, block }: RequestOf<'chat:copy'>): ResponseOf<'chat:copy'> {
     if (!this.#open) return { copied: false };
     const reply = this.#deps.turns.replyText(messageId);

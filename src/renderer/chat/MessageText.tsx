@@ -5,7 +5,7 @@
 // checks again), anything else is shown as text with its target. A fenced code block scrolls sideways inside itself and
 // gets a copy button once the reply is stored (`chat:copy{messageId, block}`: main copies the stored text). While
 // streaming, an unterminated fence is an open block and the caret follows the last character.
-import { useMemo, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { Translate } from '../../i18n/translator.ts';
 import { CODE_BLOCKS_MAX } from '../../shared/limits.ts';
 import { externalUrl } from '../../shared/links.ts';
@@ -144,6 +144,28 @@ function Blocks({
   });
 }
 
+/**
+ * Whether `ref`'s box scrolls sideways (view state only): measured on mount, whenever `content` changes (a streaming
+ * block grows) and on every resize. Without `ResizeObserver` (jsdom) it stays true: always focusable is the safe side.
+ */
+function useOverflows(ref: RefObject<HTMLElement | null>, content: string): boolean {
+  const [overflows, setOverflows] = useState(true);
+  useEffect(() => {
+    const el = ref.current;
+    if (el === null || typeof ResizeObserver === 'undefined') return;
+    const measure = (): void => {
+      setOverflows(el.scrollWidth > el.clientWidth);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+    };
+  }, [ref, content]);
+  return overflows;
+}
+
 function CodeBlock({
   block,
   ctx,
@@ -156,8 +178,10 @@ function CodeBlock({
   const { messageId, actions, t } = ctx;
   const copyable = messageId !== null && block.index < CODE_BLOCKS_MAX && block.text.length > 0;
   const name = block.lang === null ? t('chat.code') : t('chat.code.lang', { lang: block.lang });
+  const pre = useRef<HTMLPreElement>(null);
+  const overflows = useOverflows(pre, block.text);
   return (
-    <div className={styles.codeBlock} role="group" aria-label={name}>
+    <div className={styles.codeBlock}>
       {block.lang === null && !copyable ? null : (
         <div className={styles.codeHead}>
           {block.lang === null ? null : (
@@ -175,8 +199,8 @@ function CodeBlock({
           ) : null}
         </div>
       )}
-      {/* Focusable: the keyboard can scroll a long line sideways. */}
-      <pre className={styles.pre} tabIndex={0}>
+      {/* A named region; focusable only when it scrolls, so the keyboard can scroll a long line sideways. */}
+      <pre ref={pre} className={styles.pre} role="region" aria-label={name} tabIndex={overflows ? 0 : undefined}>
         <code>
           {block.text}
           {caret ? <Caret /> : null}
