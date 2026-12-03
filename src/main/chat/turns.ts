@@ -148,6 +148,11 @@ export interface ChatTurnsDeps {
   /** A fresh unique id (`crypto.randomUUID`): every turn and probe. */
   readonly newId: () => string;
   readonly log: (line: string) => void;
+  /**
+   * Eval only (`pnpm eval --structured`, M2-25 review): the Ollama native allow-list the prompt's reply format follows,
+   * the same override the harness hands `buildModel`. Production never passes it (content's `nativeModels`).
+   */
+  readonly nativeModels?: readonly string[];
 }
 
 /** Where the next turn would go, from the stored settings (no key read). */
@@ -573,7 +578,7 @@ export class ChatTurns {
     return assemblePrompt({
       characterId: character.id,
       locale: deps.locale(),
-      replyMode: structuredMode(target.preset, target.modelId),
+      replyMode: structuredMode(target.preset, target.modelId, deps.nativeModels),
       history: conversationId === null ? [] : deps.db.loadMessages(conversationId, HISTORY_ROWS_MAX),
       text,
       ...(clipboard?.text === undefined ? {} : { clipboard: clipboard.text }),

@@ -71,6 +71,7 @@ function harness(
     formats?: readonly string[];
     post?: boolean;
     log?: (message: string) => void;
+    nativeModels?: readonly string[];
   } = {},
 ) {
   let settings: Settings = {
@@ -157,6 +158,7 @@ function harness(
     clock: () => performance.now(),
     newId: () => `turn-${String(++ids)}`,
     log: over.log ?? (() => undefined),
+    ...(over.nativeModels === undefined ? {} : { nativeModels: over.nativeModels }),
   };
   const turns = new ChatTurns(deps);
   const turnsPosted = (): TurnMsg[] => posted.filter((m): m is TurnMsg => m.type === 'turn');
@@ -340,6 +342,17 @@ describe('status and plan inputs', () => {
     h.turns.start('r1', { kind: 'message', text: 'a' });
     expect(h.turnsPosted()).toEqual([]);
     expect(h.of('error')[0]).toMatchObject({ code: 'no-secrets', say: t('line.maid.noSecrets') });
+  });
+
+  it('the prompt format follows the eval `nativeModels` override (M2-25 review), else the content allow-list', () => {
+    const ai = { preset: 'ollama', model: 'qwen3:8b', baseUrl: 'http://127.0.0.1:11434' } as const;
+    const tag = harness({ ai });
+    tag.turns.start('r1', { kind: 'message', text: 'a' });
+    expect(tag.lastTurn().system).toContain('`[emotion]`');
+    const native = harness({ ai, nativeModels: ['qwen3'] });
+    native.turns.start('r1', { kind: 'message', text: 'a' });
+    expect(native.lastTurn().system).not.toContain('`[emotion]`');
+    expect(native.lastTurn().system).toContain('`emotion`, `say`');
   });
 
   it('a local preset sends its loopback URL and no key; a custom endpoint gets its key for its own origin only', () => {

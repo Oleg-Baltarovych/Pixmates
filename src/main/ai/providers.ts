@@ -65,9 +65,20 @@ export interface ProviderDeps {
   readonly fetch?: typeof fetch;
   /**
    * The eval seam (`tools/eval.ts`, M2-25): gets the preset's SDK model and returns the model the call guard wraps — a
-   * scripted mock, or the same model behind a recorder. Default: the SDK model. The worker entry never passes it.
+   * scripted mock, or the same model behind a recorder. Default: the SDK model.
+   * WARNING: a model returned here that is not the one it was given (or a wrapper of it) bypasses `noRedirectFetch`
+   * and the preset's destination entirely — only the call guard still applies. Never pass it from production code
+   * (the worker entry does not); it exists for the offline eval harness.
    */
   readonly inner?: (model: ModelInstance) => ModelInstance;
+  /**
+   * Eval only (`pnpm eval --structured`, M2-25 review): the Ollama native allow-list for this build instead of the
+   * content's `nativeModels` (a live run tries a model in native mode before it goes into content). Production never
+   * passes it.
+   */
+  readonly nativeModels?: readonly string[];
+  /** Eval only (`pnpm eval --no-cache`, M2-27): overrides the cloud preset's `cache`. Production never passes it. */
+  readonly cache?: boolean;
 }
 
 /**
@@ -286,7 +297,11 @@ export function buildModel(request: ProviderRequest, key: string | undefined, de
         baseURL: `${target.origin}${ANTHROPIC_API_PATH}`,
         fetch: send,
       })(target.modelId);
-      providerOptions = { anthropic: anthropicProviderOptions(target.options) };
+      providerOptions = {
+        anthropic: anthropicProviderOptions(
+          deps.cache === undefined ? target.options : { ...target.options, cache: deps.cache },
+        ),
+      };
       break;
     case 'local':
       // Explicit: one request per step (the package's retry layers would re-send inside the turn's budget and timeout),
@@ -314,7 +329,7 @@ export function buildModel(request: ProviderRequest, key: string | undefined, de
       model: deps.inner === undefined ? model : deps.inner(model),
       middleware: callGuard(request.tools, providerOptions),
     }),
-    structured: structuredMode(request.preset, request.modelId),
+    structured: structuredMode(request.preset, request.modelId, deps.nativeModels),
   };
 }
 

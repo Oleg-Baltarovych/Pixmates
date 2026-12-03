@@ -493,6 +493,27 @@ describe('structuredMode (M2-14 review: Ollama tag by default, native by allow-l
   it('buildModel reports tag for an Ollama model not on the allow-list', () => {
     expect(built(OLLAMA, undefined, recorder().fetch).structured).toBe('tag');
   });
+
+  it('the eval override `nativeModels` (M2-25 review) replaces the allow-list for this build only', () => {
+    const native = buildModel(OLLAMA, undefined, { fetch: recorder().fetch, nativeModels: ['qwen3'] });
+    expect(native.ok && native.structured).toBe('native');
+    const none = buildModel(OLLAMA, undefined, { fetch: recorder().fetch, nativeModels: [] });
+    expect(none.ok && none.structured).toBe('tag');
+    expect(built(OLLAMA, undefined, recorder().fetch).structured).toBe('tag');
+  });
+});
+
+describe('the eval cache override (`cache`, M2-27 cost with vs without)', () => {
+  it('cache: false sends no top-level cache_control; omitted keeps the preset’s', async () => {
+    const rec = recorder();
+    const result = buildModel(HAIKU, KEY, { fetch: rec.fetch, cache: false });
+    if (!result.ok) throw new Error('not built');
+    await expect(generateText({ model: result.model, prompt: 'hi', maxRetries: 0 })).rejects.toThrow();
+    const sent = only(rec.sent);
+    expect(sent.body).toMatchObject({ thinking: { type: 'adaptive' }, output_config: { effort: 'low' } });
+    expect(sent.body).not.toHaveProperty('cache_control');
+    expect(only(await callOnce(HAIKU, KEY)).body).toMatchObject({ cache_control: { type: 'ephemeral' } });
+  });
 });
 
 describe('probeProvider (ai:test: free endpoints only)', () => {
