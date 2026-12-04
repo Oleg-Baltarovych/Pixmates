@@ -10,7 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AI_TEST_RATE,
   CHAT_ACTION_RATE,
+  CHAT_CONTROL_RATE,
   CHAT_SEND_RATE,
+  IPC_READ_RATE,
   MEASURED_HINT_MIN_MESSAGES,
   MEMORY_FACTS,
   SETTINGS_WRITE_RATE,
@@ -621,7 +623,7 @@ describe('rate limits', () => {
     expect(secrets.hasKey('haiku')).toBe(false);
   });
 
-  it('chat sends and chips share CHAT_SEND_RATE; a refused call never reaches the handler; reads are not limited', async () => {
+  it('chat sends and chips share CHAT_SEND_RATE; a refused call never reaches the handler', async () => {
     const started: string[] = [];
     const accept = (requestId: string) => {
       started.push(requestId);
@@ -644,7 +646,49 @@ describe('rate limits', () => {
     expect(started).toEqual(['r0', 'r1', 'r2'].slice(0, CHAT_SEND_RATE.burst));
     ms += 60_000;
     expect(await call(CHANNEL.chatChip, { requestId: 'r10', chip: 'disk' }, 'chat')).toMatchObject({ ok: true });
-    for (let i = 0; i < 50; i++) expect(await call(CHANNEL.aiGet, {})).toMatchObject({ ok: true });
+  });
+
+  it('reads (ai:get, ai:usage, memory:list) share IPC_READ_RATE (M2-29 review)', async () => {
+    const { call } = rig();
+    const reads = [CHANNEL.aiGet, CHANNEL.aiUsage, CHANNEL.memoryList] as const;
+    for (let i = 0; i < IPC_READ_RATE.burst; i++) {
+      expect(await call(reads[i % reads.length] ?? CHANNEL.aiGet, {})).toMatchObject({ ok: true });
+    }
+    for (const channel of reads) expect(await call(channel, {})).toEqual({ ok: false, code: 'rate-limited' });
+    ms += 60_000;
+    expect(await call(CHANNEL.memoryList, {})).toMatchObject({ ok: true });
+  });
+
+  it('chat:get-state has its own IPC_READ_RATE budget', async () => {
+    const { call } = rig();
+    for (let i = 0; i < IPC_READ_RATE.burst; i++) {
+      expect(await call(CHANNEL.chatGetState, {}, 'chat')).toMatchObject({ ok: true });
+    }
+    expect(await call(CHANNEL.chatGetState, {}, 'chat')).toEqual({ ok: false, code: 'rate-limited' });
+    expect(await call(CHANNEL.aiGet, {})).toMatchObject({ ok: true });
+  });
+
+  it('chat abort / new / close share CHAT_CONTROL_RATE; a dropped send never reaches the handler', () => {
+    const seen: string[] = [];
+    const { call } = rig({}, fakeSettings(), fakeDb(), {
+      abort: () => seen.push('abort'),
+      newChat: () => seen.push('new'),
+      close: () => seen.push('close'),
+    });
+    const sends = [
+      [CHANNEL.chatAbort, { requestId: 'r1' }],
+      [CHANNEL.chatNew, {}],
+      [CHANNEL.chatClose, {}],
+    ] as const;
+    for (let i = 0; i <= CHAT_CONTROL_RATE.burst; i++) {
+      const [channel, payload] = sends[i % sends.length] ?? sends[0];
+      call(channel, payload, 'chat');
+    }
+    expect(seen).toHaveLength(CHAT_CONTROL_RATE.burst);
+    ms += 60_000;
+    call(CHANNEL.chatClose, {}, 'chat');
+    expect(seen.at(-1)).toBe('close');
+    expect(seen).toHaveLength(CHAT_CONTROL_RATE.burst + 1);
   });
 
   it('chat:privacy-ack is gated by CHAT_ACTION_RATE (shared with copy / undo)', () => {

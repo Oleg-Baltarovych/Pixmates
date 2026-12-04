@@ -252,6 +252,16 @@ export const CHAT_SEND_RATE = { burst: 3, perMinute: 12 } as const;
 export const CHAT_ACTION_RATE = { burst: 5, perMinute: 60 } as const;
 /** Main's gate on settings writes (`ai:set`, keys, memory edits; one shared budget): a person editing, not a loop. */
 export const SETTINGS_WRITE_RATE = { burst: 10, perMinute: 60 } as const;
+/**
+ * Main's gate on the chat controls (`chat:abort`, `chat:new`, `chat:close`; one shared budget, M2-29 review): roomy
+ * enough that a person never loses an abort or a close, but a looping page cannot flood main.
+ */
+export const CHAT_CONTROL_RATE = { burst: 10, perMinute: 120 } as const;
+/**
+ * Main's gate on reads (`ai:get`, `ai:usage`, `memory:list` share one budget in settings; `chat:get-state` has its own
+ * in chat; M2-29 review): a page pulls a few at load and after each change, never in a loop.
+ */
+export const IPC_READ_RATE = { burst: 20, perMinute: 240 } as const;
 /** Main's gate on `ai:test` (each one a request to the provider). */
 export const AI_TEST_RATE = { burst: 2, perMinute: 6 } as const;
 /** Streamed `emotion` / `delta` are coalesced to this many pushes a second (≈ 67 ms; the page batches per frame too). */

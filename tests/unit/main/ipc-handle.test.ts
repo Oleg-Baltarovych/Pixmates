@@ -187,6 +187,29 @@ describe('IpcRouter', () => {
     });
   });
 
+  it('logs only the error name of a throwing handler, never its message or stack (M2-29 review)', async () => {
+    const logged: unknown[][] = [];
+    vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(args);
+    });
+    const fake = fakeIpcMain();
+    const router = new IpcRouter(fake.ipcMain, registry);
+    router.handle(CHANNEL.ping, () => {
+      throw new TypeError('secret detail at C:/Users/someone');
+    });
+    router.on(CHANNEL.stageHit, () => {
+      // A thrown non-Error (a string) has no name to log.
+      // eslint-disable-next-line @typescript-eslint/only-throw-error -- the case under test
+      throw 'sk-ant-FAKE-thrown-string';
+    });
+    await fake.invoke.get(CHANNEL.ping)?.(fake.event(from('stage')), { nonce: 'n' });
+    fake.send.get(CHANNEL.stageHit)?.(fake.event(from('stage')), { overOpaque: true });
+    expect(logged).toEqual([
+      ['[ipc] app:ping: handler failed (TypeError)'],
+      ['[ipc] stage:hit: handler failed (unknown)'],
+    ]);
+  });
+
   it('delivers valid send messages and drops the rest', () => {
     const fake = fakeIpcMain();
     const router = new IpcRouter(fake.ipcMain, registry);

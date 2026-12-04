@@ -18,7 +18,15 @@
 // (accepted limitation: switching presets mid-month hides it until the next month). Weighting by the replies' tokens
 // keeps the estimated input charged for failed or aborted turns (`chargeUnfinished`; they store no assistant row) out
 // of it. `ai:test` probes are free GETs and record no usage.
-import { AI_TEST_RATE, MEASURED_HINT_MIN_MESSAGES, MEMORY_FACTS, SETTINGS_WRITE_RATE } from '../../content/ai.ts';
+// Rate gates (one budget each): writes `SETTINGS_WRITE_RATE`, reads (`ai:get`, `ai:usage`, `memory:list`)
+// `IPC_READ_RATE` (M2-29 review), `ai:test` `AI_TEST_RATE`.
+import {
+  AI_TEST_RATE,
+  MEASURED_HINT_MIN_MESSAGES,
+  IPC_READ_RATE,
+  MEMORY_FACTS,
+  SETTINGS_WRITE_RATE,
+} from '../../content/ai.ts';
 import { PROVIDER_PRESETS } from '../../content/providers.ts';
 import { localDay, localDayStart, localMonthStart } from '../../core/clock.ts';
 import { looksLikeSecret } from './tools.ts';
@@ -127,6 +135,7 @@ export function measuredPerMessage(
 export function registerAiSettingsIpc(ipc: IpcRouter, deps: AiSettingsDeps): void {
   const { settings, secrets, db } = deps;
   const writes = { rate: rateOf(SETTINGS_WRITE_RATE, deps.clock) };
+  const reads = { rate: rateOf(IPC_READ_RATE, deps.clock) };
 
   const view = (): ResponseOf<'ai:get'> => {
     const { ai } = settings.get();
@@ -146,7 +155,7 @@ export function registerAiSettingsIpc(ipc: IpcRouter, deps: AiSettingsDeps): voi
     };
   };
 
-  ipc.handle(CHANNEL.aiGet, view);
+  ipc.handle(CHANNEL.aiGet, view, reads);
   ipc.handle(
     CHANNEL.aiSet,
     (change): ResponseOf<'ai:set'> => {
@@ -196,31 +205,39 @@ export function registerAiSettingsIpc(ipc: IpcRouter, deps: AiSettingsDeps): voi
     { rate: rateOf(AI_TEST_RATE, deps.clock) },
   );
 
-  ipc.handle(CHANNEL.aiUsage, (): ResponseOf<'ai:usage'> => {
-    const today = localDay(deps.now(), deps.tzOffsetMin());
-    const monthStart = localMonthStart(today);
-    const rows = db.loadUsage(monthStart, today);
-    if (rows === undefined) return { kind: 'unavailable' };
-    const month = tally(rows);
-    const measured = db.measuredReplies(Math.max(0, localDayStart(monthStart, deps.tzOffsetMin())));
-    return {
-      kind: 'ok',
-      day: tally(rows.filter((row) => row.day === today)),
-      month,
-      dailyTokenBudget: settings.get().ai.dailyTokenBudget,
-      perMessage: measuredPerMessage(rows, measured, settings.get().ai.preset),
-    };
-  });
+  ipc.handle(
+    CHANNEL.aiUsage,
+    (): ResponseOf<'ai:usage'> => {
+      const today = localDay(deps.now(), deps.tzOffsetMin());
+      const monthStart = localMonthStart(today);
+      const rows = db.loadUsage(monthStart, today);
+      if (rows === undefined) return { kind: 'unavailable' };
+      const month = tally(rows);
+      const measured = db.measuredReplies(Math.max(0, localDayStart(monthStart, deps.tzOffsetMin())));
+      return {
+        kind: 'ok',
+        day: tally(rows.filter((row) => row.day === today)),
+        month,
+        dailyTokenBudget: settings.get().ai.dailyTokenBudget,
+        perMessage: measuredPerMessage(rows, measured, settings.get().ai.preset),
+      };
+    },
+    reads,
+  );
 
-  ipc.handle(CHANNEL.memoryList, () => ({
-    facts: db.loadMemoryFacts(MEMORY_FACTS.storedMax).map(({ id, text, source, createdAt, updatedAt }) => ({
-      id,
-      text,
-      source,
-      createdAt,
-      updatedAt,
-    })),
-  }));
+  ipc.handle(
+    CHANNEL.memoryList,
+    () => ({
+      facts: db.loadMemoryFacts(MEMORY_FACTS.storedMax).map(({ id, text, source, createdAt, updatedAt }) => ({
+        id,
+        text,
+        source,
+        createdAt,
+        updatedAt,
+      })),
+    }),
+    reads,
+  );
   ipc.handle(
     CHANNEL.memoryUpdate,
     ({ id, text }): ResponseOf<'memory:update'> =>

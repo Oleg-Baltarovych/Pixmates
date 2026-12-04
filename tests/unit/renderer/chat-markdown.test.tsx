@@ -169,6 +169,8 @@ describe('MessageText: hostile text renders as text', () => {
     ['[x](https://evil.example/)', 'https://evil.example/'],
     ['[x](https://ollama.com.evil.example/)', 'https://ollama.com.evil.example/'],
     ['[x](https://user@ollama.com/)', 'https://user@ollama.com/'],
+    ['[x](https://ollama.com/signin)', 'https://ollama.com/signin'],
+    ['[x](https://platform.claude.com/login)', 'https://platform.claude.com/login'],
   ])('%s is not a link, its target shows as text', (payload, target) => {
     const { container, openLink } = show(payload);
     expect(container.querySelector('a')).toBeNull();
@@ -200,21 +202,23 @@ describe('MessageText: hostile text renders as text', () => {
 
 describe('MessageText: links', () => {
   it('an allow-listed https link asks main to open it and never navigates the bubble', async () => {
-    const { openLink } = show('Модель: [qwen3](https://ollama.com/library/qwen3) або https://platform.claude.com/x.');
+    const { openLink } = show(
+      'Модель: [qwen3](https://ollama.com/library/qwen3) або https://platform.claude.com/settings/billing.',
+    );
     const link = screen.getByRole('link', { name: 'qwen3' });
     expect(link.getAttribute('href')).toBe('https://ollama.com/library/qwen3');
     const click = new MouseEvent('click', { bubbles: true, cancelable: true });
     link.dispatchEvent(click);
     expect(click.defaultPrevented).toBe(true);
     expect(openLink).toHaveBeenCalledWith('https://ollama.com/library/qwen3');
-    await userEvent.setup().click(screen.getByRole('link', { name: 'https://platform.claude.com/x' }));
-    expect(openLink).toHaveBeenLastCalledWith('https://platform.claude.com/x');
+    await userEvent.setup().click(screen.getByRole('link', { name: 'https://platform.claude.com/settings/billing' }));
+    expect(openLink).toHaveBeenLastCalledWith('https://platform.claude.com/settings/billing');
   });
 
   it('sends the re-serialised URL, not the raw text', async () => {
-    const { openLink } = show('[a](https://OLLAMA.com/a%20b)');
+    const { openLink } = show('[a](https://OLLAMA.com/library/a%20b)');
     await userEvent.setup().click(screen.getByRole('link', { name: 'a' }));
-    expect(openLink).toHaveBeenCalledWith('https://ollama.com/a%20b');
+    expect(openLink).toHaveBeenCalledWith('https://ollama.com/library/a%20b');
   });
 });
 

@@ -1,7 +1,7 @@
 // A message's text in the bubble (plan M2-21 seam, M2-22). The character's text (replies, stored history, its lines)
 // goes through the Markdown subset (`shared/markdown.ts`); the user's own text stays plain (`PlainText`). Every string
 // becomes a React text node (escaped): no raw HTML, no `dangerouslySetInnerHTML`, no images. A link is a link only
-// when `externalUrl` allows it (https, a host on main's allow-list); it asks main to open it (`app:open-link`, main
+// when `externalUrl` allows it (https, a host + path on main's allow-list); it asks main to open it (`app:open-link`, main
 // checks again), anything else is shown as text with its target. A fenced code block scrolls sideways inside itself and
 // gets a copy button once the reply is stored (`chat:copy{messageId, block}`: main copies the stored text). While
 // streaming, an unterminated fence is an open block and the caret follows the last character.

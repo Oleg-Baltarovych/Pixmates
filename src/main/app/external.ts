@@ -1,7 +1,8 @@
 // Links the chat and settings may open in the browser (plan M2-18, M2-17 review; rules/security.md): `app:open-link`
 // has already checked the sender, the rate and that the value parses as an `https:` URL ≤ `LIMITS.linkMax`. Here the
 // value is parsed again on its own (the contract's check is not trusted as the last word): `https:` only, no username
-// or password, an exact host from `EXTERNAL_HOSTS` (no subdomains, no suffix match), the default port — `externalUrl`
+// or password, an exact host from `EXTERNAL_LINKS` (no subdomains, no suffix match), the default port, one of that
+// host's path prefixes, no query or fragment (M2-29 review) — `externalUrl`
 // in `shared/links.ts`, which the chat page also uses to show only openable links as links. Only the re-serialised
 // `url.href` reaches `shell.openExternal`, never the raw string.
 

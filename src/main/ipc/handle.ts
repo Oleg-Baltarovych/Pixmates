@@ -101,6 +101,14 @@ export function rateOf(
   return () => gate.pass(clock());
 }
 
+/**
+ * What a handler failure log may say: the error's class name only (M2-29 review). Messages and stacks can carry paths,
+ * model text or key material, so they never reach the log (same rule as `storage/secrets.ts` `errorCode`).
+ */
+function errorName(error: unknown): string {
+  return error instanceof Error ? error.name : 'unknown';
+}
+
 /** Structural slice of `ipcMain` (lets tests drive the wiring with a fake). */
 export type IpcMainLike = Pick<IpcMain, 'handle' | 'on' | 'removeHandler' | 'removeAllListeners'>;
 
@@ -131,7 +139,7 @@ export class IpcRouter {
         }
         return { ok: true, data: valid.data as ResponseOf<K> };
       } catch (error: unknown) {
-        console.error(`[ipc] ${channel}: handler failed`, error);
+        console.error(`[ipc] ${channel}: handler failed (${errorName(error)})`);
         return { ok: false, code: 'internal' };
       }
     });
@@ -147,7 +155,7 @@ export class IpcRouter {
         // Parsed with IPC[channel].request above.
         handler(checked.data as RequestOf<K>, checked.role);
       } catch (error: unknown) {
-        console.error(`[ipc] ${channel}: handler failed`, error);
+        console.error(`[ipc] ${channel}: handler failed (${errorName(error)})`);
       }
     });
   }
