@@ -79,3 +79,63 @@ and listed). The dev-marker scan covers every allowed file. Any other file still
   - M2-02 checks that the utility process loads from asar in the packaged build;
   - M2-20 measures the AI-loaded budget and the cold start;
   - M-MCP clients and stdio servers (ADR 013) attach to the same worker lifecycle (servers stop with it).
+
+## Results as built (M2, 2026-12-04; plan `docs/plans/2026-11-30-m2.md`)
+Status of M2: built, awaiting the live Haiku eval (M2-27) and the owner session (M2-31).
+
+**Bubble (§1).** `chat/controller.ts` + `chat/placement.ts` (`CHAT_BUBBLE` in `content/chat.ts`). Close hides; main
+destroys the window after `CHAT_KEEP_HIDDEN_MS` (2 min). `--compat-mode` → opaque window, no tail (`chat:state.opaque`).
+The core owns the body during a chat (`chat` behaviour, `PRIORITY.chat` 62; `EndChat{hidden | switch | away}`). Opens
+by `Control+Shift+Space` and the tray («Чат», «Поясни скопійоване»); the radial item is deferred (D-45).
+
+**Worker lifecycle (§2).** `ai-host/worker-lifecycle.ts` `createAiWorker` on `ai-host/start-worker.ts`:
+- lazy fork on the first need; `aiWorkerEnv` = `SystemRoot` only; stdio drained;
+- holds `turn` / `window` / `probe:<id>`; posts wait for `ready` (queue ≤ `AI_WORKER_QUEUE_MAX` 32);
+- no `ready` in `AI_WORKER_READY_TIMEOUT_MS` (15 s) or an abort the worker never confirms (`MAIN_DEADLINE_GRACE_MS`
+  5 s) → recycle; restart cap `AI_WORKER_RESTARTS` = 3 losses per 10 min;
+- unload: `kill()` after `AI_UNLOAD_IDLE_MS` (10 min) with no hold; also at quit.
+
+**Port as built** (`shared/ai-worker.ts`, chunk `chunks/ai-contract.js`, strict zod on both sides, bounded by
+`AI_WORKER_LIMITS`). main → worker: `turn{…, key?}`, `abort`, `tool-result`, `probe`; worker → main: `ready`,
+`step-start`, `emotion`, `delta`, `tool-call{step}`, `usage{step}`, `done{reply}`, `stopped{code, retryAfterS?}`,
+`probe-result`, `error{code}` (a code only, never SDK text). The key is taken once per turn (`takeKey`) and dropped at
+take or turn end (best effort: JS strings cannot be wiped). Main never posts a message it has not re-parsed. Stream
+pushes to the bubble are coalesced to `STREAM_COALESCE_HZ` = 15/s (not 20 Hz as written above).
+
+**Tool host (effects in main).** `ai-host/tools.ts` `createToolHost`: the worker's `execute` is a proxy; main checks
+turn id → unseen call id → step order → tool offered this turn → args re-parsed (`shared/tools.ts`) → core
+`decideToolCall` on main's own taint snapshot → `BUILTIN_TOOL_TURN_CAPS` (8 calls, 2 `remember_fact`). System results
+go into prompts only as `dataBlock('tool-result')` (ADR 016 reader). Every started step without `usage` is charged its
+`turnEstimate` share; the daily budget is checked before every call for every provider.
+
+**Prompt layout** (`main/ai/prompt.ts`, pure; worker side `model-prompt.ts`):
+- `instructions` (one cache breakpoint, `cacheControl: ephemeral`): role → reply format (emotions / actions derived
+  from content) → format, fact and data-block rules → persona + `speech[locale]` → reply language. Byte-stable per
+  conversation (no turn data); tools in fixed `BUILTIN_TOOLS` order;
+- history: ≤ `HISTORY_ROWS_MAX` 63 rows and ≤ `HISTORY_MAX_TOKENS` 3 000; tainted assistant rows as
+  `dataBlock('history')`;
+- user message: `[App context]` (weekday, time, day part, mood word) → memory block (≤ 7 facts) → clipboard block
+  (only from «explain») → typed text. Narrowing tools after taint misses the cache for that step (accepted).
+
+**Eval harness.** `pnpm eval` runs the same `ChatTurns` → port → worker loop → `buildModel` code in plain Node (the
+Electron-free worker is what makes this possible), with a scripted mock model (CI) or a live model behind `--live`.
+41 cases, all 8 characters, uk + en; mock 41/41 green in CI.
+
+**Perf** (packaged, M2-20 / M2-28; SPEC §1):
+- idle ×8 (no bubble, no worker): 264.2–270.9 MB, CPU ≤ 0.57 % — idle budget unchanged by M2, as intended;
+- AI loaded (bubble open, worker loaded): maid 317.7 / kitsune 320.6 MB, CPU ≤ 0.63 % — budget ≤ 350 MB (D-46);
+  worker 40–44 MB private, bubble renderer ≈ 35 MB;
+- cold start (fork → ready → 3 models built) median 186–264 ms, bubble first show 114–270 ms: no «waking up» state
+  needed;
+- unload: after `AI_UNLOAD_IDLE_MS` the worker is gone, 4 processes, 251.6 MB;
+- the gpu-process drops (≈ 132 → 93 MB) once the bubble window has existed and stays down after it is destroyed (cause
+  not proven); compat mode CPU budget < 3 % (D-48).
+
+**Build check (§3).** `out/main` = `index.js`, `ai-worker.js`, `chunks/ai-contract.js` (`MAIN_BUNDLE_FILES`); an AI
+SDK import outside `ai-worker.js` fails the build. No string model ids: the worker's first module installs a refusing
+`AI_SDK_DEFAULT_PROVIDER`, and ESLint bans the gateway (ADR 003 addendum).
+
+**Measured cost — PENDING M2-27 (live Haiku eval, owner approval):**
+- cost per message (Haiku 5.5, typical turn): **TBD** $;
+- cache hit rate on the stable prefix (`cacheRead` / input, turns ≥ 2): **TBD** %;
+- measured stable prefix tokens (replaces `STABLE_PREFIX_TOKENS_EST` 1 500, an estimate): **TBD**.

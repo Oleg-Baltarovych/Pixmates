@@ -17,5 +17,5 @@
 | 013 | [MCP client: user-connected tools for the in-character agent](013-mcp-client.md) | Accepted (D-24, 2026-11-28) |
 | 014 | [Desktop window sensing: own Win32 calls over koffi FFI, not `get-windows`](014-desktop-window-sensing.md) | Accepted (2026-11-28; spike S4 confirms); Implemented (M1, 2026-11-30) |
 | 015 | [Radial menu: a lazy transparent React window, not Pixi on the stage](015-radial-menu-window.md) | Accepted (2026-11-28); Implemented (M1, 2026-11-30) |
-| 016 | [System data for AI tools: own Win32 reader over koffi, not `systeminformation`](016-system-data-reader.md) | Accepted (D-42, 2026-12-01) |
-| 017 | [Chat bubble window lifecycle and a lazy, unloadable AI process](017-chat-bubble-and-ai-process.md) | Accepted (D-41, D-42, 2026-12-01) |
+| 016 | [System data for AI tools: own Win32 reader over koffi, not `systeminformation`](016-system-data-reader.md) | Accepted (D-42, 2026-12-01); Built (M2, 2026-12-04; live eval pending) |
+| 017 | [Chat bubble window lifecycle and a lazy, unloadable AI process](017-chat-bubble-and-ai-process.md) | Accepted (D-41, D-42, 2026-12-01); Built (M2, 2026-12-04; live eval pending) |

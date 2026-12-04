@@ -53,3 +53,27 @@ first tool call. Nothing runs at idle. It uses:
   default "Memory" column (private working set), and the tool description says so (M2-13).
 - Follow-ups: M3 `SystemMonitor` reactions reuse this reader on their own cadence (2–5 s, SPEC §3), with a perf check.
   `get_active_window` (M3) adds the foreground pid → exe name through the same `OpenProcess` path.
+
+## Results as built (M2, 2026-12-04; plan `docs/plans/2026-11-30-m2.md` M2-12, M2-13)
+Status of M2: built, awaiting the live Haiku eval (M2-27) and the owner session (M2-31, «Що гальмує?» on the real
+machine).
+- **Reader** (`sensors/system.ts` + `system.win32.ts`): kernel32 only (a KnownDLL), handles closed in `finally`.
+  `summary()` / `topProcesses(by, limit)` / `diskUsage()` / `networkStatus()` each answer `{ok, value}` or
+  `{ok: false, code: 'unavailable'}`; `networkStatus()` never loads the binding. The binding loads on the first call
+  that needs it (≈ 13 ms on the dev box); a load failure = unavailable for the session + one `[system]` warning.
+- **Bounds:** ≤ `TOP_PROCESSES_MAX` 10 rows from ≤ `PROCESS_SCAN_MAX` 2 048 entries (`truncated` flag beyond);
+  names NFC, no Cc / Cf / Zl / Zp, ≤ `PROCESS_NAME_MAX` 64; OS / CPU text ≤ `SYSTEM_TEXT_MAX` 96; `skipped` counts
+  denied, exited and reused pids (creation time compared). Dev box unelevated: ≈ 340 processes, ≈ 42 % skipped
+  (services) — stated in the tool result.
+- **Main-thread cost:** ≈ 13–19 ms of native work per scan, yielding every 64 pids; longest event-loop gap ≈ 11 ms.
+  The reader stays in main; the `utilityProcess` move waits for a measured jank (owner session M2-31 is the first
+  real-machine use).
+- **The per-tool cooldown** named above was built as: each `get_top_processes` order runs at most once per turn (a
+  repeat gets the cached result), concurrent calls share one sample, and the turn caps (`BUILTIN_TOOL_TURN_CAPS`: 8
+  calls) bound the rest. No time-based cooldown.
+- **Into the prompt** (`ai-host/tools.ts`): results are valid JSON inside `dataBlock('tool-result')`; strings are
+  NFKC-folded before `JSON.stringify`, and the result fits by dropping whole process rows (`rowsOmitted`), never by
+  cutting the block.
+- **Idle cost:** none — nothing runs until a tool call; `pnpm perf` idle ×8 264.2–270.9 MB (M2-28).
+- **Pending (M2-27 / M2-31):** the live model answering «Що гальмує?» with numbers only from the tool output (mock evals
+  `tools-*` pass; live run not done yet).
