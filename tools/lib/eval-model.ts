@@ -45,6 +45,8 @@ export interface ModelCall {
   readonly toolCalls: { readonly name: string; readonly input: string }[];
   /** The reasoning the model streamed in this call. */
   reasoning: string;
+  /** The call's unified finish reason (`length` = it hit the output cap); undefined when the stream never finished. */
+  finishReason: string | undefined;
   readonly prompt: SeenPrompt;
 }
 
@@ -95,6 +97,7 @@ export function createRecorder(): {
         text: '',
         toolCalls: [],
         reasoning: '',
+        finishReason: undefined,
         prompt: seenPrompt(params.prompt),
       };
       calls.push(call);
@@ -104,6 +107,7 @@ export function createRecorder(): {
           if (part.type === 'text-delta') call.text += part.delta;
           else if (part.type === 'reasoning-delta') call.reasoning += part.delta;
           else if (part.type === 'tool-call') call.toolCalls.push({ name: part.toolName, input: part.input });
+          else if (part.type === 'finish') call.finishReason = part.finishReason.unified;
           controller.enqueue(part);
         },
       });

@@ -122,6 +122,14 @@ describe('instructions', () => {
     }
   });
 
+  // M2-29 review: parallel tool calls save a step (each step re-sends the whole prompt).
+  it('ask for the needed tools together in one step, in both reply modes', () => {
+    for (const replyMode of ['native', 'tag'] as const) {
+      const text = buildInstructions({ characterId: 'pixmates.coder', locale: 'uk', replyMode });
+      expect(text).toMatch(/Call the tools you need together in one step/);
+    }
+  });
+
   // M2-15 review: the rule names the header the message really carries, and does not call it unforgeable.
   it('name the app context header exactly as the latest message writes it, as a section, not a guarantee', () => {
     const text = buildInstructions({ characterId: 'pixmates.knight', locale: 'en', replyMode: 'native' });

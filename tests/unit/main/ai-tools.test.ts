@@ -317,6 +317,28 @@ describe('remember_fact and main’s own taint snapshot', () => {
     'aGVsbG8gd29ybGQgdGhpcyBpcyBhIHNlY3JldCBrZXk9',
     // Full-width forms fold to ASCII under NFKC.
     'key ｓｋ－ａｎｔ－ａｐｉ０３Ａｂｃｄｅｆ',
+    // M2-29 review: a keyword followed by a value.
+    'My wifi password is hunter2',
+    'password: qwerty',
+    'Password = letmein',
+    'passwd hunter22',
+    'Пароль від пошти: kotyk',
+    'пароль від wifi — kotyk2024',
+    'Мій пароль 12345678',
+    'PIN 4321',
+    'пін-код картки 0000',
+    'Пін: 1234',
+    'GitHub token: abcdef',
+    'токен бота 123abc',
+    'Ключ від API: zxcv',
+    'secret = "open sesame"',
+    'Секрет: «ромашка»',
+    // M2-29 review: a card- or IBAN-like digit run (≥ 13 digits).
+    'Card 4111 1111 1111 1111',
+    'картка 4111-1111-1111-1111',
+    '4111111111111111',
+    'IBAN UA21 3223 1300 0002 6007 2335 6600 1',
+    'Account DE89 3704 0044 0532 0130 00',
   ])('secret-like text is not saved (%s)', async (text) => {
     const { host, m, call } = setup();
     const handled = answered(await host.handle(call('remember_fact', { text })));
@@ -336,6 +358,29 @@ describe('remember_fact and main’s own taint snapshot', () => {
       host.beginTurn({ id: TURN, tools: [...BUILTIN_TOOLS], taint: [], maxSteps: 4, conversationId: 7 });
     }
     expect(m.facts.size).toBe(3);
+  });
+
+  it.each([
+    // M2-29 review: keywords without a value, dates, times and phone-like numbers stay ordinary facts.
+    'Prefers password managers',
+    'Forgets passwords often',
+    'Uses a hardware security key',
+    'Пароль змінює щомісяця',
+    'Ключова ідея проєкту — простота',
+    'Pins important tabs',
+    'Reads about tokens and LLMs',
+    'Секрет успіху — сон',
+    'Phone +380 67 123 45 67',
+    'Телефон 067-123-45-67',
+    'Born 1990-05-17, moved 2015-09-01',
+    'Vacation 2026-12-20 to 2027-01-05',
+    'Meeting on 2026-12-04 10:30',
+    'Stand-up at 09:30 every day, 15 min',
+    'Order 1234 5678',
+  ])('ordinary text is saved, not taken for a secret (%s)', async (text) => {
+    const { host, m, call } = setup();
+    expect(answered(await host.handle(call('remember_fact', { text }))).trace.status).toBe('ok');
+    expect(m.facts.size).toBe(1);
   });
 
   it(`at most BUILTIN_TOOL_TURN_CAPS.remember (${String(BUILTIN_TOOL_TURN_CAPS.remember)}) facts per turn`, async () => {

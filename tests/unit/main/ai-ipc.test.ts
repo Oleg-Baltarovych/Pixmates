@@ -863,6 +863,14 @@ describe('usage and memory', () => {
       data: { ok: false, code: 'secret' },
     });
     expect(db.rows.map((f) => f.text)).toEqual(['likes tea']);
+    // M2-29 review: a keyword with a value and a card-like digit run are refused too.
+    for (const text of ['Пароль від пошти: kotyk', 'card 4111 1111 1111 1111']) {
+      expect(await rig({}, fakeSettings(), db).call(CHANNEL.memoryUpdate, { id: 3, text })).toEqual({
+        ok: true,
+        data: { ok: false, code: 'secret' },
+      });
+    }
+    expect(db.rows.map((f) => f.text)).toEqual(['likes tea']);
   });
 
   it('chat:undo-fact goes to the tool host and answers whether it undid', async () => {

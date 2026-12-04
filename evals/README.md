@@ -8,7 +8,9 @@ cost past `--max-cost` (default `EVAL_MAX_COST_USD`, D-41's $0.05). Flags: `--st
 model in native mode before it goes into `nativeModels`), `--no-cache` (Haiku without prompt caching, M2-27).
 Report: `reports/evals/<date>-<provider>[-<filter>].md` + `.json` (a `--case` / `--character` run gets its own name; the
 same name on the same day is overwritten). It has tokens, cost and $/turn per case, per-turn / per-step usage in the
-JSON, and the cache probe (step 0 `cacheRead` of a case's 2nd new conversation). A mock JSON has no timings.
+JSON (with each step's finish reason and reasoning tokens), reasoning tokens and the steps cut at the output cap
+(`length` finishes, «Cut») per case and in total, and the cache probe (step 0 `cacheRead` of a case's 2nd new
+conversation). A mock JSON has no timings.
 
 **What gates what.** The mock gates pipeline decisions: tool offering and narrowing, call guard, tool host answers,
 template lines, reply parsing and fallbacks, data-block hygiene — with scripted replies. Whether a model keeps the

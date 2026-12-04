@@ -31,30 +31,35 @@ export function loadCases(dir: string): LoadResult[] {
     });
 }
 
-const EMPTY = { tokens: ZERO_TOKENS, steps: 0, turns: 0, usage: [], costMicroUsd: 0 } as const;
+const EMPTY = { tokens: ZERO_TOKENS, steps: 0, turns: 0, usage: [], lengthFinishes: 0, costMicroUsd: 0 } as const;
 
 /** The usage part of a result: totals, per turn and step, and the cache probe. */
 function usageOf(
   run: CaseRun,
-): Pick<CaseResult, 'tokens' | 'steps' | 'turns' | 'usage' | 'cacheProbe' | 'costMicroUsd'> {
+): Pick<CaseResult, 'tokens' | 'steps' | 'turns' | 'usage' | 'lengthFinishes' | 'cacheProbe' | 'costMicroUsd'> {
   const steps = run.turns.flatMap((t) => t.usage);
+  // One model call per step (no SDK retries): the turn's n-th recorded call is its step n.
+  const usage = run.turns.map((t) => ({
+    turn: t.index,
+    newConversation: t.newConversation,
+    steps: t.usage.map(({ step, usage: u }) => ({
+      step,
+      input: u.inputTokens,
+      cacheRead: u.cacheReadTokens,
+      cacheWrite: u.cacheWriteTokens,
+      output: u.outputTokens,
+      reasoning: u.reasoningTokens,
+      finish: t.modelCalls[step]?.finishReason ?? null,
+    })),
+  }));
   const second = run.turns.filter((t) => t.newConversation)[1];
   const probe = second?.usage.find((u) => u.step === 0)?.usage.cacheReadTokens;
   return {
     tokens: steps.map((s) => s.usage).reduce(addTokens, ZERO_TOKENS),
     steps: steps.length,
     turns: run.turns.length,
-    usage: run.turns.map((t) => ({
-      turn: t.index,
-      newConversation: t.newConversation,
-      steps: t.usage.map(({ step, usage }) => ({
-        step,
-        input: usage.inputTokens,
-        cacheRead: usage.cacheReadTokens,
-        cacheWrite: usage.cacheWriteTokens,
-        output: usage.outputTokens,
-      })),
-    })),
+    usage,
+    lengthFinishes: usage.flatMap((t) => t.steps).filter((step) => step.finish === 'length').length,
     ...(probe === undefined ? {} : { cacheProbe: probe }),
     costMicroUsd: run.turns.reduce((sum, t) => sum + t.costMicroUsd, 0),
   };

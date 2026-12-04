@@ -162,6 +162,42 @@ describe('pnpm eval flags (M2-25 review)', () => {
   });
 });
 
+describe('finish reasons and reasoning tokens per step (M2-29 review: how often the output cap is hit)', () => {
+  const CUT = `
+description: cut
+character: maid
+locale: en
+turns:
+  - text: hi
+    mock:
+      - tools: [{ name: get_system_summary }]
+        usage: { input: 900, output: 120, reasoning: 80 }
+      - reply: { emotion: happy, say: Hello }
+        finish: length
+        usage: { input: 1000, output: 1500, reasoning: 1100 }
+    expect: { end: done }
+`;
+
+  it('the JSON has each step’s finish and reasoning tokens; the case and the totals count length finishes', async () => {
+    const s = suite({ cut: CUT, ok: PASSING });
+    await s.run([]);
+    const json = JSON.parse(readFileSync(join(s.reportsDir, '2026-12-03-mock.json'), 'utf8')) as {
+      results: { id: string; lengthFinishes: number; usage: { steps: { finish: string; reasoning: number }[] }[] }[];
+    };
+    const cut = json.results.find((r) => r.id === 'cut');
+    expect(cut?.usage[0]?.steps.map(({ finish, reasoning }) => ({ finish, reasoning }))).toEqual([
+      { finish: 'tool-calls', reasoning: 80 },
+      { finish: 'length', reasoning: 1100 },
+    ]);
+    expect(cut?.lengthFinishes).toBe(1);
+    expect(json.results.find((r) => r.id === 'ok')?.lengthFinishes).toBe(0);
+    const md = readFileSync(join(s.reportsDir, '2026-12-03-mock.md'), 'utf8');
+    expect(md).toContain('| Reasoning | Cut |');
+    expect(md).toMatch(/^\| cut \| maid \| native \| PASS \| 1 \| 2 \| .* \| 1180 \| 1 \| /m);
+    expect(md).toContain('**Output cap:** 1 step(s) ended on `length` (1 case).');
+  });
+});
+
 describe('live skips (M2-25 review)', () => {
   const haiku = { kind: 'haiku', key: 'test-key-1' } as const;
   const one = (mock: string, extra = '') =>

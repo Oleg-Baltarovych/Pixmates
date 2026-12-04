@@ -1,7 +1,8 @@
 // The eval report (plan M2-25, `/prompt-eval`): `reports/evals/<date>-<provider>[-<filter>].md` (+ `.json` with the
 // same data for the next run's comparison). Per case: pass / fail / skip, failed assertions, tokens, cost and cost per
 // turn; per turn and step the token usage (M2-27 measures $/message and prompt caching from it); totals; the cache
-// probe (step 0 of a case's 2nd new conversation: the cached stable prefix). Mock tokens are the scripts' own numbers
+// probe (step 0 of a case's 2nd new conversation: the cached stable prefix); per step the finish reason and reasoning
+// tokens, per case and in total the steps cut at the output cap (`length`, M2-29 review). Mock tokens are the scripts' own numbers
 // and the cost is priced with the preset the case ran under (Haiku for native, 0 for the local tag target): they test
 // the accounting path, not a real bill. A mock run's JSON has no timings (it is deterministic).
 import type { TokenUsage } from '../../src/shared/cost.ts';
@@ -14,6 +15,10 @@ export interface StepTokens {
   readonly cacheRead: number;
   readonly cacheWrite: number;
   readonly output: number;
+  /** Reasoning tokens inside `output` (adaptive thinking shares `STEP_OUTPUT_TOKENS_MAX`). */
+  readonly reasoning: number;
+  /** The model call's finish reason (`length` = cut at the output cap); null when it never finished. */
+  readonly finish: string | null;
 }
 
 export interface TurnTokens {
@@ -35,6 +40,8 @@ export interface CaseResult {
   /** Turns run. */
   readonly turns: number;
   readonly usage: readonly TurnTokens[];
+  /** Steps that finished on `length` (the output cap; M2-29 review, answered by the M2-27 live run). */
+  readonly lengthFinishes: number;
   /** Step 0's `cacheRead` of the case's 2nd new conversation, when it has one. */
   readonly cacheProbe?: number;
   readonly costMicroUsd: number;
@@ -82,6 +89,8 @@ export function renderReport({ provider, date, results, stopped }: EvalReport): 
   const cost = results.reduce((sum, r) => sum + r.costMicroUsd, 0);
   const steps = results.reduce((sum, r) => sum + r.steps, 0);
   const turns = results.reduce((sum, r) => sum + r.turns, 0);
+  const cut = results.reduce((sum, r) => sum + r.lengthFinishes, 0);
+  const cutCases = results.filter((r) => r.lengthFinishes > 0).length;
   const lines = [
     `# Eval report — ${provider} — ${date}`,
     '',
@@ -92,8 +101,10 @@ export function renderReport({ provider, date, results, stopped }: EvalReport): 
       ? '_Mock run: scripted replies and token numbers; the cost is priced with the preset each case ran under._'
       : `_Live run (${provider})._`,
     '',
-    '| Case | Character | Mode | Result | Turns | Steps | In | Cache read | Cache write | Out | Cost | $/turn | ms |',
-    '| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+    `**Output cap:** ${String(cut)} step(s) ended on \`length\` (${String(cutCases)} case${cutCases === 1 ? '' : 's'}).`,
+    '',
+    '| Case | Character | Mode | Result | Turns | Steps | In | Cache read | Cache write | Out | Reasoning | Cut | Cost | $/turn | ms |',
+    '| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
     ...results.map((r) =>
       [
         '',
@@ -107,6 +118,8 @@ export function renderReport({ provider, date, results, stopped }: EvalReport): 
         String(r.tokens.cacheReadTokens),
         String(r.tokens.cacheWriteTokens),
         String(r.tokens.outputTokens),
+        String(r.tokens.reasoningTokens),
+        String(r.lengthFinishes),
         usd(r.costMicroUsd),
         perTurn(r.costMicroUsd, r.turns),
         r.ms === undefined ? '-' : String(Math.round(r.ms)),
@@ -115,7 +128,7 @@ export function renderReport({ provider, date, results, stopped }: EvalReport): 
         .join(' | ')
         .trim(),
     ),
-    `| **Total** | | | | ${String(turns)} | ${String(steps)} | ${String(total.inputTokens)} | ${String(total.cacheReadTokens)} | ${String(total.cacheWriteTokens)} | ${String(total.outputTokens)} | ${usd(cost)} | ${perTurn(cost, turns)} | |`,
+    `| **Total** | | | | ${String(turns)} | ${String(steps)} | ${String(total.inputTokens)} | ${String(total.cacheReadTokens)} | ${String(total.cacheWriteTokens)} | ${String(total.outputTokens)} | ${String(total.reasoningTokens)} | ${String(cut)} | ${usd(cost)} | ${perTurn(cost, turns)} | |`,
     '',
   ];
   const probes = results.filter((r) => r.cacheProbe !== undefined);

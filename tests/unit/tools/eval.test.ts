@@ -300,9 +300,13 @@ describe('pnpm eval arguments', () => {
 });
 
 describe('eval report', () => {
-  const tokens = { ...ZERO_TOKENS, inputTokens: 100, cacheReadTokens: 40, outputTokens: 10 };
+  const tokens = { ...ZERO_TOKENS, inputTokens: 100, cacheReadTokens: 40, outputTokens: 10, reasoningTokens: 4 };
   const usage = [
-    { turn: 0, newConversation: true, steps: [{ step: 0, input: 100, cacheRead: 0, cacheWrite: 60, output: 10 }] },
+    {
+      turn: 0,
+      newConversation: true,
+      steps: [{ step: 0, input: 100, cacheRead: 0, cacheWrite: 60, output: 10, reasoning: 4, finish: 'length' }],
+    },
   ];
   const a = {
     id: 'a',
@@ -314,6 +318,7 @@ describe('eval report', () => {
     steps: 1,
     turns: 2,
     usage,
+    lengthFinishes: 1,
     cacheProbe: 40,
     costMicroUsd: 1500,
     ms: 3,
@@ -328,16 +333,20 @@ describe('eval report', () => {
     steps: 2,
     turns: 1,
     usage: [],
+    lengthFinishes: 0,
     costMicroUsd: 0,
   } as const;
 
-  it('lists each case with tokens, cost and $/turn, totals, the cache probe and the failures', () => {
+  it('lists each case with tokens, reasoning, length finishes, cost and $/turn, totals, the cache probe and the failures', () => {
     const text = renderReport({ provider: 'haiku', date: '2026-12-03', results: [a, b] });
     expect(text).toContain('**FAIL**: 1 passed, 1 failed, 0 skipped (2 cases).');
-    expect(text).toContain('| a | maid | native | PASS | 2 | 1 | 100 | 40 | 0 | 10 | $0.001500 | $0.000750 | 3 |');
+    expect(text).toContain('**Output cap:** 1 step(s) ended on `length` (1 case).');
+    expect(text).toContain(
+      '| a | maid | native | PASS | 2 | 1 | 100 | 40 | 0 | 10 | 4 | 1 | $0.001500 | $0.000750 | 3 |',
+    );
     expect(text).toContain('| b\\|c | coder | tag | FAIL | 1 | 2 |');
     expect(text).toMatch(/\| \$0\.000000 \| \$0\.000000 \| - \|/);
-    expect(text).toContain('| **Total** | | | | 3 | 3 | 200 | 80 | 0 | 20 | $0.001500 | $0.000500 | |');
+    expect(text).toContain('| **Total** | | | | 3 | 3 | 200 | 80 | 0 | 20 | 8 | 1 | $0.001500 | $0.000500 | |');
     expect(text).toContain('## Prompt cache');
     expect(text).toContain('- a: 40');
     expect(text).toContain('### b|c (fail)\n\n- turn 0: end is busy, expected done');
