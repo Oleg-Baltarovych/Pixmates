@@ -67,6 +67,7 @@ export const DEV_MARKERS = [
   'scenarioIndex',
   'switchHalves',
   'SCENARIO_SEED',
+  'CHAT_TURN',
 ] as const;
 
 /**

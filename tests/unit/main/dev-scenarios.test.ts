@@ -3,8 +3,10 @@
 import { describe, expect, it } from 'vitest';
 import { SWITCH_WALK_MAX_MS } from '../../../src/content/behavior.ts';
 import { initialState } from '../../../src/core/state.ts';
-import type { CoreState, World } from '../../../src/core/types.ts';
+import { AI_ACTIONS, CHAT_BODY } from '../../../src/content/ai-actions.ts';
+import type { ChatPhase, CoreState, World } from '../../../src/core/types.ts';
 import {
+  CHAT_TURN,
   scenarioPhaseOf,
   scenarioArg,
   scenarioIndex,
@@ -47,6 +49,7 @@ describe('scenarioArg', () => {
   it('names a known scenario, nothing when absent, an error otherwise', () => {
     expect(scenarioArg(undefined)).toEqual({ kind: 'none' });
     expect(scenarioArg('sit')).toEqual({ kind: 'scenario', scenario: 'sit' });
+    expect(scenarioArg('chat')).toEqual({ kind: 'scenario', scenario: 'chat' });
     expect(scenarioArg('dance')).toMatchObject({ kind: 'error' });
     expect(scenarioArg('')).toMatchObject({ kind: 'error' });
   });
@@ -110,6 +113,24 @@ describe('scenarioPhaseOf', () => {
       until: 1_210,
       mode: 'walk',
       leg: 'walk',
+    });
+  });
+});
+
+describe('scenarioPhaseOf (chat)', () => {
+  it('keeps the chat phase and the anim shown, so the emotion beat and the talk body read apart', () => {
+    const state: CoreState = {
+      ...core(),
+      behavior: { kind: 'chat', phase: 'talking', anim: 'happy', facing: 'right', since: 10, until: 1_210 },
+    };
+    expect(scenarioPhaseOf(state)).toEqual({
+      kind: 'chat',
+      character: 'pixmates.maid',
+      surface: 'floor',
+      since: 10,
+      until: 1_210,
+      chat: 'talking',
+      anim: 'happy',
     });
   });
 });
@@ -185,6 +206,41 @@ describe('scenarioProblems', () => {
     expect(scenarioProblems('switch', [...walk, ...poof])).toEqual([]);
     expect(scenarioProblems('switch', [...poof, ...poof])).toEqual(['expected a switch that leaves by walk']);
     expect(scenarioProblems('switch', walk)).toEqual(['expected a switch that leaves by poof']);
+  });
+});
+
+describe('scenarioProblems (chat)', () => {
+  const chat = (at: number, phase: ChatPhase, anim: string): Phase => ({
+    ...phaseOf('chat', at),
+    chat: phase,
+    anim,
+  });
+  const phaseOf = (kind: Phase['kind'], at: number): Phase => phase(kind, at, null);
+  const turn = [
+    phaseOf('idle', 0),
+    chat(100, 'listening', CHAT_BODY.attending),
+    chat(200, 'thinking', CHAT_BODY.thinking),
+    chat(300, 'talking', CHAT_TURN.emotion),
+    chat(400, 'talking', CHAT_BODY.talking),
+    chat(500, 'acting', AI_ACTIONS[CHAT_TURN.action].anim),
+    chat(600, 'listening', CHAT_BODY.attending),
+    phaseOf('idle', 700),
+  ];
+
+  it('passes one turn: think, the emotion beat, talk, the action, attending again', () => {
+    expect(scenarioProblems('chat', turn)).toEqual([]);
+  });
+
+  it('names the beat that never showed', () => {
+    expect(
+      scenarioProblems(
+        'chat',
+        turn.filter((p) => p.anim !== CHAT_TURN.emotion),
+      ),
+    ).toEqual([
+      `expected talking ${CHAT_TURN.emotion} → talking ${CHAT_BODY.talking} → acting ${AI_ACTIONS[CHAT_TURN.action].anim} → listening ${CHAT_BODY.attending} after listening ${CHAT_BODY.attending} → thinking ${CHAT_BODY.thinking}`,
+    ]);
+    expect(scenarioProblems('chat', [phaseOf('idle', 0)])).toEqual([expect.stringMatching(/^expected listening /)]);
   });
 });
 

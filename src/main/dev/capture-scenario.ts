@@ -1,4 +1,5 @@
-// Dev-only (unpackaged + `--capture-scenario=<walk|sit|fling|sleep|switch>` + `--capture-stage=<dir>`, plan M1-33):
+// Dev-only (unpackaged + `--capture-scenario=<walk|sit|fling|sleep|switch|chat>` + `--capture-stage=<dir>`, plan M1-33,
+// `chat` M2-30):
 // runs one behaviour scenario on the real core for every switchable character in roster order and captures the stage
 // window at chosen moments, over a light and a dark backdrop (`composeShot`, never the desktop), into
 // `<dir>/<scenario>/<id>/`, with a contact sheet, a markdown index and `timings.json` (the core's behaviour timeline per
@@ -8,7 +9,8 @@
 // moves through core functions and core events only (`StageController.runCore`): a stroll picked by the core from the
 // stroll entry of the character's own catalogue; a sit picked from its sit entry on a fake window top; a scripted
 // drag-start and drag-end with a fixed fling; a `user-idle` report past the sleep threshold, then a click; real switch
-// requests. Nothing moves the OS cursor or synthesizes OS input. While a scenario runs, main mutes the real desktop and
+// requests; for `chat`, one mock turn (`CHAT_TURN`) sent as the chat controller and turn runner send it (open, thinking,
+// talking with the emotion, done with the action, close: no worker, no model, no key). Nothing moves the OS cursor or synthesizes OS input. While a scenario runs, main mutes the real desktop and
 // user-idle reports (index.ts), so the fake window (`SCENARIO_WINDOW_ID`, overlay DIP, never a real HWND) and the idle
 // override hold; power events still reach the core.
 import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
@@ -34,9 +36,10 @@ import type {
   StepResult,
 } from '../../core/types.ts';
 import { ownValue } from '../../shared/own.ts';
-import type { CoreTransition } from '../stage/controller.ts';
+import type { ChatCoreEvent, CoreTransition } from '../stage/controller.ts';
 import { CAPTURE_BACKDROPS, composeShot, type Composite, type Edge } from './capture.ts';
 import {
+  CHAT_TURN,
   scenarioFolderOf,
   scenarioPhaseOf,
   SCENARIO_SEED,
@@ -54,6 +57,8 @@ export interface ScenarioStage {
   readonly core: CoreState | undefined;
   readonly active: CharacterId | undefined;
   runCore(transition: CoreTransition): void;
+  /** The chat controller's and turn runner's way into the core (M2-07). */
+  chatEvent(event: ChatCoreEvent): void;
   requestSwitch(id: CharacterId): void;
   onWindows(windows: readonly DesktopWindow[]): void;
 }
@@ -371,7 +376,43 @@ const switching: Script = async (run, deps, next) => {
   await run.shot('poof-arrived');
 };
 
-const SCRIPTS: Readonly<Record<Scenario, Script>> = { walk, sit, fling, sleep, switch: switching };
+/** Into each beat before its shot: past the pose change, well inside the shortest beat (the emotion hold). */
+const BEAT_SHOT_MS = 400;
+
+const chat: Script = async (run, deps) => {
+  if (!run.begin((state) => floorAt(state, state.world.workArea.width / 2))) return;
+  const body = (event: ChatCoreEvent): void => {
+    deps.controller.chatEvent(event);
+    run.record();
+  };
+  await wait(300);
+  body({ type: 'chat', op: 'open', side: CHAT_TURN.side });
+  await wait(BEAT_SHOT_MS);
+  await run.shot('listen');
+  body({ type: 'turn', phase: 'thinking' });
+  await wait(BEAT_SHOT_MS);
+  await run.shot('think');
+  body({ type: 'turn', phase: 'talking', emotion: CHAT_TURN.emotion });
+  await wait(BEAT_SHOT_MS);
+  await run.shot('emotion');
+  // The emotion beat ends after `CHAT_EMOTION_HOLD_MS`; the talk body has no deadline.
+  if (!(await run.until('talk', (c) => c.behavior.kind === 'chat' && c.behavior.until === null))) return;
+  await wait(BEAT_SHOT_MS);
+  await run.shot('talk');
+  body({ type: 'turn', phase: 'done', action: CHAT_TURN.action });
+  await wait(BEAT_SHOT_MS);
+  await run.shot('action');
+  // The action holds for its `holdMs`, then the body attends.
+  if (!(await run.until('attending', (c) => c.behavior.kind === 'chat' && c.behavior.phase === 'listening'))) return;
+  await wait(BEAT_SHOT_MS);
+  await run.shot('attend');
+  body({ type: 'chat', op: 'close' });
+  await run.until('rest', (c) => isResting(c.behavior.kind));
+  await wait(300);
+  await run.shot('end');
+};
+
+const SCRIPTS: Readonly<Record<Scenario, Script>> = { walk, sit, fling, sleep, switch: switching, chat };
 
 /** Rows light + dark per character, one column per shot; cells top-left aligned on their backdrop. */
 function writeSheet(path: string, rows: readonly (readonly (Composite | undefined)[])[]): void {
