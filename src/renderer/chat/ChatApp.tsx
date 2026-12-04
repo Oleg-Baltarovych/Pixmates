@@ -6,7 +6,8 @@
 // the only live region for what is in it (an end line, a copy result): no live region nests inside it, so nothing is
 // announced twice. Focus: the input on show, the disclosure's ack while it is needed (nothing can be sent before it),
 // the disabled card's «Settings» while chat is off, and back there whenever the focused control went away or turned
-// disabled (a chip, Stop, the ack, Undo).
+// disabled (Stop, the ack, Undo). Chips and Send are busy buttons (UI-GUIDE §4, M2-32 O-7): `aria-disabled` and a
+// guarded handler, never `disabled`, so a chip pressed by keyboard keeps its focus while the turn runs.
 import { memo, useEffect, useLayoutEffect, useRef, type KeyboardEvent } from 'react';
 import { useStore } from 'zustand';
 import { USER_MESSAGE_MAX } from '../../content/ai.ts';
@@ -167,7 +168,7 @@ const HistoryRow = memo(function HistoryRow({
 }) {
   return row.role === 'user' ? (
     <div className={styles.user}>
-      <span className={shared.visuallyHidden}>{t('chat.you')}: </span>
+      <span className={shared.visuallyHidden}>{t('chat.you')} </span>
       <PlainText text={row.text} />
     </div>
   ) : (
@@ -278,7 +279,7 @@ function TurnView({
     <>
       {asked === undefined ? null : (
         <div className={styles.user}>
-          <span className={shared.visuallyHidden}>{t('chat.you')}: </span>
+          <span className={shared.visuallyHidden}>{t('chat.you')} </span>
           <PlainText text={asked} />
         </div>
       )}
@@ -389,7 +390,7 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
     else home();
   }, [shown, needsAck, off]);
 
-  // Focus lost with its control (Stop and the card unmount, chips and Undo turn disabled or go): back home. A disabled
+  // Focus lost with its control (Stop and the card unmount, Undo turns disabled or goes): back home. A disabled
   // input is never a place to land. Focus the user placed elsewhere (the log, a copy button) is left alone.
   useEffect(() => {
     if (needsAck) return;
@@ -560,8 +561,9 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
               key={chip}
               type="button"
               className={styles.chip}
-              disabled={!sendable}
+              aria-disabled={sendable ? undefined : true}
               onClick={() => {
+                if (!sendable) return;
                 actions.chip(chip);
               }}
             >
@@ -574,6 +576,7 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
           className={styles.composer}
           onSubmit={(event) => {
             event.preventDefault();
+            // Send is `aria-disabled` while nothing can be sent; the store's `send` ignores the press then.
             actions.send();
           }}
         >
@@ -600,7 +603,7 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
               className={styles.send}
               aria-label={t('chat.send')}
               title={t('chat.send')}
-              disabled={!sendable || blank}
+              aria-disabled={sendable && !blank ? undefined : true}
             >
               <Icon name="send" />
             </button>

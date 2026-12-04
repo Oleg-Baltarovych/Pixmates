@@ -617,7 +617,7 @@ ol.list {
   box-shadow: var(--pixel-box-2);
 }
 
-.chip:hover:not(:disabled) {
+.chip:hover:not([aria-disabled='true']) {
   background: var(--accent-soft);
 }
 
@@ -626,13 +626,13 @@ ol.list {
   outline-offset: 2px;
 }
 
-.chip:active:not(:disabled) {
+.chip:active:not([aria-disabled='true']) {
   background: var(--mustard);
   color: var(--select-ink);
   transform: translate(2px, 2px);
 }
 
-.chip:disabled {
+.chip[aria-disabled='true'] {
   color: color-mix(in srgb, var(--ink) 40%, var(--surface-2));
   cursor: default;
 }
@@ -699,7 +699,7 @@ ol.list {
   height: 18px;
 }
 
-.send:disabled {
+.send[aria-disabled='true'] {
   background: var(--surface-3);
   color: color-mix(in srgb, var(--ink) 40%, var(--surface-3));
   cursor: default;
@@ -710,7 +710,7 @@ ol.list {
   outline-offset: 4px;
 }
 
-.send:active:not(:disabled) {
+.send:active:not([aria-disabled='true']) {
   transform: translate(2px, 2px);
 }
 
@@ -755,8 +755,8 @@ ol.list {
   }
 
   .headButton:active,
-  .chip:active:not(:disabled),
-  .send:active:not(:disabled) {
+  .chip:active:not([aria-disabled='true']),
+  .send:active:not([aria-disabled='true']) {
     transform: none;
   }
 }
@@ -789,6 +789,11 @@ ol.list {
 
   .inlineCode {
     border: 1px solid CanvasText;
+  }
+
+  .chip[aria-disabled='true'],
+  .send[aria-disabled='true'] {
+    color: GrayText;
   }
 
   .headButton:focus-visible,

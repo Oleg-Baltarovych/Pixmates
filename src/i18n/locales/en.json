@@ -183,7 +183,7 @@
   "chat.new": "New chat",
   "chat.close": "Close chat",
   "chat.log": "Conversation",
-  "chat.you": "You",
+  "chat.you": "You:",
   "chat.input": "Message",
   "chat.input.placeholder": "Write a message…",
   "chat.send": "Send",

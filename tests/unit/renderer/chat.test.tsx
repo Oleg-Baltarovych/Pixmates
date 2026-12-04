@@ -143,7 +143,7 @@ describe('chat bubble: load and state', () => {
     expect(h.named('get-state').length).toBeGreaterThan(0);
     expect(screen.getByRole('heading', { level: 1, name: 'Нікс' })).toBeTruthy();
     expect(within(log()).getByText(t('line.maid.greeting'))).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Надіслати' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: 'Надіслати' }).getAttribute('aria-disabled')).toBe('true');
     expect(screen.getByTestId('chat-tail')).toBeTruthy();
     expect(document.activeElement).toBe(input());
   });
@@ -349,17 +349,25 @@ describe('chat bubble: a turn', () => {
     expect(document.activeElement).toBe(input());
   });
 
-  it('after a chip click focus moves to the input (the chip turns disabled), and stays there when the turn ends', async () => {
+  it('a chip pressed by keyboard keeps focus while its turn runs (aria-disabled, not disabled; M2-32 O-7)', async () => {
     const h = await setup();
     const chips = screen.getByRole('group', { name: 'Швидкі питання' });
-    await h.user.click(within(chips).getByRole('button', { name: t('chat.chip.slow') }));
-    expect(document.activeElement).toBe(input());
+    const chip = within(chips).getByRole('button', { name: t('chat.chip.slow') });
+    act(() => {
+      chip.focus();
+    });
+    await h.user.keyboard('{Enter}');
+    expect(h.named('chip')).toEqual([['chip', expect.any(String), 'slow']]);
     const id = String(h.named('chip').at(-1)?.[1]);
-    h.pushStream(
-      { requestId: id, kind: 'start' },
-      { requestId: id, kind: 'done', messageId: 4, say: 'All calm.', emotion: 'neutral', action: null },
-    );
-    expect(document.activeElement).toBe(input());
+    h.pushStream({ requestId: id, kind: 'start' });
+    expect(document.activeElement).toBe(chip);
+    expect(chip.getAttribute('aria-disabled')).toBe('true');
+    // A second press while the turn runs is ignored.
+    await h.user.keyboard('{Enter}');
+    expect(h.named('chip')).toHaveLength(1);
+    h.pushStream({ requestId: id, kind: 'done', messageId: 4, say: 'All calm.', emotion: 'neutral', action: null });
+    expect(document.activeElement).toBe(chip);
+    expect(chip.getAttribute('aria-disabled')).toBeNull();
   });
 
   it('a turn that ends leaves focus where the user put it (the log)', async () => {
@@ -397,7 +405,7 @@ describe('chat bubble: a turn', () => {
     await h.user.click(within(chips).getByRole('button', { name: t('chat.chip.disk') }));
     expect(h.named('chip')).toEqual([['chip', expect.any(String), 'disk']]);
     expect(within(log()).getByText(t('chat.chip.disk'))).toBeTruthy();
-    for (const chip of within(chips).getAllByRole('button')) expect(chip).toHaveProperty('disabled', true);
+    for (const chip of within(chips).getAllByRole('button')) expect(chip.getAttribute('aria-disabled')).toBe('true');
   });
 
   it('a refused send restores the text and says why, in a live region that was there before', async () => {
@@ -531,7 +539,7 @@ describe('chat bubble: disabled and disclosure', () => {
     expect(screen.getByText(t('chat.disabled.hint'))).toBeTruthy();
     expect(input()).toHaveProperty('disabled', true);
     for (const chip of within(screen.getByRole('group', { name: 'Швидкі питання' })).getAllByRole('button'))
-      expect(chip).toHaveProperty('disabled', true);
+      expect(chip.getAttribute('aria-disabled')).toBe('true');
   });
 
   it('disabled: focus starts on the card’s «Settings», and comes back there, never to the disabled input (M2-29)', async () => {
@@ -564,9 +572,9 @@ describe('chat bubble: disabled and disclosure', () => {
     expect(document.activeElement).toBe(ack);
     await h.user.type(input(), 'hi{Enter}');
     expect(h.named('send')).toEqual([]);
-    expect(screen.getByRole('button', { name: 'Надіслати' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: 'Надіслати' }).getAttribute('aria-disabled')).toBe('true');
     for (const chip of within(screen.getByRole('group', { name: 'Швидкі питання' })).getAllByRole('button'))
-      expect(chip).toHaveProperty('disabled', true);
+      expect(chip.getAttribute('aria-disabled')).toBe('true');
     await h.user.click(ack);
     expect(h.named('ack')).toEqual([['ack', DESTINATION]]);
     h.pushState(makeState());

@@ -305,19 +305,20 @@
 }
 
 /* M2-29 review: a visible open / closed marker of our own (the native one is hidden: it is not drawn the same way in
-   every theme). The glyph is decoration; `details` tells assistive tech whether it is open. */
+   every theme). The glyph is decoration (empty alt text after the `/`, M2-32 O-9: it stays out of the summary's
+   accessible name); `details` tells assistive tech whether it is open. */
 .summary::-webkit-details-marker {
   display: none;
 }
 
 .summary::before {
-  content: '▸';
+  content: '▸' / '';
   color: var(--ink-2);
   font-family: var(--font-body);
 }
 
 .advanced[open] > .summary::before {
-  content: '▾';
+  content: '▾' / '';
 }
 
 .summary:focus-visible {
@@ -671,8 +672,14 @@
     outline: 3px solid CanvasText;
   }
 
-  .cardChecked {
-    outline-color: Highlight;
+  /* Checked: a second CanvasText frame inside the box outline (M2-32 O-8), so it never reads as focus (Highlight) and
+     stays visible while the card holds focus (the focus ring replaces the outline). */
+  .cardChecked:not(.cardDisabled)::after {
+    content: '' / '';
+    position: absolute;
+    inset: var(--b);
+    border: 3px solid CanvasText;
+    pointer-events: none;
   }
 
   .cardChecked.cardDisabled {
@@ -692,5 +699,17 @@
 
   .button[aria-disabled='true'] {
     color: GrayText;
+  }
+
+  /* Every focus ring is Highlight, distinct from the CanvasText box outlines (M2-32 O-8, as in the chat module). */
+  .navItem:focus-visible,
+  .card:has(input:focus-visible),
+  .summary:focus-visible,
+  .input:focus-visible,
+  .button:focus-visible,
+  .danger:focus-visible,
+  .small:focus-visible,
+  .link:focus-visible {
+    outline-color: Highlight;
   }
 }
