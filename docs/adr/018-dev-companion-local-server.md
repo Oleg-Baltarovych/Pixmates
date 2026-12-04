@@ -1,0 +1,81 @@
+# 018. Dev companion local server: one loopback listener, Claude Code HTTP hooks, stateless MCP, one token
+
+- Status: Proposed (architect, 2026-12-04; for the M4 plan `docs/plans/2026-12-04-m4.md`)
+- Date: 2026-12-04
+- Refines: ADR 006 (dev companion). Touches ADR 017 §3 (build allow-list) and §1 (bubble reused for notices).
+- SPEC: §7, §10, §11, §12 (M4)
+
+## Context
+ADR 006 fixed the what: a localhost hooks endpoint and a local MCP server (`say`, `emote`, `notify`, `get_handoff`),
+off by default, token + `Origin`/`Host` checks. M4 needs the how. Facts checked 2026-12-04:
+- **Claude Code hooks** (code.claude.com/docs/en/hooks): handler types `command`, `http`, `mcp_tool`, `prompt`,
+  `agent`. An `http` handler POSTs the event JSON (`Content-Type: application/json`) to `url`; `headers` may interpolate
+  env vars listed in `allowedEnvVars`; default `timeout` 600 s. 2xx + empty body = success; non-2xx, a connection
+  failure or a non-JSON 2xx body = a non-blocking error (the action proceeds; the user sees a «hook failed» notice).
+  A 2xx JSON body is parsed as hook output and can carry decisions (e.g. `PermissionRequest` allow/deny). `async` exists
+  for `command` hooks only. Matching hooks run in parallel. Settings structure `hooks → <Event> → [{matcher, hooks:
+  [handler]}]` in `~/.claude/settings.json` (user) or `.claude/settings*.json` (project).
+- Event inputs used (common: `session_id`, `transcript_path`, `cwd`, `permission_mode`, `hook_event_name`):
+  `SessionStart{source}`, `SessionEnd{reason}`, `Stop{last_assistant_message, …}`, `StopFailure{error: enum}`,
+  `PostToolUseFailure{tool_name, tool_input, error, is_interrupt?}`, `PermissionRequest{tool_name, tool_input}`,
+  `Notification{message, title?, notification_type}`, `SubagentStart{agent_id, agent_type}`,
+  `SubagentStop{agent_id, agent_type, last_assistant_message}`. Several carry unbounded text (tool input, messages).
+- **Claude Code MCP** (code.claude.com/docs/en/mcp): `claude mcp add --transport http <name> <url> --header
+  "Authorization: Bearer …" --scope user`; JSON form `{"type": "http", "url", "headers"}`; `${VAR}` expansion in
+  headers.
+- **`@modelcontextprotocol/server` 2.4.0** (npm `latest`, 2026-10-23; deps `@modelcontextprotocol/core` 2.4.0 +
+  `zod` ^4.2.0, our `zod` 4.6.7 satisfies it). `createMcpHandler(factory, { responseMode: 'json' })` serves web-standard
+  `Request`/`Response`, a fresh `McpServer` per request (stateless). The handler validates no `Host`, no `Origin`, no
+  token: the docs say to bind loopback and put the guards in front. `@modelcontextprotocol/node` 2.1.2 (the Node
+  adapter) depends on `hono` + `@hono/node-server`.
+
+## Decision
+1. **One listener, in main.** A `node:http` server on `127.0.0.1` only (never `0.0.0.0`, never `localhost`), port
+   chosen once by binding port 0 at first enable and stored in settings (`dev.port`); a busy port at a later start →
+   status `port-busy` and a «new port» action (configs must be re-copied). It runs only while hooks or MCP is enabled.
+   Server limits: `maxConnections`, `headersTimeout`, `requestTimeout`, one body cap per route (content numbers).
+   Code lives in `src/main/companion/` (not `src/main/dev/`, which is the dev-only capture tree under `DEV_MARKERS`).
+2. **Hooks = Claude Code `http` handlers, one path per event.** `POST /hook/<event>` (`session-start`,
+   `permission-request`, `notification`, `stop`, `stop-failure`, `post-tool-use-failure`, `subagent-start`,
+   `subagent-stop`, `session-end`), `timeout: 2`, no `onFailure`. The event is known from the path, so an oversized body
+   (a huge `tool_input`) is drained up to a hard cap, answered `204`, and still produces the event without fields.
+   A body within the cap is parsed with a strict zod schema per event; `hook_event_name` must match the path. Kept
+   fields only: event kind, a session slot (main maps `session_id` to a small in-memory slot, never stored or logged),
+   `StopFailure.error` (enum), `Notification.notification_type` (enum), `PostToolUseFailure.is_interrupt`, and
+   `tool_name` / `agent_type` (charset `[A-Za-z0-9_:.-]`, ≤ 64). Every other field (`cwd`, paths, messages, tool input,
+   error text, last assistant message) is dropped unread. **The response is always an empty `204`** for an authorised
+   request: Pixmates never returns hook output, so it can never allow, deny or inject anything into Claude Code.
+   Rejected: `command` hooks (`curl.exe` with `async: true`) — no blocking, but shell-form command hooks on Windows need
+   Git Bash or PowerShell quoting, and a failing shell-form `PermissionRequest` command hook can block the action.
+3. **MCP = Streamable HTTP, stateless, JSON responses**, `POST /mcp` through `createMcpHandler(factory, {responseMode:
+   'json'})` from `@modelcontextprotocol/server` (exact pin). Our own ≈ 30-line Node ↔ `Request`/`Response` bridge
+   (Node ≥ 22 globals), not `@modelcontextprotocol/node` (pulls Hono for nothing). `GET`/`DELETE /mcp` → `405`. No
+   stdio shim in v1 (a shim is a second executable to ship and sign). The SDK is loaded by a dynamic `import()` on the
+   first `/mcp` request only, into the named chunk `chunks/mcp-server.js`, added to `MAIN_BUNDLE_FILES` (ADR 017 §3
+   allow-list grows by one file; still no AI SDK in `index.js`). Tools: `say`, `emote`, `notify`, `get_handoff`, with
+   strict bounded schemas; server `instructions` empty.
+4. **Guards, in this order, shared by both routes:** method + path → `Host` must equal `127.0.0.1:<port>` exactly →
+   **any `Origin` header → `403`** (Claude Code sends none; every browser `fetch` sends one, so this stops DNS
+   rebinding and cross-site POSTs; `.claude/rules/dev.md` «reject a missing Origin» would block Claude Code itself) →
+   `Authorization: Bearer <token>` compared in constant time on SHA-256 digests → `401` → `Content-Type:
+   application/json` → `415` → body cap → per-route token-bucket rate (hooks over the rate: `204` + dropped, so Claude
+   Code shows no error; MCP: `429`). Logs carry route + status code only, never the token, headers or body text.
+5. **Token provisioning.** One per-install token (32 random bytes, base64url) in `secrets.json` (`safeStorage`, new
+   slot `devToken`); no `safeStorage` → the dev servers cannot be enabled (reason shown). **The token never crosses
+   IPC:** the settings page shows the snippets with the token masked; «Copy» asks main, which writes the real snippet
+   to the clipboard. Snippets: the hooks JSON block for `~/.claude/settings.json` (user scope; the user merges it) with
+   the token as a literal header, and the one-line `claude mcp add --transport http pixmates http://127.0.0.1:<port>/mcp
+   --scope user --header "Authorization: Bearer <token>"`. «Rotate token» invalidates both. Literal over `${VAR}`: an
+   env var needs a user-level variable set by hand; the token protects a local, same-user endpoint, and Claude Code's
+   settings file is as readable to that user as DPAPI is (SPEC §10).
+6. **Nothing from the wire reaches a prompt in M4.** Hook fields become typed core signals; MCP `say` / `notify` text
+   is shown as an attributed quote (plain text, cleaned, capped) and is never stored in history or sent to a model.
+
+## Consequences
+- Positive: one port, one token, one guard; Claude Code is configured with two pastes; payload text never touches
+  logs, DB or prompts; nothing resident when off; the MCP SDK costs memory only after the first MCP call.
+- Negative: while Pixmates is not running, each configured hook shows a «hook failed» notice in Claude Code (a
+  connection refusal is fast; the user can remove the hooks). A port taken by another program needs a re-paste.
+  The SDK module stays loaded once used (main cannot unload modules, ADR 017).
+- Follow-ups: owner amends `.claude/rules/dev.md` (path `src/main/companion/**`, «reject any Origin», body cap per
+  route, the `gh`/`git` allow-list of ADR 019); `electron-security-reviewer` reviews M4-09…M4-11.

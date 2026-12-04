@@ -19,3 +19,5 @@
 | 015 | [Radial menu: a lazy transparent React window, not Pixi on the stage](015-radial-menu-window.md) | Accepted (2026-11-28); Implemented (M1, 2026-11-30) |
 | 016 | [System data for AI tools: own Win32 reader over koffi, not `systeminformation`](016-system-data-reader.md) | Accepted (D-42, 2026-12-01); Built (M2, 2026-12-04; live eval pending) |
 | 017 | [Chat bubble window lifecycle and a lazy, unloadable AI process](017-chat-bubble-and-ai-process.md) | Accepted (D-41, D-42, 2026-12-01); Built (M2, 2026-12-04; live eval pending) |
+| 018 | [Dev companion local server: one loopback listener, Claude Code HTTP hooks, stateless MCP, one token](018-dev-companion-local-server.md) | Proposed (M4 plan, 2026-12-04) |
+| 019 | [Git / CI awareness: a fixed-argv `git`/`gh` runner and a pure CI tracker](019-git-ci-runner.md) | Proposed (M4 plan, 2026-12-04) |
