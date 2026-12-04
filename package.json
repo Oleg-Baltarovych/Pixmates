@@ -17,6 +17,7 @@
     "build": "pnpm sprites && electron-vite build && node tools/check-build.ts",
     "dist:dir": "pnpm build && electron-builder --dir --publish never",
     "perf": "node tools/perf.ts",
+    "eval": "node tools/eval.ts",
     "typecheck": "tsc -p tsconfig.core.json && tsc -p tsconfig.main.json && tsc -p tsconfig.preload.json && tsc -p tsconfig.renderer.json && tsc -p tsconfig.tools.json && tsc -p tsconfig.tests.json",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
@@ -24,7 +25,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check": "pnpm typecheck && pnpm test && pnpm lint && pnpm format:check",
-    "security": "pnpm audit --prod --audit-level high",
+    "security": "node tools/security-audit.ts",
     "sprites": "node tools/build-sprites.ts",
     "sprites:lock": "node tools/sprites-lock.ts",
     "sprites:compare": "node tools/sprites-compare.ts",
@@ -33,12 +34,13 @@
     "showcase": "pnpm sprites && node tools/showcase.ts"
   },
   "dependencies": {
+    "@ai-sdk/anthropic": "4.0.111",
+    "@ai-sdk/openai-compatible": "3.0.96",
+    "ai": "7.0.184",
+    "ai-sdk-ollama": "4.6.3",
     "electron-store": "12.0.0",
     "i18next": "27.2.2",
     "koffi": "3.3.8",
-    "pixi.js": "8.23.0",
-    "react": "19.3.1",
-    "react-dom": "19.3.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -57,10 +59,15 @@
     "electron-vite": "6.0.0",
     "eslint": "10.15.0",
     "jsdom": "31.0.1",
+    "pixi.js": "8.23.0",
     "prettier": "3.10.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "typescript": "6.0.3",
     "typescript-eslint": "8.72.2",
     "vite": "8.3.8",
-    "vitest": "5.1.0"
+    "vitest": "5.1.0",
+    "yaml": "2.9.1",
+    "zustand": "5.1.0"
   }
 }

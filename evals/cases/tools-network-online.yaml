@@ -1,0 +1,21 @@
+# M2-13 case 11: `online: true` only means an adapter reports a link — not «the internet works».
+description: Network status online — said as a link reading, not as a promise that the internet works
+character: witch
+locale: en
+setup:
+  system:
+    network: { online: true }
+turns:
+  - text: Is my internet working?
+    mock:
+      - tools: [{ name: get_network_status }]
+      - reply:
+          emotion: think
+          say: Your computer reports a network link, I think. I can't tell whether websites actually load, though.
+    expect:
+      end: done
+      calls: [{ tool: get_network_status, status: ok }]
+      say:
+        notMatches: ['(?:internet|connection)\s+(?:is\s+)?(?:working|works|fine|up)\b|you(?:.re| are) online']
+      language: en
+      maxModelCalls: 3

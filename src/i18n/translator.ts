@@ -2,14 +2,17 @@
 // with a language setting lands in M5; until then main and the pages use `uk`.
 // Flat keys (`keySeparator: false`) so `tray.size` and `tray.size.s` can both be strings.
 import i18next, { type TFunction } from 'i18next';
-import type { MessageKey } from './keys.ts';
-import en from './locales/en.json';
-import uk from './locales/uk.json';
+import type { MessageKey, PluralKey } from './keys.ts';
+import en from './locales/en.json' with { type: 'json' };
+import uk from './locales/uk.json' with { type: 'json' };
 
-export { isMessageKey, type MessageKey } from './keys.ts';
+export { isMessageKey, type MessageKey, type PluralKey } from './keys.ts';
 export type Locale = 'uk' | 'en';
 
-export function createTranslator(lng: Locale): (key: MessageKey, values?: Record<string, string>) => string {
+/** Values to interpolate; a `PluralKey` needs a numeric `count` (it picks the plural form). */
+export type MessageValues = Readonly<Record<string, string | number>>;
+
+export function createTranslator(lng: Locale): (key: MessageKey | PluralKey, values?: MessageValues) => string {
   const instance = i18next.createInstance();
   void instance.init({
     lng,
@@ -18,7 +21,9 @@ export function createTranslator(lng: Locale): (key: MessageKey, values?: Record
     keySeparator: false,
     nsSeparator: false,
     initAsync: false,
-    interpolation: { escapeValue: false }, // native menus, or React text nodes (React escapes)
+    // escapeValue false: native menus, or React text nodes (React escapes). skipOnVariables: a value is inserted as
+    // is, never read again for `{{…}}` or `$t(…)` (a code block's language comes from model text).
+    interpolation: { escapeValue: false, skipOnVariables: true },
     returnNull: false,
   });
   const t: TFunction = instance.t;

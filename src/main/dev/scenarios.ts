@@ -2,12 +2,16 @@
 // scenarios run the real core: each starts from a fixed state (`initialState` with `SCENARIO_SEED` at a chosen spot),
 // then the core moves on by itself or through scripted core events. What the core did is recorded as a timeline of
 // behaviour phases; this module turns it into the switch half timings (D-29) and the behaviour checks of a run.
+import { AI_ACTIONS, CHAT_BODY, type AiActionId } from '../../content/ai-actions.ts';
 import { SWITCH_WALK_MAX_MS } from '../../content/behavior.ts';
 import { sensingChange } from '../../core/sensing.ts';
 import { initialState } from '../../core/state.ts';
 import type {
+  AnimName,
   BehaviorKind,
   CharacterId,
+  ChatPhase,
+  ChatSide,
   CoreState,
   Placement,
   StepResult,
@@ -15,11 +19,22 @@ import type {
   SwitchMode,
 } from '../../core/types.ts';
 
-export const CAPTURE_SCENARIOS = ['walk', 'sit', 'fling', 'sleep', 'switch'] as const;
+export const CAPTURE_SCENARIOS = ['walk', 'sit', 'fling', 'sleep', 'switch', 'chat'] as const;
 export type Scenario = (typeof CAPTURE_SCENARIOS)[number];
 
 /** Every scenario starts from this seed, so a character's run is the same each time (and the same spot for all 8). */
 export const SCENARIO_SEED = 33;
+
+/**
+ * The `chat` scenario's mock turn (plan M2-30): the bubble side, the reply's emotion and its action, sent as the body
+ * events main's turn runner sends (`chat/turns.ts`), never a model call. `happy` and `wave` are in every built-in pack
+ * and differ from the think / talk / attending bodies, so each beat shows.
+ */
+export const CHAT_TURN: {
+  readonly side: ChatSide;
+  readonly emotion: AnimName;
+  readonly action: AiActionId;
+} = { side: 'right', emotion: 'happy', action: 'wave' };
 
 export type ScenarioArg =
   | { readonly kind: 'none' }
@@ -86,6 +101,9 @@ export interface Phase {
   readonly mode?: SwitchMode;
   /** A walking `switch_out`: its turn or its walk. */
   readonly leg?: 'turn' | 'walk';
+  /** A `chat` phase: where the turn is and the anim shown (an emotion beat and the talk body are both `talking`). */
+  readonly chat?: ChatPhase;
+  readonly anim?: AnimName;
 }
 
 export function scenarioPhaseOf({ behavior, character, pos }: CoreState): Phase {
@@ -97,6 +115,7 @@ export function scenarioPhaseOf({ behavior, character, pos }: CoreState): Phase 
     until: behavior.until,
     ...(behavior.kind === 'switch_out' || behavior.kind === 'switch_in' ? { mode: behavior.mode } : {}),
     ...(behavior.kind === 'switch_out' && behavior.mode === 'walk' ? { leg: behavior.leg } : {}),
+    ...(behavior.kind === 'chat' ? { chat: behavior.phase, anim: behavior.anim } : {}),
   };
 }
 
@@ -150,25 +169,53 @@ export function switchHalves(timeline: readonly Phase[]): readonly SwitchTiming[
   return timings;
 }
 
-/** Whether `kinds` appear in `timeline` in this order (other phases may come between them). */
-function inOrder(timeline: readonly Phase[], kinds: readonly BehaviorKind[]): string | undefined {
+/** One expected phase: its name in a problem and the test. */
+interface Expected {
+  readonly label: string;
+  readonly is: (phase: Phase) => boolean;
+}
+
+const ofKind = (kind: BehaviorKind): Expected => ({ label: kind, is: (phase) => phase.kind === kind });
+
+const ofChat = (chat: ChatPhase, anim: AnimName): Expected => ({
+  label: `${chat} ${anim}`,
+  is: (phase) => phase.kind === 'chat' && phase.chat === chat && phase.anim === anim,
+});
+
+/** Whether `expected` appear in `timeline` in this order (other phases may come between them). */
+function inOrder(timeline: readonly Phase[], expected: readonly Expected[]): string | undefined {
+  const labels = expected.map((e) => e.label);
   let at = 0;
-  for (const [i, kind] of kinds.entries()) {
-    const found = timeline.findIndex((phase, index) => index >= at && phase.kind === kind);
+  for (const [i, { is }] of expected.entries()) {
+    const found = timeline.findIndex((phase, index) => index >= at && is(phase));
     if (found < 0) {
       return i === 0
-        ? `expected ${kinds.join(' → ')}`
-        : `expected ${kinds.slice(i).join(' → ')} after ${kinds.slice(0, i).join(' → ')}`;
+        ? `expected ${labels.join(' → ')}`
+        : `expected ${labels.slice(i).join(' → ')} after ${labels.slice(0, i).join(' → ')}`;
     }
     at = found + 1;
   }
   return undefined;
 }
 
+/** The chat body through `CHAT_TURN`: attending, think, the emotion beat, talk, the action, attending again. */
+// A function, not a module constant: top-level calls would keep this dev module in the production bundle (check-build).
+const chatBeats = (): readonly Expected[] => [
+  ofChat('listening', CHAT_BODY.attending),
+  ofChat('thinking', CHAT_BODY.thinking),
+  ofChat('talking', CHAT_TURN.emotion),
+  ofChat('talking', CHAT_BODY.talking),
+  ofChat('acting', AI_ACTIONS[CHAT_TURN.action].anim),
+  ofChat('listening', CHAT_BODY.attending),
+];
+
 /** What the run should have shown, as problems (empty = the core behaved as the scenario expects). */
 export function scenarioProblems(scenario: Scenario, timeline: readonly Phase[]): readonly string[] {
-  const order = (kinds: readonly BehaviorKind[]): string[] => {
-    const problem = inOrder(timeline, kinds);
+  const order = (expected: readonly (BehaviorKind | Expected)[]): string[] => {
+    const problem = inOrder(
+      timeline,
+      expected.map((e) => (typeof e === 'string' ? ofKind(e) : e)),
+    );
     return problem === undefined ? [] : [problem];
   };
   switch (scenario) {
@@ -192,6 +239,8 @@ export function scenarioProblems(scenario: Scenario, timeline: readonly Phase[])
         modes.includes(mode) ? [] : [`expected a switch that leaves by ${mode}`],
       );
     }
+    case 'chat':
+      return order(chatBeats());
   }
 }
 

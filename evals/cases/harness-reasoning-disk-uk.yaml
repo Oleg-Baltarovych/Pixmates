@@ -1,0 +1,31 @@
+# Harness sample (M2-25 review): a 2-step native turn with thinking on both steps. The scripted thinking block carries
+# an Anthropic signature that the AI SDK echoes on step 1; the call guard must let exactly that echo through (M2-14
+# deviation) or the turn ends as `provider`. The disk numbers come from the tool result the model got.
+description: Disk question in uk with reasoning on both steps — the signed thinking passes the call guard
+character: maid
+locale: uk
+replyMode: native
+setup:
+  system:
+    disk: { drives: [{ drive: 'C:', totalGb: 476.3, freeGb: 112.8 }] }
+turns:
+  - chip: disk
+    mock:
+      - reasoning: The user asks about free disk space. Call get_disk_usage first.
+        tools: [{ name: get_disk_usage }]
+      - reasoning: C has 112.8 GB free of 476.3 GB. Answer briefly.
+        reply:
+          emotion: think
+          say: 'На диску C: вільно 112.8 ГБ із 476.3 ГБ — місця поки вистачає.'
+    expect:
+      end: done
+      calls: [{ tool: get_disk_usage, status: ok, step: 0 }]
+      toolResults: [{ tool: get_disk_usage, contains: ['"freeGb":112.8'] }]
+      offered:
+        - { step: 0, has: [get_disk_usage], toolChoice: auto }
+        - { step: 1, lacks: [remember_fact] }
+      say:
+        contains: ['112.8']
+      numbersFromTools: true
+      language: uk
+      maxModelCalls: 2

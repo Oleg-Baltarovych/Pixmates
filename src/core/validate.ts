@@ -1,18 +1,20 @@
 // Input sanity checks (rules/core.md): the core never throws on sensor or user data. A broken value is refused
 // with a reason, and the caller keeps its state unchanged. Bounds come from content/behavior.ts.
+import { AI_ACTION_IDS } from '../content/ai-actions.ts';
 import { INPUT_LIMITS } from '../content/behavior.ts';
 import { MOOD_RANGE } from '../content/mood.ts';
 import { IDLE_NAMES } from '../shared/anim.ts';
 import { ANIM_NAME_MAX, PACK_LIMITS } from '../shared/limits.ts';
-import type {
-  AnimName,
-  CharacterId,
-  CharacterRef,
-  CoreEvent,
-  MoodState,
-  PointerInput,
-  RejectReason,
-  World,
+import {
+  CHAT_SIDES,
+  type AnimName,
+  type CharacterId,
+  type CharacterRef,
+  type CoreEvent,
+  type MoodState,
+  type PointerInput,
+  type RejectReason,
+  type World,
 } from './types.ts';
 
 type Check = RejectReason | undefined;
@@ -107,6 +109,24 @@ function checkInput(input: PointerInput): Check {
   }
 }
 
+const oneOf = (allowed: readonly string[], value: string): Check =>
+  allowed.includes(value) ? undefined : 'out-of-range';
+
+/**
+ * A `turn` event's payload: the emotion is any bounded name (one outside `CHAT_EMOTIONS` shows no beat, never a
+ * rejection), the action one of `AI_ACTION_IDS`.
+ */
+function checkTurn(event: Extract<CoreEvent, { type: 'turn' }>): Check {
+  switch (event.phase) {
+    case 'thinking':
+      return undefined;
+    case 'talking':
+      return event.emotion === null ? undefined : length(ANIM_NAME_MAX, event.emotion);
+    case 'done':
+      return event.action === null ? undefined : oneOf(AI_ACTION_IDS, event.action);
+  }
+}
+
 /** Why `event` (at `now`) is unusable, or undefined when it is fine. */
 export function checkEvent(event: CoreEvent, now: number): Check {
   const clock = finite(now);
@@ -122,6 +142,10 @@ export function checkEvent(event: CoreEvent, now: number): Check {
       return id(event.to) ?? checkMood(event.mood);
     case 'character-loaded':
       return event.ok ? checkCharacter(event.id, event.anims) : id(event.id);
+    case 'chat':
+      return event.op === 'open' ? oneOf(CHAT_SIDES, event.side) : undefined;
+    case 'turn':
+      return checkTurn(event);
     case 'tick':
     case 'power':
     case 'visibility':

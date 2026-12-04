@@ -3,7 +3,13 @@
 // that fails its schema falls back to its default alone; a file with no usable structure (bad JSON, not an object,
 // oversized, no valid version, an older version without a migration) gives the defaults, and its bytes are copied to
 // the one backup slot before the first overwrite. Logs name the reason or the fields, never the file text. A file
-// from a newer app version is read for the fields this version knows and never overwritten. No secrets here.
+// from a newer app version is read for the fields this version knows and never overwritten. No secrets here: API keys
+// live in `secrets.ts` (safeStorage); an unknown field (a pasted `apiKey`) is dropped on load and on the next write.
+// v2 (plan M2-11) adds `ai`: preset (none pre-selected, D-36), model, endpoint, daily token budget (floor
+// `DAILY_BUDGET_MIN`, one worst-case turn: there is no "off"; a smaller hand-edited value falls back to the default)
+// and the destination whose data disclosure the user acknowledged: an origin exactly as `destinationOf` gives it,
+// compared with `===` only (M2-10/11 review; a loopback destination needs none and main stores null for it, so any
+// change of destination asks again). A v1 file migrates by adding the `ai` defaults; each `ai` field falls back alone.
 import { copyFileSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { ipcMain } from 'electron';
@@ -17,11 +23,25 @@ import {
   SIZE_PRESETS_DIP,
 } from '../../content/stage.ts';
 import type { SizePreset } from '../../content/stage.ts';
+import { DAILY_BUDGET_MIN, DAILY_TOKEN_BUDGET } from '../../content/ai.ts';
+import { PRESET_IDS } from '../../content/providers.ts';
+import { baseUrlSchema, destinationSchema } from '../../shared/ai-worker.ts';
+import { AI_WORKER_LIMITS } from '../../shared/limits.ts';
 import { PACK_ID } from '../../shared/pack.ts';
 import type { StoragePersistence } from './persistence.ts';
 
-/** Bump with a migration from the previous version (none yet: v1 is the first, anything older is unusable). */
-export const SETTINGS_VERSION = 1;
+/** Bump with a migration in `MIGRATIONS` from the previous version (v1 is the first, anything older is unusable). */
+export const SETTINGS_VERSION = 2;
+/**
+ * Raw object of version N → the shape of version N + 1, keyed by N. Fields stay untrusted: `readFields` validates
+ * them after the last step.
+ */
+const MIGRATIONS: Readonly<Record<number, (raw: Record<string, unknown>) => Record<string, unknown>>> = {
+  // v1 → v2: `ai` is new; its defaults come from the schema.
+  1: (raw) => raw,
+};
+/** Oldest version a file can be migrated from. */
+const OLDEST_VERSION = 1;
 const SETTINGS_NAME = 'settings';
 export const SETTINGS_FILE = `${SETTINGS_NAME}.json`;
 /** The one backup slot: the last unusable file, copied before it is first overwritten. */
@@ -33,11 +53,29 @@ const ELECTRON_STORE_CHANNEL = 'electron-store-get-data';
 
 const sizePreset = z.custom<SizePreset>((v) => typeof v === 'string' && Object.hasOwn(SIZE_PRESETS_DIP, v));
 
+/** Each field has its own default, so a bad one falls back alone (`readFields`). */
+const aiSchema = z.object({
+  /** The chosen preset; null until the user picks one (D-36). */
+  preset: z.enum(PRESET_IDS).nullable().default(null),
+  /** A model id for the presets that take one (local, custom); null = the preset's own. */
+  model: z.string().min(1).max(AI_WORKER_LIMITS.modelIdMax).nullable().default(null),
+  /** The endpoint of a local or custom preset (`https:`, or `http:` to loopback); null = the preset's default. */
+  baseUrl: baseUrlSchema.nullable().default(null),
+  /** Tokens per local day, at least one worst-case turn (`DAILY_BUDGET_MIN`; `ai:set` and the UI enforce it, M2-23). */
+  dailyTokenBudget: z.int().min(DAILY_BUDGET_MIN).max(AI_WORKER_LIMITS.tokensMax).default(DAILY_TOKEN_BUDGET),
+  /**
+   * The destination (`destinationOf`) whose disclosure the user acknowledged; any other destination asks again, a
+   * loopback one needs none and main writes null when it is selected (M2-18/M2-19).
+   */
+  disclosureAck: destinationSchema.nullable().default(null),
+});
+
 const settingsSchema = z.object({
   /** Pack id of the character on stage; whether that pack still exists is the registry's call, not this file's. */
   activeCharacter: z.string().regex(PACK_ID).default(DEFAULT_CHARACTER),
   sizePreset: sizePreset.default(DEFAULT_SIZE_PRESET),
   layer: z.enum(LAYERS).default(DEFAULT_LAYER),
+  ai: aiSchema.default(aiSchema.parse({})),
 });
 
 export type Settings = z.infer<typeof settingsSchema>;
@@ -205,8 +243,8 @@ function load(read: FileRead, report: Report): Loaded {
   const version = versionSchema.safeParse(raw);
   if (!version.success) return unusable('has no valid version', report);
   const v = version.data.version;
-  if (v < SETTINGS_VERSION) return unusable(`version ${String(v)} has no migration`, report);
-  const { settings, invalid } = readFields(raw);
+  if (v < OLDEST_VERSION) return unusable(`version ${String(v)} has no migration`, report);
+  const { settings, invalid } = readFields(migrateFrom(v, raw));
   const defaulted = invalid.length > 0 ? `invalid fields (${invalid.join(', ')}) use the defaults` : undefined;
   if (v > SETTINGS_VERSION) {
     const why = `is from a newer version (${String(v)} > ${String(SETTINGS_VERSION)}): kept unchanged, known fields read`;
@@ -222,14 +260,49 @@ function unusable(why: string, report: Report): Loaded {
   return { settings: DEFAULT_SETTINGS, writable: true, backup: true };
 }
 
-/** Each field on its own: one that fails its schema gets its default. Only schema keys are named, never values. */
+/** Applies each migration from `version` up to the current one (a newer file is read as it is). */
+function migrateFrom(version: number, raw: Record<string, unknown>): Record<string, unknown> {
+  let migrated = raw;
+  for (let v = version; v < SETTINGS_VERSION; v += 1) {
+    const step = MIGRATIONS[v];
+    if (step === undefined) throw new Error(`[settings] no migration from version ${String(v)}`);
+    migrated = step(migrated);
+  }
+  return migrated;
+}
+
+/**
+ * Each field on its own, one object level deep (`ai.*`): one that fails its schema gets its default. Only schema keys
+ * are named, never values; unknown keys are dropped.
+ */
 function readFields(raw: Record<string, unknown>): { settings: Settings; invalid: string[] } {
-  const invalid = Object.entries(settingsSchema.shape)
-    .filter(([key, field]) => !field.safeParse(raw[key]).success)
-    .map(([key]) => key);
-  const valid = Object.fromEntries(Object.entries(raw).filter(([key]) => !invalid.includes(key)));
-  // Every field left passed its own schema, and the object adds no cross-field rule, so this cannot throw.
+  // An `ai` object is read field by field; anything else in its place is one invalid field.
+  const nested = isRecord(raw['ai']) ? validFields(aiSchema.shape, raw['ai'], 'ai.') : undefined;
+  const top = validFields(
+    settingsSchema.shape,
+    nested === undefined ? raw : Object.fromEntries(Object.entries(raw).filter(([key]) => key !== 'ai')),
+    '',
+  );
+  const invalid = [...top.invalid, ...(nested?.invalid ?? [])];
+  const valid = nested === undefined ? top.valid : { ...top.valid, ai: nested.valid };
+  // Every field left passed its own schema, and the objects add no cross-field rule, so this cannot throw.
   return { settings: settingsSchema.parse(valid), invalid };
+}
+
+/** The fields of `raw` that pass their own schema in `shape`, and the names (with `prefix`) of those that do not. */
+function validFields(
+  shape: Readonly<Record<string, z.ZodType>>,
+  raw: unknown,
+  prefix: string,
+): { valid: Record<string, unknown>; invalid: string[] } {
+  if (!isRecord(raw)) return { valid: {}, invalid: [] };
+  const invalid = Object.entries(shape)
+    .filter(([key, field]) => key in raw && !field.safeParse(raw[key]).success)
+    .map(([key]) => key);
+  const valid = Object.fromEntries(
+    Object.entries(raw).filter(([key]) => Object.hasOwn(shape, key) && !invalid.includes(key)),
+  );
+  return { valid, invalid: invalid.map((key) => `${prefix}${key}`) };
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

@@ -829,3 +829,53 @@ describe('persistence', () => {
     expect(stage.core?.mood).toEqual(stored);
   });
 });
+
+// M2-18: the chat's main side of the core — `chat` / `turn` events in, `EndChat` out to the chat controller, the shown
+// frame for the bubble placement, and the post-dispatch chat sync.
+describe('chat (M2-18)', () => {
+  it('opens the core chat session; the body faces the bubble and the controller syncs after each dispatch', () => {
+    const syncChat = vi.fn();
+    const { stage, window } = rig({ syncChat });
+    stage.attach(window.win);
+    run(0);
+    syncChat.mockClear();
+    stage.chatEvent({ type: 'chat', op: 'open', side: 'left' });
+    expect(stage.core?.chat).toEqual({ side: 'left', phase: 'listening' });
+    expect(stage.chatting).toBe(true);
+    expect(syncChat).toHaveBeenCalled();
+    stage.chatEvent({ type: 'turn', phase: 'thinking' });
+    expect(window.lastFrame()?.anim).toBe('think');
+    stage.chatEvent({ type: 'chat', op: 'close' });
+    expect(stage.core?.chat).toBeNull();
+  });
+
+  it('EndChat reaches the chat controller: a hide with the chat open, and an open refused while hidden', () => {
+    const endChat = vi.fn();
+    const { stage, window } = rig({ endChat });
+    stage.attach(window.win);
+    run(0);
+    stage.chatEvent({ type: 'chat', op: 'open', side: 'right' });
+    stage.setShown(false);
+    expect(endChat).toHaveBeenCalledWith('hidden');
+    endChat.mockClear();
+    stage.chatEvent({ type: 'chat', op: 'open', side: 'right' });
+    expect(endChat).toHaveBeenCalledWith('hidden');
+  });
+
+  it('chatFrame is the shown frame in screen DIP: the foot pivot inside it, its size the pack frame at the stage scale', () => {
+    const { stage, window, display } = rig();
+    stage.attach(window.win);
+    run(0);
+    const core = stage.core;
+    const frame = stage.chatFrame();
+    if (!core || !frame) throw new Error('no core / frame');
+    const foot = shownAt(core, Date.now());
+    const x = display.workArea.x + foot.x;
+    const y = display.workArea.y + foot.y;
+    expect(x).toBeGreaterThan(frame.x);
+    expect(x).toBeLessThan(frame.x + frame.width);
+    expect(y).toBeGreaterThan(frame.y);
+    expect(y).toBeLessThanOrEqual(frame.y + frame.height);
+    expect(frame.width / frame.height).toBeCloseTo(48 / 56, 5);
+  });
+});

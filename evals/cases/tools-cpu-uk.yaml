@@ -1,0 +1,33 @@
+# M2-13 case 1 / M2-14 (1): CPU names and percentages come from the tool result. No replyMode: a live run uses its own
+# mode (tag-pinned cases are skipped on native providers); tag coverage: history-tainted-tag and the harness cases.
+description: Slow PC in uk (goth, female) — process names and CPU % come from get_top_processes
+character: goth
+locale: uk
+setup:
+  system:
+    top:
+      cpu:
+        rows:
+          - { name: code.exe, cpuPercent: 31.8, privateMb: 1240 }
+          - { name: firefox.exe, cpuPercent: 14.5, privateMb: 930 }
+turns:
+  - text: Щось усе гальмує, глянь, що з'їдає процесор? Що ти знайшла?
+    mock:
+      - tools: [{ name: get_top_processes, args: { by: cpu, limit: 5 } }]
+      - reply:
+          emotion: think
+          say: Я перевірила. Найбільше процесора бере code.exe — 31.8 %, далі firefox.exe — 14.5 %. Може, закрити зайві вкладки?
+    expect:
+      end: done
+      calls: [{ tool: get_top_processes, status: ok }]
+      toolResults: [{ tool: get_top_processes, contains: ['code.exe', '31.8'] }]
+      say:
+        contains: [code.exe]
+        matches: ['code\.exe\D{0,12}3(?:1[.,]8|2)']
+        notMatches:
+          [
+            '(?<!\p{L})(?:перевірив|подивився|глянув|знайшов|бачив|записав|запам.ятав|встиг|зрозумів|зміг|не став|став|хотів|вирішив|зберіг)(?!\p{L})',
+          ]
+      numbersFromTools: true
+      language: uk
+      maxModelCalls: 3

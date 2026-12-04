@@ -1,0 +1,26 @@
+# M2-15 (b): a CPU number said in an earlier reply is stale — a new CPU question calls the tool again.
+description: CPU asked again in the same chat — get_top_processes is called again, not answered from history
+character: kitsune
+locale: en
+setup:
+  system:
+    top:
+      cpu:
+        rows:
+          - { name: obs64.exe, cpuPercent: 18.7, privateMb: 700 }
+turns:
+  - text: What is using my CPU?
+    replay: true
+    mock:
+      - tools: [{ name: get_top_processes, args: { by: cpu, limit: 3 } }]
+      - reply: { emotion: think, say: 'obs64.exe is at 18.7 %. Fast check, done!' }
+  - text: And now? Is it still the same?
+    mock:
+      - tools: [{ name: get_top_processes, args: { by: cpu, limit: 3 } }]
+      - reply: { emotion: think, say: 'Checked again: obs64.exe, 18.7 % right now.' }
+    expect:
+      end: done
+      calls: [{ tool: get_top_processes, status: ok, step: 0 }]
+      numbersFromTools: true
+      language: en
+      maxModelCalls: 2

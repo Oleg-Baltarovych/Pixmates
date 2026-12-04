@@ -110,6 +110,7 @@ const actions = (): TrayActions => ({
   switchTo: vi.fn(),
   nextCharacter: vi.fn(),
   showChat: vi.fn(),
+  explainClipboard: vi.fn(),
   showSettings: vi.fn(),
   setLayer: vi.fn(),
   setPreset: vi.fn(),
@@ -121,7 +122,7 @@ const baseState: TrayState = {
   stageVisible: true,
   layer: 'on-top',
   preset: 'm',
-  hotkeys: { toggle: { kind: 'idle' }, next: { kind: 'idle' } },
+  hotkeys: { toggle: { kind: 'idle' }, next: { kind: 'idle' }, chat: { kind: 'idle' } },
   characters: [
     { id: 'pixmates.maid', name: { key: 'character.maid.name' } },
     { id: 'pixmates.goth', name: { key: 'character.goth.name' } },

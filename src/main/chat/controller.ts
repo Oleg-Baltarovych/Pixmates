@@ -1,0 +1,358 @@
+// The chat bubble in main (ADR 017 §1, plan M2-18): it implements the chat channels (`ChatIpcHandlers`) and keeps the
+// bubble window, the core's chat session and the turns (`turns.ts`) in step. It decides no behaviour: the core owns the
+// body (`chat` / `turn` events in, `EndChat` out), main the window and the requests.
+// - Open (hotkey `Ctrl+Shift+Space`, tray «Чат», radial «Поговорити», tray «Поясни скопійоване»): placed beside the
+//   character's shown frame (`placement.ts`), the side it went to is the core's `chat{open, side}`; created lazily
+//   (hidden until `ready-to-show`) and kept while open; `chat:state` is pushed on every open and on each page load.
+// - Close (the bubble's close / Esc, Alt+F4, `EndChat`): the request is aborted, the window hidden and destroyed after
+//   `CHAT_KEEP_HIDDEN_MS` (history lives in SQLite; reopening rebuilds the view). The window holds the AI worker
+//   loaded while it exists (`hold('window')`), so the worker unloads only once it is gone (D-41).
+// - `EndChat` is idempotent and order-free: a bubble already hidden or never shown stays so; an `EndChat` raised by the
+//   open itself (hidden / switching) leaves it unshown.
+// - The bubble follows the character: after every stage dispatch, once the body is back in the chat pose somewhere new
+//   (a drag, a landing), the window moves and, if the side flipped, the core re-faces.
+// - «Explain the copied text» from the tray opens the bubble and starts the chip once the page has loaded (the page
+//   must exist to show the stream); the clipboard is read only then, inside the turn (D-39).
+import { CHAT_KEEP_HIDDEN_MS } from '../../content/ai.ts';
+import type { ChatSide, CharacterId } from '../../core/types.ts';
+import {
+  CHANNEL,
+  type ChatState,
+  type PayloadOf,
+  type RequestOf,
+  type ResponseOf,
+  type SettingsSection,
+} from '../../shared/ipc.ts';
+import { isCharacterNameKey } from '../../i18n/keys.ts';
+import { codeBlocks } from '../../shared/markdown.ts';
+import { BUILTIN_PREFIX } from '../../shared/pack.ts';
+import { sendEvent, type EventTargets, type RendererTarget } from '../ipc/handle.ts';
+import type { Rect } from '../menu/placement.ts';
+import type { ChatCoreEvent, DipBox } from '../stage/controller.ts';
+import type { ChatIpcHandlers } from './ipc.ts';
+import { bubblePlacement } from './placement.ts';
+import type { ChatTurns } from './turns.ts';
+
+/** What the controller asks of the turns. */
+export type ChatTurnsPort = Pick<
+  ChatTurns,
+  'start' | 'abort' | 'newChat' | 'ackPrivacy' | 'status' | 'history' | 'replyText' | 'dispose'
+>;
+
+/** What the window manager does for the bubble (`windows/manager.ts`). */
+export interface ChatWindowPort {
+  /** Creates the hidden bubble at `bounds` (none may exist); the hooks fire for this window only. */
+  create(bounds: Rect, hooks: ChatWindowHooks): void;
+  exists(): boolean;
+  place(bounds: Rect): void;
+  /** Shows, raises and focuses it. */
+  show(): void;
+  hide(): void;
+  destroy(): void;
+  contents(): RendererTarget | undefined;
+}
+
+export interface ChatWindowHooks {
+  /** First paint is ready (`ready-to-show`). */
+  readonly onReady: () => void;
+  /** The page (re)loaded (`did-finish-load`): push `chat:state`. */
+  readonly onLoad: () => void;
+  /** Alt+F4 / the system close: hide instead (`close` is prevented while the app runs). */
+  readonly onCloseRequest: () => void;
+  /** Destroyed, for whatever reason (timer, crash, quit); once per window. */
+  readonly onClosed: () => void;
+}
+
+export interface ChatStagePort {
+  readonly active: CharacterId | undefined;
+  /** The body is in the chat pose (not dragged / falling / landing). */
+  readonly chatting: boolean;
+  /** The character's shown frame, screen DIP. */
+  chatFrame(): DipBox | undefined;
+  chatEvent(event: ChatCoreEvent): void;
+}
+
+export interface ChatControllerDeps {
+  readonly window: ChatWindowPort;
+  readonly stage: ChatStagePort;
+  readonly workArea: () => Rect;
+  /** `--compat-mode`: the window is opaque (no transparency), so the page draws the bubble without its tail. */
+  readonly opaque: boolean;
+  /** The requests (`turns.ts`), built with sinks that call this controller's `stream` / `stateChanged`. */
+  readonly turns: ChatTurnsPort;
+  /** The worker stays loaded while the bubble window exists. */
+  readonly holdWorker: (held: boolean) => void;
+  /** Removes a fact `remember_fact` saved this session (the tool host's undo). */
+  readonly undoFact: (factId: number) => boolean;
+  /** Writes the clipboard (`chat:copy`; Electron `clipboard.writeText`). */
+  readonly writeClipboard: (text: string) => void;
+  /** A fresh request id for main-initiated requests (the tray's «explain»). */
+  readonly newId: () => string;
+  /** `chat:open-settings` (M2-23): opens or focuses the settings window (`WindowManager.showSettings`). */
+  readonly openSettings: (section?: SettingsSection) => void;
+  readonly log: (line: string) => void;
+}
+
+/** The frame the bubble was placed for, in whole DIPs: a sub-pixel change of the shown frame does not move it. */
+const frameKey = (frame: DipBox): string =>
+  [frame.x, frame.y, frame.width, frame.height].map((n) => Math.round(n)).join(',');
+
+export class ChatController implements ChatIpcHandlers {
+  readonly #deps: ChatControllerDeps;
+  /** The chat session is open (the bubble shown or about to be). */
+  #open = false;
+  #side: ChatSide = 'right';
+  #loaded = false;
+  /** The frame the bubble was last placed for (a new rest spot moves it). */
+  #placedFor: string | undefined;
+  #destroyTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The tray's «explain» waits for the page to load. */
+  #pendingExplain = false;
+  #disposed = false;
+  #turnsRequested = 0;
+
+  constructor(deps: ChatControllerDeps) {
+    this.#deps = deps;
+  }
+
+  get isOpen(): boolean {
+    return this.#open;
+  }
+
+  /** Turns asked for so far (send, chip, tray «explain»), accepted or not: user activity for `--perf-ai-unload`. */
+  get turnsRequested(): number {
+    return this.#turnsRequested;
+  }
+
+  // --- opening and closing ---
+
+  /** Opens (or raises) the bubble beside the character. */
+  open(): void {
+    if (this.#disposed) return;
+    const { stage, window } = this.#deps;
+    if (this.#nameKey(stage.active) === undefined) {
+      this.#deps.log('[chat] no built-in character on stage: the chat stays closed');
+      return;
+    }
+    const frame = stage.chatFrame();
+    if (frame === undefined) return;
+    const { bounds, side } = bubblePlacement(frame, this.#deps.workArea());
+    this.#clearDestroy();
+    this.#open = true;
+    this.#side = side;
+    this.#placedFor = frameKey(frame);
+    stage.chatEvent({ type: 'chat', op: 'open', side });
+    // The core refused it (hidden, switching): its `EndChat` already closed the session (read through the getter: the
+    // dispatch above may have changed it).
+    if (!this.isOpen) return;
+    if (window.exists()) {
+      window.place(bounds);
+      window.show();
+      this.#pushState();
+      return;
+    }
+    this.#loaded = false;
+    window.create(bounds, {
+      onReady: () => {
+        if (this.#open) window.show();
+      },
+      onLoad: () => {
+        this.#loaded = true;
+        this.#pushState();
+        if (this.#pendingExplain) {
+          this.#pendingExplain = false;
+          this.#startExplain();
+        }
+      },
+      onCloseRequest: () => {
+        this.close();
+      },
+      onClosed: () => {
+        this.#onWindowClosed();
+      },
+    });
+    this.#deps.holdWorker(true);
+  }
+
+  /** Tray «Поясни скопійоване»: open, then the explain chip (once the page can show it). */
+  explainClipboard(): void {
+    this.#turnsRequested++;
+    this.open();
+    if (!this.#open) return;
+    if (this.#loaded) this.#startExplain();
+    else this.#pendingExplain = true;
+  }
+
+  /** The bubble's close / Esc (`chat:close`) and Alt+F4: abort, end the session, hide. Nothing after `dispose`. */
+  openSettings(section?: SettingsSection): void {
+    if (this.#disposed) return;
+    this.#deps.openSettings(section);
+  }
+
+  close(): void {
+    if (this.#disposed) return;
+    const wasOpen = this.#open;
+    this.#endSession();
+    if (wasOpen) this.#deps.stage.chatEvent({ type: 'chat', op: 'close' });
+  }
+
+  /** `EndChat` from the core (hidden / switch / away; the reason changes nothing here): the session is already over there. Idempotent. */
+  endChat(): void {
+    this.#endSession();
+  }
+
+  /** After every stage dispatch: move the bubble to a new rest spot, re-facing the body if the side flipped. */
+  sync(): void {
+    const { stage, window } = this.#deps;
+    if (!this.#open || !window.exists() || !stage.chatting) return;
+    const frame = stage.chatFrame();
+    if (frame === undefined) return;
+    const key = frameKey(frame);
+    if (key === this.#placedFor) return;
+    this.#placedFor = key;
+    const { bounds, side } = bubblePlacement(frame, this.#deps.workArea());
+    window.place(bounds);
+    if (side !== this.#side) {
+      this.#side = side;
+      stage.chatEvent({ type: 'chat', op: 'open', side });
+      this.#pushState();
+    }
+  }
+
+  /** At quit: timers cleared; the window goes with `WindowManager.destroyAll`. */
+  dispose(): void {
+    this.#disposed = true;
+    this.#clearDestroy();
+    this.#deps.turns.dispose();
+  }
+
+  // --- ChatIpcHandlers ---
+
+  send(request: RequestOf<'chat:send'>): ResponseOf<'chat:send'> {
+    this.#turnsRequested++;
+    if (!this.#open) return { accepted: false, reason: 'disabled' };
+    return this.#deps.turns.start(request.requestId, { kind: 'message', text: request.text });
+  }
+
+  chip(request: RequestOf<'chat:chip'>): ResponseOf<'chat:chip'> {
+    this.#turnsRequested++;
+    if (!this.#open) return { accepted: false, reason: 'disabled' };
+    return this.#deps.turns.start(request.requestId, { kind: 'chip', chip: request.chip });
+  }
+
+  abort(requestId: string): void {
+    this.#deps.turns.abort(requestId);
+  }
+
+  newChat(): void {
+    this.#deps.turns.newChat();
+  }
+
+  /**
+   * `chat:copy`: only while the bubble is open, from the stored row: the whole reply in full (not the bubble's cut
+   * view); a code block by its number in the bubble's view, since `codeBlocks` parses the same `cutText(…, SAY_MAX)`
+   * prefix the page does (`MD_INPUT_MAX`), so a block past the cut is not there for either.
+   */
+  copy({ messageId, block }: RequestOf<'chat:copy'>): ResponseOf<'chat:copy'> {
+    if (!this.#open) return { copied: false };
+    const reply = this.#deps.turns.replyText(messageId);
+    if (reply === undefined) return { copied: false };
+    const text = block === undefined ? reply : codeBlocks(reply)[block];
+    if (text === undefined || text.length === 0) return { copied: false };
+    this.#deps.writeClipboard(text);
+    return { copied: true };
+  }
+
+  undoFact(factId: number): boolean {
+    return this.#deps.undoFact(factId);
+  }
+
+  ackPrivacy(destination: string): void {
+    this.#deps.turns.ackPrivacy(destination);
+  }
+
+  /**
+   * Throws with no built-in character on stage: the router answers the invoke with its generic error, and the bubble
+   * cannot be open then anyway (`open` refuses).
+   */
+  getState(): ChatState {
+    const state = this.#state();
+    if (state === undefined) throw new Error('chat:get-state without a built-in character on stage');
+    return state;
+  }
+
+  /** The turns' state changed (status, disclosure, history): push it to a loaded page. */
+  stateChanged(): void {
+    this.#pushState();
+  }
+
+  /** A `chat:stream` payload for the page (dropped when there is none). */
+  stream(payload: PayloadOf<'chat:stream'>): void {
+    sendEvent(this.#targets, 'chat', CHANNEL.chatStream, payload);
+  }
+
+  // --- internals ---
+
+  readonly #targets: EventTargets = (role) => (role === 'chat' ? this.#deps.window.contents() : undefined);
+
+  #startExplain(): void {
+    const ack = this.#deps.turns.start(this.#deps.newId(), { kind: 'chip', chip: 'explain-clipboard' });
+    if (!ack.accepted) this.#deps.log(`[chat] explain not started: ${ack.reason}`);
+  }
+
+  #endSession(): void {
+    this.#pendingExplain = false;
+    this.#deps.turns.abort();
+    // Already closed (or never opened): the window is hidden and its destroy timer runs; nothing more to do.
+    if (!this.#open) return;
+    this.#open = false;
+    if (!this.#deps.window.exists()) return;
+    this.#deps.window.hide();
+    this.#clearDestroy();
+    this.#destroyTimer = setTimeout(() => {
+      this.#destroyTimer = undefined;
+      if (!this.#open) this.#deps.window.destroy();
+    }, CHAT_KEEP_HIDDEN_MS);
+  }
+
+  #onWindowClosed(): void {
+    // At quit `WindowManager.destroyAll` runs after `dispose`: the stage, the turns and the worker are going too.
+    if (this.#disposed) return;
+    this.#clearDestroy();
+    this.#loaded = false;
+    this.#deps.holdWorker(false);
+    // A window that died while open (a crashed page): the session ends with it.
+    if (this.#open) this.close();
+  }
+
+  #clearDestroy(): void {
+    if (this.#destroyTimer !== undefined) clearTimeout(this.#destroyTimer);
+    this.#destroyTimer = undefined;
+  }
+
+  #nameKey(id: CharacterId | undefined): ChatState['nameKey'] | undefined {
+    if (id === undefined || !id.startsWith(BUILTIN_PREFIX)) return undefined;
+    const key = `character.${id.slice(BUILTIN_PREFIX.length)}.name`;
+    return isCharacterNameKey(key) ? key : undefined;
+  }
+
+  #state(): ChatState | undefined {
+    const active = this.#deps.stage.active;
+    const nameKey = this.#nameKey(active);
+    if (active === undefined || nameKey === undefined) return undefined;
+    return {
+      status: this.#deps.turns.status(),
+      characterKey: active,
+      nameKey,
+      side: this.#side,
+      opaque: this.#deps.opaque,
+      history: this.#deps.turns.history(),
+    };
+  }
+
+  #pushState(): void {
+    if (!this.#loaded) return;
+    const state = this.#state();
+    if (state !== undefined) sendEvent(this.#targets, 'chat', CHANNEL.chatState, state);
+  }
+}

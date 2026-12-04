@@ -1,0 +1,18 @@
+/* The chat bubble window is transparent around the bubble (ADR 017 §1); tokens and fonts are the shared UI ones (D-26).
+ * An opaque window (`--compat-mode`) shows no transparency, so the page under the bubble is the bubble's surface. */
+@import '../shared/tokens.css';
+
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  font-family: var(--font-body);
+  color: var(--ink);
+}
+
+#root {
+  height: 100%;
+}

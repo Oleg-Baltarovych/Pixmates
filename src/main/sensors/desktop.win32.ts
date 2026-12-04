@@ -5,20 +5,14 @@
 //   `GetSystemDirectoryW` reports (nothing taken from the environment; the per-user install dir is writable);
 // - m3: the WinEvent callback stays registered until exit: an unhook can leave queued out-of-context events that are
 //   still dispatched to it, so it is registered once, routes by hook handle and drops events of a removed hook;
-// - koffi sync blocks reduced before the first load (spike S4: the defaults cost ≈ +3 MB private).
-// koffi is required lazily inside `createWin32Binding`, so a missing or refused native module degrades sensing (the
-// sensor catches the throw) instead of failing the main bundle's import.
-import { createRequire } from 'node:module';
+// - koffi sync blocks reduced before the first load (`koffi.ts`; spike S4: the defaults cost ≈ +3 MB private);
+// - Win32 `BOOL` (returns and the EnumWindows callback) is declared `int` and compared `!== 0`, as in
+//   `system.win32.ts`: a C `bool` is one byte and would misread a non-zero whose low byte is 0.
+// koffi is required lazily inside `createWin32Binding` (`loadKoffi`), so a missing or refused native module degrades
+// sensing (the sensor catches the throw) instead of failing the main bundle's import.
 import { win32 } from 'node:path';
-import type Koffi from 'koffi';
+import { loadKoffi } from './koffi.ts';
 import type { DesktopBinding, Hwnd, PxRect, WinEvent, WinEventHook, WinEventRange } from './desktop.ts';
-
-/**
- * koffi preallocates a stack and a heap block for synchronous calls (doc/misc.md), counted in private bytes. These
- * calls pass a few ints and one 16-byte struct; spike S4 measured ≈ +0.33 MB in-process with these sizes.
- */
-const KOFFI_SYNC_STACK = 256 * 1024;
-const KOFFI_SYNC_HEAP = 64 * 1024;
 
 const GWL_STYLE = -16;
 const GWL_EXSTYLE = -20;
@@ -26,6 +20,8 @@ const GA_ROOT = 2;
 const DWMWA_EXTENDED_FRAME_BOUNDS = 9;
 const DWMWA_CLOAKED = 14;
 const S_OK = 0;
+const FALSE = 0;
+const TRUE = 1;
 const UINT32_BYTES = 4;
 const UTF16_BYTES = 2;
 /** Longest class name we compare against (`Shell_SecondaryTrayWnd`, 22) with room; longer names never match. */
@@ -59,10 +55,7 @@ export function createWin32Binding(): DesktopBinding {
 }
 
 function load(): DesktopBinding {
-  // koffi's CommonJS entry (stays in app.asar; only `koffi.node` is unpacked). A created `require` returns `any`;
-  // this one cast at the module boundary gives it koffi's own published type (its CJS export carries `default`).
-  const koffi = (createRequire(import.meta.url)('koffi') as { default: typeof Koffi }).default;
-  koffi.config({ ...koffi.config(), sync_stack_size: KOFFI_SYNC_STACK, sync_heap_size: KOFFI_SYNC_HEAP });
+  const koffi = loadKoffi();
   const kernel32 = koffi.load('kernel32.dll');
   const GetSystemDirectoryW = kernel32.func(
     'uint32 __stdcall GetSystemDirectoryW(_Out_ uint8_t *buf, uint32 size)',
@@ -75,17 +68,17 @@ function load(): DesktopBinding {
   const dwmapi = koffi.load(systemDllPath(systemDir, 'dwmapi.dll'));
 
   const RECT = koffi.struct('RECT', { left: 'long', top: 'long', right: 'long', bottom: 'long' });
-  const EnumProc = koffi.proto('bool __stdcall EnumWindowsProc(intptr hwnd, intptr lParam)');
+  const EnumProc = koffi.proto('int __stdcall EnumWindowsProc(intptr hwnd, intptr lParam)');
   const WinEventProc = koffi.proto(
     'void __stdcall WinEventProc(intptr hook, uint32 event, intptr hwnd, long idObject, long idChild, uint32 thread, uint32 time)',
   );
   // koffi types every function as `(...args: any[]) => any`; each is narrowed here to its C prototype.
-  const EnumWindows = user32.func('bool __stdcall EnumWindows(EnumWindowsProc *cb, intptr lParam)') as (
+  const EnumWindows = user32.func('int __stdcall EnumWindows(EnumWindowsProc *cb, intptr lParam)') as (
     cb: bigint,
     lParam: number,
-  ) => boolean;
-  const IsWindowVisible = user32.func('bool __stdcall IsWindowVisible(intptr hwnd)') as (hwnd: Hwnd) => boolean;
-  const IsIconic = user32.func('bool __stdcall IsIconic(intptr hwnd)') as (hwnd: Hwnd) => boolean;
+  ) => number;
+  const IsWindowVisible = user32.func('int __stdcall IsWindowVisible(intptr hwnd)') as (hwnd: Hwnd) => number;
+  const IsIconic = user32.func('int __stdcall IsIconic(intptr hwnd)') as (hwnd: Hwnd) => number;
   const GetWindowLongPtrW = user32.func('intptr __stdcall GetWindowLongPtrW(intptr hwnd, int index)') as (
     hwnd: Hwnd,
     index: number,
@@ -108,20 +101,20 @@ function load(): DesktopBinding {
   const SetWinEventHook = user32.func(
     'intptr __stdcall SetWinEventHook(uint32 min, uint32 max, intptr hmod, WinEventProc *cb, uint32 pid, uint32 tid, uint32 flags)',
   ) as (min: number, max: number, hmod: number, cb: bigint, pid: number, tid: number, flags: number) => HookHandle;
-  const UnhookWinEvent = user32.func('bool __stdcall UnhookWinEvent(intptr hook)') as (hook: HookHandle) => boolean;
+  const UnhookWinEvent = user32.func('int __stdcall UnhookWinEvent(intptr hook)') as (hook: HookHandle) => number;
 
   const rectSize = koffi.sizeof(RECT);
   const classBuf = Buffer.alloc(CLASS_BUF_CHARS * UTF16_BYTES);
   let handles: Hwnd[] = [];
   // Registered once and reused by every EnumWindows call (no per-call trampoline); lives until exit. Never throws
-  // into native code: on an error it carries on (true), and the list is as complete as it got.
+  // into native code: on an error it carries on (TRUE), and the list is as complete as it got.
   const enumCb = koffi.register((hwnd: Hwnd) => {
     try {
       handles.push(hwnd);
     } catch {
       // Nothing to do; keep enumerating.
     }
-    return true;
+    return TRUE;
   }, koffi.pointer(EnumProc));
   // The one WinEvent callback (m3): routes each event to its hook's listener; a removed hook has none, so its queued
   // events are dropped. Never unregistered, never throws into native code.
@@ -134,8 +127,8 @@ function load(): DesktopBinding {
       EnumWindows(enumCb, 0);
       return handles;
     },
-    isVisible: (hwnd) => IsWindowVisible(hwnd),
-    isMinimized: (hwnd) => IsIconic(hwnd),
+    isVisible: (hwnd) => IsWindowVisible(hwnd) !== FALSE,
+    isMinimized: (hwnd) => IsIconic(hwnd) !== FALSE,
     style: (hwnd) => GetWindowLongPtrW(hwnd, GWL_STYLE),
     exStyle: (hwnd) => GetWindowLongPtrW(hwnd, GWL_EXSTYLE),
     isCloaked(hwnd) {

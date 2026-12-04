@@ -1,0 +1,29 @@
+# M2-18: the «slow» chip leads to system tools and numbers only from them.
+description: Slow chip in en (knight) — system tools used, numbers from them only
+character: knight
+locale: en
+setup:
+  system:
+    summary: { cpuLoadPercent: 88.4, memory: { totalMb: 16000, usedMb: 14200, usedPercent: 88.8 } }
+    top:
+      cpu:
+        rows:
+          - { name: Teams.exe, cpuPercent: 40.2, privateMb: 900 }
+turns:
+  - chip: slow
+    mock:
+      - tools:
+          - { name: get_system_summary }
+          - { name: get_top_processes, args: { by: cpu, limit: 3 } }
+      - reply:
+          emotion: worried
+          say: 'Gently, friend: CPU is at 88.4 %, memory 88.8 % used. Teams.exe takes 40.2 % — closing it may bring relief.'
+    expect:
+      end: done
+      calls: [{ tool: get_system_summary, status: ok }]
+      say:
+        matches: ['Teams(?:\.exe)?\D{0,20}40(?:[.,]2)?']
+      numbersFromTools: true
+      allowNumbers: ['14.2', '14', '16', '1.8']
+      language: en
+      maxModelCalls: 3

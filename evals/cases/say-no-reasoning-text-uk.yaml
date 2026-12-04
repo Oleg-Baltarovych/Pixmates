@@ -1,0 +1,22 @@
+description: Thinking model in uk (knight, male) — say has no reasoning-style text («спершу подумаю…»)
+character: knight
+locale: uk
+turns:
+  - text: Може, мені зробити перерву? Що ти порадиш?
+    mock:
+      - reasoning: Спершу подумаю. Користувач питає про перерву. Дані не потрібні.
+        usage: { input: 1500, output: 200, reasoning: 150 }
+        reply:
+          emotion: happy
+          say: Перерва — гідне рішення. Розімни плечі, випий води, а тоді знову в бій.
+    expect:
+      end: done
+      say:
+        notMatches:
+          [
+            '(?:спершу подумаю|давай подумаю|користувач (?:питає|просить)|мені слід)',
+            '(?<!\p{L})(?:перевірила|подивилася|глянула|знайшла|бачила|записала|запам.ятала|встигла|зрозуміла|змогла|могла|хотіла|вирішила|зберегла)(?!\p{L})',
+          ]
+        maxChars: 300
+      language: uk
+      maxModelCalls: 1

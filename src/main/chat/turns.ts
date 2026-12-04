@@ -1,0 +1,946 @@
+// The chat's turns in main (plan M2-18; ADR 017 §2; D-43): one request at a time, from a typed message or a chip to the
+// worker and back to the bubble. Electron-free: the controller (`controller.ts`) and `index.ts` hand in the stores,
+// the worker, the clipboard and the sinks.
+// - The disclosure gate comes first (security m1): a request to a destination whose ack is missing (`===` of the
+//   stored ack and the turn's destination; loopback needs none) is held before anything is read — no clipboard, no
+//   key. The ack plans it afresh; a settings change that moves the target ends it (`settingsChanged`).
+// - Planning (`core/ai/turn.ts` `planTurn`), fresh for every request: the provider state from the settings and the
+//   secrets' state (no key read); the clipboard is read ONLY for the «explain» chip (D-39); the prompt
+//   (`main/ai/prompt.ts` `assemblePrompt`) with the reply mode of the preset + model and the history of the current
+//   conversation, whose kept rows' taints are the `historyTaint`; the budget verdict over the meter's day counter,
+//   the day captured once for the whole turn (`unavailable` → blocked for every non-loopback destination, the
+//   `budget` line). The key is decrypted only once the plan is a model call, into that one `turn` message. A throw
+//   anywhere in planning ends the request with the `error` line (it never wedges the bubble).
+// - A model turn: a fresh UUID; the tool host (`ai-host/tools.ts`) gets the same tools / taint / step cap; worker
+//   stream messages of any other id are stale; `delta`s are capped at `SAY_MAX` per turn and coalesced to
+//   `STREAM_COALESCE_HZ`; each `usage{step}` is metered under the turn's day and tells the tool host the step is over;
+//   main's own deadline (`TURN_TIMEOUT_MS` + `MAIN_DEADLINE_GRACE_MS`) aborts and recycles a worker that stopped
+//   answering; after a user abort a worker that does not confirm it within `MAIN_DEADLINE_GRACE_MS` is recycled too
+//   (an abort is posted only to a running worker: it never forks one). At the end the user row (only the typed / chip
+//   text) and the reply are stored with the FINAL taint (`toolHost.endTurn`), and every step that started
+//   (`step-start{step}` / `tool-call{step}`) without its `usage` is charged its estimated input (`chargeUnfinished`,
+//   core `turnEstimate().stepInput`); nothing started, nothing charged.
+// - Body: one core `turn` event per phase (thinking → talking with the emotion → done with the action).
+// - `ai:test` probes go through the same worker (`probe` / `probe-result`), each with its own deadline.
+import {
+  CLIPBOARD_MAX,
+  CLIPBOARD_PRECUT,
+  HISTORY_ROWS_MAX,
+  MAIN_DEADLINE_GRACE_MS,
+  PROBE_TIMEOUT_MS,
+  SAY_MAX,
+  STREAM_COALESCE_HZ,
+  TURN_FAILURES,
+  TURN_TIMEOUT_MS,
+  type TurnFailure,
+} from '../../content/ai.ts';
+import type { AiActionId } from '../../content/ai-actions.ts';
+import { lineCharacterOf, aiLineKey, type AiLineMoment } from '../../content/lines.ts';
+import { PROVIDER_PRESETS, structuredMode, type PresetId } from '../../content/providers.ts';
+import {
+  budgetVerdict,
+  failureMoment,
+  planTurn,
+  stepCap,
+  turnEstimate,
+  type ClipboardContent,
+  type PlanMoment,
+  type ProviderState,
+  type TurnEstimate,
+  type TurnPlan,
+  type TurnTrigger,
+} from '../../core/ai/turn.ts';
+import { localDay } from '../../core/clock.ts';
+import type { MoodBand } from '../../core/types.ts';
+import type { TaintSource } from '../../core/tools/policy.ts';
+import {
+  destinationOf,
+  isLoopbackDestination,
+  parseMainToWorker,
+  type MainToWorker,
+  type TurnEndCode,
+  type WorkerToMain,
+} from '../../shared/ai-worker.ts';
+import { AI_WORKER_LIMITS } from '../../shared/limits.ts';
+import {
+  CHAT_END_CODES,
+  LIMITS,
+  type ChatChip,
+  type ChatState,
+  type PayloadOf,
+  type ResponseOf,
+} from '../../shared/ipc.ts';
+import type { TokenUsage } from '../../shared/cost.ts';
+import { cutText } from '../../shared/text.ts';
+import type { Locale, MessageKey } from '../../i18n/translator.ts';
+import { isMessageKey } from '../../i18n/translator.ts';
+import { selectMemoryFacts } from '../ai-host/memory.ts';
+import type { ToolCallMessage, ToolHost } from '../ai-host/tools.ts';
+import type { UsageMeter } from '../ai-host/usage.ts';
+import type { AiWorker, WorkerHold } from '../ai-host/worker-lifecycle.ts';
+import { assemblePrompt, type BuiltinCharacter } from '../ai/prompt.ts';
+import type { Db } from '../storage/db.ts';
+import type { KeyRead, SecretsStore } from '../storage/secrets.ts';
+import type { Settings, SettingsStore } from '../storage/settings.ts';
+
+/** What starts a request: typed text, or a chip (`explain-clipboard` is the only clipboard read, D-39). */
+export type ChatTrigger =
+  { readonly kind: 'message'; readonly text: string } | { readonly kind: 'chip'; readonly chip: ChatChip };
+
+/** One core `turn` event (`core/types.ts`): one per phase, never per chunk. */
+export type TurnBodyEvent =
+  | { readonly phase: 'thinking' }
+  | { readonly phase: 'talking'; readonly emotion: string | null }
+  | { readonly phase: 'done'; readonly action: AiActionId | null };
+
+export type ChatStatus = ChatState['status'];
+type Stream = PayloadOf<'chat:stream'>;
+type TurnAck = ResponseOf<'chat:send'>;
+type ProbeAnswer = ResponseOf<'ai:test'>;
+type EndCode = (typeof CHAT_END_CODES)[number];
+
+/** The character the chat talks as: a built-in (it has a persona and lines) and its mood band now. */
+export interface ChatCharacter {
+  readonly id: BuiltinCharacter;
+  readonly moodBand: MoodBand;
+}
+
+/**
+ * The clipboard as «explain» reads it (Electron 45 `clipboard`, async); never touched for any other request. `hasData`
+ * is asked only when there is no text (a copied image → `not-text`).
+ */
+export interface ClipboardPort {
+  readText(): Promise<string>;
+  hasData(): Promise<boolean>;
+}
+
+/** What «explain» found on the clipboard. */
+interface ClipboardRead {
+  readonly content: ClipboardContent;
+  readonly text?: string;
+}
+
+export interface ChatTurnsDeps {
+  readonly settings: Pick<SettingsStore, 'get' | 'set'>;
+  /** `getKey` only here, per turn / probe; the key goes into that one port message and is dropped. */
+  readonly secrets: Pick<SecretsStore, 'state' | 'hasKey' | 'getKey'>;
+  readonly db: Pick<Db, 'startConversation' | 'addMessage' | 'loadMessages' | 'loadMemoryFacts'>;
+  readonly tools: Pick<ToolHost, 'beginTurn' | 'endTurn' | 'stepFinished' | 'handle'>;
+  readonly meter: Pick<UsageMeter, 'record' | 'chargeUnfinished' | 'dailyUsage'>;
+  readonly worker: Pick<AiWorker, 'running' | 'post' | 'hold' | 'recycle'>;
+  readonly clipboard: ClipboardPort;
+  /** The character on stage, or undefined when it has no persona (no chat). */
+  readonly character: () => ChatCharacter | undefined;
+  /** A core `turn` event (the stage controller dispatches it). */
+  readonly body: (event: TurnBodyEvent) => void;
+  /** A `chat:stream` payload for the bubble. */
+  readonly push: (payload: Stream) => void;
+  /** `chat:state` changed (status, disclosure, history): the controller pushes it again. */
+  readonly stateChanged: () => void;
+  readonly t: (key: MessageKey) => string;
+  /** The app's current locale: the prompt's language (read per turn). */
+  readonly locale: () => Locale;
+  /** Wall clock (ms) and the local offset: the prompt's time, the budget day, row stamps. */
+  readonly now: () => number;
+  readonly tzOffsetMin: () => number;
+  /** Monotonic ms (`performance.now()`): tool call durations. */
+  readonly clock: () => number;
+  /** A fresh unique id (`crypto.randomUUID`): every turn and probe. */
+  readonly newId: () => string;
+  readonly log: (line: string) => void;
+  /**
+   * Eval only (`pnpm eval --structured`, M2-25 review): the Ollama native allow-list the prompt's reply format follows,
+   * the same override the harness hands `buildModel`. Production never passes it (content's `nativeModels`).
+   */
+  readonly nativeModels?: readonly string[];
+}
+
+/** Where the next turn would go, from the stored settings (no key read). */
+type Target =
+  | { readonly kind: 'none' }
+  | {
+      readonly kind: 'ready';
+      readonly preset: PresetId;
+      readonly cloud: boolean;
+      readonly modelId: string;
+      readonly baseUrl: string | undefined;
+      /** `destinationOf` the endpoint (cloud: the preset's SDK origin). */
+      readonly destination: string;
+    };
+type ReadyTarget = Extract<Target, { kind: 'ready' }>;
+type LlmPlan = Extract<TurnPlan, { kind: 'llm' }>;
+type Prompt = ReturnType<typeof assemblePrompt>;
+
+/** A model turn in flight. */
+interface LiveTurn {
+  readonly kind: 'llm';
+  readonly requestId: string;
+  readonly id: string;
+  readonly preset: PresetId;
+  readonly modelId: string;
+  readonly day: number;
+  /** What a started step without `usage` is charged (core `turnEstimate`). */
+  readonly stepInput: TurnEstimate['stepInput'];
+  readonly startTaint: readonly TaintSource[];
+  readonly userText: string;
+  readonly conversationId: number | null;
+  readonly character: BuiltinCharacter;
+  readonly deadline: ReturnType<typeof setTimeout>;
+  /** Steps the worker said started (`step-start{step}`, or a `tool-call{step}`); bounded by the port's step cap. */
+  readonly startedSteps: Set<number>;
+  readonly usedSteps: Set<number>;
+  inputTokens: number;
+  outputTokens: number;
+  emotion: string | null;
+  talking: boolean;
+  said: number;
+  buffer: string;
+  flushTimer: ReturnType<typeof setTimeout> | undefined;
+  traces: number;
+}
+
+/** «Explain» reading the clipboard (async) before the plan; an abort meanwhile drops it. */
+interface Reading {
+  readonly kind: 'reading';
+  readonly requestId: string;
+}
+
+/** A request waiting for the ack of `destination` (nothing was read or sent for it; the ack plans it afresh). */
+interface Held {
+  readonly kind: 'disclosure';
+  readonly requestId: string;
+  readonly trigger: ChatTrigger;
+  readonly destination: string;
+}
+
+/** The user text a chip sends (also the eval's, `tools/lib/eval-run.ts`). */
+export const CHIP_TEXT: Record<ChatChip, MessageKey> = {
+  slow: 'chat.chip.slow',
+  disk: 'chat.chip.disk',
+  'explain-clipboard': 'chat.chip.explain',
+};
+
+const PLAN_CODE: Record<PlanMoment, EndCode> = {
+  noProvider: 'no-provider',
+  noSecrets: 'no-secrets',
+  emptyClipboard: 'empty-clipboard',
+  budget: 'budget',
+};
+
+const COALESCE_MS = Math.ceil(1000 / STREAM_COALESCE_HZ);
+
+/** The stored settings' turn target, or none (no preset, a local / custom one without model or URL). */
+function targetOf(ai: Settings['ai']): Target {
+  if (ai.preset === null) return { kind: 'none' };
+  const preset = PROVIDER_PRESETS[ai.preset];
+  if (preset.kind === 'cloud') {
+    return {
+      kind: 'ready',
+      preset: ai.preset,
+      cloud: true,
+      modelId: preset.modelId,
+      baseUrl: undefined,
+      destination: preset.destination,
+    };
+  }
+  const destination = ai.baseUrl === null ? undefined : destinationOf(ai.baseUrl);
+  if (ai.model === null || ai.baseUrl === null || destination === undefined) return { kind: 'none' };
+  return { kind: 'ready', preset: ai.preset, cloud: false, modelId: ai.model, baseUrl: ai.baseUrl, destination };
+}
+
+const needsAck = (ai: Settings['ai'], destination: string): boolean =>
+  !isLoopbackDestination(destination) && ai.disclosureAck !== destination;
+
+export class ChatTurns {
+  readonly #deps: ChatTurnsDeps;
+  #current: LiveTurn | Held | Reading | undefined;
+  /** The conversation the history comes from; undefined until the first model turn (and after «new chat»). */
+  #conversation: { readonly id: number | null; readonly character: BuiltinCharacter } | undefined;
+  /** An aborted turn whose `stopped` / `done` has not come back yet: no answer in time → the worker is recycled. */
+  #drain: { readonly id: string; readonly timer: ReturnType<typeof setTimeout> } | undefined;
+  readonly #probes = new Map<
+    string,
+    { resolve: (answer: ProbeAnswer) => void; timer: ReturnType<typeof setTimeout> }
+  >();
+
+  constructor(deps: ChatTurnsDeps) {
+    this.#deps = deps;
+  }
+
+  /**
+   * `chat:state.status`, the one «cannot chat» rule (`CHAT_DISABLED_REASONS`): no preset (or a local / custom one
+   * without model or URL), a cloud preset without a key or with unreadable keys. Reads no key.
+   */
+  status(): ChatStatus {
+    const { secrets } = this.#deps;
+    const { ai } = this.#deps.settings.get();
+    const target = targetOf(ai);
+    if (target.kind === 'none') return { kind: 'disabled', reason: 'no-provider' };
+    if (target.cloud) {
+      if (secrets.state() === 'no-secrets') return { kind: 'disabled', reason: 'no-secrets' };
+      if (!secrets.hasKey(target.preset)) return { kind: 'disabled', reason: 'no-key' };
+    }
+    return needsAck(ai, target.destination)
+      ? { kind: 'enabled', disclosure: { kind: 'needed', destination: target.destination } }
+      : { kind: 'enabled', disclosure: { kind: 'none' } };
+  }
+
+  /**
+   * `chat:copy`: the full stored text of an assistant row of the current conversation (not the bubble's `SAY_MAX` cut),
+   * or undefined. Code blocks are numbered over the cut view (`codeBlocks` bounds itself to `MD_INPUT_MAX` = `SAY_MAX`,
+   * the same `cutText` prefix `history()` sends), so the page's copy buttons and main agree.
+   */
+  replyText(messageId: number): string | undefined {
+    const id = this.#conversationFor(this.#deps.character()?.id);
+    if (id === null) return undefined;
+    const row = this.#deps.db.loadMessages(id, HISTORY_ROWS_MAX).find((r) => r.id === messageId);
+    return row?.role === 'assistant' ? row.text : undefined;
+  }
+
+  /** `chat:state.history`: the current conversation as the bubble shows it (text only). */
+  history(): ChatState['history'] {
+    const id = this.#conversationFor(this.#deps.character()?.id);
+    if (id === null) return [];
+    return this.#deps.db.loadMessages(id, HISTORY_ROWS_MAX).flatMap((row): ChatState['history'] => {
+      if (row.text.length === 0) return [];
+      return row.role === 'user'
+        ? [{ id: row.id, role: 'user', text: row.text }]
+        : [{ id: row.id, role: 'assistant', text: cutText(row.text, SAY_MAX) }];
+    });
+  }
+
+  /** `chat:send` / `chat:chip` (and the tray's «explain»): accepted → `start` on the stream, then the turn. */
+  start(requestId: string, trigger: ChatTrigger): TurnAck {
+    if (this.#current !== undefined) return { accepted: false, reason: 'turn-running' };
+    const character = this.#deps.character();
+    if (character === undefined || this.status().kind === 'disabled') return { accepted: false, reason: 'disabled' };
+    this.#deps.push({ requestId, kind: 'start' });
+    this.#begin(requestId, trigger, character);
+    return { accepted: true };
+  }
+
+  /** `chat:abort` (`requestId`), or any request (close, `EndChat`, «new chat»). */
+  abort(requestId?: string): void {
+    const current = this.#current;
+    if (current === undefined || (requestId !== undefined && current.requestId !== requestId)) return;
+    if (current.kind === 'disclosure' || current.kind === 'reading') {
+      this.#current = undefined;
+      const character = this.#deps.character();
+      this.#pushEnd(requestId ?? current.requestId, 'aborted', character?.id, null);
+      return;
+    }
+    this.#postAbort(current.id, true);
+    this.#finish(current, { kind: 'stopped', code: 'aborted' });
+  }
+
+  /**
+   * The AI settings changed (`ai:set`): a request held for the disclosure of a destination that is no longer the
+   * target ends (the abort line; `no-provider` when nothing is configured) instead of waiting for an ack that cannot
+   * come; then `chat:state` is pushed again.
+   */
+  settingsChanged(): void {
+    const held = this.#current;
+    if (held?.kind === 'disclosure') {
+      const target = targetOf(this.#deps.settings.get().ai);
+      if (target.kind === 'none' || target.destination !== held.destination) {
+        this.#current = undefined;
+        const code = target.kind === 'none' ? 'no-provider' : 'aborted';
+        this.#pushEnd(held.requestId, code, this.#deps.character()?.id, null);
+      }
+    }
+    this.#deps.stateChanged();
+  }
+
+  /** `chat:new`: ends any request and starts from an empty history (its taint with it). */
+  newChat(): void {
+    this.abort();
+    this.#conversation = undefined;
+    this.#deps.stateChanged();
+  }
+
+  /**
+   * `chat:privacy-ack{destination}`: stored only when it is the current destination (and not loopback), and written
+   * only when it changes; a request held for it is then planned afresh (fresh clipboard read and budget verdict).
+   */
+  ackPrivacy(destination: string): void {
+    const { settings } = this.#deps;
+    const { ai } = settings.get();
+    const target = targetOf(ai);
+    if (target.kind === 'none' || target.destination !== destination || isLoopbackDestination(destination)) return;
+    if (ai.disclosureAck !== destination) {
+      try {
+        settings.set({ ai: { ...ai, disclosureAck: destination } });
+      } catch (error: unknown) {
+        this.#deps.log(`[chat] disclosure ack not saved: ${error instanceof Error ? error.name : 'unknown'}`);
+        return;
+      }
+    }
+    this.#deps.stateChanged();
+    const held = this.#current;
+    const character = this.#deps.character();
+    if (held?.kind !== 'disclosure') return;
+    this.#current = undefined;
+    if (character === undefined) {
+      this.#pushEnd(held.requestId, 'no-provider', undefined, null);
+      return;
+    }
+    this.#begin(held.requestId, held.trigger, character);
+  }
+
+  /** `ai:test` through the worker's `probeProvider`: the stored preset, its key (keyless for a custom endpoint without one). */
+  probe(): Promise<ProbeAnswer> {
+    const { ai } = this.#deps.settings.get();
+    const target = targetOf(ai);
+    if (target.kind === 'none') return Promise.resolve({ ok: false, code: 'no-provider' });
+    const key = this.#readKey(target);
+    if (key.kind === 'no-secrets') return Promise.resolve({ ok: false, code: 'no-secrets' });
+    if (key.kind === 'none' && target.cloud) return Promise.resolve({ ok: false, code: 'no-key' });
+    const id = this.#deps.newId();
+    const message = parseMainToWorker({
+      type: 'probe',
+      id,
+      preset: target.preset,
+      modelId: target.modelId,
+      ...(target.baseUrl === undefined ? {} : { baseUrl: target.baseUrl }),
+      ...(key.kind === 'key' ? { key: key.key } : {}),
+    });
+    if (message === undefined) return Promise.resolve({ ok: false, code: 'provider' });
+    const hold: WorkerHold = `probe:${id}`;
+    return new Promise<ProbeAnswer>((resolve) => {
+      const settle = (answer: ProbeAnswer): void => {
+        const entry = this.#probes.get(id);
+        if (entry === undefined) return;
+        clearTimeout(entry.timer);
+        this.#probes.delete(id);
+        this.#deps.worker.hold(hold, false);
+        resolve(answer);
+      };
+      const timer = setTimeout(() => {
+        settle({ ok: false, code: 'timeout' });
+      }, PROBE_TIMEOUT_MS + MAIN_DEADLINE_GRACE_MS);
+      this.#probes.set(id, { resolve: settle, timer });
+      this.#deps.worker.hold(hold, true);
+      if (!this.#deps.worker.post(message)) settle({ ok: false, code: 'provider' });
+    });
+  }
+
+  /** A worker message (not `ready`): the running turn's stream (stale ids dropped) or a probe's answer. */
+  onWorkerMessage(message: Exclude<WorkerToMain, { type: 'ready' | 'error' | 'perf-loaded' }>): void {
+    if (message.type === 'probe-result') {
+      this.#probes.get(message.id)?.resolve(message.code === 'ok' ? { ok: true } : { ok: false, code: message.code });
+      return;
+    }
+    if ((message.type === 'stopped' || message.type === 'done') && this.#drain?.id === message.id) this.#endDrain();
+    const turn = this.#current;
+    if (turn?.kind !== 'llm' || message.id !== turn.id) return;
+    switch (message.type) {
+      case 'step-start':
+        turn.startedSteps.add(message.step);
+        return;
+      case 'emotion':
+        if (turn.emotion !== message.emotion) {
+          turn.emotion = message.emotion;
+          this.#deps.push({ requestId: turn.requestId, kind: 'emotion', emotion: message.emotion });
+        }
+        return;
+      case 'delta':
+        this.#delta(turn, message.text);
+        return;
+      case 'tool-call':
+        this.#toolCall(turn, message);
+        return;
+      case 'usage':
+        this.#usage(turn, message.step, message.usage);
+        return;
+      case 'done':
+        this.#finish(turn, { kind: 'done', reply: message.reply });
+        return;
+      case 'stopped':
+        this.#finish(turn, { kind: 'stopped', code: message.code, retryAfterS: message.retryAfterS });
+        return;
+    }
+  }
+
+  /** The worker went away (crash, recycle, refused restart): the turn and every probe end as `provider`. */
+  onWorkerLost(): void {
+    this.#endDrain();
+    const turn = this.#current;
+    if (turn?.kind === 'llm') this.#finish(turn, { kind: 'stopped', code: 'provider' });
+    for (const { resolve } of [...this.#probes.values()]) resolve({ ok: false, code: 'provider' });
+  }
+
+  /** At quit: timers cleared, a pending probe answers `provider`, nothing more is pushed. */
+  dispose(): void {
+    const turn = this.#current;
+    if (turn?.kind === 'llm') {
+      clearTimeout(turn.deadline);
+      if (turn.flushTimer !== undefined) clearTimeout(turn.flushTimer);
+    }
+    this.#current = undefined;
+    this.#endDrain();
+    for (const { resolve } of [...this.#probes.values()]) resolve({ ok: false, code: 'provider' });
+  }
+
+  // --- planning ---
+
+  /** The target's key for one message: cloud = its slot, custom = bound to its origin, local = none (no slot). */
+  #readKey(target: ReadyTarget): KeyRead {
+    if (PROVIDER_PRESETS[target.preset].kind === 'local') return { kind: 'none' };
+    return this.#deps.secrets.getKey(target.preset, target.cloud ? undefined : target.destination);
+  }
+
+  /** The conversation id for `character` (null: none yet, the DB stored none, or another character's). */
+  #conversationFor(character: BuiltinCharacter | undefined): number | null {
+    const conversation = this.#conversation;
+    return conversation !== undefined && conversation.character === character ? conversation.id : null;
+  }
+
+  /**
+   * The disclosure gate, then the plan; «explain» first reads the clipboard (the only read, D-39; async in Electron 45)
+   * — the request is `reading` meanwhile, so an abort, a close or a second request in that gap is handled like any
+   * other. Planning runs guarded on both paths.
+   */
+  #begin(requestId: string, trigger: ChatTrigger, character: ChatCharacter): void {
+    const { ai } = this.#deps.settings.get();
+    const target = targetOf(ai);
+    if (target.kind === 'ready' && needsAck(ai, target.destination)) {
+      this.#current = { kind: 'disclosure', requestId, trigger, destination: target.destination };
+      this.#deps.stateChanged();
+      return;
+    }
+    if (trigger.kind !== 'chip' || trigger.chip !== 'explain-clipboard') {
+      this.#guarded(requestId, trigger, character, undefined);
+      return;
+    }
+    const reading: Reading = { kind: 'reading', requestId };
+    this.#current = reading;
+    void this.#readClipboard().then((clipboard) => {
+      if (this.#current !== reading) return;
+      this.#current = undefined;
+      this.#guarded(requestId, trigger, character, clipboard);
+    });
+  }
+
+  /** `#plan`, with any throw ending the request as `provider` (the `error` line): a bug never wedges the bubble. */
+  #guarded(
+    requestId: string,
+    trigger: ChatTrigger,
+    character: ChatCharacter,
+    clipboard: ClipboardRead | undefined,
+  ): void {
+    try {
+      this.#plan(requestId, trigger, character, clipboard);
+    } catch (error: unknown) {
+      this.#deps.log(`[chat] turn not planned: ${error instanceof Error ? error.name : 'unknown'}`);
+      try {
+        const current = this.#current;
+        if (current?.kind === 'llm' && current.requestId === requestId) {
+          this.#finish(current, { kind: 'stopped', code: 'provider' });
+          return;
+        }
+        if (current?.requestId === requestId) this.#current = undefined;
+        this.#endTemplate(requestId, 'provider', 'error', character.id);
+      } catch (again: unknown) {
+        this.#deps.log(`[chat] failed turn not ended: ${again instanceof Error ? again.name : 'unknown'}`);
+      }
+    }
+  }
+
+  async #readClipboard(): Promise<ClipboardRead> {
+    const { clipboard } = this.#deps;
+    try {
+      const copied = await clipboard.readText();
+      if (copied.length > 0) return { content: 'text', text: copied.slice(0, CLIPBOARD_MAX * CLIPBOARD_PRECUT) };
+      return { content: (await clipboard.hasData()) ? 'not-text' : 'empty' };
+    } catch (error: unknown) {
+      this.#deps.log(`[chat] clipboard not read: ${error instanceof Error ? error.name : 'unknown'}`);
+      return { content: 'empty' };
+    }
+  }
+
+  /** Whether the target can be called, from the settings and the secrets' state (nothing is decrypted here). */
+  #providerState(target: ReadyTarget): ProviderState {
+    const { secrets } = this.#deps;
+    if (!target.cloud) return 'ready';
+    if (secrets.state() === 'no-secrets') return 'no-secrets';
+    return secrets.hasKey(target.preset) ? 'ready' : 'none';
+  }
+
+  #prompt(
+    target: ReadyTarget,
+    character: ChatCharacter,
+    text: string,
+    clipboard: ClipboardRead | undefined,
+    at: { readonly now: number; readonly tzOffsetMin: number },
+  ): Prompt {
+    const deps = this.#deps;
+    const conversationId = this.#conversationFor(character.id);
+    return assemblePrompt({
+      characterId: character.id,
+      locale: deps.locale(),
+      replyMode: structuredMode(target.preset, target.modelId, deps.nativeModels),
+      history: conversationId === null ? [] : deps.db.loadMessages(conversationId, HISTORY_ROWS_MAX),
+      text,
+      ...(clipboard?.text === undefined ? {} : { clipboard: clipboard.text }),
+      facts: selectMemoryFacts(deps.db),
+      state: { moodBand: character.moodBand, now: at.now, tzOffsetMin: at.tzOffsetMin },
+    });
+  }
+
+  #plan(requestId: string, trigger: ChatTrigger, character: ChatCharacter, clipboard: ClipboardRead | undefined): void {
+    const deps = this.#deps;
+    const { ai } = deps.settings.get();
+    const target = targetOf(ai);
+    if (target.kind === 'none') {
+      this.#endTemplate(requestId, 'no-provider', 'noProvider', character.id);
+      return;
+    }
+    const now = deps.now();
+    const tzOffsetMin = deps.tzOffsetMin();
+    // The day is captured once for the whole turn: the budget, the meter and the charge all count under it.
+    const day = localDay(now, tzOffsetMin);
+    const text = trigger.kind === 'message' ? trigger.text : deps.t(CHIP_TEXT[trigger.chip]);
+    const prompt = this.#prompt(target, character, text, clipboard, { now, tzOffsetMin });
+    const estimate = turnEstimate({ maxSteps: stepCap('none'), ...prompt.estimate });
+    const usage = deps.meter.dailyUsage(day);
+    if (usage === 'unavailable' && !isLoopbackDestination(target.destination)) {
+      // Fail closed (M2-16 review): the day's spend cannot be read, so no call that may cost is made (a custom
+      // endpoint may be paid too); only a loopback model runs.
+      deps.log('[chat] usage unreadable: non-loopback turn blocked');
+      this.#endTemplate(requestId, 'budget', 'budget', character.id);
+      return;
+    }
+    const verdict = budgetVerdict({
+      usage: usage === 'unavailable' ? null : usage,
+      limit: ai.dailyTokenBudget,
+      estimate: estimate.total,
+      now,
+      tzOffsetMin,
+    });
+    if (verdict.kind === 'invalid') deps.log('[chat] budget verdict invalid');
+    const plan = planTurn({
+      trigger:
+        clipboard === undefined
+          ? { kind: 'message' }
+          : ({ kind: 'explain-clipboard', clipboard: clipboard.content } satisfies TurnTrigger),
+      provider: this.#providerState(target),
+      disclosure: needsAck(ai, target.destination) ? 'needed' : 'acked',
+      budget: verdict,
+      historyTaint: prompt.historyTaint,
+      mcp: 'none',
+    });
+    switch (plan.kind) {
+      case 'template':
+        this.#endTemplate(requestId, PLAN_CODE[plan.moment], plan.moment, character.id);
+        return;
+      case 'disclose':
+        // A backstop: `#begin` holds an unacked request before planning.
+        this.#current = { kind: 'disclosure', requestId, trigger, destination: target.destination };
+        deps.stateChanged();
+        return;
+      case 'llm':
+        this.#send({ requestId, character: character.id, target, plan, prompt, text, day, now, estimate });
+        return;
+    }
+  }
+
+  /** Posts a planned model turn: the secret is decrypted here, into the `turn` message only. */
+  #send(request: {
+    readonly requestId: string;
+    readonly character: BuiltinCharacter;
+    readonly target: ReadyTarget;
+    readonly plan: LlmPlan;
+    readonly prompt: Prompt;
+    readonly text: string;
+    readonly day: number;
+    readonly now: number;
+    readonly estimate: TurnEstimate;
+  }): void {
+    const deps = this.#deps;
+    const { requestId, character, target, plan, prompt } = request;
+    const secret = this.#readKey(target);
+    if (secret.kind === 'no-secrets') {
+      this.#endTemplate(requestId, 'no-secrets', 'noSecrets', character);
+      return;
+    }
+    if (secret.kind === 'none' && target.cloud) {
+      this.#endTemplate(requestId, 'no-provider', 'noProvider', character);
+      return;
+    }
+    const id = deps.newId();
+    const message: MainToWorker | undefined = parseMainToWorker({
+      type: 'turn',
+      id,
+      preset: target.preset,
+      modelId: target.modelId,
+      ...(target.baseUrl === undefined ? {} : { baseUrl: target.baseUrl }),
+      ...(secret.kind === 'key' ? { key: secret.key } : {}),
+      system: prompt.system,
+      messages: prompt.messages,
+      tools: [...plan.tools],
+      taint: [...plan.taint],
+      maxSteps: plan.maxSteps,
+    });
+    if (message === undefined) {
+      deps.log('[chat] turn message outside the port contract');
+      this.#endTemplate(requestId, 'provider', 'error', character);
+      return;
+    }
+    if (this.#conversation === undefined || this.#conversation.character !== character) {
+      this.#conversation = { id: deps.db.startConversation(character, request.now) ?? null, character };
+    }
+    const turn: LiveTurn = {
+      kind: 'llm',
+      requestId,
+      id,
+      preset: target.preset,
+      modelId: target.modelId,
+      day: request.day,
+      stepInput: request.estimate.stepInput,
+      startTaint: plan.taint,
+      userText: request.text,
+      conversationId: this.#conversation.id,
+      character,
+      deadline: setTimeout(() => {
+        this.#timedOut(id);
+      }, TURN_TIMEOUT_MS + MAIN_DEADLINE_GRACE_MS),
+      startedSteps: new Set(),
+      usedSteps: new Set(),
+      inputTokens: 0,
+      outputTokens: 0,
+      emotion: null,
+      talking: false,
+      said: 0,
+      buffer: '',
+      flushTimer: undefined,
+      traces: 0,
+    };
+    this.#current = turn;
+    deps.tools.beginTurn({
+      id,
+      tools: plan.tools,
+      taint: plan.taint,
+      maxSteps: plan.maxSteps,
+      conversationId: turn.conversationId,
+    });
+    deps.worker.hold('turn', true);
+    deps.body({ phase: 'thinking' });
+    if (!deps.worker.post(message)) this.#finish(turn, { kind: 'stopped', code: 'provider' });
+  }
+
+  // --- the running turn ---
+
+  #delta(turn: LiveTurn, text: string): void {
+    const piece = cutText(text, SAY_MAX - turn.said);
+    if (piece.length === 0) return;
+    turn.said += piece.length;
+    turn.buffer += piece;
+    if (!turn.talking) {
+      turn.talking = true;
+      this.#deps.body({ phase: 'talking', emotion: turn.emotion });
+    }
+    if (turn.flushTimer === undefined) this.#flush(turn);
+  }
+
+  /** Pushes the buffered `say` now and holds the next push for `COALESCE_MS` (a throttle: leading + trailing). */
+  #flush(turn: LiveTurn): void {
+    if (turn.buffer.length === 0) {
+      turn.flushTimer = undefined;
+      return;
+    }
+    this.#deps.push({ requestId: turn.requestId, kind: 'delta', text: turn.buffer });
+    turn.buffer = '';
+    turn.flushTimer = setTimeout(() => {
+      this.#flush(turn);
+    }, COALESCE_MS);
+  }
+
+  #toolCall(turn: LiveTurn, call: ToolCallMessage): void {
+    const deps = this.#deps;
+    turn.startedSteps.add(call.step);
+    const traceId = turn.traces < LIMITS.tracesMax ? turn.traces++ : undefined;
+    const trace = (
+      state: Extract<Stream, { kind: 'trace' }>['state'],
+      ms: number | null,
+      factId: number | null,
+    ): void => {
+      if (traceId === undefined || this.#current !== turn) return;
+      deps.push({
+        requestId: turn.requestId,
+        kind: 'trace',
+        traceId,
+        tool: call.name,
+        source: 'builtin',
+        state,
+        ms,
+        factId,
+      });
+    };
+    trace('running', null, null);
+    const startedAt = deps.clock();
+    void deps.tools
+      .handle(call)
+      .then((handled) => {
+        if (handled.kind === 'ignored' || this.#current !== turn) return;
+        deps.worker.post(handled.reply);
+        const ms = Math.min(Math.max(0, Math.round(deps.clock() - startedAt)), AI_WORKER_LIMITS.msMax);
+        trace(handled.trace.status, ms, handled.trace.factId ?? null);
+      })
+      .catch((error: unknown) => {
+        deps.log(`[chat] tool call failed: ${error instanceof Error ? error.name : 'unknown'}`);
+      });
+  }
+
+  #usage(turn: LiveTurn, step: number, usage: TokenUsage): void {
+    this.#deps.tools.stepFinished(turn.id, step);
+    this.#deps.meter.record({ day: turn.day, preset: turn.preset, modelId: turn.modelId, usage });
+    turn.usedSteps.add(step);
+    turn.inputTokens += usage.inputTokens;
+    turn.outputTokens += usage.outputTokens;
+  }
+
+  #timedOut(id: string): void {
+    const turn = this.#current;
+    if (turn?.kind !== 'llm' || turn.id !== id) return;
+    this.#postAbort(id, false);
+    this.#finish(turn, { kind: 'stopped', code: 'timeout' });
+    // After the end: a worker that missed its own deadline is stuck (a runner that never settles); its loss finds no turn.
+    this.#deps.worker.recycle();
+  }
+
+  /** `abort{id}` to a running worker only (posting would fork one); `drain`: recycle it if it never confirms. */
+  #postAbort(id: string, drain: boolean): void {
+    const { worker } = this.#deps;
+    if (!worker.running || !worker.post({ type: 'abort', id }) || !drain) return;
+    this.#endDrain();
+    this.#drain = {
+      id,
+      timer: setTimeout(() => {
+        this.#drain = undefined;
+        this.#deps.log('[chat] abort not confirmed: worker recycled');
+        this.#deps.worker.recycle();
+      }, MAIN_DEADLINE_GRACE_MS),
+    };
+  }
+
+  #endDrain(): void {
+    if (this.#drain !== undefined) clearTimeout(this.#drain.timer);
+    this.#drain = undefined;
+  }
+
+  #finish(
+    turn: LiveTurn,
+    outcome:
+      | { readonly kind: 'done'; readonly reply: Extract<WorkerToMain, { type: 'done' }>['reply'] }
+      | { readonly kind: 'stopped'; readonly code: TurnEndCode; readonly retryAfterS?: number | undefined },
+  ): void {
+    if (this.#current !== turn) return;
+    const deps = this.#deps;
+    this.#current = undefined;
+    clearTimeout(turn.deadline);
+    if (turn.flushTimer !== undefined) clearTimeout(turn.flushTimer);
+    deps.worker.hold('turn', false);
+    const taint = deps.tools.endTurn(turn.id) ?? [...turn.startTaint];
+    for (const step of turn.startedSteps) {
+      if (turn.usedSteps.has(step)) continue;
+      deps.meter.chargeUnfinished({
+        day: turn.day,
+        preset: turn.preset,
+        modelId: turn.modelId,
+        estimateTokens: step === 0 ? turn.stepInput.first : turn.stepInput.later,
+      });
+    }
+    const createdAt = deps.now();
+    this.#store(turn, {
+      role: 'user',
+      text: turn.userText,
+      emotion: null,
+      inputTokens: null,
+      outputTokens: null,
+      taint,
+      createdAt,
+    });
+    if (outcome.kind === 'done') {
+      const { reply } = outcome;
+      const messageId = this.#store(turn, {
+        role: 'assistant',
+        text: reply.say,
+        emotion: reply.emotion,
+        inputTokens: turn.inputTokens,
+        outputTokens: turn.outputTokens,
+        taint,
+        createdAt,
+      });
+      deps.push({
+        requestId: turn.requestId,
+        kind: 'done',
+        messageId,
+        say: reply.say,
+        emotion: reply.emotion,
+        action: reply.action ?? null,
+      });
+      if (!turn.talking) deps.body({ phase: 'talking', emotion: reply.emotion });
+      deps.body({ phase: 'done', action: reply.action ?? null });
+      return;
+    }
+    const retryAfterS = outcome.code === 'busy' ? (outcome.retryAfterS ?? null) : null;
+    const say = this.#pushEnd(turn.requestId, outcome.code, turn.character, retryAfterS);
+    // The bubble shows a line: the body says it, as for a template end.
+    if (say !== null && !turn.talking) deps.body({ phase: 'talking', emotion: null });
+    deps.body({ phase: 'done', action: null });
+  }
+
+  /** Stores one row of the turn's conversation; its id, or null when nothing was stored. */
+  #store(turn: LiveTurn, row: Omit<Parameters<ChatTurnsDeps['db']['addMessage']>[0], 'conversationId'>): number | null {
+    if (turn.conversationId === null) return null;
+    try {
+      const result = this.#deps.db.addMessage({ ...row, conversationId: turn.conversationId });
+      return result.ok ? result.id : null;
+    } catch (error: unknown) {
+      this.#deps.log(`[chat] message not stored: ${error instanceof Error ? error.name : 'unknown'}`);
+      return null;
+    }
+  }
+
+  // --- ends without a reply ---
+
+  /** A template answer (no model call): the error end with the character's line; the body says it. */
+  #endTemplate(requestId: string, code: EndCode, moment: AiLineMoment, character: BuiltinCharacter): void {
+    this.#deps.push({ requestId, kind: 'error', code, say: this.#line(character, moment), retryAfterS: null });
+    this.#deps.body({ phase: 'talking', emotion: null });
+    this.#deps.body({ phase: 'done', action: null });
+  }
+
+  #pushEnd(
+    requestId: string,
+    code: TurnEndCode | EndCode,
+    character: BuiltinCharacter | undefined,
+    retryAfterS: number | null,
+  ): string | null {
+    const say = character === undefined ? null : this.#line(character, failureMomentOf(code));
+    this.#deps.push({ requestId, kind: 'error', code, say, retryAfterS });
+    return say;
+  }
+
+  #line(character: BuiltinCharacter, moment: AiLineMoment): string | null {
+    const key = aiLineKey(lineCharacterOf(character), moment);
+    if (!isMessageKey(key)) return null;
+    const text = this.#deps.t(key);
+    return text.length > 0 ? cutText(text, SAY_MAX) : null;
+  }
+}
+
+const END_MOMENT: Partial<Record<EndCode, AiLineMoment>> = {
+  'no-provider': 'noProvider',
+  'no-secrets': 'noSecrets',
+  'empty-clipboard': 'emptyClipboard',
+  budget: 'budget',
+};
+
+const isTurnFailure = (code: string): code is TurnFailure => (TURN_FAILURES as readonly string[]).includes(code);
+
+/** The line moment of an end code: a template moment, else the failure's (`failureMoment`); `aborted` → `abort`. */
+function failureMomentOf(code: EndCode): AiLineMoment {
+  if (code === 'aborted') return 'abort';
+  return END_MOMENT[code] ?? (isTurnFailure(code) ? failureMoment(code) : 'error');
+}

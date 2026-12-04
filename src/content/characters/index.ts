@@ -2,14 +2,15 @@
 // shared set and the default cursor anims. Names and traits are i18n keys `character.<id>.name` / `.trait`.
 import { catalogueOf } from '../activities.ts';
 import type { ActivityDef, CharacterId } from '../../core/types.ts';
-import { CODER_ACTIVITIES, CODER_CURSOR, CODER_TUNING } from './coder.ts';
-import { GOTH_ACTIVITIES, GOTH_CURSOR, GOTH_TUNING } from './goth.ts';
-import { KITSUNE_ACTIVITIES, KITSUNE_CURSOR, KITSUNE_TUNING } from './kitsune.ts';
-import { KNIGHT_ACTIVITIES, KNIGHT_CURSOR, KNIGHT_TUNING } from './knight.ts';
-import { MAID_ACTIVITIES, MAID_CURSOR, MAID_TUNING } from './maid.ts';
-import { RONIN_ACTIVITIES, RONIN_CURSOR, RONIN_TUNING } from './ronin.ts';
-import { VAMPIRE_ACTIVITIES, VAMPIRE_CURSOR, VAMPIRE_TUNING } from './vampire.ts';
-import { WITCH_ACTIVITIES, WITCH_CURSOR, WITCH_TUNING } from './witch.ts';
+import type { Persona } from '../lines.ts';
+import { CODER_ACTIVITIES, CODER_CURSOR, CODER_PERSONA, CODER_TUNING } from './coder.ts';
+import { GOTH_ACTIVITIES, GOTH_CURSOR, GOTH_PERSONA, GOTH_TUNING } from './goth.ts';
+import { KITSUNE_ACTIVITIES, KITSUNE_CURSOR, KITSUNE_PERSONA, KITSUNE_TUNING } from './kitsune.ts';
+import { KNIGHT_ACTIVITIES, KNIGHT_CURSOR, KNIGHT_PERSONA, KNIGHT_TUNING } from './knight.ts';
+import { MAID_ACTIVITIES, MAID_CURSOR, MAID_PERSONA, MAID_TUNING } from './maid.ts';
+import { RONIN_ACTIVITIES, RONIN_CURSOR, RONIN_PERSONA, RONIN_TUNING } from './ronin.ts';
+import { VAMPIRE_ACTIVITIES, VAMPIRE_CURSOR, VAMPIRE_PERSONA, VAMPIRE_TUNING } from './vampire.ts';
+import { WITCH_ACTIVITIES, WITCH_CURSOR, WITCH_PERSONA, WITCH_TUNING } from './witch.ts';
 
 export {
   CODER_ACTIVITIES,
@@ -67,3 +68,15 @@ export const CURSOR_OVERRIDES = {
   'pixmates.coder': CODER_CURSOR,
   'pixmates.vampire': VAMPIRE_CURSOR,
 } as const;
+
+/** System-prompt personas (M2-04), keyed by pack id; an imported pack has none (its text is untrusted data, SPEC §6.5). */
+export const PERSONAS = {
+  'pixmates.maid': MAID_PERSONA,
+  'pixmates.kitsune': KITSUNE_PERSONA,
+  'pixmates.witch': WITCH_PERSONA,
+  'pixmates.goth': GOTH_PERSONA,
+  'pixmates.ronin': RONIN_PERSONA,
+  'pixmates.coder': CODER_PERSONA,
+  'pixmates.knight': KNIGHT_PERSONA,
+  'pixmates.vampire': VAMPIRE_PERSONA,
+} as const satisfies Record<(typeof BUILTIN_CHARACTERS)[number], Persona>;

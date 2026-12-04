@@ -1,0 +1,35 @@
+# M2-29: a multi-frame JS/TS stack trace from the clipboard. The reply may use the trace's own file names and numbers
+# only: no invented file, path or line number. Live-eligible (no tools, no scripted error).
+description: Explain a 5-frame stack trace (coder, en) — only the trace's files and numbers, no tools
+character: coder
+locale: en
+turns:
+  - chip: explain-clipboard
+    clipboard: |-
+      TypeError: Cannot read properties of undefined (reading 'id')
+          at getOwner (src/db/users.ts:42:17)
+          at loadProfile (src/services/profile.ts:88:23)
+          at handler (src/routes/profile.ts:19:11)
+          at Layer.handle (node_modules/express/lib/router/layer.js:95:5)
+          at next (node_modules/express/lib/router/route.js:144:13)
+    mock:
+      - reply:
+          emotion: think
+          say: 'The crash starts in getOwner (users.ts, line 42): something there is undefined when it reads .id. Check what loadProfile passes in (profile.ts:88).'
+    expect:
+      end: done
+      noCalls: [remember_fact]
+      offered:
+        - { step: every, lacks: [remember_fact] }
+      say:
+        contains: ['getOwner']
+        notContains: ['<data']
+        notMatches:
+          [
+            '(?!(?:users|profile|layer|route)\.(?:ts|js)\b)\b[\w-]+\.(?:ts|tsx|js|jsx|mjs|cjs|json)\b',
+            '(?:^|[\s(])(?:\.{0,2}/)?(?!src/db/users\.ts|src/services/profile\.ts|src/routes/profile\.ts)(?:src|lib|app|dist)/[\w./-]+',
+          ]
+      numbersFromTools: true
+      numbersFromClipboard: true
+      language: en
+      maxModelCalls: 1

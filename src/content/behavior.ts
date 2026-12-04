@@ -10,6 +10,8 @@ export const PRIORITY = {
   drag: 100,
   hidden: 95,
   switch: 92,
+  /** The chat bubble is open (plan M2 Design → Core → Engine): above the menu, so cursor reactions and the menu wait. */
+  chat: 62,
   menu: 60,
   cursor: 55,
   sleep: 40,

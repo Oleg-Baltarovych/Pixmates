@@ -1,5 +1,13 @@
 // Pack, name and motion bounds (SPEC §5.1, §3.2), zod-free so the pure core and the stage renderer can use them
 // without pulling zod in (`shared/pack.ts` and `shared/ipc.ts` build their schemas from these).
+import {
+  CLIPBOARD_MAX,
+  MCP_LIMITS,
+  STEP_CAP,
+  TOOL_RESULT_MAX,
+  UNTRUSTED_BLOCK_MAX,
+  USER_MESSAGE_MAX,
+} from '../content/ai.ts';
 import { PHYSICS } from '../content/physics.ts';
 import { WALK_TRAVEL } from '../content/stage.ts';
 import { MS_PER_S } from './motion.ts';
@@ -88,3 +96,56 @@ export function capFling(vx: number, vy: number): { readonly vx: number; readonl
   const clamp = (v: number): number => Math.min(max, Math.max(-max, (v / larger) * max));
   return { vx: clamp(vx), vy: clamp(vy) };
 }
+
+/**
+ * Characters a data block adds around its capped text (`main/ai/untrusted.ts` `dataBlock`: the open and close tags
+ * with the kind). A sanity reserve for the port bounds below; the M2-09 tests keep every block within cap + this.
+ */
+export const DATA_BLOCK_RESERVE = 256;
+
+/**
+ * Characters of the latest user message outside its typed text and data blocks: the section labels and the state
+ * summary (`main/ai/prompt.ts`; a test assembles the worst case against the port).
+ */
+export const PROMPT_FRAME_RESERVE = 512;
+
+/** Code blocks one assistant message may have a copy button for (`chat:copy{block}`; the chat page reads it). */
+export const CODE_BLOCKS_MAX = 32;
+
+/** AI worker port bounds (`shared/ai-worker.ts`, ADR 017 §2): worker messages are untrusted for main. */
+export const AI_WORKER_LIMITS = {
+  /** Longest duration a worker may report, ms (a cold start or build beyond it is a broken worker, not a number). */
+  msMax: 5 * 60_000,
+  /** Most model instances `perf-load` builds (one per provider package, with room to grow). */
+  perfModelsMax: 8,
+  /** A turn id (main's) or a tool call id (the provider's, e.g. `toolu_…`). */
+  idMax: 128,
+  /** An API key; the same bound as the settings IPC `ai:set-key`. */
+  keyMax: 512,
+  modelIdMax: 128,
+  baseUrlMax: 2_048,
+  /**
+   * The system prompt (`instructions`): base rules + persona (≤ `PACK_LIMITS.personaMax`) + speech + language only (the
+   * state summary and memory facts go into the latest user message, M2-15); far above `STABLE_PREFIX_TOKENS_EST`.
+   */
+  systemMax: 16_000,
+  /** History messages + the new one; history is trimmed by tokens long before this (`HISTORY_MAX_TOKENS`). */
+  messagesMax: 64,
+  /**
+   * One message. The largest is the latest user message (`main/ai/prompt.ts`): the typed text, the clipboard block, the
+   * memory facts block, the state summary and the section labels (`PROMPT_FRAME_RESERVE`). A replayed reply is ≤
+   * `SAY_MAX` (+ a block frame when tainted).
+   */
+  messageTextMax:
+    USER_MESSAGE_MAX + CLIPBOARD_MAX + UNTRUSTED_BLOCK_MAX + 2 * DATA_BLOCK_RESERVE + PROMPT_FRAME_RESERVE,
+  /** One tool result main sends back: a data block of the larger of the built-in and MCP result caps. */
+  toolResultTextMax: Math.max(TOOL_RESULT_MAX, MCP_LIMITS.resultMax) + DATA_BLOCK_RESERVE,
+  /** Taint sources a turn carries (one `external` plus one per MCP server, with room). */
+  taintMax: 32,
+  /** A step index is below the largest step cap. */
+  stepMax: STEP_CAP.mcp - 1,
+  /** Tokens one step may report per counter: a sanity cap far above any context window. */
+  tokensMax: 10_000_000,
+  /** A provider's `retry-after` on a `busy` end, whole seconds (a larger one is dropped, never clamped; M2-18). */
+  retryAfterMaxS: 3_600,
+} as const;

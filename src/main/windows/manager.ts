@@ -1,12 +1,52 @@
-// Window lifecycle (SPEC §3.1, rules/main.md): stage always alive, chat lazy and hidden on close, settings and the
-// radial menu (ADR 015) created and destroyed each time. All windows come from the hardened factory in secure.ts.
+// Window lifecycle (SPEC §3.1, rules/main.md): stage always alive; the chat bubble (ADR 017) created lazily, hidden on
+// close and destroyed by its controller (`chat/controller.ts`) after `CHAT_KEEP_HIDDEN_MS`; settings and the radial
+// menu (ADR 015) created and destroyed each time. All windows come from the hardened factory in secure.ts.
 import type { BrowserWindow, BrowserWindowConstructorOptions } from 'electron';
+import { CHANNEL, type SettingsSection } from '../../shared/ipc.ts';
 import type { WindowRole } from '../../shared/windows.ts';
+import { sendEvent } from '../ipc/handle.ts';
 import type { PathContext } from './paths.ts';
 import { createSecureWindow } from './secure.ts';
 
-const CHAT_WINDOW = { width: 360, height: 480, title: 'Pixmates', autoHideMenuBar: true } as const;
-const SETTINGS_WINDOW = { width: 640, height: 520, title: 'Pixmates', autoHideMenuBar: true } as const;
+/**
+ * The chat bubble (ADR 017 §1): transparent, frameless, out of the taskbar, fixed where its controller puts it, always
+ * on top, focusable (it has a text field). Bounds come from `chat/placement.ts`.
+ */
+export const CHAT_WINDOW_OPTIONS = {
+  transparent: true,
+  backgroundColor: '#00000000',
+  frame: false,
+  resizable: false,
+  movable: false,
+  minimizable: false,
+  maximizable: false,
+  fullscreenable: false,
+  skipTaskbar: true,
+  hasShadow: false,
+  alwaysOnTop: true,
+  focusable: true,
+  title: 'Pixmates',
+} as const satisfies BrowserWindowConstructorOptions;
+/**
+ * `--compat-mode` (ADR 017 §1): GPUs that draw black instead of transparency get an opaque bubble window (the page fills
+ * it and drops the tail, `chat:state.opaque`); the colour shows only before the first paint.
+ */
+export const CHAT_OPAQUE_OPTIONS = {
+  transparent: false,
+  backgroundColor: '#fffaf0',
+} as const satisfies BrowserWindowConstructorOptions;
+/**
+ * The settings window (D-37, M2-23): an ordinary framed window, sized for the 230-DIP nav + the AI section's two-column
+ * rows (UI-GUIDE §3); narrower, the rows stack.
+ */
+const SETTINGS_WINDOW = {
+  width: 920,
+  height: 720,
+  minWidth: 560,
+  minHeight: 420,
+  title: 'Pixmates',
+  autoHideMenuBar: true,
+} as const satisfies BrowserWindowConstructorOptions;
 /**
  * The radial menu (ADR 015): transparent, frameless, out of the taskbar, fixed in place, always on top; focusable
  * (unlike the stage) so Esc and focus loss reach it.
@@ -34,6 +74,16 @@ export interface MenuBounds {
   readonly height: number;
 }
 
+/** What the chat window's owner (`chat/controller.ts`) hears about it. */
+export interface ChatHooks {
+  readonly onReady: () => void;
+  readonly onLoad: () => void;
+  /** Alt+F4, the system close, or Esc before the page loaded: the owner hides it (the close itself is prevented). */
+  readonly onCloseRequest: () => void;
+  /** Destroyed, for whatever reason; once per window. */
+  readonly onClosed: () => void;
+}
+
 /** What the menu window's owner (`main/menu/service.ts`) hears about it. */
 export interface MenuHooks {
   /** Shown, raised and focused (`ready-to-show`): the open latency ends here. */
@@ -50,6 +100,10 @@ export class WindowManager {
   #stage: BrowserWindow | undefined;
   #chat: BrowserWindow | undefined;
   #settings: BrowserWindow | undefined;
+  /** The settings page finished loading (its `settings:show-section` listener is up). */
+  #settingsLoaded = false;
+  /** A section asked for before the settings page loaded. */
+  #pendingSection: SettingsSection | undefined;
   #menu: BrowserWindow | undefined;
   #quitting = false;
 
@@ -94,45 +148,110 @@ export class WindowManager {
     return win;
   }
 
+  /**
+   * Creates the hidden chat bubble at `bounds` (screen DIP); false while one exists. Its owner shows, moves, hides and
+   * destroys it. The close is always turned into a request (the owner hides) except at quit; Esc is main's only until
+   * the page loads (then the page owns it, M2-21); a crashed or hung page is destroyed (a transparent topmost window
+   * would keep taking clicks).
+   */
+  createChat(bounds: MenuBounds, opaque: boolean, hooks: ChatHooks): boolean {
+    if (this.windowOf('chat')) return false;
+    const options = opaque ? { ...CHAT_WINDOW_OPTIONS, ...CHAT_OPAQUE_OPTIONS } : CHAT_WINDOW_OPTIONS;
+    const win = createSecureWindow({ role: 'chat', paths: this.#paths, window: { ...options, ...bounds } });
+    win.once('ready-to-show', () => {
+      // Bounds again: at 125 % the constructor rounds the DIP size to whole physical px (as the menu does).
+      win.setBounds(bounds);
+      hooks.onReady();
+    });
+    win.on('close', (event) => {
+      if (this.#quitting) return;
+      event.preventDefault();
+      hooks.onCloseRequest();
+    });
+    let pageLoaded = false;
+    win.webContents.on('before-input-event', (event, input) => {
+      if (pageLoaded || input.type !== 'keyDown' || input.key !== 'Escape') return;
+      event.preventDefault();
+      hooks.onCloseRequest();
+    });
+    win.webContents.on('did-finish-load', () => {
+      pageLoaded = true;
+      hooks.onLoad();
+    });
+    win.webContents.on('render-process-gone', () => {
+      win.destroy();
+    });
+    win.on('unresponsive', () => {
+      win.destroy();
+    });
+    win.on('closed', () => {
+      if (this.#chat === win) this.#chat = undefined;
+      hooks.onClosed();
+    });
+    this.#chat = win;
+    return true;
+  }
+
+  /** Shows the chat bubble above the stage and focuses it. */
   showChat(): void {
-    let win = this.windowOf('chat');
-    if (!win) {
-      win = createSecureWindow({ role: 'chat', paths: this.#paths, window: CHAT_WINDOW });
-      const created = win;
-      created.on('close', (event) => {
-        // Lazy and kept: closing only hides it, except when the app quits.
-        if (this.#quitting) return;
-        event.preventDefault();
-        created.hide();
-      });
-      created.on('closed', () => {
-        this.#chat = undefined;
-      });
-      created.once('ready-to-show', () => {
-        created.show();
-      });
-      this.#chat = created;
-      return;
-    }
+    const win = this.windowOf('chat');
+    if (!win) return;
+    win.setAlwaysOnTop(true, 'screen-saver');
     win.show();
+    win.moveTop();
     win.focus();
   }
 
-  showSettings(): void {
+  /** Moves the chat bubble (screen DIP). */
+  placeChat(bounds: MenuBounds): void {
+    this.windowOf('chat')?.setBounds(bounds);
+  }
+
+  hideChat(): void {
+    this.windowOf('chat')?.hide();
+  }
+
+  destroyChat(): void {
+    this.windowOf('chat')?.destroy();
+  }
+
+  /**
+   * Opens or focuses the settings window; `section` (M2-23 review, the chat's «Open memory») is pushed as
+   * `settings:show-section` once the page has loaded (at once when it already has).
+   */
+  showSettings(section?: SettingsSection): void {
     const existing = this.windowOf('settings');
     if (existing) {
       existing.show();
       existing.focus();
+      if (section !== undefined) {
+        if (this.#settingsLoaded) this.#showSection(section);
+        else this.#pendingSection = section;
+      }
       return;
     }
     const win = createSecureWindow({ role: 'settings', paths: this.#paths, window: SETTINGS_WINDOW });
+    this.#settingsLoaded = false;
+    this.#pendingSection = section;
     win.once('ready-to-show', () => {
       win.show();
     });
+    win.webContents.on('did-finish-load', () => {
+      this.#settingsLoaded = true;
+      const pending = this.#pendingSection;
+      this.#pendingSection = undefined;
+      if (pending !== undefined) this.#showSection(pending);
+    });
     win.on('closed', () => {
       this.#settings = undefined;
+      this.#settingsLoaded = false;
+      this.#pendingSection = undefined;
     });
     this.#settings = win;
+  }
+
+  #showSection(section: SettingsSection): void {
+    sendEvent((role) => this.windowOf(role)?.webContents, 'settings', CHANNEL.settingsShowSection, { section });
   }
 
   /**

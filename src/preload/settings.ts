@@ -1,11 +1,32 @@
-// Settings preload (sandboxed, CommonJS bundle): a placeholder exposing `ping` only until M5 (the settings channels); one named
-// function per channel, never ipcRenderer (rules/ipc.md; shape tested in tests/unit/preload/preload-api.test.ts).
+// Settings preload (sandboxed, CommonJS bundle; plan M2-17): one named function per `settings` channel in `IPC`,
+// never ipcRenderer (rules/ipc.md; shape tested in tests/unit/preload/preload-api.test.ts). The key is write-only:
+// `setKey` sends it once and gets back a result code, nothing here can read a key.
 import { contextBridge, ipcRenderer } from 'electron';
-import type { SettingsWindowApi } from '../shared/ipc.ts';
+import type { SettingsApi, SettingsWindowApi } from '../shared/ipc.ts';
 import { CHANNEL } from '../shared/ipc-channels.ts';
+import { subscribe } from './subscribe.ts';
+
+const settings: SettingsApi = {
+  getAi: () => ipcRenderer.invoke(CHANNEL.aiGet, {}),
+  setAi: (change) => ipcRenderer.invoke(CHANNEL.aiSet, change),
+  setKey: (request) => ipcRenderer.invoke(CHANNEL.aiSetKey, request),
+  clearKey: (preset) => ipcRenderer.invoke(CHANNEL.aiClearKey, { preset }),
+  resetKeys: () => ipcRenderer.invoke(CHANNEL.aiResetKeys, {}),
+  testProvider: () => ipcRenderer.invoke(CHANNEL.aiTest, {}),
+  usage: () => ipcRenderer.invoke(CHANNEL.aiUsage, {}),
+  listMemory: () => ipcRenderer.invoke(CHANNEL.memoryList, {}),
+  updateMemory: (id, text) => ipcRenderer.invoke(CHANNEL.memoryUpdate, { id, text }),
+  deleteMemory: (id) => ipcRenderer.invoke(CHANNEL.memoryDelete, { id }),
+  clearMemory: () => ipcRenderer.invoke(CHANNEL.memoryClear, {}),
+  openLink: (url) => {
+    ipcRenderer.send(CHANNEL.openLink, { url });
+  },
+  onShowSection: (listener) => subscribe(CHANNEL.settingsShowSection, listener),
+};
 
 const api: SettingsWindowApi = {
   ping: (nonce) => ipcRenderer.invoke(CHANNEL.ping, { nonce }),
+  settings,
 };
 
 contextBridge.exposeInMainWorld('pixmates', api);

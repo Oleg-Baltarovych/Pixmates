@@ -164,6 +164,7 @@ function resumeOf(behavior: Behavior, idle: AnimName): Resume {
     case 'land':
     case 'sleep':
     case 'menu':
+    case 'chat':
     case 'switch_out':
     case 'switch_in':
     case 'hidden':

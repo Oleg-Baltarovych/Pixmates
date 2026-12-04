@@ -7,7 +7,6 @@
 // grin + light blush; petted ^^ + soft smile + strong blush (blush on these two only); worried inner-up brows + a teary highlight + a wavy mouth; startle
 // pinpoint pupils + small o. Visor down (walk, startle, …) hides all of it: the slit glints carry the emotion.
 import type { FaceLibrary, FacePart, ViewFaceLibrary } from '../../rig/face.ts';
-import { irisShift } from '../../rig/face.ts';
 import type { Mask } from '../../lib/mask.ts';
 
 const part = (mask: Mask, x: number, y: number, irisRows?: readonly number[]): FacePart =>
@@ -37,13 +36,25 @@ const STARTLE: Mask = [
   '...iiiii....iiiii...',
   '....kii......kii....',
 ];
+// Think: eyes up to the side — both pupils 1 px toward screen-right and 1 row shorter (rows 2–3: looking up), the
+// same in each eye; lashes, droop and shine as in OPEN (M2-30 owner look: the old pair had one wide and one lidded eye).
 const THINK: Mask = [
-  '....XXXX............',
-  '..XXCkXX....XXXXXX..',
-  '.X.PCkXX....PCkXXc..',
-  '...PiiCi....PiiCi...',
+  '....XXXX....XXXX....',
+  '..XXCCCC....CCCCXX..',
+  '.X.PpcXX....PpcXX.X.',
+  '...PiiXX....PiiXX...',
   '...iiiii....iiiii...',
-  '...ikiii............',
+  '...ikiii....ikiii...',
+];
+// Glance (idle_a micro-variation): OPEN with each 2-px pupil 1 px toward screen-right. Authored, not `irisShift`:
+// the rotation also moved the knight's lash droop and lash tails (ink X) into the eyes.
+const SIDE: Mask = [
+  '....XXXX....XXXX....',
+  '..XXCCCC....CCCCXX..',
+  '.X.PpcXX....PpcXX.X.',
+  '...PiiXX....PiiXX...',
+  '...iiiXX....iiiXX...',
+  '...ikiii....ikiii...',
 ];
 const WINCE: Mask = [
   '....XXXX............',
@@ -61,12 +72,12 @@ export const knightFace: FaceLibrary = {
     open: part(OPEN, 0, 3),
     low: part(WORRIED, 0, 3),
     think: part(THINK, 0, 3),
-    closed: part(['...x........x.......', '....XXXX....XXXX....', '........x......x....'], 0, 6),
+    closed: part(['...x............x...', '....XXXX....XXXX....', '........x..x........'], 0, 6),
     half: part(['..XXXXXX....XXXXXX..', '...PpXXi....PpXXi...', '...ikiii....ikiii...'], 0, 6),
     happy: part(['....XXX......XXX....', '...X...X....X...X...', '..X.....X..X.....X..'], 0, 5),
     startle: part(STARTLE, 0, 2),
     wince: part(WINCE, 0, 3),
-    side: part(irisShift(OPEN, 10), 0, 3),
+    side: part(SIDE, 0, 3),
   },
   brows: {
     brave: part(['..ZZZ..........ZZZ..'], 0, 1),

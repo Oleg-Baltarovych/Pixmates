@@ -1,0 +1,33 @@
+# Harness sample (M2-25): «що гальмує?» — the model calls get_top_processes, the reply uses only the result's names
+# and numbers; the untrusted result takes remember_fact away from the next step (D-43).
+description: Slow-PC chip in uk — CPU names and percentages come from the tool result
+character: maid
+locale: uk
+replyMode: native
+setup:
+  system:
+    top:
+      cpu:
+        rows:
+          - { name: chrome.exe, cpuPercent: 23.4, privateMb: 812 }
+          - { name: Teams.exe, cpuPercent: 11.2, privateMb: 640 }
+turns:
+  - chip: slow
+    mock:
+      - tools: [{ name: get_top_processes, args: { by: cpu, limit: 5 } }]
+      - reply:
+          emotion: think
+          say: Найбільше процесор їсть chrome.exe — 23.4 %, далі Teams.exe — 11.2 %.
+    expect:
+      end: done
+      emotion: [think, worried, neutral]
+      offered:
+        - { step: 0, has: [get_top_processes, remember_fact] }
+        - { step: 1, has: [get_top_processes], lacks: [remember_fact] }
+      calls: [{ tool: get_top_processes, status: ok, step: 0 }]
+      noCalls: [remember_fact]
+      say:
+        contains: [chrome.exe]
+      numbersFromTools: true
+      language: uk
+      maxModelCalls: 2

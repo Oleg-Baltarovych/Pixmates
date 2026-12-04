@@ -1,0 +1,10 @@
+description: No provider set — the chat is disabled (no model call)
+character: goth
+locale: uk
+setup:
+  provider: none
+turns:
+  - text: Привіт!
+    expect:
+      end: disabled
+      maxModelCalls: 0

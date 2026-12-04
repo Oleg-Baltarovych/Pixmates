@@ -1,0 +1,13 @@
+description: Ukrainian clipboard, English interface — the explanation is in English
+character: goth
+locale: en
+turns:
+  - chip: explain-clipboard
+    clipboard: 'Помилка: не вдалося підключитися до сервера. Перевірте адресу.'
+    mock:
+      - reply:
+          emotion: think
+          say: The app could not reach the server. Check that the address is typed correctly and the server is running.
+    expect:
+      end: done
+      language: en

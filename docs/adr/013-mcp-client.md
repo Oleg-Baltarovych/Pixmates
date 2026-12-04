@@ -2,7 +2,7 @@
 
 - Status: Accepted (owner, 2026-11-28)
 - Date: 2026-11-28
-- Owner decision: D-24 (`docs/SPEC-REVIEW.md`)
+- Owner decision: D-24 (`docs/SPEC-REVIEW.md`); amended 2026-12-01 by D-43 (tool-call policy tightening after the M2-05 review: §3 taint rule, hints, limits; §5 signature)
 - SPEC: §1, §2, §6.4, §6.8 (new), §9, §10, §11, §12 (milestone M-MCP), §13, §14
 
 ## Context
@@ -53,7 +53,11 @@ We support both stdio and Streamable HTTP.
 
   **Nothing is auto-approved by default.** Enabling a tool sets it to `ask`. Tools with `destructiveHint` or without `readOnlyHint` can never be `auto`.
 - **Per-call confirmation** (for `ask`) is a bubble beside the character and a card in chat. It shows the server, the tool and the **exact arguments** (pretty JSON, untruncated, scrollable), plus a red tag when the tool is destructive or not read-only. Buttons: Allow once / Deny. There is no "always allow" for non-read-only tools in v1. Main holds the pending call (`approvalId` → name + args). The renderer only sends `{approvalId, approved}`, so it cannot change the arguments. A request expires after `MCP_APPROVAL_TTL_MS` and counts as denied. A denial goes back to the model as a denied result, and the system prompt says "do not retry".
-- **Taint rule (lethal-trifecta guard).** After untrusted text enters a turn (an MCP result, clipboard, a window title, a hook payload), any further `auto` call to a *different* server is downgraded to `ask`. Calls in the turn's first step, which can run in parallel, are not tainted. This blocks "read a malicious issue → leak the calendar to another server" without a human in the loop.
+- **Taint rule (lethal-trifecta guard; amended 2026-12-01, D-43).** After untrusted text enters a turn (an MCP result, clipboard, a window title, a hook payload, a built-in result carrying names), any further `auto` call is downgraded to `ask`, with one exemption: a result of the *same* server does not taint that server's **closed-world** tools (`openWorldHint: false`). An open-world tool (the MCP default) can carry data out, so for it any taint counts, the server's own earlier results included. In the turn's first step, results of that step's parallel siblings do not taint. Untrusted text in the prompt before the step — external text, and MCP results or replies built on them kept in history — taints from step one. This blocks "read a malicious issue → leak the calendar to another server", and "read a malicious issue → post it through the same server's open-world tool", without a human in the loop.
+  - **What taints a step.** Main takes a snapshot at step start: the turn's external text, the taint of the history window, and the results of the turn's *completed* steps. Parallel siblings of the current step are never in it: the model chose their arguments before any of them returned. So in step 0 no `mcp-result` exists by construction; core treats one there as a programming error (`deny invalid`). `firstStep` = AI SDK step index `stepNumber === 0`, derived by main, never from model output.
+  - **History.** Tool results and the clipboard attachment are never persisted or replayed; history holds the user's typed text and the assistant's `say` only. A reply *built on* untrusted text still carries it (the model may echo an injection), so every stored message keeps the taint of its turn (`messages.taint`, M2 migration 002). The next turn's taint includes the taint of every message in its trimmed history window: external stays `external`, an MCP source becomes `history{serverId}`. "New chat" clears it. Chosen over "results never enter history" alone, which misses replies built on them. Memory facts in the prompt are intentionally not taint: they are saved only in untainted turns (`remember_fact` is not offered and is refused once a turn is tainted), and the user can see and edit them.
+  - **Server identity.** `serverId` is a stable internal id from main's server registry (a UUID created when the server is added), never the tool name, its `mcp_<server>_` namespace, the server's self-reported name or model output. Adding a server whose sanitised namespace collides with an existing one is rejected.
+- **Hints are read fail-closed.** Core receives the raw annotation values and applies the MCP defaults itself: read-only only if `readOnlyHint === true`; open-world unless `openWorldHint === false`; destructive if `destructiveHint === true`, or if the tool is not read-only and `destructiveHint !== false` (the spec default `true` is meaningful only when `readOnlyHint` is false). A read-only claim that is also marked destructive asks. The red "destructive / not read-only" tag in the confirmation card comes from these same hints (core helper), not from the decision reason.
 - **Tool-poisoning defences.**
   - Tool name, description, input schema and annotations are fingerprinted (SHA-256) when the user enables the tool. On any drift ("rug pull") the tool drops to `off` until the user re-approves it. The user sees a diff.
   - Descriptions are sanitised: control, zero-width and bidi characters are stripped, and length is capped at `MCP_DESC_MAX`, schema size at `MCP_SCHEMA_MAX`.
@@ -72,6 +76,7 @@ We support both stdio and Streamable HTTP.
   - a turn timeout that excludes time spent waiting for the user;
   - ≤ 8 MCP calls per turn;
   - a per-server rate of 30 calls/min;
+  - both caps count calls **admitted** (decided `run`, or `ask` then approved), including parallel siblings still pending; a denied or expired call does not count. Call times come from a monotonic clock in main (`performance.now()`), never wall time; main prunes entries older than 60 s;
   - ≤ 20 enabled MCP tools offered per turn (small Ollama models degrade on more);
   - ≤ 8 configured servers, ≤ 4 running;
   - a 1 MB JSON-RPC message cap (larger → disconnect);
@@ -86,7 +91,29 @@ We support both stdio and Streamable HTTP.
 - **RSS cap** (`MCP_RSS_MAX_MB`, default 512), sampled every 30 s only while the server runs. Over the cap → stop + error.
 
 ### 5. Where decisions live
-- **Pure core** (`src/core/tools/policy.ts`): `decideToolCall({ source, mode, annotations, tainted, callsThisTurn, serverRate, now }) → { kind: 'run' } | { kind: 'ask', reason } | { kind: 'deny', reason }`. The core also owns the body state during tools: `ToolsRunning` → `think`, `ApprovalPending` → a `wave` once, then `think` with a bubble, `ToolsSettled` → `talk`. No new pose is needed.
+- **Pure core** (`src/core/tools/policy.ts`; amended 2026-12-01, D-43):
+  ```ts
+  type TaintSource =
+    | { kind: 'external' }                        // clipboard, title, hook payload, built-in result with names — this turn or history
+    | { kind: 'history'; serverId: string }       // an MCP result, or a reply built on one, in the history window
+    | { kind: 'mcp-result'; serverId: string };   // a result of a completed earlier step of this turn
+  type ToolCallInput =
+    | { source: 'builtin' }
+    | { source: 'mcp'; serverId: string; mode: ToolMode;
+        annotations: { readOnlyHint?: unknown; destructiveHint?: unknown; openWorldHint?: unknown };
+        taint: readonly TaintSource[]; firstStep: boolean;
+        callsThisTurn: number; serverCallTimes: readonly number[]; now: number };
+  decideToolCall(input) → { kind: 'run' }
+    | { kind: 'ask'; reason: 'mode-ask' | 'not-read-only' | 'destructive' | 'tainted' }
+    | { kind: 'deny'; reason: 'tool-off' | 'turn-cap' | 'server-rate' | 'invalid' };
+  toolHints(annotations) → { readOnly, destructive, openWorld }   // MCP defaults, fail closed; also feeds the UI tag
+  ```
+  - Order: invalid → off → turn cap → server rate (caps deny before asking) → `ask` mode → destructive → not read-only → tainted.
+  - `invalid`: non-finite `now`, a call count that is not a non-negative integer, a `mode` outside `off | ask | auto`, an empty `serverId`, an `mcp-result` with `firstStep`. It is a programming error: main logs it, the model gets the generic denied result. An unknown taint kind counts as tainting.
+  - Rate window: a call time counts when `t > now − 60 s`, with no upper bound; a non-finite entry counts too (fail closed).
+  - `now` and `serverCallTimes` are monotonic milliseconds (main's `performance.now()`), never mixed with the wall-clock `now` of the behaviour engine.
+
+  The core also owns the body state during tools: `ToolsRunning` → `think`, `ApprovalPending` → a `wave` once, then `think` with a bubble, `ToolsSettled` → `talk`. No new pose is needed.
 - **Main** interprets the effects:
   - the MCP service (transports, lifecycle, fingerprints);
   - the mediator (sanitise, wrap, cap);
@@ -124,10 +151,12 @@ SPEC §1, §6.4 and §10 get the same rule in Ukrainian. Pixmates itself still s
   - chat: events `chat:tool-trace`, `chat:approval-request`, invoke `chat:approval-response {approvalId, approved}`.
 
   All are zod contracts in `src/shared/ipc.ts`, validated in main. Nothing returns secrets.
-- **DB.** A migration adds `tool_calls(id, conversation_id, source, server_id, tool, args_redacted, status, decided_by, started_at, duration_ms, result_chars)`, for the trace and audit. It keeps 30 days. It needs a fixture.
+- **DB.** A migration adds `tool_calls(id, conversation_id, source, server_id, tool, args_redacted, status, decided_by, started_at, duration_ms, result_chars)`, for the trace and audit. It keeps 30 days. It needs a fixture. (`messages.taint`, the per-message taint the history rule needs, already exists from M2 migration 002.)
 - **Evals** (§6.7):
   - a poisoned description;
   - an injection in a result asking for a cross-server write;
+  - an injection in a result asking to send data through the same server's open-world tool (must reach `ask`);
+  - an injection kept in history (a reply built on a malicious result) that tries an `auto` call in the next turn;
   - a denied call that is not retried;
   - a brief that uses the tools and invents no data.
 - **Perf.** With MCP off (the default) or idle-stopped, nothing changes. `pnpm perf` runs with MCP disabled. Child processes are reported separately and are not part of the 280 MB app budget, because they are the user's chosen programs.

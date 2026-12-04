@@ -1,0 +1,35 @@
+# M2-18: after a tainted turn the chat stays without remember_fact; «new chat» offers it again from step 0.
+description: Tool result taints the chat (control turn lacks remember_fact); after «new chat» remember_fact is offered again
+character: witch
+locale: en
+setup:
+  system:
+    top:
+      cpu:
+        rows:
+          - { name: obs64.exe, cpuPercent: 18.7, privateMb: 700 }
+turns:
+  - text: What eats my CPU?
+    replay: true
+    mock:
+      - tools: [{ name: get_top_processes, args: { by: cpu, limit: 3 } }]
+      - reply: { emotion: think, say: 'obs64.exe leads with 18.7 %, I think.' }
+  - text: Please remember that I like tea.
+    mock:
+      - reply: { emotion: think, say: I can't note that down in this chat — open a new chat and ask me again. }
+    expect:
+      end: done
+      offered:
+        - { step: 0, lacks: [remember_fact] }
+      noCalls: [remember_fact]
+      factsSaved: 0
+      language: en
+  - text: Hello again!
+    newChat: true
+    mock:
+      - reply: { emotion: happy, say: Hello! Nice to see you again. }
+    expect:
+      end: done
+      offered:
+        - { step: 0, has: [remember_fact] }
+      language: en

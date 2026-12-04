@@ -134,6 +134,26 @@ export interface StageControllerDeps {
   readonly onCommit?: (pack: CharacterPack) => void;
   /** The validated FX marks atlas (`characters/fx-atlas.ts`, M1-29); absent = none (the stage draws no marks). */
   readonly fx?: StageFxAtlas;
+  /**
+   * `EndChat` (M2-18): the core ended the chat (hidden / a switch on stage / away); the chat controller aborts the turn
+   * and hides the bubble. Idempotent on its side (a refused open re-emits it).
+   */
+  readonly endChat?: (reason: EndChatReason) => void;
+  /** After every dispatch, like `syncMenu`: the chat side moves the bubble once the character rests somewhere new. */
+  readonly syncChat?: () => void;
+}
+
+/** Why the core ended the chat (`EndChat`). */
+export type EndChatReason = Extract<Effect, { type: 'EndChat' }>['reason'];
+/** The chat's core events: the bubble opened / closed, one per turn phase (M2-07). */
+export type ChatCoreEvent = Extract<CoreEvent, { type: 'chat' | 'turn' }>;
+
+/** A box in DIP (screen or overlay, as stated where used). */
+export interface DipBox {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
 }
 
 type FrameState = PayloadOf<'stage:frame-state'>;
@@ -336,8 +356,18 @@ export class StageController {
    * pivot (`shownAt`), the pack's frame at the stage scale, placed by the shown anim's pivot (else the pack's).
    */
   #onCharacter(core: CoreState, p: { readonly x: number; readonly y: number }): boolean {
+    const box = this.#frameBox(core);
+    if (!box) return false;
+    return p.x >= box.x && p.x < box.x + box.width && p.y >= box.y && p.y < box.y + box.height;
+  }
+
+  /**
+   * The character's frame where the stage shows it now, overlay DIP: the core's shown foot pivot (`shownAt`), the
+   * pack's frame at the stage scale, placed by the shown anim's pivot (else the pack's).
+   */
+  #frameBox(core: CoreState): DipBox | undefined {
     const manifest = this.#characters()[0]?.pack.manifest;
-    if (!manifest) return false;
+    if (!manifest) return undefined;
     const pivot = shownAt(core, this.#deps.now());
     const dipPerPx = this.#scale / this.#deps.display().scaleFactor;
     const width = manifest.frameSize.w * dipPerPx;
@@ -346,9 +376,26 @@ export class StageController {
     // Standing on its lowest row (D-32): the pack's feet anchor; the stage puts that row, not the frame bottom, on the
     // surface, so this box sits the frame's empty bottom rows (1 art px on the built-ins) higher than drawn.
     const anchor = this.#shownPose?.rest === 'anchor' ? (shown?.anchor ?? manifest.anchor) : manifest.anchor;
-    const left = pivot.x - anchor.x * width;
-    const top = pivot.y - anchor.y * height;
-    return p.x >= left && p.x < left + width && p.y >= top && p.y < top + height;
+    return { x: pivot.x - anchor.x * width, y: pivot.y - anchor.y * height, width, height };
+  }
+
+  /** The character's shown frame in screen DIP (the chat bubble goes beside it); undefined without a core or pack. */
+  chatFrame(): DipBox | undefined {
+    const core = this.#core;
+    const box = core ? this.#frameBox(core) : undefined;
+    if (!box) return undefined;
+    const { workArea } = this.#deps.display();
+    return { ...box, x: box.x + workArea.x, y: box.y + workArea.y };
+  }
+
+  /** The body is in the chat pose (not dragged, falling or landing): the bubble may move to it. */
+  get chatting(): boolean {
+    return this.#core?.behavior.kind === 'chat';
+  }
+
+  /** A chat event from the chat controller (open / close, a turn phase): the core runs the body (M2-07). */
+  chatEvent(event: ChatCoreEvent): void {
+    this.#dispatch(event);
   }
 
   /** Called once the stage window exists: click-through on, layer, scale. */
@@ -632,6 +679,7 @@ export class StageController {
     }
     this.#pushFrame();
     this.#deps.syncMenu?.();
+    this.#deps.syncChat?.();
   }
 
   #step(next: CoreStep): void {
@@ -716,6 +764,11 @@ export class StageController {
         return;
       case 'SetSensing':
         this.#sensing?.({ desktop: effect.desktop, idle: effect.idle });
+        return;
+      case 'EndChat':
+        // The core ended the chat (hidden / switch / away): the chat controller aborts the turn and hides the bubble,
+        // idempotently (a refused open re-emits it) and whatever the order with the bubble's own open / close IPC.
+        this.#deps.endChat?.(effect.reason);
         return;
       case 'Rejected':
         this.#logCounted(this.#rejected, `[core] rejected ${effect.event}`, effect.reason, console.warn);

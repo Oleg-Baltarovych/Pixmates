@@ -61,6 +61,7 @@ describe('HotkeyService', () => {
     expect(service.statuses()).toEqual({
       toggle: { kind: 'registered', accelerator: 'Control+Alt+P' },
       next: { kind: 'conflict', accelerator: 'Control+Alt+N' },
+      chat: { kind: 'idle' },
     });
     fake.registered.get('Control+Alt+P')?.();
     expect(toggle).toHaveBeenCalledTimes(1);
@@ -79,6 +80,7 @@ describe('HotkeyService', () => {
     expect(service.statuses()).toEqual({
       toggle: { kind: 'idle' },
       next: { kind: 'idle' },
+      chat: { kind: 'idle' },
     });
   });
 });
@@ -135,6 +137,7 @@ describe('trayTemplate', () => {
     switchTo: vi.fn(),
     nextCharacter: vi.fn(),
     showChat: vi.fn(),
+    explainClipboard: vi.fn(),
     showSettings: vi.fn(),
     setLayer: vi.fn(),
     setPreset: vi.fn(),
@@ -148,6 +151,7 @@ describe('trayTemplate', () => {
     hotkeys: {
       toggle: { kind: 'registered', accelerator: 'Control+Alt+P' },
       next: { kind: 'registered', accelerator: 'Control+Alt+N' },
+      chat: { kind: 'registered', accelerator: 'Control+Shift+Space' },
     },
     characters: [
       { id: 'pixmates.maid', name: { key: 'character.maid.name' } },
@@ -183,6 +187,21 @@ describe('trayTemplate', () => {
     expect(find(items, 'Поверх усіх вікон')?.checked).toBe(true);
     expect(find(items, 'Лише на робочому столі')?.checked).toBe(false);
     expect(find(items, 'Середній')?.checked).toBe(true);
+  });
+
+  // M2-18 (D-38, D-39): «Чат» opens the bubble (with its hotkey hint), «Поясни скопійоване» is its own action — the
+  // only tray path that reads the clipboard.
+  it('wires the chat and «explain the copied text» items apart', () => {
+    const a = actions();
+    const items = trayTemplate(state, t, a);
+    const chat = find(items, t('tray.chat'));
+    expect(chat?.accelerator).toBe('Control+Shift+Space');
+    click(chat);
+    expect(a.showChat).toHaveBeenCalledOnce();
+    expect(a.explainClipboard).not.toHaveBeenCalled();
+    click(find(items, t('tray.explain')));
+    expect(a.explainClipboard).toHaveBeenCalledOnce();
+    expect(a.showChat).toHaveBeenCalledOnce();
   });
 
   it('wires layer, size, fine steps and quit to the actions', () => {
@@ -265,7 +284,7 @@ describe('trayTemplate', () => {
     const idle = trayTemplate(
       {
         ...state,
-        hotkeys: { toggle: { kind: 'idle' }, next: { kind: 'idle' } },
+        hotkeys: { toggle: { kind: 'idle' }, next: { kind: 'idle' }, chat: { kind: 'idle' } },
       },
       t,
       actions(),

@@ -2,7 +2,7 @@
 // `src/shared/ipc.ts` lists for its window role, one named function per channel, never `ipcRenderer`, a generic
 // send/invoke or the IpcRendererEvent; every `on*` hands the listener the payload only and returns an unsubscribe.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IPC } from '../../../src/shared/ipc.ts';
+import { IPC, isChannelName } from '../../../src/shared/ipc.ts';
 import type { WindowRole } from '../../../src/shared/windows.ts';
 
 type Handler = (...args: unknown[]) => unknown;
@@ -85,6 +85,30 @@ const SAMPLE_ARGS: Record<string, unknown[]> = {
   sendInput: [{ kind: 'click' }],
   reportLoaded: ['pixmates.maid', true],
   act: [{ kind: 'close' }],
+  // chat (M2-17)
+  sendMessage: ['0b6f3c1e-2a4d-4c8e-9f10-7d2b5a6c8e91', 'Чому гальмує?'],
+  chip: ['r-2', 'explain-clipboard'],
+  abort: ['r-2'],
+  newChat: [],
+  copy: [12, 0],
+  undoFact: [7],
+  ackPrivacy: ['https://api.anthropic.com'],
+  openLink: ['https://platform.claude.com/settings/billing'],
+  close: [],
+  getState: [],
+  openSettings: ['memory'],
+  // settings (M2-17)
+  getAi: [],
+  setAi: [{ preset: 'haiku' }],
+  setKey: [{ preset: 'openai-compatible', key: ' sk-FAKE-key ', destination: 'https://llm.example.com' }],
+  clearKey: ['opus'],
+  resetKeys: [],
+  testProvider: [],
+  usage: [],
+  listMemory: [],
+  updateMemory: [3, 'likes green tea'],
+  deleteMemory: [3],
+  clearMemory: [],
 };
 
 /** The arguments to call an exposed function with; a function without a `SAMPLE_ARGS` entry fails the test. */
@@ -148,9 +172,61 @@ describe('preload API shape [security]', () => {
     expect(Object.keys(recordOf(api.menu, 'menu')).sort()).toEqual(['act', 'onState']);
   });
 
-  it.each(['chat', 'settings'] as const)('%s: ping only', async (role) => {
-    expect(Object.keys(await load(role))).toEqual(['ping']);
+  it('chat: ping + the chat slice (M2-17)', async () => {
+    const api = await load('chat');
+    expect(Object.keys(api).sort()).toEqual(['chat', 'ping']);
+    expect(Object.keys(recordOf(api.chat, 'chat')).sort()).toEqual([
+      'abort',
+      'ackPrivacy',
+      'chip',
+      'close',
+      'copy',
+      'getState',
+      'newChat',
+      'onState',
+      'onStream',
+      'openLink',
+      'openSettings',
+      'sendMessage',
+      'undoFact',
+    ]);
   });
+
+  it('settings: ping + the settings slice, with no function that reads a key (M2-17)', async () => {
+    const api = await load('settings');
+    expect(Object.keys(api).sort()).toEqual(['ping', 'settings']);
+    const names = Object.keys(recordOf(api.settings, 'settings')).sort();
+    expect(names).toEqual([
+      'clearKey',
+      'clearMemory',
+      'deleteMemory',
+      'getAi',
+      'listMemory',
+      'onShowSection',
+      'openLink',
+      'resetKeys',
+      'setAi',
+      'setKey',
+      'testProvider',
+      'updateMemory',
+      'usage',
+    ]);
+    expect(names.filter((name) => /getkey|readkey|haskey/iu.test(name))).toEqual([]);
+  });
+
+  it.each(['stage', 'menu', 'chat', 'settings'] as const)(
+    '%s: every sample call sends a payload its contract accepts (preload ↔ main round trip)',
+    async (role) => {
+      await channelsOf(role);
+      const sent = bridge.state.touched.filter((t) => t.op === 'send' || t.op === 'invoke');
+      expect(sent.length).toBeGreaterThan(0);
+      for (const { channel, payload } of sent) {
+        const contract = isChannelName(channel) ? IPC[channel] : undefined;
+        if (!contract || contract.kind === 'event') throw new Error(`${channel}: not a renderer → main channel`);
+        expect(contract.request.safeParse(payload).success, `${channel} ${JSON.stringify(payload)}`).toBe(true);
+      }
+    },
+  );
 
   it.each(['stage', 'menu', 'chat', 'settings'] as const)(
     '%s: exposes no ipcRenderer, no Electron object and no generic send/invoke/on',
@@ -186,6 +262,26 @@ describe('sends go to their own channel with the given payload', () => {
     ]);
   });
 
+  it('chat: copy without a block sends the message id only; the key-free settings sends keep their fields', async () => {
+    const chat = recordOf((await load('chat')).chat, 'chat');
+    void handlerOf(chat.copy, 'copy')(4);
+    handlerOf(chat.abort, 'abort')('r-9');
+    expect(bridge.state.touched).toEqual([
+      { op: 'invoke', channel: 'chat:copy', payload: { messageId: 4 } },
+      { op: 'send', channel: 'chat:abort', payload: { requestId: 'r-9' } },
+    ]);
+    bridge.state.touched.length = 0;
+    vi.resetModules();
+    bridge.state.exposed.clear();
+    const settings = recordOf((await load('settings')).settings, 'settings');
+    void handlerOf(settings.setKey, 'setKey')({ preset: 'haiku', key: 'sk-x' });
+    void handlerOf(settings.setAi, 'setAi')({ dailyTokenBudget: 60_000 });
+    expect(bridge.state.touched).toEqual([
+      { op: 'invoke', channel: 'ai:set-key', payload: { preset: 'haiku', key: 'sk-x' } },
+      { op: 'invoke', channel: 'ai:set', payload: { dailyTokenBudget: 60_000 } },
+    ]);
+  });
+
   it('menu: act sends menu:action', async () => {
     const api = recordOf((await load('menu')).menu, 'menu');
     handlerOf(api.act, 'act')({ kind: 'switch', key: 'pixmates.witch' });
@@ -200,6 +296,8 @@ describe('subscriptions get the payload only and unsubscribe', () => {
     ['stage', 'stage', 'onCharacters', 'stage:characters'],
     ['stage', 'stage', 'onFrameState', 'stage:frame-state'],
     ['menu', 'menu', 'onState', 'menu:state'],
+    ['chat', 'chat', 'onStream', 'chat:stream'],
+    ['chat', 'chat', 'onState', 'chat:state'],
   ] as const)('%s.%s.%s (%s)', async (role, slice, name, channel) => {
     const api = recordOf((await load(role))[slice], slice);
     const seen: unknown[][] = [];

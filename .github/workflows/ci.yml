@@ -41,6 +41,9 @@ jobs:
       - run: pnpm test
       - run: pnpm lint
       - run: pnpm format:check
+      # LLM evals on the scripted mock provider (plan M2-25): offline, no key, deterministic. Live runs stay manual.
+      - run: pnpm eval
+      # Blocking: high/critical in what ships (prod deps + renderer-bundled devDeps, tools/lib/audit.ts).
       - run: pnpm security
 
       # Dev dependencies also run code in CI: the full audit is reported but does not block.

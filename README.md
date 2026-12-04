@@ -19,7 +19,8 @@ and window edges, reacts to you and to your system, and talks in character throu
 
 > 🚧 **In development.** M0 (scaffold), M-ART (all 8 characters) and M1 (the behaviour core) are done: the
 > character lives on your desktop — walks the taskbar and window tops, sleeps, reacts to the cursor, can be dragged,
-> flung and switched from the tray or a radial menu. It does not talk yet (M2). Expect breaking changes until v1.
+> flung and switched from the tray or a radial menu. M2 (AI chat in character) is built and waits for the live model
+> evaluation and the owner's session. Expect breaking changes until v1.
 
 <p align="center">
   <img src="docs/media/cast.gif" alt="The eight Pixmates characters: idle, walk, happy">
@@ -48,8 +49,12 @@ Planned for v1. ✅ done · 🚧 in progress · ⏳ planned.
 - ⏳ **Notices your system** — CPU, battery and fullscreen; keeps quiet when you focus, with throttled reactions
   so it never nags.
 - ⏳ **Helps you focus** — Pomodoro timers and reminders, delivered in character.
-- ⏳ **Talks in character** — local Ollama, Claude, or any OpenAI-compatible model; replies are structured
-  `{say, emotion, action}` so the character acts out what it says, with read-only system tools and a token budget.
+- 🚧 **Talks in character** (built, live evaluation pending) — a chat bubble beside the character
+  (`Ctrl+Shift+Space` or the tray). Pick Claude Haiku or Opus, a local Ollama model, or any OpenAI-compatible
+  endpoint; nothing is pre-selected and nothing leaves the machine before you confirm where it goes. Replies are
+  structured `{say, emotion, action}`, so the character thinks, reacts and gestures while it answers. Read-only
+  system tools («what is slowing my PC?» reads real process numbers), «explain the copied error» from the clipboard
+  only on request, memory facts you can see, edit and undo, a daily token budget and a cost meter in settings.
 - ⏳ **Dev companion** — reacts to Claude Code sessions through local hooks and an MCP server.
 - ⏳ **Your own characters** — import character packs; uk and en UI.
 - ✅ **Eight original characters** — generated entirely by code, deterministic, reviewed on the real overlay.
@@ -57,7 +62,8 @@ Planned for v1. ✅ done · 🚧 in progress · ⏳ planned.
 ## The cast
 
 Eight original characters, four female and four male. They are not fan art and are not based on existing
-franchises ([ADR 005](docs/adr/005-original-characters-only.md)). Personas are drafts until M2.
+franchises ([ADR 005](docs/adr/005-original-characters-only.md)). Each one speaks in its own voice in Ukrainian
+and English, both through the model and through fixed template lines that work without any AI.
 
 | | | | |
 |:-:|:-:|:-:|:-:|
@@ -76,8 +82,10 @@ franchises ([ADR 005](docs/adr/005-original-characters-only.md)). Personas are d
 ```mermaid
 flowchart LR
   subgraph Main["Main process (Node)"]
-    M["windows · tray · hotkeys<br/>character registry · stage controller<br/>(M2+: AI, sensors, storage, local servers)"]
+    M["windows · tray · hotkeys<br/>character registry · stage controller<br/>chat turns · tool host · storage · keys<br/>(later: sensors, local servers)"]
   end
+  W["AI worker<br/>utility process, lazy, unloaded when idle<br/>AI SDK · prompt · providers"]
+  M <-- "zod-validated port<br/>(key per turn, tools run in main)" --> W
   subgraph Core["src/core (pure TS)"]
     C["behaviour: state → effects<br/>time and RNG passed in"]
   end
@@ -96,7 +104,11 @@ flowchart LR
 - **Content apart from logic** — thresholds, cooldowns, weights and durations live in `src/content`, never as
   magic numbers in the core.
 - **Typed IPC** — every message is a zod contract in [`src/shared/ipc.ts`](src/shared/ipc.ts), validated in main
-  with a sender check.
+  with a sender check and a per-channel rate limit.
+- **AI in its own process** ([ADR 017](docs/adr/017-chat-bubble-and-ai-process.md)) — the AI SDK runs in a lazy
+  Electron utility process with a minimal environment, started on the first chat and ended after 10 idle minutes,
+  so the idle memory budget is untouched by M2. Keys, the database, the clipboard and every tool call stay in main;
+  the worker gets the key only inside one turn's message.
 
 ## Tech stack
 
@@ -107,10 +119,11 @@ flowchart LR
 | Stage | PixiJS 8 on a transparent, click-through overlay |
 | UI | React 19 + CSS Modules (chat bubble, settings), i18next (uk, en) |
 | Validation | zod 4 for IPC, character manifests, settings and AI output |
-| Storage | electron-store (settings) + built-in `node:sqlite` (character state) |
-| AI (M2) | Vercel AI SDK: Anthropic, OpenAI-compatible, Ollama; MCP for the Dev companion |
+| Storage | electron-store (settings), built-in `node:sqlite` (mood, chat history, memory, usage), API keys in Electron `safeStorage` |
+| AI | Vercel AI SDK 7 in a utility process: Anthropic (Haiku / Opus), Ollama, OpenAI-compatible; MCP for the Dev companion (M4) |
+| System data | Own Win32 reader over koffi FFI, on demand, no child processes ([ADR 016](docs/adr/016-system-data-reader.md)) |
 | Art | Sprites generated by TypeScript in `assets-src/`, own deterministic PNG/GIF encoders |
-| Testing | Vitest (core coverage gate ≥ 90 %), Playwright `_electron` smoke planned |
+| Testing | Vitest (core coverage gate ≥ 90 %), `pnpm eval` (YAML cases through the real chat pipeline), Playwright `_electron` smoke planned |
 | Quality & security | ESLint, Prettier, `pnpm audit`, gitleaks, SHA-pinned actions, Dependabot |
 
 ## Engineering notes
@@ -131,8 +144,17 @@ flowchart LR
   servers are off until enabled and need a per-call confirmation. Local servers bind to `127.0.0.1` with token
   auth.
 - **Performance budget** ([ADR 007](docs/adr/007-window-strategy.md)) — idle < 2 % CPU and ≤ 280 MB private
-  memory, summed over all Electron processes of the packaged build. `pnpm perf` measured every character within
-  budget: **0.25–0.57 % CPU, 213–264 MB**.
+  memory, summed over all Electron processes of the packaged build; with the chat open and the AI loaded,
+  < 2 % CPU and ≤ 350 MB. `pnpm perf` gates both: idle **0.15–0.57 % CPU, 264–271 MB** for every character, AI
+  loaded **318–321 MB**, and back to **252 MB** after the AI process unloads.
+- **Evals, not vibes** — `pnpm eval` runs 41 YAML cases (all 8 characters, uk and en: tool use with numbers only
+  from tool output, clipboard and prompt injection, memory, budget, language) through the real chat pipeline in
+  plain Node. A scripted mock model runs them in CI; live runs on Haiku need an explicit flag and a spend cap.
+  Measured cost per message: _pending the first live run_. <!-- M2-27: fill in $/message and cache hit -->
+- **The model is not trusted either** — replies are validated against the character's emotions and actions (a bad
+  one falls back, never crashes), tool calls are re-checked in main against the turn's offered tools, argument
+  schemas, a pure policy function and per-turn caps, and after untrusted content enters a turn the
+  `remember_fact` tool is withdrawn.
 - **Plans, review, acceptance** — non-trivial work starts as a plan in [`docs/plans/`](docs/plans), then
   implementation, review by the relevant reviewers (code, Electron security, AI, UI, art) and a final QA
   acceptance against the plan's criteria. Decisions are written down in [`docs/adr/`](docs/adr/README.md) and the
@@ -151,7 +173,7 @@ flowchart LR
 | M0 | Scaffold, typed IPC, hardening, CI, perf harness, spikes (overlay, RAM/CPU, SQLite, GPU transparency) | ✅ done |
 | M-ART | Palette, rig, 16 animations, all 8 characters, FX atlas, stage loads packs | ✅ done |
 | M1 | Behaviour core: state machine, physics, window surfaces, cursor, drag/fling, sleep, tray, radial menu, character switch | ✅ done |
-| M2 | AI: 3 providers, `{say, emotion, action}` replies, tools, memory, token budget, evals | ⏳ |
+| M2 | AI: 3 providers, `{say, emotion, action}` replies, tools, memory, token budget, evals | 🚧 built; live eval and owner session pending |
 | M3 | Sensors, quiet mode, throttled reactions, Pomodoro, reminders | ⏳ |
 | M4 | Dev companion: Claude Code hooks, MCP server, git/CI | ⏳ |
 | M5 | Pack import, settings, uk/en | ⏳ |
@@ -163,13 +185,15 @@ flowchart LR
 src/
   core/          pure behaviour engine: state machine, physics, surfaces, cursor, sleep, switch, mood
   content/       behaviour numbers, characters (activities, poke reactions), personas
-  shared/        zod IPC contracts, pack manifest schema, limits
-  main/          windows, tray, hotkeys, character registry, stage controller, storage
+  shared/        zod IPC contracts, AI worker port, reply schema, pack manifest schema, limits
+  main/          windows, tray, hotkeys, character registry, stage controller, storage, chat, AI host
+  main/ai/       AI worker (utility process): providers, prompt, turn runner
   preload/       minimal contextBridge APIs per window
   renderer/      stage (PixiJS), chat and settings (React)
   i18n/          uk, en
 assets-src/      rig, palettes, characters and FX as code → resources/characters (generated)
-tools/           sprites, lock, compare, showcase, perf
+tools/           sprites, lock, compare, showcase, perf, eval
+evals/           eval cases (YAML)
 docs/            SPEC, CONTEXT, adr/, plans/, art/, design/
 ```
 
@@ -194,7 +218,7 @@ pnpm dev -- "--art-lineup=maid,goth,kitsune,witch" # up to 4 side by side, cycli
 pnpm dev -- --compat-mode                          # software rendering, for GPUs that show black instead of transparency
 ```
 
-Other commands: `pnpm sprites`, `pnpm sprites:compare <id>`, `pnpm showcase`, `pnpm perf`, `pnpm dist:dir`
+Other commands: `pnpm sprites`, `pnpm sprites:compare <id>`, `pnpm showcase`, `pnpm perf`, `pnpm eval`, `pnpm dist:dir`
 (unpacked build). In shells that set `ELECTRON_RUN_AS_NODE` (VS Code terminals), unset it before `pnpm dev`.
 
 </details>

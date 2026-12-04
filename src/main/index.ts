@@ -1,13 +1,39 @@
 // Main process entry (plan M0-02…07): single instance, app-wide hardening, the three windows, typed IPC,
 // the stage overlay with its core, tray and the global toggle hotkey.
-import { randomInt } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { app, globalShortcut, ipcMain, Menu, powerMonitor, protocol, screen, session } from 'electron';
+import {
+  app,
+  clipboard,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  net,
+  powerMonitor,
+  protocol,
+  safeStorage,
+  screen,
+  session,
+  shell,
+  utilityProcess,
+} from 'electron';
 import { HOTKEY_REPEAT_QUIET_MS } from '../content/behavior.ts';
+import { BUILTIN_CHARACTERS } from '../content/characters/index.ts';
+import { bandOf } from '../core/mood.ts';
 import { APP_ID } from '../shared/app.ts';
 import { APP_ORIGIN } from '../shared/app-scheme.ts';
 import { CHANNEL } from '../shared/ipc.ts';
 import { WINDOW_ROLES } from '../shared/windows.ts';
+import { AI_WORKER_FILE, aiWorkerEnv, aiWorkerForkOptions, startPerfAiLoad } from './ai-host/worker-process.ts';
+import { PERF_SWITCH_IGNORED, perfAiSwitch } from './ai-host/perf-switch.ts';
+import { startPerfAiUnload } from './ai-host/perf-unload.ts';
+import { registerAiSettingsIpc } from './ai-host/settings-ipc.ts';
+import { createUsageMeter } from './ai-host/usage.ts';
+import { createAiWorker } from './ai-host/worker-lifecycle.ts';
+import { createExternalOpener } from './app/external.ts';
+import { registerOpenLinkIpc } from './app/open-link-ipc.ts';
+import { tzOffsetMin } from './app/time.ts';
+import { createToolHost } from './ai-host/tools.ts';
 import { argValue as argOf, perfSeedArg, userDataDirArg } from './app/argv.ts';
 import { devSurfaces } from './app/dev-build.ts';
 import { isDebugLaunch } from './app/launch-guard.ts';
@@ -15,12 +41,18 @@ import { registerLifecycle } from './app/lifecycle.ts';
 import { loadFxAtlas } from './characters/fx-atlas.ts';
 import { loadRegistry, type CharacterPack } from './characters/registry.ts';
 import { nextCharacter, parseArtLineup, selectCharacters, switchTargets } from './characters/selection.ts';
-import { createTranslator } from './i18n.ts';
+import { ChatController } from './chat/controller.ts';
+import { type PerfChatOpen, startPerfChatOpen } from './chat/perf-open.ts';
+import { registerChatIpc } from './chat/ipc.ts';
+import { ChatTurns } from './chat/turns.ts';
+import { createTranslator, type Locale } from './i18n.ts';
 import { MenuService } from './menu/service.ts';
 import { menuState } from './menu/state.ts';
 import { IpcRouter } from './ipc/handle.ts';
 import { HOTKEYS, HotkeyService, onePerHold } from './services/hotkeys.ts';
 import { createWin32Binding } from './sensors/desktop.win32.ts';
+import { createSystemReader } from './sensors/system.ts';
+import { createWin32SystemBinding } from './sensors/system.win32.ts';
 import { TrayService } from './services/tray.ts';
 import { trayCharacter, type TrayState } from './services/tray-menu.ts';
 import { StageController, stageWindowOptions } from './stage/controller.ts';
@@ -29,6 +61,7 @@ import { connectSensors, ownHandles, type SensingTarget } from './stage/sensing.
 import { openDb } from './storage/db.ts';
 import { MoodBuffer } from './storage/moods.ts';
 import { unsavedStores } from './storage/persistence.ts';
+import { openSecrets } from './storage/secrets.ts';
 import { openSettings, type Settings } from './storage/settings.ts';
 import { APP_SCHEME_PRIVILEGES, handleAppProtocol } from './windows/app-protocol.ts';
 import { WindowManager } from './windows/manager.ts';
@@ -69,7 +102,7 @@ function main(): void {
     console.warn(message);
   };
   const settings = openSettings({ dir: userData, log });
-  const db = openDb({ dir: userData, log });
+  const db = openDb({ dir: userData, log, now: Date.now() });
   const moods = new MoodBuffer({ db, log });
   const unsaved = unsavedStores({ settings, db });
   // The value stays live in each store's `persistence()`: the tray reads it each time its menu opens (M1-23), settings in M5.
@@ -84,7 +117,8 @@ function main(): void {
   };
   const stored = settings.get();
   // Compat mode (S3, ADR 007): software compositing for GPUs that show black instead of transparency. Before ready.
-  if (process.argv.includes('--compat-mode')) app.disableHardwareAcceleration();
+  const compatMode = process.argv.includes('--compat-mode');
+  if (compatMode) app.disableHardwareAcceleration();
   app.setAppUserModelId(APP_ID);
   // Must happen before ready: pages load from app://renderer/<role>/index.html, not file://.
   protocol.registerSchemesAsPrivileged([APP_SCHEME_PRIVILEGES]);
@@ -138,12 +172,15 @@ function main(): void {
 
   const displayForStage = () => screen.getPrimaryDisplay();
   const windows = new WindowManager(paths, () => stageWindowOptions(displayForStage()));
+  // The chat bubble's controller (M2-18) is built in `ready` (keys, the worker and the clipboard need it); the stage
+  // hands it `EndChat` and its post-dispatch sync through these, which do nothing until then.
+  let chat: ChatController | undefined;
   const stage: StageController = new StageController({
     stage: () => windows.windowOf('stage'),
     display: displayForStage,
     cursor: () => screen.getCursorScreenPoint(),
     now: () => Date.now(),
-    tzOffsetMin: () => -new Date().getTimezoneOffset(),
+    tzOffsetMin,
     seed,
     initial: { preset: stored.sizePreset, layer: stored.layer },
     pack: (id) => registry.packs.get(id),
@@ -159,6 +196,12 @@ function main(): void {
     openMenu: (x, y) => menu.open(x, y),
     syncMenu: () => {
       menu.sync();
+    },
+    endChat: () => {
+      chat?.endChat();
+    },
+    syncChat: () => {
+      chat?.sync();
     },
     animCycle: lineup !== undefined || (dev && process.argv.includes('--anim-cycle')),
     ...(fxAtlas.ok ? { fx: fxAtlas.atlas } : {}),
@@ -213,7 +256,10 @@ function main(): void {
     const next = nextCharacter(switchable, stage.heading);
     if (next !== undefined) switchTo(next);
   };
-  const t = createTranslator('uk');
+  // The app's locale: `uk` (SPEC §11 default) until the settings get a language picker (M2-23 / M5); the tray, the
+  // template lines and the chat prompt all read this one value.
+  const appLocale: Locale = 'uk';
+  const t = createTranslator(appLocale);
   const hotkeys = new HotkeyService(globalShortcut);
   let tray: TrayService | undefined;
   /** Read by the tray each time its menu opens (no snapshot to keep fresh). */
@@ -299,7 +345,10 @@ function main(): void {
           switchTo,
           nextCharacter: switchNext,
           showChat: () => {
-            windows.showChat();
+            chat?.open();
+          },
+          explainClipboard: () => {
+            chat?.explainClipboard();
           },
           showSettings: () => {
             windows.showSettings();
@@ -331,11 +380,13 @@ function main(): void {
         onePerHold(() => Date.now(), HOTKEY_REPEAT_QUIET_MS, switchNext),
       );
 
+      /** Dev `--capture-settings` (M2-23): the capture serves the settings channels over its own fake stores. */
+      let settingsCaptured = false;
       // `import.meta.env.DEV` literally here (not only via `dev`): a production build drops this block and its chunks.
       if (import.meta.env.DEV && dev) {
         // Dev-only helpers: open the lazy windows at start; capture the stage over light/dark backdrops.
         if (process.argv.includes('--dev-windows')) {
-          windows.showChat();
+          chat?.open();
           windows.showSettings();
         }
         const captureDir = argValue('capture-stage');
@@ -380,6 +431,30 @@ function main(): void {
           if (argValue('capture-scenario') !== undefined)
             console.warn('[dev] --capture-scenario does nothing without --capture-stage=<dir>');
         }
+        // `--capture-chat=<dir>` (M2-21): the chat bubble page in fixed states, light + dark.
+        const chatCaptureDir = argValue('capture-chat');
+        if (chatCaptureDir !== undefined) {
+          void import('./dev/capture-chat.ts').then(({ captureChatForDev }) => {
+            captureChatForDev({ paths, workArea: () => displayForStage().workArea, t }, chatCaptureDir);
+          });
+        }
+        // `--capture-settings=<dir>` (M2-23): the settings window in fixed states (fake stores), light + dark.
+        const settingsCaptureDir = argValue('capture-settings');
+        if (settingsCaptureDir !== undefined) {
+          settingsCaptured = true;
+          void import('./dev/capture-settings.ts').then(({ captureSettingsForDev }) => {
+            captureSettingsForDev(
+              {
+                ipc,
+                open: () => {
+                  windows.showSettings();
+                },
+                window: () => windows.windowOf('settings'),
+              },
+              settingsCaptureDir,
+            );
+          });
+        }
         // `--capture-menu=<dir>` (M1-31): the radial menu page in fixed states, light + dark, and its open latency.
         const menuCaptureDir = argValue('capture-menu');
         if (menuCaptureDir !== undefined) {
@@ -407,6 +482,208 @@ function main(): void {
         }
       }
 
+      // Built-in AI tools (M2-13): nothing runs at idle — the system reader loads its native binding and starts a timer
+      // only inside a tool call. The chat turns hand it the worker's tool calls; the teardown disposes it (a pending
+      // process sample ends as unavailable).
+      const aiTools = createToolHost({
+        reader: createSystemReader({ loadBinding: createWin32SystemBinding, isOnline: () => net.isOnline() }),
+        memory: db,
+        wallNow: () => Date.now(),
+        log,
+      });
+
+      // Chat + settings AI channels (M2-17) and the chat itself (M2-18, ADR 017). Keys: `safeStorage` works only after
+      // ready; only the chat turns read a key (`getKey`, per turn / probe, into that one worker message); the settings
+      // slice has no `getKey`. The AI worker is forked on the first turn or probe and unloads after `AI_UNLOAD_IDLE_MS`
+      // with no turn and no bubble window (`ai-host/worker-lifecycle.ts`). All removed by `ipc.dispose()` / the
+      // teardown at quit.
+      const secrets = openSecrets({ dir: userData, log, safeStorage });
+      const clock = (): number => performance.now();
+      const worker = createAiWorker({
+        fork: () =>
+          utilityProcess.fork(
+            join(import.meta.dirname, AI_WORKER_FILE),
+            [],
+            aiWorkerForkOptions(aiWorkerEnv(process.env)),
+          ),
+        onMessage: (message) => {
+          // `perf-loaded` answers only the `--perf-ai-load` path, which runs its own worker.
+          if (message.type !== 'perf-loaded') turns.onWorkerMessage(message);
+        },
+        onLost: () => {
+          turns.onWorkerLost();
+        },
+        clock,
+        log,
+      });
+      const turns: ChatTurns = new ChatTurns({
+        settings,
+        secrets,
+        db,
+        tools: aiTools,
+        meter: createUsageMeter(db),
+        worker,
+        clipboard: {
+          readText: () => clipboard.readText(),
+          // Any item at all (an image, files): asked only when there is no text, to tell «not text» from «empty».
+          hasData: async () => (await clipboard.read()).length > 0,
+        },
+        character: () => {
+          const id = BUILTIN_CHARACTERS.find((builtin) => builtin === stage.active);
+          const core = stage.core;
+          // Before the stage's core exists (a switch still loading) the mood is unknown: the neutral band.
+          return id === undefined ? undefined : { id, moodBand: core ? bandOf(core.mood, Date.now()) : 'mid' };
+        },
+        body: (event) => {
+          stage.chatEvent({ type: 'turn', ...event });
+        },
+        push: (payload) => {
+          chat?.stream(payload);
+        },
+        stateChanged: () => {
+          chat?.stateChanged();
+        },
+        t,
+        locale: () => appLocale,
+        now: () => Date.now(),
+        tzOffsetMin,
+        clock,
+        newId: randomUUID,
+        log,
+      });
+      /** `--perf-ai-load` / `--perf-ai-unload` only (M2-20, M2-28): times the bubble's first show. */
+      let perfChat: PerfChatOpen | undefined;
+      chat = new ChatController({
+        window: {
+          create: (bounds, hooks) => {
+            windows.createChat(bounds, compatMode, {
+              ...hooks,
+              onReady: () => {
+                // Read at show time: the perf open's first attempt creates the window before `perfChat` is assigned.
+                perfChat?.shown();
+                hooks.onReady();
+              },
+            });
+          },
+          exists: () => windows.windowOf('chat') !== undefined,
+          place: (bounds) => {
+            windows.placeChat(bounds);
+          },
+          show: () => {
+            windows.showChat();
+          },
+          hide: () => {
+            windows.hideChat();
+          },
+          destroy: () => {
+            windows.destroyChat();
+          },
+          contents: () => windows.windowOf('chat')?.webContents,
+        },
+        stage,
+        workArea: () => displayForStage().workArea,
+        opaque: compatMode,
+        turns,
+        holdWorker: (held) => {
+          worker.hold('window', held);
+        },
+        undoFact: (factId) => aiTools.undoFact(factId),
+        writeClipboard: (text) => {
+          clipboard.writeText(text).catch((error: unknown) => {
+            log(`[chat] copy failed: ${error instanceof Error ? error.name : 'unknown'}`);
+          });
+        },
+        newId: randomUUID,
+        openSettings: (section) => {
+          windows.showSettings(section);
+        },
+        log,
+      });
+      const chatController = chat;
+      if (!settingsCaptured)
+        registerAiSettingsIpc(ipc, {
+          settings,
+          secrets,
+          db,
+          now: () => Date.now(),
+          tzOffsetMin,
+          clock,
+          probe: () => turns.probe(),
+          changed: () => {
+            turns.settingsChanged();
+          },
+        });
+      registerChatIpc(ipc, chatController, clock);
+      registerOpenLinkIpc(ipc, createExternalOpener({ openExternal: (url) => shell.openExternal(url), log }), clock);
+      // `Ctrl+Shift+Space` (D-38): opens the bubble (a held key opens it once).
+      hotkeys.bind(
+        'chat',
+        HOTKEYS.chat,
+        onePerHold(
+          () => Date.now(),
+          HOTKEY_REPEAT_QUIET_MS,
+          () => {
+            chatController.open();
+          },
+        ),
+      );
+
+      // `pnpm perf --ai-load` (M2-02, M2-20, ADR 017, D-41): the AI-loaded state — the bubble open (no turn, no key, no
+      // request) and an AI worker with its providers built — with its cold start timed several times, so the
+      // AI-loaded memory and CPU can be measured. The chat (M2-18) starts its worker lazily instead.
+      // `pnpm perf --ai-unload` (M2-28): the same open bubble, but the chat's own worker loaded, then closed and left
+      // to the product timers (window destroy, idle unload) — the check that unload returns the app to idle.
+      // Both are production switches honoured only with a temp profile (`--user-data-dir`, rules/security.md).
+      const perfSwitch = perfAiSwitch(process.argv, userDataDir.kind === 'dir');
+      if (perfSwitch === 'ignored') console.warn(PERF_SWITCH_IGNORED);
+      const perfAiLoad = perfSwitch === 'load';
+      const perfAiUnload = perfSwitch === 'unload';
+      if (perfAiLoad || perfAiUnload) {
+        perfChat = startPerfChatOpen({
+          open: () => {
+            chatController.open();
+          },
+          isOpen: () => chatController.isOpen,
+          now: () => performance.now(),
+          log: (line) => {
+            console.log(line);
+          },
+        });
+      }
+      const perfAi = perfAiLoad
+        ? startPerfAiLoad({
+            fork: () =>
+              utilityProcess.fork(
+                join(import.meta.dirname, AI_WORKER_FILE),
+                [],
+                aiWorkerForkOptions(aiWorkerEnv(process.env)),
+              ),
+            now: () => performance.now(),
+            log: (line) => {
+              console.log(line);
+            },
+          })
+        : undefined;
+      // Ordering coupling: `startPerfChatOpen` above must run first. Its open creates the bubble window, which holds
+      // the worker (`holdWorker`), so the `perf-load` below forks a held worker and arms no idle unload. The lifecycle
+      // arms `AI_UNLOAD_IDLE_MS` on every post/hold change with nothing holding: a load before the hold (the open still
+      // retrying at startup) arms it, and the retried open's hold clears it, far inside that timeout.
+      const perfUnload = perfAiUnload
+        ? startPerfAiUnload({
+            load: () => worker.post({ type: 'perf-load' }),
+            close: () => {
+              chatController.close();
+            },
+            chatWindow: () => windows.windowOf('chat') !== undefined,
+            workerRunning: () => worker.running,
+            // A turn asked for, or the bubble no longer open (closed by hand): someone used it — never close it for them.
+            userActivity: () => chatController.turnsRequested > 0 || !chatController.isOpen,
+            log: (line) => {
+              console.log(line);
+            },
+          })
+        : undefined;
+
       // `pnpm perf --walk` (M1-34): keep the character crossing its surface so a walk can be measured; the core runs it.
       // Created last, right before the teardown that clears it, so no earlier throw can leave it unregistered.
       const perfWalk = perfWalkArg(process.argv)
@@ -416,6 +693,12 @@ function main(): void {
         : undefined;
 
       return () => {
+        chatController.dispose();
+        worker.dispose();
+        aiTools.dispose();
+        perfAi?.dispose();
+        perfUnload?.dispose();
+        perfChat?.dispose();
         screen.removeListener('display-metrics-changed', onDisplayChanged);
         screen.removeListener('display-added', onDisplayChanged);
         screen.removeListener('display-removed', onDisplayChanged);

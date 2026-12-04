@@ -31,6 +31,27 @@ describe('ESLint main boundary', () => {
     }
   });
 
+  // M2-02 security review m4: the Vercel AI gateway (a string-id model over the network with env credentials) is never
+  // imported, in main or anywhere else; model instances come from the provider packages only (ADR 003 addendum).
+  it.each([
+    ["import { gateway } from 'ai';\nexport { gateway };\n", 'src/main/ai/__lint-fixture__.ts'],
+    ["import { createGateway as g } from 'ai';\nexport { g };\n", 'src/main/ai/__lint-fixture__.ts'],
+    ["import { createGateway } from '@ai-sdk/gateway';\nexport { createGateway };\n", 'src/main/__lint-fixture__.ts'],
+    ["import { gateway } from 'ai';\nexport { gateway };\n", 'src/main/storage/db.ts'],
+    ["import { gateway } from 'ai';\nexport { gateway };\n", 'tools/__lint-fixture__.ts'],
+  ])('%s in %s → boundary[no-gateway]', async (code, file) => {
+    expect(await boundaryTags(code, file)).toEqual(['no-gateway']);
+  });
+
+  it('other ai imports stay allowed in main', async () => {
+    expect(
+      await boundaryTags(
+        "import { streamText } from 'ai';\nexport { streamText };\n",
+        'src/main/ai/__lint-fixture__.ts',
+      ),
+    ).toEqual([]);
+  });
+
   it('storage/db.ts may import node:sqlite and still may not import renderer code', async () => {
     const db = 'src/main/storage/db.ts';
     expect(await boundaryTags("import { DatabaseSync } from 'node:sqlite';\nexport { DatabaseSync };\n", db)).toEqual(

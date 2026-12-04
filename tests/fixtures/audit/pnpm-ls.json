@@ -1,0 +1,808 @@
+[
+  {
+    "name": "pixmates",
+    "version": "0.0.0",
+    "path": "C:\\repo",
+    "private": true,
+    "dependencies": {
+      "@ai-sdk/anthropic": {
+        "from": "@ai-sdk/anthropic",
+        "version": "4.0.111",
+        "resolved": "https://registry.npmjs.org/@ai-sdk/anthropic/-/anthropic-4.0.111.tgz",
+        "path": "C:\\repo\\node_modules\\.pnpm\\@ai-sdk+anthropic@4.0.111_zod@4.6.7\\node_modules\\@ai-sdk/anthropic",
+        "dependencies": {
+          "@ai-sdk/provider": {
+            "from": "@ai-sdk/provider",
+            "version": "4.0.39",
+            "resolved": "https://registry.npmjs.org/@ai-sdk/provider/-/provider-4.0.39.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\@ai-sdk+provider@4.0.39\\node_modules\\@ai-sdk/provider",
+            "dependencies": {
+              "json-schema": {
+                "from": "json-schema",
+                "version": "0.4.0",
+                "resolved": "https://registry.npmjs.org/json-schema/-/json-schema-0.4.0.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\json-schema@0.4.0\\node_modules\\json-schema"
+              }
+            }
+          },
+          "@ai-sdk/provider-utils": {
+            "from": "@ai-sdk/provider-utils",
+            "version": "5.0.85",
+            "resolved": "https://registry.npmjs.org/@ai-sdk/provider-utils/-/provider-utils-5.0.85.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\@ai-sdk+provider-utils@5.0.85_zod@4.6.7\\node_modules\\@ai-sdk/provider-utils",
+            "dependencies": {
+              "@ai-sdk/provider": {
+                "from": "@ai-sdk/provider",
+                "version": "4.0.39",
+                "resolved": "https://registry.npmjs.org/@ai-sdk/provider/-/provider-4.0.39.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\@ai-sdk+provider@4.0.39\\node_modules\\@ai-sdk/provider",
+                "deduped": true,
+                "dedupedDependenciesCount": 1
+              },
+              "@standard-schema/spec": {
+                "from": "@standard-schema/spec",
+                "version": "1.1.0",
+                "resolved": "https://registry.npmjs.org/@standard-schema/spec/-/spec-1.1.0.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\@standard-schema+spec@1.1.0\\node_modules\\@standard-schema/spec"
+              },
+              "@workflow/serde": {
+                "from": "@workflow/serde",
+                "version": "4.1.0",
+                "resolved": "https://registry.npmjs.org/@workflow/serde/-/serde-4.1.0.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\@workflow+serde@4.1.0\\node_modules\\@workflow/serde"
+              },
+              "eventsource-parser": {
+                "from": "eventsource-parser",
+                "version": "3.1.1",
+                "resolved": "https://registry.npmjs.org/eventsource-parser/-/eventsource-parser-3.1.1.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\eventsource-parser@3.1.1\\node_modules\\eventsource-parser"
+              },
+              "zod": {
+                "from": "zod",
+                "version": "4.6.7",
+                "resolved": "https://registry.npmjs.org/zod/-/zod-4.6.7.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\zod@4.6.7\\node_modules\\zod"
+              }
+            }
+          },
+          "zod": {
+            "from": "zod",
+            "version": "4.6.7",
+            "resolved": "https://registry.npmjs.org/zod/-/zod-4.6.7.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\zod@4.6.7\\node_modules\\zod"
+          }
+        }
+      },
+      "@ai-sdk/openai-compatible": {
+        "from": "@ai-sdk/openai-compatible",
+        "version": "3.0.96",
+        "resolved": "https://registry.npmjs.org/@ai-sdk/openai-compatible/-/openai-compatible-3.0.96.tgz",
+        "path": "C:\\repo\\node_modules\\.pnpm\\@ai-sdk+openai-compatible@3.0.96_zod@4.6.7\\node_modules\\@ai-sdk/openai-compatible",
+        "dependencies": {
+          "@ai-sdk/provider": {
+            "from": "@ai-sdk/provider",
+            "version": "4.0.39",
+            "resolved": "https://registry.npmjs.org/@ai-sdk/provider/-/provider-4.0.39.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\@ai-sdk+provider@4.0.39\\node_modules\\@ai-sdk/provider",
+            "deduped": true,
+            "dedupedDependenciesCount": 1
+          },
+          "@ai-sdk/provider-utils": {
+            "from": "@ai-sdk/provider-utils",
+            "version": "5.0.85",
+            "resolved": "https://registry.npmjs.org/@ai-sdk/provider-utils/-/provider-utils-5.0.85.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\@ai-sdk+provider-utils@5.0.85_zod@4.6.7\\node_modules\\@ai-sdk/provider-utils",
+            "deduped": true,
+            "dedupedDependenciesCount": 5
+          },
+          "zod": {
+            "from": "zod",
+            "version": "4.6.7",
+            "resolved": "https://registry.npmjs.org/zod/-/zod-4.6.7.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\zod@4.6.7\\node_modules\\zod"
+          }
+        }
+      },
+      "zod": {
+        "from": "zod",
+        "version": "4.6.7",
+        "resolved": "https://registry.npmjs.org/zod/-/zod-4.6.7.tgz",
+        "path": "C:\\repo\\node_modules\\.pnpm\\zod@4.6.7\\node_modules\\zod"
+      }
+    },
+    "devDependencies": {
+      "eslint": {
+        "from": "eslint",
+        "version": "10.15.0",
+        "resolved": "https://registry.npmjs.org/eslint/-/eslint-10.15.0.tgz",
+        "path": "C:\\repo\\node_modules\\.pnpm\\eslint@10.15.0_jiti@2.7.0_supports-color@7.2.0\\node_modules\\eslint",
+        "dependencies": {
+          "@eslint-community/eslint-utils": {
+            "from": "@eslint-community/eslint-utils",
+            "version": "4.10.1",
+            "resolved": "https://registry.npmjs.org/@eslint-community/eslint-utils/-/eslint-utils-4.10.1.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\@eslint-community+eslint-ut_1fa52f1be37e3a40e932bf2bcad27adc\\node_modules\\@eslint-community/eslint-utils",
+            "dependencies": {
+              "eslint": {
+                "from": "eslint",
+                "version": "10.15.0",
+                "resolved": "https://registry.npmjs.org/eslint/-/eslint-10.15.0.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\eslint@10.15.0_jiti@2.7.0_supports-color@7.2.0\\node_modules\\eslint"
+              },
+              "eslint-visitor-keys": {
+                "from": "eslint-visitor-keys",
+                "version": "3.4.3",
+                "resolved": "https://registry.npmjs.org/eslint-visitor-keys/-/eslint-visitor-keys-3.4.3.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\eslint-visitor-keys@3.4.3\\node_modules\\eslint-visitor-keys"
+              }
+            }
+          },
+          "@eslint-community/regexpp": {
+            "from": "@eslint-community/regexpp",
+            "version": "4.12.3",
+            "resolved": "https://registry.npmjs.org/@eslint-community/regexpp/-/regexpp-4.12.3.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\@eslint-community+regexpp@4.12.3\\node_modules\\@eslint-community/regexpp"
+          },
+          "@eslint/config-array": {
+            "from": "@eslint/config-array",
+            "version": "0.23.6",
+            "resolved": "https://registry.npmjs.org/@eslint/config-array/-/config-array-0.23.6.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\@eslint+config-array@0.23.6_supports-color@7.2.0\\node_modules\\@eslint/config-array",
+            "dependencies": {
+              "@eslint/object-schema": {
+                "from": "@eslint/object-schema",
+                "version": "3.0.5",
+                "resolved": "https://registry.npmjs.org/@eslint/object-schema/-/object-schema-3.0.5.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\@eslint+object-schema@3.0.5\\node_modules\\@eslint/object-schema"
+              },
+              "debug": {
+                "from": "debug",
+                "version": "4.4.3",
+                "resolved": "https://registry.npmjs.org/debug/-/debug-4.4.3.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\debug@4.4.3_supports-color@7.2.0\\node_modules\\debug",
+                "deduped": true,
+                "dedupedDependenciesCount": 3
+              },
+              "minimatch": {
+                "from": "minimatch",
+                "version": "11.0.9",
+                "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.9.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\minimatch@11.0.9\\node_modules\\minimatch",
+                "dependencies": {
+                  "@isaacs/nonrecursive-glob-match": {
+                    "from": "@isaacs/nonrecursive-glob-match",
+                    "version": "1.1.0",
+                    "resolved": "https://registry.npmjs.org/@isaacs/nonrecursive-glob-match/-/nonrecursive-glob-match-1.1.0.tgz",
+                    "path": "C:\\repo\\node_modules\\.pnpm\\@isaacs+nonrecursive-glob-match@1.1.0\\node_modules\\@isaacs/nonrecursive-glob-match"
+                  },
+                  "brace-expansion": {
+                    "from": "brace-expansion",
+                    "version": "5.0.13",
+                    "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-5.0.13.tgz",
+                    "path": "C:\\repo\\node_modules\\.pnpm\\brace-expansion@5.0.13\\node_modules\\brace-expansion",
+                    "deduped": true,
+                    "dedupedDependenciesCount": 1
+                  }
+                }
+              }
+            }
+          },
+          "@eslint/config-helpers": {
+            "from": "@eslint/config-helpers",
+            "version": "0.7.0",
+            "resolved": "https://registry.npmjs.org/@eslint/config-helpers/-/config-helpers-0.7.0.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\@eslint+config-helpers@0.7.0\\node_modules\\@eslint/config-helpers",
+            "dependencies": {
+              "@eslint/core": {
+                "from": "@eslint/core",
+                "version": "1.2.1",
+                "resolved": "https://registry.npmjs.org/@eslint/core/-/core-1.2.1.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\@eslint+core@1.2.1\\node_modules\\@eslint/core",
+                "dependencies": {
+                  "@types/json-schema": {
+                    "from": "@types/json-schema",
+                    "version": "7.0.15",
+                    "resolved": "https://registry.npmjs.org/@types/json-schema/-/json-schema-7.0.15.tgz",
+                    "path": "C:\\repo\\node_modules\\.pnpm\\@types+json-schema@7.0.15\\node_modules\\@types/json-schema"
+                  }
+                }
+              }
+            }
+          },
+          "@eslint/core": {
+            "from": "@eslint/core",
+            "version": "1.2.1",
+            "resolved": "https://registry.npmjs.org/@eslint/core/-/core-1.2.1.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\@eslint+core@1.2.1\\node_modules\\@eslint/core",
+            "deduped": true,
+            "dedupedDependenciesCount": 1
+          },
+          "@eslint/plugin-kit": {
+            "from": "@eslint/plugin-kit",
+            "version": "0.7.3",
+            "resolved": "https://registry.npmjs.org/@eslint/plugin-kit/-/plugin-kit-0.7.3.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\@eslint+plugin-kit@0.7.3\\node_modules\\@eslint/plugin-kit",
+            "dependencies": {
+              "@eslint/core": {
+                "from": "@eslint/core",
+                "version": "1.2.1",
+                "resolved": "https://registry.npmjs.org/@eslint/core/-/core-1.2.1.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\@eslint+core@1.2.1\\node_modules\\@eslint/core",
+                "deduped": true,
+                "dedupedDependenciesCount": 1
+              },
+              "levn": {
+                "from": "levn",
+                "version": "0.4.1",
+                "resolved": "https://registry.npmjs.org/levn/-/levn-0.4.1.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\levn@0.4.1\\node_modules\\levn",
+                "dependencies": {
+                  "prelude-ls": {
+                    "from": "prelude-ls",
+                    "version": "1.2.1",
+                    "resolved": "https://registry.npmjs.org/prelude-ls/-/prelude-ls-1.2.1.tgz",
+                    "path": "C:\\repo\\node_modules\\.pnpm\\prelude-ls@1.2.1\\node_modules\\prelude-ls"
+                  },
+                  "type-check": {
+                    "from": "type-check",
+                    "version": "0.4.0",
+                    "resolved": "https://registry.npmjs.org/type-check/-/type-check-0.4.0.tgz",
+                    "path": "C:\\repo\\node_modules\\.pnpm\\type-check@0.4.0\\node_modules\\type-check",
+                    "dependencies": {
+                      "prelude-ls": {
+                        "from": "prelude-ls",
+                        "version": "1.2.1",
+                        "resolved": "https://registry.npmjs.org/prelude-ls/-/prelude-ls-1.2.1.tgz",
+                        "path": "C:\\repo\\node_modules\\.pnpm\\prelude-ls@1.2.1\\node_modules\\prelude-ls"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "@humanfs/node": {
+            "from": "@humanfs/node",
+            "version": "0.16.8",
+            "resolved": "https://registry.npmjs.org/@humanfs/node/-/node-0.16.8.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\@humanfs+node@0.16.8\\node_modules\\@humanfs/node",
+            "dependencies": {
+              "@humanfs/core": {
+                "from": "@humanfs/core",
+                "version": "0.19.2",
+                "resolved": "https://registry.npmjs.org/@humanfs/core/-/core-0.19.2.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\@humanfs+core@0.19.2\\node_modules\\@humanfs/core",
+                "dependencies": {
+                  "@humanfs/types": {
+                    "from": "@humanfs/types",
+                    "version": "0.15.0",
+                    "resolved": "https://registry.npmjs.org/@humanfs/types/-/types-0.15.0.tgz",
+                    "path": "C:\\repo\\node_modules\\.pnpm\\@humanfs+types@0.15.0\\node_modules\\@humanfs/types"
+                  }
+                }
+              },
+              "@humanfs/types": {
+                "from": "@humanfs/types",
+                "version": "0.15.0",
+                "resolved": "https://registry.npmjs.org/@humanfs/types/-/types-0.15.0.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\@humanfs+types@0.15.0\\node_modules\\@humanfs/types"
+              },
+              "@humanwhocodes/retry": {
+                "from": "@humanwhocodes/retry",
+                "version": "0.4.3",
+                "resolved": "https://registry.npmjs.org/@humanwhocodes/retry/-/retry-0.4.3.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\@humanwhocodes+retry@0.4.3\\node_modules\\@humanwhocodes/retry"
+              }
+            }
+          },
+          "@humanwhocodes/module-importer": {
+            "from": "@humanwhocodes/module-importer",
+            "version": "1.0.1",
+            "resolved": "https://registry.npmjs.org/@humanwhocodes/module-importer/-/module-importer-1.0.1.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\@humanwhocodes+module-importer@1.0.1\\node_modules\\@humanwhocodes/module-importer"
+          },
+          "@humanwhocodes/retry": {
+            "from": "@humanwhocodes/retry",
+            "version": "0.4.3",
+            "resolved": "https://registry.npmjs.org/@humanwhocodes/retry/-/retry-0.4.3.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\@humanwhocodes+retry@0.4.3\\node_modules\\@humanwhocodes/retry"
+          },
+          "@types/estree": {
+            "from": "@types/estree",
+            "version": "1.0.10",
+            "resolved": "https://registry.npmjs.org/@types/estree/-/estree-1.0.10.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\@types+estree@1.0.10\\node_modules\\@types/estree"
+          },
+          "ajv": {
+            "from": "ajv",
+            "version": "6.15.0",
+            "resolved": "https://registry.npmjs.org/ajv/-/ajv-6.15.0.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\ajv@6.15.0\\node_modules\\ajv",
+            "dependencies": {
+              "fast-deep-equal": {
+                "from": "fast-deep-equal",
+                "version": "3.1.3",
+                "resolved": "https://registry.npmjs.org/fast-deep-equal/-/fast-deep-equal-3.1.3.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\fast-deep-equal@3.1.3\\node_modules\\fast-deep-equal"
+              },
+              "fast-json-stable-stringify": {
+                "from": "fast-json-stable-stringify",
+                "version": "2.1.0",
+                "resolved": "https://registry.npmjs.org/fast-json-stable-stringify/-/fast-json-stable-stringify-2.1.0.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\fast-json-stable-stringify@2.1.0\\node_modules\\fast-json-stable-stringify"
+              },
+              "json-schema-traverse": {
+                "from": "json-schema-traverse",
+                "version": "0.4.1",
+                "resolved": "https://registry.npmjs.org/json-schema-traverse/-/json-schema-traverse-0.4.1.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\json-schema-traverse@0.4.1\\node_modules\\json-schema-traverse"
+              },
+              "uri-js": {
+                "from": "uri-js",
+                "version": "4.4.1",
+                "resolved": "https://registry.npmjs.org/uri-js/-/uri-js-4.4.1.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\uri-js@4.4.1\\node_modules\\uri-js",
+                "dependencies": {
+                  "punycode": {
+                    "from": "punycode",
+                    "version": "2.3.1",
+                    "resolved": "https://registry.npmjs.org/punycode/-/punycode-2.3.1.tgz",
+                    "path": "C:\\repo\\node_modules\\.pnpm\\punycode@2.3.1\\node_modules\\punycode"
+                  }
+                }
+              }
+            }
+          },
+          "cross-spawn": {
+            "from": "cross-spawn",
+            "version": "7.0.6",
+            "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.0.6.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\cross-spawn@7.0.6\\node_modules\\cross-spawn",
+            "deduped": true,
+            "dedupedDependenciesCount": 5
+          },
+          "debug": {
+            "from": "debug",
+            "version": "4.4.3",
+            "resolved": "https://registry.npmjs.org/debug/-/debug-4.4.3.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\debug@4.4.3_supports-color@7.2.0\\node_modules\\debug",
+            "deduped": true,
+            "dedupedDependenciesCount": 3
+          },
+          "escape-string-regexp": {
+            "from": "escape-string-regexp",
+            "version": "4.0.0",
+            "resolved": "https://registry.npmjs.org/escape-string-regexp/-/escape-string-regexp-4.0.0.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\escape-string-regexp@4.0.0\\node_modules\\escape-string-regexp"
+          },
+          "eslint-scope": {
+            "from": "eslint-scope",
+            "version": "9.1.2",
+            "resolved": "https://registry.npmjs.org/eslint-scope/-/eslint-scope-9.1.2.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\eslint-scope@9.1.2\\node_modules\\eslint-scope",
+            "dependencies": {
+              "@types/esrecurse": {
+                "from": "@types/esrecurse",
+                "version": "4.3.1",
+                "resolved": "https://registry.npmjs.org/@types/esrecurse/-/esrecurse-4.3.1.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\@types+esrecurse@4.3.1\\node_modules\\@types/esrecurse"
+              },
+              "@types/estree": {
+                "from": "@types/estree",
+                "version": "1.0.10",
+                "resolved": "https://registry.npmjs.org/@types/estree/-/estree-1.0.10.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\@types+estree@1.0.10\\node_modules\\@types/estree"
+              },
+              "esrecurse": {
+                "from": "esrecurse",
+                "version": "4.3.0",
+                "resolved": "https://registry.npmjs.org/esrecurse/-/esrecurse-4.3.0.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\esrecurse@4.3.0\\node_modules\\esrecurse",
+                "dependencies": {
+                  "estraverse": {
+                    "from": "estraverse",
+                    "version": "5.3.0",
+                    "resolved": "https://registry.npmjs.org/estraverse/-/estraverse-5.3.0.tgz",
+                    "path": "C:\\repo\\node_modules\\.pnpm\\estraverse@5.3.0\\node_modules\\estraverse"
+                  }
+                }
+              },
+              "estraverse": {
+                "from": "estraverse",
+                "version": "5.3.0",
+                "resolved": "https://registry.npmjs.org/estraverse/-/estraverse-5.3.0.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\estraverse@5.3.0\\node_modules\\estraverse"
+              }
+            }
+          },
+          "eslint-visitor-keys": {
+            "from": "eslint-visitor-keys",
+            "version": "5.0.1",
+            "resolved": "https://registry.npmjs.org/eslint-visitor-keys/-/eslint-visitor-keys-5.0.1.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\eslint-visitor-keys@5.0.1\\node_modules\\eslint-visitor-keys"
+          },
+          "espree": {
+            "from": "espree",
+            "version": "11.2.0",
+            "resolved": "https://registry.npmjs.org/espree/-/espree-11.2.0.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\espree@11.2.0\\node_modules\\espree",
+            "dependencies": {
+              "acorn": {
+                "from": "acorn",
+                "version": "8.19.0",
+                "resolved": "https://registry.npmjs.org/acorn/-/acorn-8.19.0.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\acorn@8.19.0\\node_modules\\acorn"
+              },
+              "acorn-jsx": {
+                "from": "acorn-jsx",
+                "version": "5.3.2",
+                "resolved": "https://registry.npmjs.org/acorn-jsx/-/acorn-jsx-5.3.2.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\acorn-jsx@5.3.2_acorn@8.19.0\\node_modules\\acorn-jsx",
+                "dependencies": {
+                  "acorn": {
+                    "from": "acorn",
+                    "version": "8.19.0",
+                    "resolved": "https://registry.npmjs.org/acorn/-/acorn-8.19.0.tgz",
+                    "path": "C:\\repo\\node_modules\\.pnpm\\acorn@8.19.0\\node_modules\\acorn"
+                  }
+                }
+              },
+              "eslint-visitor-keys": {
+                "from": "eslint-visitor-keys",
+                "version": "5.0.1",
+                "resolved": "https://registry.npmjs.org/eslint-visitor-keys/-/eslint-visitor-keys-5.0.1.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\eslint-visitor-keys@5.0.1\\node_modules\\eslint-visitor-keys"
+              }
+            }
+          },
+          "esquery": {
+            "from": "esquery",
+            "version": "1.7.0",
+            "resolved": "https://registry.npmjs.org/esquery/-/esquery-1.7.0.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\esquery@1.7.0\\node_modules\\esquery",
+            "dependencies": {
+              "estraverse": {
+                "from": "estraverse",
+                "version": "5.3.0",
+                "resolved": "https://registry.npmjs.org/estraverse/-/estraverse-5.3.0.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\estraverse@5.3.0\\node_modules\\estraverse"
+              }
+            }
+          },
+          "esutils": {
+            "from": "esutils",
+            "version": "2.0.3",
+            "resolved": "https://registry.npmjs.org/esutils/-/esutils-2.0.3.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\esutils@2.0.3\\node_modules\\esutils"
+          },
+          "fast-deep-equal": {
+            "from": "fast-deep-equal",
+            "version": "3.1.3",
+            "resolved": "https://registry.npmjs.org/fast-deep-equal/-/fast-deep-equal-3.1.3.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\fast-deep-equal@3.1.3\\node_modules\\fast-deep-equal"
+          },
+          "file-entry-cache": {
+            "from": "file-entry-cache",
+            "version": "11.1.5",
+            "resolved": "https://registry.npmjs.org/file-entry-cache/-/file-entry-cache-11.1.5.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\file-entry-cache@11.1.5\\node_modules\\file-entry-cache",
+            "dependencies": {
+              "flat-cache": {
+                "from": "flat-cache",
+                "version": "6.1.23",
+                "resolved": "https://registry.npmjs.org/flat-cache/-/flat-cache-6.1.23.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\flat-cache@6.1.23\\node_modules\\flat-cache",
+                "dependencies": {
+                  "cacheable": {
+                    "from": "cacheable",
+                    "version": "2.5.0",
+                    "resolved": "https://registry.npmjs.org/cacheable/-/cacheable-2.5.0.tgz",
+                    "path": "C:\\repo\\node_modules\\.pnpm\\cacheable@2.5.0\\node_modules\\cacheable",
+                    "dependencies": {
+                      "@cacheable/memory": {
+                        "from": "@cacheable/memory",
+                        "version": "2.2.0",
+                        "resolved": "https://registry.npmjs.org/@cacheable/memory/-/memory-2.2.0.tgz",
+                        "path": "C:\\repo\\node_modules\\.pnpm\\@cacheable+memory@2.2.0\\node_modules\\@cacheable/memory",
+                        "dependencies": {
+                          "@cacheable/utils": {
+                            "from": "@cacheable/utils",
+                            "version": "2.5.0",
+                            "resolved": "https://registry.npmjs.org/@cacheable/utils/-/utils-2.5.0.tgz",
+                            "path": "C:\\repo\\node_modules\\.pnpm\\@cacheable+utils@2.5.0\\node_modules\\@cacheable/utils",
+                            "dependencies": {
+                              "hashery": {
+                                "from": "hashery",
+                                "version": "1.5.1",
+                                "resolved": "https://registry.npmjs.org/hashery/-/hashery-1.5.1.tgz",
+                                "path": "C:\\repo\\node_modules\\.pnpm\\hashery@1.5.1\\node_modules\\hashery",
+                                "dependencies": {
+                                  "hookified": {
+                                    "from": "hookified",
+                                    "version": "1.15.1",
+                                    "resolved": "https://registry.npmjs.org/hookified/-/hookified-1.15.1.tgz",
+                                    "path": "C:\\repo\\node_modules\\.pnpm\\hookified@1.15.1\\node_modules\\hookified"
+                                  }
+                                }
+                              },
+                              "keyv": {
+                                "from": "keyv",
+                                "version": "5.6.0",
+                                "resolved": "https://registry.npmjs.org/keyv/-/keyv-5.6.0.tgz",
+                                "path": "C:\\repo\\node_modules\\.pnpm\\keyv@5.6.0\\node_modules\\keyv",
+                                "dependencies": {
+                                  "@keyv/serialize": {
+                                    "from": "@keyv/serialize",
+                                    "version": "1.1.1",
+                                    "resolved": "https://registry.npmjs.org/@keyv/serialize/-/serialize-1.1.1.tgz",
+                                    "path": "C:\\repo\\node_modules\\.pnpm\\@keyv+serialize@1.1.1\\node_modules\\@keyv/serialize"
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "@keyv/bigmap": {
+                            "from": "@keyv/bigmap",
+                            "version": "1.3.1",
+                            "resolved": "https://registry.npmjs.org/@keyv/bigmap/-/bigmap-1.3.1.tgz",
+                            "path": "C:\\repo\\node_modules\\.pnpm\\@keyv+bigmap@1.3.1_keyv@5.6.0\\node_modules\\@keyv/bigmap",
+                            "dependencies": {
+                              "hashery": {
+                                "from": "hashery",
+                                "version": "1.5.1",
+                                "resolved": "https://registry.npmjs.org/hashery/-/hashery-1.5.1.tgz",
+                                "path": "C:\\repo\\node_modules\\.pnpm\\hashery@1.5.1\\node_modules\\hashery",
+                                "deduped": true,
+                                "dedupedDependenciesCount": 1
+                              },
+                              "hookified": {
+                                "from": "hookified",
+                                "version": "1.15.1",
+                                "resolved": "https://registry.npmjs.org/hookified/-/hookified-1.15.1.tgz",
+                                "path": "C:\\repo\\node_modules\\.pnpm\\hookified@1.15.1\\node_modules\\hookified"
+                              },
+                              "keyv": {
+                                "from": "keyv",
+                                "version": "5.6.0",
+                                "resolved": "https://registry.npmjs.org/keyv/-/keyv-5.6.0.tgz",
+                                "path": "C:\\repo\\node_modules\\.pnpm\\keyv@5.6.0\\node_modules\\keyv",
+                                "deduped": true,
+                                "dedupedDependenciesCount": 1
+                              }
+                            }
+                          },
+                          "hookified": {
+                            "from": "hookified",
+                            "version": "1.15.1",
+                            "resolved": "https://registry.npmjs.org/hookified/-/hookified-1.15.1.tgz",
+                            "path": "C:\\repo\\node_modules\\.pnpm\\hookified@1.15.1\\node_modules\\hookified"
+                          },
+                          "keyv": {
+                            "from": "keyv",
+                            "version": "5.6.0",
+                            "resolved": "https://registry.npmjs.org/keyv/-/keyv-5.6.0.tgz",
+                            "path": "C:\\repo\\node_modules\\.pnpm\\keyv@5.6.0\\node_modules\\keyv",
+                            "deduped": true,
+                            "dedupedDependenciesCount": 1
+                          }
+                        }
+                      },
+                      "@cacheable/utils": {
+                        "from": "@cacheable/utils",
+                        "version": "2.5.0",
+                        "resolved": "https://registry.npmjs.org/@cacheable/utils/-/utils-2.5.0.tgz",
+                        "path": "C:\\repo\\node_modules\\.pnpm\\@cacheable+utils@2.5.0\\node_modules\\@cacheable/utils",
+                        "deduped": true,
+                        "dedupedDependenciesCount": 4
+                      },
+                      "hookified": {
+                        "from": "hookified",
+                        "version": "1.15.1",
+                        "resolved": "https://registry.npmjs.org/hookified/-/hookified-1.15.1.tgz",
+                        "path": "C:\\repo\\node_modules\\.pnpm\\hookified@1.15.1\\node_modules\\hookified"
+                      },
+                      "keyv": {
+                        "from": "keyv",
+                        "version": "5.6.0",
+                        "resolved": "https://registry.npmjs.org/keyv/-/keyv-5.6.0.tgz",
+                        "path": "C:\\repo\\node_modules\\.pnpm\\keyv@5.6.0\\node_modules\\keyv",
+                        "deduped": true,
+                        "dedupedDependenciesCount": 1
+                      },
+                      "qified": {
+                        "from": "qified",
+                        "version": "0.10.1",
+                        "resolved": "https://registry.npmjs.org/qified/-/qified-0.10.1.tgz",
+                        "path": "C:\\repo\\node_modules\\.pnpm\\qified@0.10.1\\node_modules\\qified",
+                        "dependencies": {
+                          "hookified": {
+                            "from": "hookified",
+                            "version": "2.2.0",
+                            "resolved": "https://registry.npmjs.org/hookified/-/hookified-2.2.0.tgz",
+                            "path": "C:\\repo\\node_modules\\.pnpm\\hookified@2.2.0\\node_modules\\hookified"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "flatted": {
+                    "from": "flatted",
+                    "version": "3.4.4",
+                    "resolved": "https://registry.npmjs.org/flatted/-/flatted-3.4.4.tgz",
+                    "path": "C:\\repo\\node_modules\\.pnpm\\flatted@3.4.4\\node_modules\\flatted"
+                  },
+                  "hookified": {
+                    "from": "hookified",
+                    "version": "1.15.1",
+                    "resolved": "https://registry.npmjs.org/hookified/-/hookified-1.15.1.tgz",
+                    "path": "C:\\repo\\node_modules\\.pnpm\\hookified@1.15.1\\node_modules\\hookified"
+                  }
+                }
+              }
+            }
+          },
+          "find-up": {
+            "from": "find-up",
+            "version": "5.0.0",
+            "resolved": "https://registry.npmjs.org/find-up/-/find-up-5.0.0.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\find-up@5.0.0\\node_modules\\find-up",
+            "dependencies": {
+              "locate-path": {
+                "from": "locate-path",
+                "version": "6.0.0",
+                "resolved": "https://registry.npmjs.org/locate-path/-/locate-path-6.0.0.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\locate-path@6.0.0\\node_modules\\locate-path",
+                "dependencies": {
+                  "p-locate": {
+                    "from": "p-locate",
+                    "version": "5.0.0",
+                    "resolved": "https://registry.npmjs.org/p-locate/-/p-locate-5.0.0.tgz",
+                    "path": "C:\\repo\\node_modules\\.pnpm\\p-locate@5.0.0\\node_modules\\p-locate",
+                    "dependencies": {
+                      "p-limit": {
+                        "from": "p-limit",
+                        "version": "3.1.0",
+                        "resolved": "https://registry.npmjs.org/p-limit/-/p-limit-3.1.0.tgz",
+                        "path": "C:\\repo\\node_modules\\.pnpm\\p-limit@3.1.0\\node_modules\\p-limit",
+                        "deduped": true,
+                        "dedupedDependenciesCount": 1
+                      }
+                    }
+                  }
+                }
+              },
+              "path-exists": {
+                "from": "path-exists",
+                "version": "4.0.0",
+                "resolved": "https://registry.npmjs.org/path-exists/-/path-exists-4.0.0.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\path-exists@4.0.0\\node_modules\\path-exists"
+              }
+            }
+          },
+          "glob-parent": {
+            "from": "glob-parent",
+            "version": "6.0.2",
+            "resolved": "https://registry.npmjs.org/glob-parent/-/glob-parent-6.0.2.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\glob-parent@6.0.2\\node_modules\\glob-parent",
+            "dependencies": {
+              "is-glob": {
+                "from": "is-glob",
+                "version": "4.0.3",
+                "resolved": "https://registry.npmjs.org/is-glob/-/is-glob-4.0.3.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\is-glob@4.0.3\\node_modules\\is-glob",
+                "dependencies": {
+                  "is-extglob": {
+                    "from": "is-extglob",
+                    "version": "2.1.1",
+                    "resolved": "https://registry.npmjs.org/is-extglob/-/is-extglob-2.1.1.tgz",
+                    "path": "C:\\repo\\node_modules\\.pnpm\\is-extglob@2.1.1\\node_modules\\is-extglob"
+                  }
+                }
+              }
+            }
+          },
+          "ignore": {
+            "from": "ignore",
+            "version": "5.3.2",
+            "resolved": "https://registry.npmjs.org/ignore/-/ignore-5.3.2.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\ignore@5.3.2\\node_modules\\ignore"
+          },
+          "imurmurhash": {
+            "from": "imurmurhash",
+            "version": "0.1.4",
+            "resolved": "https://registry.npmjs.org/imurmurhash/-/imurmurhash-0.1.4.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\imurmurhash@0.1.4\\node_modules\\imurmurhash"
+          },
+          "is-glob": {
+            "from": "is-glob",
+            "version": "4.0.3",
+            "resolved": "https://registry.npmjs.org/is-glob/-/is-glob-4.0.3.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\is-glob@4.0.3\\node_modules\\is-glob",
+            "deduped": true,
+            "dedupedDependenciesCount": 1
+          },
+          "jiti": {
+            "from": "jiti",
+            "version": "2.7.0",
+            "resolved": "https://registry.npmjs.org/jiti/-/jiti-2.7.0.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\jiti@2.7.0\\node_modules\\jiti"
+          },
+          "json-stable-stringify-without-jsonify": {
+            "from": "json-stable-stringify-without-jsonify",
+            "version": "1.0.1",
+            "resolved": "https://registry.npmjs.org/json-stable-stringify-without-jsonify/-/json-stable-stringify-without-jsonify-1.0.1.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\json-stable-stringify-without-jsonify@1.0.1\\node_modules\\json-stable-stringify-without-jsonify"
+          },
+          "minimatch": {
+            "from": "minimatch",
+            "version": "11.0.9",
+            "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.9.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\minimatch@11.0.9\\node_modules\\minimatch",
+            "deduped": true,
+            "dedupedDependenciesCount": 2
+          },
+          "natural-compare": {
+            "from": "natural-compare",
+            "version": "1.4.0",
+            "resolved": "https://registry.npmjs.org/natural-compare/-/natural-compare-1.4.0.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\natural-compare@1.4.0\\node_modules\\natural-compare"
+          },
+          "optionator": {
+            "from": "optionator",
+            "version": "0.9.4",
+            "resolved": "https://registry.npmjs.org/optionator/-/optionator-0.9.4.tgz",
+            "path": "C:\\repo\\node_modules\\.pnpm\\optionator@0.9.4\\node_modules\\optionator",
+            "dependencies": {
+              "deep-is": {
+                "from": "deep-is",
+                "version": "0.1.4",
+                "resolved": "https://registry.npmjs.org/deep-is/-/deep-is-0.1.4.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\deep-is@0.1.4\\node_modules\\deep-is"
+              },
+              "fast-levenshtein": {
+                "from": "fast-levenshtein",
+                "version": "2.0.6",
+                "resolved": "https://registry.npmjs.org/fast-levenshtein/-/fast-levenshtein-2.0.6.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\fast-levenshtein@2.0.6\\node_modules\\fast-levenshtein"
+              },
+              "levn": {
+                "from": "levn",
+                "version": "0.4.1",
+                "resolved": "https://registry.npmjs.org/levn/-/levn-0.4.1.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\levn@0.4.1\\node_modules\\levn",
+                "deduped": true,
+                "dedupedDependenciesCount": 3
+              },
+              "prelude-ls": {
+                "from": "prelude-ls",
+                "version": "1.2.1",
+                "resolved": "https://registry.npmjs.org/prelude-ls/-/prelude-ls-1.2.1.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\prelude-ls@1.2.1\\node_modules\\prelude-ls"
+              },
+              "type-check": {
+                "from": "type-check",
+                "version": "0.4.0",
+                "resolved": "https://registry.npmjs.org/type-check/-/type-check-0.4.0.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\type-check@0.4.0\\node_modules\\type-check",
+                "deduped": true,
+                "dedupedDependenciesCount": 1
+              },
+              "word-wrap": {
+                "from": "word-wrap",
+                "version": "1.2.5",
+                "resolved": "https://registry.npmjs.org/word-wrap/-/word-wrap-1.2.5.tgz",
+                "path": "C:\\repo\\node_modules\\.pnpm\\word-wrap@1.2.5\\node_modules\\word-wrap"
+              }
+            }
+          }
+        }
+      },
+      "react": {
+        "from": "react",
+        "version": "19.3.1",
+        "resolved": "https://registry.npmjs.org/react/-/react-19.3.1.tgz",
+        "path": "C:\\repo\\node_modules\\.pnpm\\react@19.3.1\\node_modules\\react"
+      }
+    }
+  }
+]

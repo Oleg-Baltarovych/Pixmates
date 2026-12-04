@@ -10,7 +10,8 @@ import { MENU_GALLERY } from '../../content/menu.ts';
 import type { Translate } from '../../i18n/translator.ts';
 import type { MenuAction, MenuApi, PayloadOf } from '../../shared/ipc.ts';
 import { galleryPanel, radialLayout, type Size } from '../../shared/radial-layout.ts';
-import { Icon, type IconName } from './icons.tsx';
+import { cx } from '../shared/cx.ts';
+import { Icon, type IconName } from '../shared/icons.tsx';
 import styles from './Menu.module.css';
 
 type MenuState = PayloadOf<'menu:state'>;
@@ -70,9 +71,6 @@ function moveFocus(key: string, shift: boolean, index: number, n: number, column
       return undefined;
   }
 }
-
-/** Class names that are set (CSS-module lookups are `string | undefined` under `noUncheckedIndexedAccess`). */
-const cx = (...names: readonly (string | false | undefined)[]): string => names.filter(Boolean).join(' ');
 
 /** `nameKey` is a message key by contract (`menu:state`), so every cell has a name. */
 const nameOf = (t: Translate, cell: Cell): string => t(cell.nameKey);

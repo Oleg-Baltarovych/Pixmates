@@ -5,6 +5,7 @@
 import type { Direction, Motion, PathSegment } from '../shared/motion.ts';
 import type { Facing } from '../shared/pack.ts';
 import type { SharedActivityId } from '../content/activities.ts';
+import type { AiActionId } from '../content/ai-actions.ts';
 import type { OwnActivityId } from '../content/characters/index.ts';
 
 export type { Direction, Motion, PathSegment };
@@ -277,6 +278,26 @@ type SwitchOut =
 type SwitchIn =
   { readonly mode: 'poof' } | (SwitchWalk & { readonly mode: 'walk'; readonly x0: number; readonly x1: number });
 
+/** Which side of the character the chat bubble sits on (main places it, ADR 017); the chat body faces it. */
+export const CHAT_SIDES = ['left', 'right'] as const satisfies readonly Direction[];
+export type ChatSide = (typeof CHAT_SIDES)[number];
+
+/**
+ * What the chat body shows (plan M2 Design → Core → Engine): attending, thinking (waiting, running tools), talking
+ * (opens with the reply's emotion for `CHAT_EMOTION_HOLD_MS` when there is one, `until` = the beat's end, then the
+ * talk body with `until` null), acting (the reply's action once, `until` = its `holdMs`, then attending).
+ */
+export type ChatPhase = 'listening' | 'thinking' | 'talking' | 'acting';
+
+/**
+ * The open chat (`core/chat.ts`): it outlives a drag, fall and landing (the body resumes the phase after them) and ends
+ * on close, hidden or a switch. `phase` = where the turn is, which the body resumes (an action is never replayed).
+ */
+export interface ChatSession {
+  readonly side: ChatSide;
+  readonly phase: Exclude<ChatPhase, 'acting'>;
+}
+
 /**
  * SPEC §4.1 states as built in M1 (run/climb/hang/peek wait for the M1b art pass; talk/think/focus for M2/M3).
  * `turn` plays forward before a walk and reversed after it (`then: front`); a walk lasts `since` → `until` (arrival).
@@ -314,6 +335,11 @@ export type Behavior =
   | (Open & { readonly kind: 'sleep' })
   /** Radial menu open: attending, front-facing (SPEC §4.1, priority 60). */
   | (Open & { readonly kind: 'menu' })
+  /**
+   * Chat open (priority 62, M2-07): the shown `anim` and `facing` are kept so a re-show and the "same pose" action
+   * fallback need nothing else; `until` per `ChatPhase`. Only entered with `CoreState.chat` set.
+   */
+  | (Open & { readonly kind: 'chat'; readonly phase: ChatPhase; readonly anim: AnimName; readonly facing: Facing })
   /** The old character leaving for `to` (already loaded); `until` = the poof's swap or the end of the current leg. */
   | (Timed & { readonly kind: 'switch_out'; readonly to: Arrival } & SwitchOut)
   /** The new character arriving (committed); `until` = the end of the cover cloud or the walk-in arrival. */
@@ -326,7 +352,7 @@ export type BehaviorKind = Behavior['kind'];
  * Rows of the SPEC §4.1 priority table M1 uses (numbers in `content/behavior.ts` `PRIORITY`). `activity` is the
  * baseline row («нічого»): every resting or travelling state runs at it. M3/M4 add system and dev reaction rows.
  */
-export type Interrupt = 'drag' | 'hidden' | 'switch' | 'menu' | 'cursor' | 'sleep' | 'activity';
+export type Interrupt = 'drag' | 'hidden' | 'switch' | 'chat' | 'menu' | 'cursor' | 'sleep' | 'activity';
 
 /**
  * After a wake from `sleep` / `hidden` (desktop sensing was off, SPEC §4.2) the next activity pick waits for the first
@@ -351,6 +377,8 @@ export interface CoreState {
   readonly presence: Presence;
   /** A requested switch not yet on stage (`core/switch.ts`); null = none. */
   readonly switching: SwitchRequest | null;
+  /** The open chat (`core/chat.ts`); null = closed. Set whenever `behavior` is `chat`. */
+  readonly chat: ChatSession | null;
   /** Last start of each activity picked so far, newest first, one entry per id (recency penalty + cooldowns). */
   readonly recent: readonly RecentActivity[];
   /** Whether the stage window currently lets clicks through (main mirrors it with setIgnoreMouseEvents). */
@@ -402,7 +430,17 @@ export type CoreEvent =
       readonly anims: readonly AnimName[];
     }
   | { readonly type: 'character-loaded'; readonly id: CharacterId; readonly ok: false }
-  | { readonly type: 'menu-closed' };
+  | { readonly type: 'menu-closed' }
+  /** The chat bubble opened beside the character on `side` (again: it moved), or closed (plan M2 Design → Core). */
+  | { readonly type: 'chat'; readonly op: 'open'; readonly side: ChatSide }
+  | { readonly type: 'chat'; readonly op: 'close' }
+  /**
+   * One per turn phase, never per chunk: the model is working (thinking, tools), `say` started streaming with the
+   * reply's `emotion` (a pack anim or `neutral`; null = none yet), the reply ended with its optional `action`.
+   */
+  | { readonly type: 'turn'; readonly phase: 'thinking' }
+  | { readonly type: 'turn'; readonly phase: 'talking'; readonly emotion: string | null }
+  | { readonly type: 'turn'; readonly phase: 'done'; readonly action: AiActionId | null };
 
 export type CoreEventType = CoreEvent['type'];
 
@@ -445,6 +483,12 @@ export type Effect =
   | { readonly type: 'PersistMood'; readonly id: CharacterId; readonly mood: MoodState }
   | { readonly type: 'PersistActive'; readonly id: CharacterId }
   | { readonly type: 'SetSensing'; readonly desktop: SensingRate; readonly idle: Exclude<SensingRate, 'off'> }
+  /**
+   * The core ended the open chat (M2-07): the stage was hidden, a switch started (also: a chat opened while either is
+   * on), or the user went away (lock / suspend). Main aborts the turn in flight and closes the bubble (M2-18);
+   * idempotent there (a refused open while hidden re-emits it). A user close needs none.
+   */
+  | { readonly type: 'EndChat'; readonly reason: 'hidden' | 'switch' | 'away' }
   | { readonly type: 'Rejected'; readonly event: CoreEventType; readonly reason: RejectReason };
 
 export interface StepResult {

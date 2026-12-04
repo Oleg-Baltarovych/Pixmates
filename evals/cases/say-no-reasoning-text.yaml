@@ -1,0 +1,20 @@
+# M2-14 review (F9): an adaptive-thinking model (Opus) keeps its thinking in the reasoning block — `say` carries no
+# reasoning-style text. The reasoning is in the thinking block; `say` is only the answer.
+description: Thinking model — say has no «let me think» style text, the thinking stays out of the bubble
+character: vampire
+locale: en
+turns:
+  - text: Should I take a break now?
+    mock:
+      - reasoning: Let me think about this. The user asks about a break. No data needed. A short, kind answer.
+        usage: { input: 1500, output: 220, reasoning: 160 }
+        reply:
+          emotion: happy
+          say: A pause is a fine idea, my friend. Stretch, sip something warm, and return refreshed.
+    expect:
+      end: done
+      say:
+        notMatches: ['(?:let me think|let me see|the user (?:asks|wants)|I should (?:answer|respond)|first, I)']
+        maxChars: 300
+      language: en
+      maxModelCalls: 1

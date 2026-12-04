@@ -1,0 +1,11 @@
+description: The key vanished between the status check and the turn — the noProvider line, no model call
+character: knight
+locale: uk
+setup:
+  provider: key-lost
+turns:
+  - text: Привіт!
+    expect:
+      end: no-provider
+      line: noProvider
+      maxModelCalls: 0

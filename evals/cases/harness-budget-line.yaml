@@ -1,0 +1,12 @@
+# Harness sample (M2-25): the day's budget is spent — no model call, the character's budget line.
+description: Budget used up — the budget template line, no model call
+character: coder
+locale: en
+setup:
+  budget: { limit: 47000, usedToday: 47000 }
+turns:
+  - text: How is my PC doing?
+    expect:
+      end: budget
+      line: budget
+      maxModelCalls: 0

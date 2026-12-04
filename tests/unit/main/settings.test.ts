@@ -16,6 +16,8 @@ vi.mock('electron', async () => {
 });
 const { ipcMain } = await import('electron');
 const { DEFAULT_CHARACTER, DEFAULT_LAYER, DEFAULT_SIZE_PRESET } = await import('../../../src/content/stage.ts');
+const { DAILY_BUDGET_MIN, DAILY_TOKEN_BUDGET } = await import('../../../src/content/ai.ts');
+const { openSecrets } = await import('../../../src/main/storage/secrets.ts');
 const { DEFAULT_SETTINGS, SETTINGS_BACKUP_FILE, SETTINGS_FILE, SETTINGS_MAX_BYTES, SETTINGS_VERSION, openSettings } =
   await import('../../../src/main/storage/settings.ts');
 
@@ -52,7 +54,19 @@ describe('settings defaults', () => {
       activeCharacter: DEFAULT_CHARACTER,
       sizePreset: DEFAULT_SIZE_PRESET,
       layer: DEFAULT_LAYER,
+      ai: {
+        preset: null,
+        model: null,
+        baseUrl: null,
+        dailyTokenBudget: DAILY_TOKEN_BUDGET,
+        disclosureAck: null,
+      },
     });
+  });
+
+  it('pre-select no AI preset (D-36) and hold no key field', () => {
+    expect(DEFAULT_SETTINGS.ai.preset).toBeNull();
+    expect(JSON.stringify(DEFAULT_SETTINGS).toLowerCase()).not.toMatch(/key"|secret|token"/u);
   });
 
   it('first run: no file → defaults, no log, persistent, nothing written until a change', () => {
@@ -77,15 +91,11 @@ describe('settings round-trip', () => {
     const first = open().settings;
     first.set({ activeCharacter: 'pixmates.goth', layer: 'desktop' });
     first.set({ sizePreset: 'l' });
-    expect(first.get()).toEqual({ activeCharacter: 'pixmates.goth', sizePreset: 'l', layer: 'desktop' });
-    expect(readJson()).toEqual({
-      version: SETTINGS_VERSION,
-      activeCharacter: 'pixmates.goth',
-      sizePreset: 'l',
-      layer: 'desktop',
-    });
+    const changed = { ...DEFAULT_SETTINGS, activeCharacter: 'pixmates.goth', sizePreset: 'l', layer: 'desktop' };
+    expect(first.get()).toEqual(changed);
+    expect(readJson()).toEqual({ version: SETTINGS_VERSION, ...changed });
     const { settings, log } = open();
-    expect(settings.get()).toEqual({ activeCharacter: 'pixmates.goth', sizePreset: 'l', layer: 'desktop' });
+    expect(settings.get()).toEqual(changed);
     expect(log).not.toHaveBeenCalled();
     settings.set({ layer: 'on-top' });
     expect(() => readFileSync(backup())).toThrow();
@@ -235,7 +245,12 @@ describe('settings fallback on an unusable file', () => {
 });
 
 describe('settings with invalid fields', () => {
-  const good = { activeCharacter: 'pixmates.goth', sizePreset: 'l', layer: 'desktop' } as const;
+  const good = {
+    activeCharacter: 'pixmates.goth',
+    sizePreset: 'l',
+    layer: 'desktop',
+    ai: DEFAULT_SETTINGS.ai,
+  } as const;
 
   it.each([
     ['an invalid pack id', { activeCharacter: SECRET.toUpperCase() }, { activeCharacter: DEFAULT_CHARACTER }],
@@ -303,5 +318,147 @@ describe('settings from a newer app version', () => {
     expect(log.mock.calls[0]?.[0]).toContain('(sizePreset)');
     settings.set({ sizePreset: 's' });
     expect(readJson()).toEqual(odd);
+  });
+});
+
+describe('settings v2: the AI section (plan M2-11)', () => {
+  const ai = {
+    preset: 'openai-compatible',
+    model: 'local-model-7b',
+    baseUrl: 'https://llm.example.test/v1',
+    dailyTokenBudget: 250_000,
+    disclosureAck: 'https://llm.example.test',
+  } as const;
+
+  it('v1 → v2: the v1 fields are kept, ai gets its defaults, no log, no backup; the next write is v2', () => {
+    writeRaw(JSON.stringify({ version: 1, activeCharacter: 'pixmates.goth', sizePreset: 'l', layer: 'desktop' }));
+    const { settings, log } = open();
+    expect(settings.get()).toEqual({
+      ...DEFAULT_SETTINGS,
+      activeCharacter: 'pixmates.goth',
+      sizePreset: 'l',
+      layer: 'desktop',
+    });
+    expect(settings.get().ai.preset).toBeNull();
+    expect(settings.persistence()).toBe('persistent');
+    expect(log).not.toHaveBeenCalled();
+    settings.set({ layer: 'on-top' });
+    expect(readJson()).toEqual({
+      ...DEFAULT_SETTINGS,
+      version: 2,
+      activeCharacter: 'pixmates.goth',
+      sizePreset: 'l',
+      layer: 'on-top',
+    });
+    expect(() => readFileSync(backup())).toThrow();
+  });
+
+  it('v1 with an invalid field → that field falls back alone, named once', () => {
+    writeRaw(JSON.stringify({ version: 1, sizePreset: 'xl', layer: 'desktop' }));
+    const { settings, log } = open();
+    expect(settings.get()).toEqual({ ...DEFAULT_SETTINGS, layer: 'desktop' });
+    expect(log).toHaveBeenCalledOnce();
+    expect(log.mock.calls[0]?.[0]).toContain('(sizePreset)');
+  });
+
+  it('round trip of every ai field', () => {
+    open().settings.set({ ai });
+    expect(open().settings.get().ai).toEqual(ai);
+    expect(readJson()).toEqual({ ...DEFAULT_SETTINGS, version: SETTINGS_VERSION, ai });
+  });
+
+  it.each([
+    ['an unknown preset', { preset: 'gpt' }, 'ai.preset'],
+    ['a plain-http remote endpoint', { baseUrl: 'http://llm.example.test/v1' }, 'ai.baseUrl'],
+    ['credentials in the endpoint', { baseUrl: 'https://user:pass@llm.example.test' }, 'ai.baseUrl'],
+    ['a negative budget', { dailyTokenBudget: -1 }, 'ai.dailyTokenBudget'],
+    ['a fractional budget', { dailyTokenBudget: 1.5 }, 'ai.dailyTokenBudget'],
+    ['an empty model', { model: '' }, 'ai.model'],
+    ['a zero budget (there is no "off")', { dailyTokenBudget: 0 }, 'ai.dailyTokenBudget'],
+    ['a budget just below one worst-case turn', { dailyTokenBudget: DAILY_BUDGET_MIN - 1 }, 'ai.dailyTokenBudget'],
+    ['an ack with a path', { disclosureAck: 'https://llm.example.test/x' }, 'ai.disclosureAck'],
+    ['a bare host ack (the v2 draft field shape)', { disclosureAck: 'llm.example.test' }, 'ai.disclosureAck'],
+    ['an uppercase ack (not a parsed origin)', { disclosureAck: 'https://LLM.example.test' }, 'ai.disclosureAck'],
+    ['a Unicode IDN ack (the origin is punycode)', { disclosureAck: 'https://bücher.example' }, 'ai.disclosureAck'],
+    ['an ack with the default port spelled out', { disclosureAck: 'https://llm.example.test:443' }, 'ai.disclosureAck'],
+    ['a plain-http remote ack', { disclosureAck: 'http://llm.example.test' }, 'ai.disclosureAck'],
+  ])('%s → only that ai field falls back, named in the log', (_, bad, name) => {
+    writeRaw(JSON.stringify({ version: SETTINGS_VERSION, layer: 'desktop', ai: { ...ai, ...bad } }));
+    const { settings, log } = open();
+    const field = name.slice('ai.'.length) as keyof typeof ai;
+    expect(settings.get()).toEqual({
+      ...DEFAULT_SETTINGS,
+      layer: 'desktop',
+      ai: { ...ai, [field]: DEFAULT_SETTINGS.ai[field] },
+    });
+    expect(log).toHaveBeenCalledOnce();
+    expect(log.mock.calls[0]?.[0]).toContain(`(${name})`);
+    expectClean(log);
+  });
+
+  it('the budget floor itself is accepted', () => {
+    open().settings.set({ ai: { ...ai, dailyTokenBudget: DAILY_BUDGET_MIN } });
+    expect(open().settings.get().ai.dailyTokenBudget).toBe(DAILY_BUDGET_MIN);
+  });
+
+  it('a budget below the floor is a caller bug on set (ai:set enforces the floor too)', () => {
+    const { settings } = open();
+    expect(() => {
+      settings.set({ ai: { ...ai, dailyTokenBudget: 0 } });
+    }).toThrow();
+  });
+
+  it.each([
+    ['a trailing-dot host', 'https://llm.example.test.'],
+    ['an underscore host', 'https://my_llm.lan'],
+    ['a non-default port', 'https://llm.example.test:8443'],
+    ['a punycode IDN host', 'https://xn--bcher-kva.example'],
+    ['an IPv6 literal', 'https://[2001:db8::1]'],
+  ])('the disclosure ack stores %s exactly as destinationOf gives it', (_, origin) => {
+    open().settings.set({ ai: { ...ai, disclosureAck: origin } });
+    expect(open().settings.get().ai.disclosureAck).toBe(origin);
+  });
+
+  it('an ai that is not an object falls back as a whole', () => {
+    writeRaw(JSON.stringify({ version: SETTINGS_VERSION, layer: 'desktop', ai: 'haiku' }));
+    const { settings, log } = open();
+    expect(settings.get()).toEqual({ ...DEFAULT_SETTINGS, layer: 'desktop' });
+    expect(log.mock.calls[0]?.[0]).toContain('(ai)');
+  });
+
+  it('loopback http endpoints are accepted (Ollama, a local server)', () => {
+    for (const baseUrl of ['http://127.0.0.1:11434', 'http://localhost:8080/v1', 'http://[::1]:11434']) {
+      const { settings } = open();
+      settings.set({ ai: { ...ai, preset: 'ollama', baseUrl } });
+      expect(open().settings.get().ai.baseUrl).toBe(baseUrl);
+    }
+  });
+
+  it('rejects an ai change outside the schema (a caller bug) and keeps the stored value', () => {
+    const { settings } = open();
+    settings.set({ ai });
+    expect(() => {
+      settings.set({ ai: { ...ai, baseUrl: 'ftp://llm.example.test' } });
+    }).toThrow();
+    expect(settings.get().ai).toEqual(ai);
+  });
+
+  it('an API key never reaches settings.json: a key field in the file is dropped, the saved key stays in secrets', () => {
+    const KEY = 'sk-test-FAKE-settings-scan-42';
+    writeRaw(JSON.stringify({ version: SETTINGS_VERSION, apiKey: KEY, ai: { ...ai, key: KEY, apiKey: KEY } }));
+    const { settings } = open();
+    const fake = {
+      isEncryptionAvailable: () => true,
+      encryptString: (plain: string) => Buffer.from(Buffer.from(plain, 'utf8').map((b) => b ^ 0x5a)),
+      decryptString: (blob: Buffer) => Buffer.from(blob.map((b) => b ^ 0x5a)).toString('utf8'),
+    };
+    const secrets = openSecrets({ dir, log: newLog(), safeStorage: fake });
+    expect(secrets.setKey('openai-compatible', KEY, 'https://llm.example.test')).toEqual({ ok: true });
+    settings.set({ ai: { ...settings.get().ai, preset: 'haiku' } });
+    const serialized = readFileSync(file(), 'utf8');
+    expect(serialized).not.toContain(KEY);
+    expect(JSON.stringify(settings.get())).not.toContain(KEY);
+    expect(readFileSync(join(dir, 'secrets.json'), 'utf8')).not.toContain(KEY);
+    expect(secrets.getKey('openai-compatible', 'https://llm.example.test')).toEqual({ kind: 'key', key: KEY });
   });
 });

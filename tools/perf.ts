@@ -7,14 +7,34 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { AI_UNLOAD_IDLE_MS, CHAT_KEEP_HIDDEN_MS } from '../src/content/ai.ts';
+import { PERF_AI_UNLOAD_SHOW_MS } from '../src/main/ai-host/perf-unload.ts';
 import { runCli } from './lib/cli.ts';
-import { checkShipped, parsePerfArgs, perfAppFlags, PERF_USAGE, perfReportName } from './lib/perf-args.ts';
+import {
+  checkShipped,
+  coldStartSummary,
+  parsePerfArgs,
+  perfAppFlags,
+  perfBudget,
+  PERF_USAGE,
+  perfReportName,
+  perfVerdict,
+  UNLOAD_SETTLE_S,
+  unloadFailure,
+  unloadMark,
+  unloadTimeline,
+  type UnloadMark,
+  type UnloadTimeline,
+} from './lib/perf-args.ts';
 
-// Memory is checked on the private-bytes sum (avg) for now; working set is reported alongside. The final metric is
-// decided in ADR 007.
-const BUDGET = { cpuPercent: 2, memoryMb: 280 } as const; // ADR 007: private-bytes sum, avg
+// Memory is checked on the private-bytes sum (avg) (ADR 007); working set is reported alongside. Budgets:
+// `PERF_BUDGET` / `perfBudget` (CPU 2 %, compat 3 % D-48; idle 280 MB, AI loaded 350 MB D-46).
+/** `--ai-unload`: slack on top of the product timers before the run gives up waiting for the unload. */
+const UNLOAD_SLACK_S = 120;
 /** Every child-process call is bounded (rules/security.md, tools/ exception). */
 const TIMEOUT_MS = { build: 10 * 60_000, short: 30_000 } as const;
+/** How much of the app's `[ai]` output a report keeps. */
+const AI_LOG_MAX = { lines: 10, chars: 300 } as const;
 const root = path.resolve(import.meta.dirname, '..');
 const exe = path.join(root, 'release', 'win-unpacked', 'Pixmates.exe');
 const shippedRoot = path.join(root, 'release', 'win-unpacked', 'resources', 'characters');
@@ -46,6 +66,7 @@ while ($true) {
     $g = Get-Process -Id $id
     if ($g) {
       $type = 'browser'; if ($cmd[$id] -match '--type=([\w-]+)') { $type = $Matches[1] }
+      if ($cmd[$id] -match '--utility-sub-type=([\w.-]+)') { $type = "$type ($($Matches[1]))" }
       [pscustomobject]@{ pid = [int]$id; type = $type; cpuMs = $g.TotalProcessorTime.TotalMilliseconds; ws = $g.WorkingSet64; priv = $g.PrivateMemorySize64 }
     }
   }
@@ -77,10 +98,58 @@ const percentile = (values: readonly number[], p: number): number => {
 const mb = (bytes: number): number => bytes / 1024 / 1024;
 const avg = (values: readonly number[]): number => values.reduce((a, b) => a + b, 0) / Math.max(1, values.length);
 
+/** Private-bytes sum avg and per-type private avg (MB) over some samples. */
+function privateStats(samples: readonly Sample[]): { sum: number; byType: Map<string, number>; procs: number } {
+  const byType = new Map<string, number[]>();
+  for (const s of samples) {
+    for (const p of s.procs) byType.set(p.type, [...(byType.get(p.type) ?? []), p.priv]);
+  }
+  return {
+    sum: mb(avg(samples.map((s) => s.procs.reduce((a, p) => a + p.priv, 0)))),
+    byType: new Map([...byType].map(([type, v]) => [type, mb(avg(v))])),
+    procs: samples.at(-1)?.procs.length ?? 0,
+  };
+}
+
+/**
+ * `--ai-unload`: one table of the private bytes per phase of the run (bubble shown → hidden → window gone → unloaded),
+ * each phase from its mark to the next (the first after the warm-up).
+ */
+function unloadPhaseTable(
+  samples: readonly Sample[],
+  { closed, windowGone, unloaded }: UnloadTimeline,
+  warmupMs: number,
+  measured: readonly Sample[],
+): string[] {
+  const between = (from: number, to: number): Sample[] => samples.filter((s) => s.t >= from && s.t < to);
+  const phases = [
+    { name: 'bubble shown, worker loaded', stats: privateStats(between(warmupMs, closed)) },
+    { name: 'bubble hidden, worker loaded', stats: privateStats(between(closed, windowGone)) },
+    { name: 'no chat window, worker loaded', stats: privateStats(between(windowGone, unloaded)) },
+    { name: 'unloaded (measured)', stats: privateStats(measured) },
+  ];
+  const types = [...new Set(phases.flatMap((ph) => [...ph.stats.byType.keys()]))];
+  const cell = (v: number | undefined): string => (v === undefined || Number.isNaN(v) ? '—' : v.toFixed(1));
+  const span = (from: number, to: number): string =>
+    `${String(Math.round(from / 1000))}–${String(Math.round(to / 1000))} s`;
+  return [
+    `Unload check, private avg MB per phase (${span(warmupMs, closed)} / ${span(closed, windowGone)} / ${span(windowGone, unloaded)} / ${String(measured.length)} samples after the unload + ${String(UNLOAD_SETTLE_S)} s):`,
+    '',
+    `| Process type | ${phases.map((ph) => ph.name).join(' | ')} |`,
+    `|---|${phases.map(() => '---').join('|')}|`,
+    ...types.map((type) => `| ${type} | ${phases.map((ph) => cell(ph.stats.byType.get(type))).join(' | ')} |`),
+    `| **sum** | ${phases.map((ph) => `**${cell(ph.stats.sum)}**`).join(' | ')} |`,
+    `| processes | ${phases.map((ph) => String(ph.stats.procs)).join(' | ')} |`,
+    '',
+  ];
+}
+
 async function main(): Promise<void> {
   // Arguments first, so a usage error shows on any platform; then the Windows-only check.
-  const { help, skipBuild, compat, walk, warmupS, durationS, character } = parsePerfArgs(process.argv.slice(2));
-  const mode = { compat, walk };
+  const { help, skipBuild, compat, walk, aiLoad, aiUnload, warmupS, durationS, character } = parsePerfArgs(
+    process.argv.slice(2),
+  );
+  const mode = { compat, walk, aiLoad, aiUnload };
   if (help) {
     console.log(PERF_USAGE);
     return;
@@ -104,7 +173,17 @@ async function main(): Promise<void> {
   const userData = mkdtempSync(path.join(os.tmpdir(), 'pixmates-perf-'));
   const extra = [...(character === undefined ? [] : [`--character=${character}`]), ...perfAppFlags(mode)];
   const samples: Sample[] = [];
+  /** The app's `[ai]` log lines (`--perf-ai-load` cold starts and bubble show), capped. */
+  const aiLog: string[] = [];
+  /** `--ai-unload`: sampler time (ms) of the last sample when each unload step was logged. */
+  const marks = new Map<UnloadMark, number>();
+  /** `--ai-unload`: the first app line saying the check went wrong (the run stops and fails). */
+  let unloadFailed: string | undefined;
   const totalS = warmupS + durationS;
+  /** `--ai-unload`: the run waits for the unload (bubble shown, then the product timers), then measures. */
+  const deadlineS = aiUnload
+    ? warmupS + (PERF_AI_UNLOAD_SHOW_MS + CHAT_KEEP_HIDDEN_MS + AI_UNLOAD_IDLE_MS) / 1000 + UNLOAD_SLACK_S + durationS
+    : totalS + 60;
   let app: ReturnType<typeof spawn> | undefined;
   let sampler: ReturnType<typeof spawn> | undefined;
   // Cleanup must also run on Ctrl+C: `finally` does not run when the process is killed by a signal.
@@ -129,19 +208,30 @@ async function main(): Promise<void> {
     const started = spawn(exe, ['--perf-seed=1', `--user-data-dir=${userData}`, ...extra], {
       cwd: root,
       env,
-      stdio: 'ignore',
+      // stdout is read for the `[ai]` cold-start line of `--perf-ai-load` (M2-02); everything else is dropped.
+      stdio: ['ignore', 'pipe', 'ignore'],
     });
     app = started;
     if (started.pid === undefined) throw new Error(`could not start ${exe}`);
+    createInterface({ input: started.stdout }).on('line', (line) => {
+      if (line.startsWith('[ai] ') && aiLog.length < AI_LOG_MAX.lines) aiLog.push(line.slice(0, AI_LOG_MAX.chars));
+      const mark = unloadMark(line);
+      if (mark !== undefined && !marks.has(mark)) marks.set(mark, samples.at(-1)?.t ?? 0);
+      if (aiUnload && unloadFailed === undefined && unloadFailure(line)) unloadFailed = line;
+    });
     const sampling = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', SAMPLER], {
       env: { ...env, PERF_ROOT_PID: String(started.pid) },
       stdio: ['ignore', 'pipe', 'inherit'],
     });
     sampler = sampling;
-    console.log(`[perf] warm-up ${String(warmupS)} s, measuring ${String(durationS)} s …`);
+    console.log(
+      aiUnload
+        ? `[perf] unload check: waiting up to ${String(Math.round(deadlineS / 60))} min for the worker to unload, then measuring ${String(durationS)} s …`
+        : `[perf] warm-up ${String(warmupS)} s, measuring ${String(durationS)} s …`,
+    );
     await new Promise<void>((resolve) => {
       // Overall deadline: never hang if the sampler dies while the app keeps running.
-      const deadline = setTimeout(resolve, (totalS + 60) * 1000);
+      const deadline = setTimeout(resolve, deadlineS * 1000);
       const done = (): void => {
         clearTimeout(deadline);
         resolve();
@@ -155,7 +245,14 @@ async function main(): Promise<void> {
           return; // ignore a malformed sampler line
         }
         samples.push(parsed);
-        if (parsed.t >= totalS * 1000) done();
+        if (unloadFailed !== undefined) done();
+        const unloadedAt = marks.get('unloaded');
+        const endMs = aiUnload
+          ? unloadedAt === undefined
+            ? Infinity
+            : unloadedAt + (UNLOAD_SETTLE_S + durationS) * 1000
+          : totalS * 1000;
+        if (parsed.t >= endMs) done();
       });
       started.on('exit', done);
     });
@@ -164,7 +261,13 @@ async function main(): Promise<void> {
     cleanup();
   }
 
-  const measured = samples.filter((s) => s.t >= warmupS * 1000);
+  if (unloadFailed !== undefined) throw new Error(`the unload check failed: ${unloadFailed}`);
+  const timeline = aiUnload ? unloadTimeline(marks) : undefined;
+  if (aiUnload && timeline === undefined) {
+    throw new Error(`the AI worker did not unload in order (logged: ${aiLog.join('; ') || 'nothing'})`);
+  }
+  const measureFrom = timeline === undefined ? warmupS * 1000 : timeline.unloaded + UNLOAD_SETTLE_S * 1000;
+  const measured = samples.filter((s) => s.t >= measureFrom);
   if (measured.length < 2) throw new Error('the app exited before the measurement window');
   const cores = os.availableParallelism();
   const cpu: number[] = [];
@@ -197,18 +300,28 @@ async function main(): Promise<void> {
   const cpuMax = Math.max(0, ...cpu);
   const ws = { avg: mb(avg(wsTotals)), p95: mb(percentile(wsTotals, 95)), max: mb(Math.max(0, ...wsTotals)) };
   const priv = { avg: mb(avg(privTotals)), p95: mb(percentile(privTotals, 95)), max: mb(Math.max(0, ...privTotals)) };
-  const verdict = cpuAvg < BUDGET.cpuPercent && priv.avg <= BUDGET.memoryMb ? 'within budget' : 'OVER BUDGET';
+  const verdict = perfVerdict({ cpuAvg, privAvgMb: priv.avg }, mode);
+  const budget = perfBudget(mode);
   const date = new Date().toISOString().slice(0, 10);
   const report = [
-    `# Perf — ${date} — ${walk ? 'walking' : 'idle'} ${character ?? 'default character'}${compat ? ' — compat mode' : ''}`,
+    `# Perf — ${date} — ${walk ? 'walking' : 'idle'} ${character ?? 'default character'}${compat ? ' — compat mode' : ''}${aiLoad ? ' — AI loaded' : ''}${aiUnload ? ' — after the AI unload' : ''}`,
     '',
     `- Build: release/win-unpacked (electron-builder --dir, fuses on), \`${['--perf-seed=1', ...perfAppFlags(mode)].join(' ')}\``,
     `- Machine: ${os.cpus()[0]?.model ?? 'unknown CPU'}, ${String(cores)} logical cores, ${String(Math.round(mb(os.totalmem())))} MB RAM, Windows ${os.release()}`,
     `- Power: ${powerSource()}`,
-    `- Warm-up ${String(warmupS)} s, measured ${String(durationS)} s at 1 Hz (${String(measured.length)} samples), ${String(processCount)} processes`,
-    `- Budget (SPEC §1): CPU < ${String(BUDGET.cpuPercent)} % (avg), memory ≤ ${String(BUDGET.memoryMb)} MB (sum of all processes)`,
-    '- Memory metric: the verdict uses the **private-bytes sum (avg)** for now; working set is shown alongside (it double-counts shared pages). The final metric is decided in ADR 007.',
+    aiUnload
+      ? `- Unload check: bubble open + the chat's worker loaded, closed at ${String(PERF_AI_UNLOAD_SHOW_MS / 1000)} s; window destroyed after ${String(CHAT_KEEP_HIDDEN_MS / 1000)} s hidden, worker unloaded ${String(AI_UNLOAD_IDLE_MS / 1000)} s later; measured ${String(durationS)} s from ${String(UNLOAD_SETTLE_S)} s after the unload at 1 Hz (${String(measured.length)} samples), ${String(processCount)} processes`
+      : `- Warm-up ${String(warmupS)} s, measured ${String(durationS)} s at 1 Hz (${String(measured.length)} samples), ${String(processCount)} processes`,
+    `- Budget (${budget.basis}): CPU < ${String(budget.cpuPercent)} % (avg), memory ≤ ${String(budget.memoryMb)} MB (private-bytes sum of all processes, avg)`,
+    ...(aiLoad
+      ? [
+          `- ${coldStartSummary(aiLog) ?? 'AI worker cold start: not logged'}`,
+          `- AI worker log: ${aiLog.length > 0 ? aiLog.map((l) => `\`${l}\``).join('; ') : 'none (the worker did not report)'}`,
+        ]
+      : []),
+    '- Memory metric: the verdict uses the **private-bytes sum (avg)** (ADR 007); working set is shown alongside (it double-counts shared pages).',
     '',
+    ...(timeline === undefined ? [] : unloadPhaseTable(samples, timeline, warmupS * 1000, measured)),
     '| Metric | avg | p95 | max |',
     '|---|---|---|---|',
     `| CPU, % | ${cpuAvg.toFixed(2)} | ${cpuP95.toFixed(2)} | ${cpuMax.toFixed(2)} |`,

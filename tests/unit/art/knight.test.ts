@@ -328,6 +328,43 @@ describe('face (normal chibi, ART-BIBLE §11.2–11.3)', () => {
       expect(e.mouth).not.toBe(n.mouth);
     },
   );
+  // M2-30 owner look («the knight's eyes are crooked in some animations»): each front eye part is a pair — the right
+  // eye's shape mirrors the left one about the face centre (cols 9|10) and its pupil sits at the same place in the
+  // eye (eye cols 3..7 ↔ 12..16, so +9); a sideways look moves both pupils together. Wince closes one eye on purpose.
+  // Rows 0–1 hold the lash (its outer droop crosses the eye's outer column); pupils sit from row 2 down.
+  const half = (row: string, from: number, to: number): string => row.slice(from, to);
+  it.each(Object.keys(KNIGHT.face.eyes).filter((id) => id !== 'wince'))('front eyes %s: a mirrored pair', (id) => {
+    const part = KNIGHT.face.eyes[id];
+    if (!part) throw new Error(id);
+    part.mask.forEach((row, y) => {
+      const r = row.padEnd(20, '.');
+      const solid = (s: string): string => s.replace(/[^.]/g, '#');
+      const left = solid(half(r, 0, 10));
+      const right = solid(half(r, 10, 20));
+      expect(right, `${id} row ${String(y)} shape`).toBe(left.split('').reverse().join(''));
+      if (y < 2 || /^\.*X{2,}\.*$/.test(half(r, 2, 9))) return;
+      const pupils = (from: number, to: number): number[] =>
+        r.split('').flatMap((c, x) => (c === 'X' && x >= from && x < to ? [x] : []));
+      expect(
+        pupils(12, 17).map((x) => x - 9),
+        `${id} row ${String(y)} pupil`,
+      ).toEqual(pupils(3, 8));
+    });
+  });
+  it('glance: the lashes stay as in neutral, each pupil keeps its width and moves 1 px toward screen-right', () => {
+    const open = KNIGHT.face.eyes[KNIGHT.face.expressions.neutral.eyes];
+    const side = KNIGHT.face.eyes[KNIGHT.face.expressions.glance.eyes];
+    if (!open || !side) throw new Error('eyes');
+    const inEye = (x: number, y: number): boolean => y >= 2 && ((x >= 3 && x <= 7) || (x >= 12 && x <= 16));
+    const pupils = (row: string): number[] => row.split('').flatMap((c, x) => (c === 'X' && inEye(x, 2) ? [x] : []));
+    open.mask.forEach((row, y) => {
+      const s = side.mask[y] ?? '';
+      for (let x = 0; x < row.length; x++) {
+        if (!inEye(x, y)) expect(s.charAt(x), `lash px ${String(x)},${String(y)}`).toBe(row.charAt(x));
+      }
+      if (y >= 2) expect(pupils(s), `row ${String(y)}`).toEqual(pupils(row).map((x) => x + 1));
+    });
+  });
 });
 
 describe('q34 owner rules (RIG.md: monotonic contour, no cheek bump, head never ahead, steady head)', () => {

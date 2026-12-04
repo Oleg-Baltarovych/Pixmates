@@ -65,6 +65,7 @@ export function initialState({ seed, character, world, mood, now }: InitInput): 
       cursor: { trail: [], pokes: [] },
       presence: { idleMs: 0, away: null, shown: true },
       switching: null,
+      chat: null,
       recent: [],
       hitThrough: true,
       worldWait: null,
