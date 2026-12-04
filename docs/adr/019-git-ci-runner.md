@@ -1,6 +1,6 @@
 # 019. Git / CI awareness: a fixed-argv `git`/`gh` runner and a pure CI tracker
 
-- Status: Proposed (architect, 2026-12-04; for the M4 plan `docs/plans/2026-12-04-m4.md`)
+- Status: Accepted (owner, 2026-12-04, D-50; M4 plan `docs/plans/2026-12-04-m4.md`)
 - Date: 2026-12-04
 - Refines: ADR 006 («Optional: git state, last Actions run via `gh`»); D-24 («Why is CI red?» via `gh`).
 - SPEC: §6.4 (`get_dev_status`, `get_ci_failure`), §7, §10, §12 (M4)

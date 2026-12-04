@@ -1,6 +1,6 @@
 # 018. Dev companion local server: one loopback listener, Claude Code HTTP hooks, stateless MCP, one token
 
-- Status: Proposed (architect, 2026-12-04; for the M4 plan `docs/plans/2026-12-04-m4.md`)
+- Status: Accepted (owner, 2026-12-04, D-50; M4 plan `docs/plans/2026-12-04-m4.md`)
 - Date: 2026-12-04
 - Refines: ADR 006 (dev companion). Touches ADR 017 §3 (build allow-list) and §1 (bubble reused for notices).
 - SPEC: §7, §10, §11, §12 (M4)
