@@ -102,3 +102,4 @@ Code `assets-src/characters/knight/{body,face,masks}.ts` (spike variant scaffold
   row (`head.hemTones` now on the q34 head too), no scallop. Rendered (with outline): front 32 × 9 → 30 × 7 px, q34
   24 × 10 → 23 × 7; silver ≥ 4 px in the camail 7–15 → ≤ 2. Tested in `knight.test.ts` («calm camail»); the mail
   test now counts tone-2 rings set in silver 3 instead of checker blocks.
+- **Eyes as a pair (M2-30 owner look «crooked eyes», 2026-12-04):** every front eye part mirrors about the face centre with the pupil at the same place in each eye (wince excepted, tested). `think` = OPEN with both pupils 1 px to screen-right on rows 2–3 (eyes up to the side; was one wide + one lidded eye); `side` (glance) authored by hand (the `irisShift` rotation dragged the lash droop and tails into the eyes); `closed` (blink, sleep) mirrored.
