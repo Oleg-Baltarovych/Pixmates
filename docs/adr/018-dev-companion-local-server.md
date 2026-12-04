@@ -39,7 +39,7 @@ off by default, token + `Origin`/`Host` checks. M4 needs the how. Facts checked 
    `permission-request`, `notification`, `stop`, `stop-failure`, `post-tool-use-failure`, `subagent-start`,
    `subagent-stop`, `session-end`), `timeout: 2`, no `onFailure`. The event is known from the path, so an oversized body
    (a huge `tool_input`) is drained up to a hard cap, answered `204`, and still produces the event without fields.
-   A body within the cap is parsed with a strict zod schema per event; `hook_event_name` must match the path. Kept
+   A body within the cap is parsed with a zod schema per event that validates only the kept fields and drops unknown keys (Claude Code adds fields between versions; M4-00); unknown enum values map to `other`; `hook_event_name` must match the path. Kept
    fields only: event kind, a session slot (main maps `session_id` to a small in-memory slot, never stored or logged),
    `StopFailure.error` (enum), `Notification.notification_type` (enum), `PostToolUseFailure.is_interrupt`, and
    `tool_name` / `agent_type` (charset `[A-Za-z0-9_:.-]`, ≤ 64). Every other field (`cwd`, paths, messages, tool input,
@@ -53,7 +53,7 @@ off by default, token + `Origin`/`Host` checks. M4 needs the how. Facts checked 
    stdio shim in v1 (a shim is a second executable to ship and sign). The SDK is loaded by a dynamic `import()` on the
    first `/mcp` request only, into the named chunk `chunks/mcp-server.js`, added to `MAIN_BUNDLE_FILES` (ADR 017 §3
    allow-list grows by one file; still no AI SDK in `index.js`). Tools: `say`, `emote`, `notify`, `get_handoff`, with
-   strict bounded schemas; server `instructions` empty.
+   strict bounded schemas; server `instructions` empty. `responseMode: 'json'` covers the 2026-07-28 protocol only; older clients get the SDK's SSE fallback (one event, then close), so the bridge streams the body through and sets `keepAliveMs: 0` (M4-00).
 4. **Guards, in this order, shared by both routes:** method + path → `Host` must equal `127.0.0.1:<port>` exactly →
    **any `Origin` header → `403`** (Claude Code sends none; every browser `fetch` sends one, so this stops DNS
    rebinding and cross-site POSTs; `.claude/rules/dev.md` «reject a missing Origin» would block Claude Code itself) →
