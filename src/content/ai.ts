@@ -169,8 +169,8 @@ export const MOOD_WORD: Record<MoodBand, string> = { low: 'a bit low', mid: 'cal
  * one counter = the sum over all providers for the local day. Simple and conservative: a cached prefix still counts in
  * full. Used up → template lines. Before a call the whole turn is reserved (`core/ai/turn.ts` `turnEstimate`). M2-27
  * measures the real numbers and the owner may relax this.
- * 500 000 (D-44, was 100 000 in D-41): the whole-turn reservation is ≈ 25k typical / ≈ 38k worst case (≈ 45k since
- * the M2-15 review), so 100k allowed only 6–12 turns a day; at Haiku prices 500k is ≤ $0.25 a day. The counting rule is
+ * 500 000 (D-44, was 100 000 in D-41): the whole-turn reservation is ≈ 25k typical / ≈ 38k worst case (≈ 47k since
+ * M2-29 A2), so 100k allowed only 6–12 turns a day; at Haiku prices 500k is ≤ $0.25 a day. The counting rule is
  * unchanged.
  */
 export const DAILY_TOKEN_BUDGET = 500_000;
