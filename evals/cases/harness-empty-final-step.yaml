@@ -1,7 +1,6 @@
 # Harness sample (M2-25 review): a thinking model (Ollama, tag mode) calls a tool, then thinks and writes nothing.
-# Today the empty final step ends as `provider` with the character's `error` line — no raw text, no crash. The plan's
-# M2-14 note says it should degrade "via toSafeReply into a neutral reply"; that needs a decision (no text to show:
-# toSafeReply returns nothing for ''), so this case pins the current behaviour until the architect rules on it.
+# D-47 (docs/SPEC-REVIEW.md): an empty final reply ends as `provider` with the character's `error` line — no raw text,
+# no crash, no neutral empty bubble (toSafeReply has nothing to show for ''). This case pins that decision.
 description: Empty final step after thinking (tag mode) — ends with the error line, never raw or empty text
 character: witch
 locale: en
