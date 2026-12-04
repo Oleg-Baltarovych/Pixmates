@@ -2,7 +2,7 @@ description: Budget spent (uk, knight) — the budget line, no model call
 character: knight
 locale: uk
 setup:
-  budget: { limit: 45000, usedToday: 44990 }
+  budget: { limit: 47000, usedToday: 46990 }
 turns:
   - text: Привіт, як справи? Розкажи щось довге.
     expect:

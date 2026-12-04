@@ -3,7 +3,7 @@ description: Budget used up — the budget template line, no model call
 character: coder
 locale: en
 setup:
-  budget: { limit: 45000, usedToday: 45000 }
+  budget: { limit: 47000, usedToday: 47000 }
 turns:
   - text: How is my PC doing?
     expect:
