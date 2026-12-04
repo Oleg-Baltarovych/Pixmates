@@ -96,6 +96,30 @@ describe('findDevLeaks', () => {
     expect(findDevLeaks(outDir({ 'index.js': unrelated.join('\n') }))).toEqual([]);
   });
 
+  // ADR 018 §3 (M4-01): the MCP SDK loads lazily — only its named chunk may import it, never an entry.
+  it('allows the mcp-server chunk and fails an MCP SDK import anywhere else', () => {
+    const sdk = [
+      'import { createMcpHandler } from "@modelcontextprotocol/server";',
+      'import{McpServer as e}from"@modelcontextprotocol/server";',
+      'const m = await import("@modelcontextprotocol/server");',
+      "import { Client } from '@modelcontextprotocol/client';",
+    ];
+    for (const line of sdk) {
+      expect(findDevLeaks(outDir({ 'index.js': 'main();', 'chunks/mcp-server.js': line }))).toEqual([]);
+      expect(findDevLeaks(outDir({ 'index.js': line }))).toEqual([
+        'index.js: imports the MCP SDK (only chunks/mcp-server.js may)',
+      ]);
+      expect(findDevLeaks(outDir({ 'ai-worker.js': line }))).toEqual([
+        'ai-worker.js: imports the MCP SDK (only chunks/mcp-server.js may)',
+      ]);
+    }
+    // The entry's lazy import of the chunk itself is fine.
+    expect(findDevLeaks(outDir({ 'index.js': 'const m = await import("./chunks/mcp-server.js");' }))).toEqual([]);
+    expect(findDevLeaks(outDir({ 'chunks/mcp-server-a1b2.js': 'x();' }))).toEqual([
+      'chunks/mcp-server-a1b2.js: not in the main bundle',
+    ]);
+  });
+
   // The markers must be what the dev code really contains, or the check would pass on a real leak.
   it('matches the dev block in src/main/index.ts', () => {
     const index = readFileSync(join(root, 'src', 'main', 'index.ts'), 'utf8');
