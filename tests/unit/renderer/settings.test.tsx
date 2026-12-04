@@ -200,7 +200,24 @@ describe('settings: load', () => {
     }
     expect(screen.getByText(t('settings.provider.none'))).toBeTruthy();
     expect(screen.queryByLabelText(t('settings.key.label'))).toBeNull();
-    expect(screen.getByRole('button', { name: t('settings.nav.ai') }).getAttribute('aria-current')).toBe('page');
+    expect(screen.getByRole('button', { name: t('settings.nav.ai') }).getAttribute('aria-current')).toBe('true');
+  });
+
+  it('the page has a (visually hidden) h1, which takes focus once loaded (M2-29 review)', async () => {
+    await setup();
+    const title = screen.getByRole('heading', { level: 1, name: t('settings.title') });
+    expect(document.activeElement).toBe(title);
+  });
+
+  it('the nav has «Memory»: it focuses the memory heading and becomes current (M2-29 review)', async () => {
+    const h = await setup({ facts: [fact(1, 'Має кота')] });
+    const memory = screen.getByRole('button', { name: t('settings.nav.memory') });
+    await h.user.click(memory);
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: t('settings.memory.title') }));
+    expect(memory.getAttribute('aria-current')).toBe('true');
+    expect(screen.getByRole('button', { name: t('settings.nav.ai') }).hasAttribute('aria-current')).toBe(false);
+    await h.user.click(screen.getByRole('button', { name: t('settings.nav.ai') }));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { level: 2, name: t('settings.ai.title') }));
   });
 
   it('recommended tags on Haiku and Ollama, dated cost hints, Opus marked pricey', async () => {
@@ -313,6 +330,18 @@ describe('settings: provider', () => {
     expect(save.isConnected).toBe(true);
     expect(document.activeElement).toBe(save);
     expect(screen.getByLabelText<HTMLInputElement>(t('settings.model.desc.custom')).value).toBe('my-model');
+  });
+
+  it('Save on an empty address is aria-disabled, not disabled: it keeps focus and sends nothing (M2-29 review)', async () => {
+    const h = await setup();
+    await h.user.click(screen.getByText(t('settings.provider.advanced')));
+    await h.user.click(radio('OpenAI-сумісний'));
+    const save = saveOf(screen.getByLabelText(t('settings.model.desc.custom')));
+    expect(save.getAttribute('aria-disabled')).toBe('true');
+    expect(save).toHaveProperty('disabled', false);
+    await h.user.click(save);
+    expect(document.activeElement).toBe(save);
+    expect(h.named('setAi')).toEqual([]);
   });
 });
 
@@ -442,6 +471,38 @@ describe('settings: provider check', () => {
       expect(screen.getByText(t(key))).toBeTruthy();
     },
   );
+
+  it('the result is not colour alone: ✓ / ✗ beside the words, hidden from assistive tech (M2-29 review)', async () => {
+    const h = await setup({ view: makeView({ preset: 'haiku' }) });
+    h.state.testAnswer = { ok: false, code: 'offline' };
+    await h.user.click(screen.getByRole('button', { name: t('settings.test.run') }));
+    const line = screen.getByText(t('settings.test.code.offline'));
+    expect(line.textContent).toBe(`✗ ${t('settings.test.code.offline')}`);
+    expect(within(line).getByText('✗').getAttribute('aria-hidden')).toBe('true');
+    expect(t('settings.test.code.offline')).not.toMatch(/[✓✗]/u);
+  });
+
+  it('Check keeps focus while it runs (aria-disabled, M2-29 review) and runs once', async () => {
+    const h = await setup({ view: makeView({ preset: 'haiku' }) });
+    let answer: (() => void) | undefined;
+    h.api.testProvider = () =>
+      new Promise((resolve) => {
+        answer = () => {
+          resolve({ ok: true, data: { ok: true } });
+        };
+      });
+    const check = screen.getByRole('button', { name: t('settings.test.run') });
+    await h.user.click(check);
+    const running = screen.getByRole('button', { name: t('settings.test.running') });
+    expect(running.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(running);
+    await h.user.click(running);
+    await act(async () => {
+      answer?.();
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: t('settings.test.run') }));
+  });
 });
 
 describe('settings: daily limit', () => {
@@ -479,14 +540,19 @@ describe('settings: daily limit', () => {
     await h.user.type(field, '120000');
     await h.user.keyboard('{Enter}');
     const save = saveOf(field);
-    expect(save).toHaveProperty('disabled', true);
+    // aria-disabled, not disabled (M2-29 review): a focused Save keeps focus while it saves.
+    expect(save.getAttribute('aria-disabled')).toBe('true');
+    expect(save).toHaveProperty('disabled', false);
     await h.user.keyboard('{Enter}');
+    await h.user.click(save);
+    expect(document.activeElement).toBe(save);
     await act(async () => {
       answer?.();
       await Promise.resolve();
     });
     expect(h.named('setAi')).toHaveLength(1);
-    expect(save).toHaveProperty('disabled', false);
+    expect(save.getAttribute('aria-disabled')).toBe('false');
+    expect(document.activeElement).toBe(save);
   });
 });
 
@@ -518,10 +584,22 @@ describe('settings: usage', () => {
     expect(screen.getByText(t('settings.usage.unavailable'))).toBeTruthy();
   });
 
-  it('billing and Ollama links go through app:open-link', async () => {
+  it('billing and Ollama links go through app:open-link; their names say they open in the browser', async () => {
     const h = await setup();
-    await h.user.click(screen.getByRole('button', { name: /Рахунки Anthropic/u }));
+    const billing = screen.getByRole('button', {
+      name: t('settings.link.external', { label: t('settings.billing.link') }),
+    });
+    expect(within(billing).getByText('↗').getAttribute('aria-hidden')).toBe('true');
+    await h.user.click(billing);
     expect(h.named('openLink')).toEqual([['openLink', 'https://platform.claude.com/settings/billing']]);
+    expect(
+      screen.getByRole('button', { name: t('settings.link.external', { label: t('settings.ollama.link') }) }),
+    ).toBeTruthy();
+  });
+
+  it('cost and requests are one sentence per period (one plural key)', async () => {
+    await setup();
+    expect(screen.getByText(/^≈ \S.* · 42 запити$/u)).toBeTruthy();
   });
 });
 
@@ -556,8 +634,12 @@ describe('settings: memory editor', () => {
     await h.user.type(field, 'мій ключ abc');
     await h.user.click(saveOf(screen.getByLabelText(t('settings.memory.editLabel'))));
     expect(h.named('updateMemory')).toEqual([['updateMemory', 3, 'мій ключ abc']]);
-    expect(screen.getByText(t('settings.memory.result.secret'))).toBeTruthy();
-    expect(screen.getByLabelText(t('settings.memory.editLabel'))).toBeTruthy();
+    // The refusal sits in the row's form and describes the field, which is marked invalid (M2-29 review).
+    const edited = screen.getByLabelText(t('settings.memory.editLabel'));
+    const why = screen.getByText(t('settings.memory.result.secret'));
+    expect(edited.closest('form')?.contains(why)).toBe(true);
+    expect(edited.getAttribute('aria-invalid')).toBe('true');
+    expect(edited.getAttribute('aria-describedby')).toBe(why.id);
     h.state.updateAnswer = { ok: true };
     h.state.facts = [{ ...fact(3, 'Любить зелений чай', 'user'), updatedAt: 9 }];
     await h.user.clear(screen.getByLabelText(t('settings.memory.editLabel')));

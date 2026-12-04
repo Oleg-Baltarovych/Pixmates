@@ -178,14 +178,14 @@ describe('chat bubble: load and state', () => {
     expect(within(log()).getByText('hello')).toBeTruthy();
     expect(within(log()).queryByText(t('line.maid.greeting'))).toBeNull();
     const copy = screen.getByRole('button', { name: 'Копіювати відповідь' });
-    // The live region sits beside the button, not in it: the button's name never changes under focus.
-    expect(copy.querySelector('[aria-live]')).toBeNull();
+    // The result text sits beside the button, not in it: the button's name never changes under focus. The log is the
+    // only live region (M2-29 review: nothing nested, nothing announced twice).
+    expect(log().querySelector('[aria-live], [role="alert"], [role="status"]')).toBeNull();
     const feedback = copy.nextElementSibling;
-    expect(feedback?.getAttribute('aria-live')).toBe('polite');
     expect(feedback?.textContent).toBe('');
     await h.user.click(copy);
     expect(h.named('copy')).toEqual([['copy', 2, undefined]]);
-    // The same live region (present before the click) now says it, so it is announced; the name stays.
+    // The log announces the added text; the name stays.
     expect(feedback?.textContent).toBe('Скопійовано');
     expect(copy.getAttribute('aria-label')).toBe('Копіювати відповідь');
   });
@@ -405,7 +405,9 @@ describe('chat bubble: a turn', () => {
     expect(screen.getByRole('status').textContent).toBe('');
     h.setAck({ accepted: false, reason: 'turn-running' });
     await h.user.type(input(), 'again{Enter}');
-    expect(screen.getByRole('status').textContent).toBe(t('chat.refused.turn-running'));
+    // The words, plus a ✗ hidden from assistive tech (not colour alone, M2-29 review).
+    expect(screen.getByRole('status').textContent).toBe(`✗ ${t('chat.refused.turn-running')}`);
+    expect(within(screen.getByRole('status')).getByText('✗').getAttribute('aria-hidden')).toBe('true');
     expect((input() as HTMLTextAreaElement).value).toBe('again');
   });
 });
@@ -448,12 +450,15 @@ describe('chat bubble: ends with an error', () => {
     expect(screen.queryByRole('timer')).toBeNull();
   });
 
-  it('the end line is announced (alert) and the sent text comes back into the empty draft, unsent', async () => {
+  it('the end line is announced once, by the log (no nested alert), and the sent text comes back unsent', async () => {
     const h = await setup();
     await h.user.type(input(), 'is the disk full?{Enter}');
     expect((input() as HTMLTextAreaElement).value).toBe('');
     h.pushStream({ requestId: lastSendId(h.named), kind: 'error', code: 'offline', say: null, retryAfterS: null });
-    expect(screen.getByRole('alert').textContent).toContain(t('chat.end.offline'));
+    expect(within(log()).getByText(t('chat.end.offline'))).toBeTruthy();
+    expect(log().getAttribute('aria-busy')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(log().querySelector('[aria-live], [role="alert"], [role="status"]')).toBeNull();
     expect((input() as HTMLTextAreaElement).value).toBe('is the disk full?');
     expect(h.named('send')).toHaveLength(1);
   });
@@ -527,6 +532,25 @@ describe('chat bubble: disabled and disclosure', () => {
     expect(input()).toHaveProperty('disabled', true);
     for (const chip of within(screen.getByRole('group', { name: 'Швидкі питання' })).getAllByRole('button'))
       expect(chip).toHaveProperty('disabled', true);
+  });
+
+  it('disabled: focus starts on the card’s «Settings», and comes back there, never to the disabled input (M2-29)', async () => {
+    await setup(makeState({ status: { kind: 'disabled', reason: 'no-key' } }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: t('chat.openSettings') }));
+    cleanup();
+    // Chat turns off while the user is in the input (a key removed in settings): focus leaves the disabled input.
+    const h = await setup();
+    expect(document.activeElement).toBe(input());
+    h.pushState(makeState({ status: { kind: 'disabled', reason: 'no-key' } }));
+    expect(input()).toHaveProperty('disabled', true);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: t('chat.openSettings') }));
+  });
+
+  it('the key hint is one sentence with the keys in place (no fragments)', async () => {
+    await setup();
+    const hint = document.getElementById('chat-hint');
+    expect(hint?.textContent).toBe('Enter надіслати · Shift+Enter новий рядок');
+    expect(hint?.querySelectorAll('kbd')).toHaveLength(2);
   });
 
   it('disclosure: focus starts on the ack, nothing can be sent until it; the ack names the destination shown', async () => {
@@ -629,10 +653,10 @@ describe('chat bubble: tool trace', () => {
       { requestId: id, kind: 'start' },
       trace(id, { tool: 'remember_fact', state: 'ok', ms: 12, factId: 42 }),
     );
-    await h.user.click(within(log()).getByRole('button', { name: 'Скасувати' }));
+    await h.user.click(within(log()).getByRole('button', { name: 'Повернути' }));
     expect(h.named('undo')).toEqual([['undo', 42]]);
-    expect(within(log()).getByText('скасовано')).toBeTruthy();
-    expect(within(log()).queryByRole('button', { name: 'Скасувати' })).toBeNull();
+    expect(within(log()).getByText('повернуто')).toBeTruthy();
+    expect(within(log()).queryByRole('button', { name: 'Повернути' })).toBeNull();
   });
 
   it('a failed undo says so', async () => {
@@ -641,8 +665,8 @@ describe('chat bubble: tool trace', () => {
     await h.user.type(input(), 'x{Enter}');
     const id = lastSendId(h.named);
     h.pushStream({ requestId: id, kind: 'start' }, trace(id, { tool: 'remember_fact', state: 'ok', ms: 1, factId: 7 }));
-    await h.user.click(within(log()).getByRole('button', { name: 'Скасувати' }));
-    expect(within(log()).getByText('не вдалося скасувати')).toBeTruthy();
+    await h.user.click(within(log()).getByRole('button', { name: 'Повернути' }));
+    expect(within(log()).getByText('не вдалося повернути')).toBeTruthy();
   });
 });
 

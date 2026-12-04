@@ -188,10 +188,6 @@
   padding-right: 34px;
 }
 
-.streaming {
-  padding-right: 0;
-}
-
 /* The streaming caret (UI-GUIDE §3), after the preview's last character (in a code block: the code's ink). */
 .caret {
   display: inline-block;
@@ -587,33 +583,6 @@ ol.list {
   overflow-wrap: anywhere;
 }
 
-.primary {
-  margin: 0;
-  padding: var(--sp-1) var(--sp-4);
-  border: 0;
-  background: var(--primary);
-  color: var(--primary-ink);
-  font-family: var(--font-head);
-  font-size: 16px;
-  line-height: 22px;
-  font-synthesis: none;
-  cursor: pointer;
-  box-shadow: var(--pixel-box-2);
-}
-
-.primary:hover {
-  background: var(--primary-hover);
-}
-
-.primary:focus-visible {
-  outline: 3px solid var(--focus);
-  outline-offset: 3px;
-}
-
-.primary:active {
-  transform: translate(2px, 2px);
-}
-
 .notice {
   flex: none;
   margin: 0 var(--sp-4);
@@ -767,15 +736,6 @@ ol.list {
   box-shadow: var(--pixel-box-2);
 }
 
-.visuallyHidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
 @keyframes blink {
   50% {
     opacity: 0;
@@ -796,8 +756,7 @@ ol.list {
 
   .headButton:active,
   .chip:active:not(:disabled),
-  .send:active:not(:disabled),
-  .primary:active {
+  .send:active:not(:disabled) {
     transform: none;
   }
 }
@@ -812,9 +771,16 @@ ol.list {
   .send,
   .copy,
   .undo,
-  .primary,
-  .codeBlock {
+  .codeBlock,
+  .tag {
     outline: 3px solid CanvasText;
+  }
+
+  /* The caret and the thinking dots are drawn as boxes: forced colours would drop their fill. */
+  .caret,
+  .dots span {
+    background: CanvasText;
+    forced-color-adjust: none;
   }
 
   .tail {
@@ -834,7 +800,6 @@ ol.list {
   .pre:focus-visible,
   .link:focus-visible,
   .undo:focus-visible,
-  .primary:focus-visible,
   .log:focus-visible {
     outline-color: Highlight;
   }

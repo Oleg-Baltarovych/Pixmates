@@ -1,10 +1,12 @@
 // A copy button (plan M2-21 reply copy, M2-22 code block copy): main copies the stored text (`chat:copy`), the page
 // only shows the result for `COPY_FEEDBACK_MS`. The button keeps its name (`aria-label`) while the result shows; the
-// result is drawn in the button (hidden from assistive tech there) and announced by an always-present, visually
-// hidden polite live region beside it, outside the button (a name that changes under focus is read inconsistently).
+// result is drawn in the button (hidden from assistive tech there) and repeated as visually hidden text beside it,
+// outside the button (a name that changes under focus is read inconsistently). Every copy button sits in the chat log,
+// whose polite live region announces that text once (M2-29 review: no nested live region, no double announcement).
 import { useEffect, useState } from 'react';
 import type { MessageKey, Translate } from '../../i18n/translator.ts';
 import { Icon } from '../shared/icons.tsx';
+import shared from '../shared/shared.module.css';
 import styles from './Chat.module.css';
 
 /** How long the copy result shows beside the button's icon. */
@@ -52,9 +54,7 @@ export function CopyButton({
           {shown}
         </span>
       </button>
-      <span aria-live="polite" className={styles.visuallyHidden}>
-        {shown}
-      </span>
+      <span className={shared.visuallyHidden}>{shown}</span>
     </>
   );
 }

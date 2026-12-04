@@ -1,15 +1,18 @@
-// The settings window (D-37, plan M2-23, UI-GUIDE §3 «Settings window»): the left nav with one section, AI (it grows in
-// M5), and the section body: provider, key, limit, usage (`AiSection`) and the memory editor (`MemoryEditor`). The
+// The settings window (D-37, plan M2-23, UI-GUIDE §3 «Settings window»): the left nav (AI, Memory; it grows in M5) and
+// the body: provider, key, limit, usage (`AiSection`) and the memory editor (`MemoryEditor`). The
 // page loads everything once and reads the usage and memory again whenever the window gets focus (a chat turn may
 // have changed them). A destructive action asks first (`ConfirmDialog`); while it is open the rest of the page is
 // `inert`; focus goes back to the control that asked (captured on the request), or to the request's fallback when the
 // action removed that control. `settings:show-section` (the chat's «Open memory») scrolls to the memory editor and
-// focuses its heading once the facts are shown.
+// focuses its heading once the facts are shown; the nav's «Memory» goes the same way (`actions.showSection`).
+// M2-29 review: the page has a visually hidden h1 (the window title), which takes focus once the page has loaded
+// (unless a section was asked for); the nav marks the section last gone to (`aria-current`).
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useStore } from 'zustand';
 import type { Locale, Translate } from '../../i18n/translator.ts';
 import { Icon } from '../shared/icons.tsx';
-import { AiSection } from './AiSection.tsx';
+import shared from '../shared/shared.module.css';
+import { AI_HEADING_ID, AiSection } from './AiSection.tsx';
 import { ConfirmDialog, type ConfirmRequest } from './ConfirmDialog.tsx';
 import { MEMORY_HEADING_ID, MemoryEditor } from './MemoryEditor.tsx';
 import styles from './Settings.module.css';
@@ -27,6 +30,9 @@ export function SettingsApp({
   const ai = useStore(settings.store, (s) => s.ai.kind);
   const factsShown = useStore(settings.store, (s) => s.facts !== undefined);
   const showSection = useStore(settings.store, (s) => s.showSection);
+  const [current, setCurrent] = useState<'ai' | 'memory'>('ai');
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const greeted = useRef(false);
   const [confirming, setConfirming] = useState<{
     readonly request: ConfirmRequest;
     readonly opener: HTMLElement | null;
@@ -78,10 +84,18 @@ export function SettingsApp({
     restore?.();
   }, [confirming]);
 
+  // First focus, once the page has loaded: the page title (a section asked for takes it right after, below).
+  useEffect(() => {
+    if (ai === 'loading' || greeted.current) return;
+    greeted.current = true;
+    if (showSection === undefined) titleRef.current?.focus();
+  }, [ai, showSection]);
+
   useEffect(() => {
     if (showSection === undefined || !factsShown || ai !== 'ready') return;
     // Focus scrolls the heading into view (it has tabIndex -1).
     document.getElementById(MEMORY_HEADING_ID)?.focus();
+    setCurrent('memory');
   }, [showSection, factsShown, ai]);
 
   useEffect(() => {
@@ -105,22 +119,40 @@ export function SettingsApp({
         <nav className={styles.nav} aria-label={t('settings.nav')}>
           <ul className={styles.navList}>
             <li>
-              {/* A button, not a fragment link: the page never navigates (main denies it). */}
+              {/* Buttons, not fragment links: the page never navigates (main denies it). */}
               <button
                 type="button"
                 className={styles.navItem}
-                aria-current="page"
+                aria-current={current === 'ai' ? true : undefined}
                 onClick={() => {
-                  document.getElementById('ai')?.scrollTo({ top: 0 });
+                  // Focus scrolls the heading into view (it has tabIndex -1).
+                  document.getElementById(AI_HEADING_ID)?.focus();
+                  setCurrent('ai');
                 }}
               >
                 <Icon name="gear" className={styles.navIcon} />
                 {t('settings.nav.ai')}
               </button>
             </li>
+            <li>
+              <button
+                type="button"
+                className={styles.navItem}
+                aria-current={current === 'memory' ? true : undefined}
+                onClick={() => {
+                  settings.actions.showSection('memory');
+                }}
+              >
+                <Icon name="memory" className={styles.navIcon} />
+                {t('settings.nav.memory')}
+              </button>
+            </li>
           </ul>
         </nav>
         <main id="ai" className={styles.body}>
+          <h1 ref={titleRef} className={shared.visuallyHidden} tabIndex={-1}>
+            {t('settings.title')}
+          </h1>
           {ai === 'loading' ? <p className={styles.prose}>{t('settings.loading')}</p> : null}
           {ai === 'failed' ? (
             <p role="alert" className={styles.prose}>

@@ -52,6 +52,8 @@ export interface SettingsActions {
   load(): Promise<void>;
   /** Reads the usage and the memory again (the window got focus: the chat may have changed them). */
   refresh(): Promise<void>;
+  /** The page's own «show this section» (the nav), through the same path as main's `settings:show-section`. */
+  showSection(section: SettingsSection): void;
   setAi(change: AiChange): Promise<SaveOutcome>;
   /** Saves a pasted key for the preset's slot; the custom endpoint's key goes with the destination the page shows. */
   setKey(preset: KeyedPreset, pasted: string): Promise<KeyOutcome>;
@@ -88,8 +90,11 @@ export function createSettings(api: SettingsApi): Settings {
     facts: undefined,
     showSection: undefined,
   }));
-  api.onShowSection(({ section }) => {
+  const show = (section: SettingsSection): void => {
     store.setState({ showSection: { section, seq: (store.getState().showSection?.seq ?? 0) + 1 } });
+  };
+  api.onShowSection(({ section }) => {
+    show(section);
   });
 
   /** Per-slice request counters: an answer is applied only if no later request of its slice was sent. */
@@ -129,6 +134,7 @@ export function createSettings(api: SettingsApi): Settings {
     async refresh() {
       await Promise.all([readUsage(), readMemory()]);
     },
+    showSection: show,
     async setAi(change) {
       const current = ticket('ai');
       const result = await call(api.setAi(change));

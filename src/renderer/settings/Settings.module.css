@@ -39,7 +39,7 @@
   cursor: pointer;
 }
 
-.navItem[aria-current='page'] {
+.navItem[aria-current='true'] {
   background: var(--select);
   color: var(--select-ink);
   box-shadow: var(--pixel-box);
@@ -276,18 +276,48 @@
   color: var(--tag-pricey-ink);
 }
 
+/* Who saved a memory fact (M2-29 review: its own colours, not the preset tags' «free» / «recommended»). */
+.tagSourceUser {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.tagSourceModel {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
 .advanced {
   margin-top: var(--sp-4);
 }
 
 .summary {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
   padding: var(--sp-1) var(--sp-2);
   font-family: var(--font-head);
   font-size: 16px;
   line-height: 20px;
   font-synthesis: none;
   cursor: pointer;
+  list-style: none;
+}
+
+/* M2-29 review: a visible open / closed marker of our own (the native one is hidden: it is not drawn the same way in
+   every theme). The glyph is decoration; `details` tells assistive tech whether it is open. */
+.summary::-webkit-details-marker {
+  display: none;
+}
+
+.summary::before {
+  content: '▸';
+  color: var(--ink-2);
+  font-family: var(--font-body);
+}
+
+.advanced[open] > .summary::before {
+  content: '▾';
 }
 
 .summary:focus-visible {
@@ -351,7 +381,6 @@
   margin: var(--b);
 }
 
-.primary,
 .button,
 .danger,
 .small,
@@ -368,15 +397,6 @@
   box-shadow: var(--pixel-box-2);
 }
 
-.primary {
-  background: var(--primary);
-  color: var(--primary-ink);
-}
-
-.primary:hover:not(:disabled) {
-  background: var(--primary-hover);
-}
-
 .button,
 .small,
 .link {
@@ -384,7 +404,7 @@
   color: var(--ink);
 }
 
-.button:hover:not(:disabled),
+.button:hover:not(:disabled, [aria-disabled='true']),
 .small:hover,
 .link:hover {
   background: var(--accent-soft);
@@ -406,13 +426,12 @@
   color: var(--accent-text);
 }
 
-.primary:disabled,
-.button:disabled {
+.button:disabled,
+.button[aria-disabled='true'] {
   color: color-mix(in srgb, currentColor 40%, transparent);
   cursor: default;
 }
 
-.primary:focus-visible,
 .button:focus-visible,
 .danger:focus-visible,
 .small:focus-visible,
@@ -421,8 +440,7 @@
   outline-offset: 3px;
 }
 
-.primary:active:not(:disabled),
-.button:active:not(:disabled),
+.button:active:not(:disabled, [aria-disabled='true']),
 .danger:active,
 .small:active,
 .link:active {
@@ -629,21 +647,8 @@
   gap: var(--sp-4);
 }
 
-.visuallyHidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-  border: 0;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .primary:active:not(:disabled),
-  .button:active:not(:disabled),
+  .button:active:not(:disabled, [aria-disabled='true']),
   .danger:active,
   .small:active,
   .link:active {
@@ -654,7 +659,6 @@
 @media (forced-colors: active) {
   .card,
   .input,
-  .primary,
   .button,
   .danger,
   .small,
@@ -663,7 +667,7 @@
   .box,
   .dialog,
   .tag,
-  .navItem[aria-current='page'] {
+  .navItem[aria-current='true'] {
     outline: 3px solid CanvasText;
   }
 
@@ -680,5 +684,13 @@
 
   .meterFill {
     background: Highlight;
+  }
+
+  .summary::before {
+    color: CanvasText;
+  }
+
+  .button[aria-disabled='true'] {
+    color: GrayText;
   }
 }

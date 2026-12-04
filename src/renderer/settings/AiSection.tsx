@@ -11,6 +11,8 @@ import { PRESET_IDS, PROVIDER_PRESETS, type PresetId } from '../../content/provi
 import type { Locale, MessageKey, MessageValues, PluralKey, Translate } from '../../i18n/translator.ts';
 import type { KeyedPreset } from '../../shared/ipc.ts';
 import { AI_WORKER_LIMITS } from '../../shared/limits.ts';
+import { cx } from '../shared/cx.ts';
+import shared from '../shared/shared.module.css';
 import type { ConfirmRequest } from './ConfirmDialog.tsx';
 import { formatCount, formatMicroUsd, formatUsd } from './format.ts';
 import styles from './Settings.module.css';
@@ -23,10 +25,10 @@ export interface Note {
   readonly tone: 'ok' | 'bad';
 }
 
-/** Class names that are set (CSS-module lookups are `string | undefined` under `noUncheckedIndexedAccess`). */
-export const cx = (...names: readonly (string | false | undefined)[]): string => names.filter(Boolean).join(' ');
-
-/** A polite live region that is always in the tree, so a new note is announced. */
+/**
+ * A polite live region that is always in the tree, so a new note is announced. Good and bad news differ by more than
+ * colour (UI-GUIDE §1 p. 8): a ✓ / ✗ glyph by tone, hidden from assistive tech (the words carry the meaning).
+ */
 export function NoteLine({
   note,
   t,
@@ -38,7 +40,12 @@ export function NoteLine({
 }) {
   return (
     <p id={id} role="status" className={cx(styles.noteLine, note?.tone === 'bad' && styles.noteBad)}>
-      {note === undefined ? null : t(note.key, note.values)}
+      {note === undefined ? null : (
+        <>
+          <span aria-hidden="true">{note.tone === 'ok' ? '✓ ' : '✗ '}</span>
+          {t(note.key, note.values)}
+        </>
+      )}
     </p>
   );
 }
@@ -103,6 +110,9 @@ const TEST_RESULT: Record<string, MessageKey> = {
 
 const BILLING_URL = 'https://platform.claude.com/settings/billing';
 const OLLAMA_URL = 'https://ollama.com/library';
+
+/** The AI section heading: the nav's «AI» lands here (tabIndex -1). */
+export const AI_HEADING_ID = 'settings-ai-title';
 
 const isKeyed = (preset: PresetId): preset is KeyedPreset => preset !== 'ollama';
 
@@ -185,7 +195,7 @@ function PresetCard({
       <input
         type="radio"
         name="preset"
-        className={styles.visuallyHidden}
+        className={shared.visuallyHidden}
         checked={checked}
         disabled={disabled}
         aria-describedby={descId}
@@ -240,8 +250,10 @@ function ConnectionRows({
     setBaseUrl(view.baseUrl ?? '');
   }, [stored, view.model, view.baseUrl]);
 
+  const empty = baseUrl.trim().length === 0;
   const submit = async (event: SubmitEvent): Promise<void> => {
     event.preventDefault();
+    if (busy || empty) return;
     setBusy(true);
     const trimmedModel = model.trim();
     const outcome = await settings.actions.setAi({
@@ -306,7 +318,8 @@ function ConnectionRows({
           }}
         />
         <div className={styles.actions}>
-          <button type="submit" className={styles.primary} disabled={busy || baseUrl.trim().length === 0}>
+          {/* aria-disabled, not disabled: the button keeps focus while it saves (M2-29 review). */}
+          <button type="submit" className={shared.primary} aria-disabled={busy || empty}>
             {t('settings.save')}
           </button>
         </div>
@@ -344,7 +357,7 @@ function KeyRow({
 
   const submit = async (event: SubmitEvent): Promise<void> => {
     event.preventDefault();
-    if (pasted.trim().length === 0) return;
+    if (busy || pasted.trim().length === 0) return;
     setBusy(true);
     const outcome = await settings.actions.setKey(preset, pasted);
     setBusy(false);
@@ -424,7 +437,7 @@ function KeyRow({
               setPasted(event.target.value);
             }}
           />
-          <button type="submit" className={styles.primary} disabled={busy || pasted.trim().length === 0}>
+          <button type="submit" className={shared.primary} aria-disabled={busy || pasted.trim().length === 0}>
             {t('settings.save')}
           </button>
         </form>
@@ -445,6 +458,7 @@ function TestRow({ settings, t }: { readonly settings: Settings; readonly t: Tra
   const [state, setState] = useState<'idle' | 'running'>('idle');
   const [note, setNote] = useState<Note>();
   const run = async (): Promise<void> => {
+    if (state === 'running') return;
     setState('running');
     setNote(undefined);
     const outcome = await settings.actions.test();
@@ -459,7 +473,7 @@ function TestRow({ settings, t }: { readonly settings: Settings; readonly t: Tra
         <button
           type="button"
           className={styles.button}
-          disabled={state === 'running'}
+          aria-disabled={state === 'running'}
           onClick={() => {
             void run();
           }}
@@ -534,7 +548,7 @@ function BudgetRow({
             setNote(undefined);
           }}
         />
-        <button type="submit" className={styles.primary} disabled={busy}>
+        <button type="submit" className={shared.primary} aria-disabled={busy}>
           {t('settings.save')}
         </button>
       </form>
@@ -590,8 +604,11 @@ function UsageRow({
             })}
           </p>
           <p className={styles.statNote}>
-            {t('settings.usage.cost', { usd: formatMicroUsd(locale, day.costMicroUsd) })} ·{' '}
-            {t('settings.usage.requests', { count: day.requests, n: formatCount(locale, day.requests) })}
+            {t('settings.usage.costRequests', {
+              count: day.requests,
+              usd: formatMicroUsd(locale, day.costMicroUsd),
+              n: formatCount(locale, day.requests),
+            })}
           </p>
         </div>
         <div className={styles.meterBlock}>
@@ -600,8 +617,11 @@ function UsageRow({
             {t('settings.usage.tokens', { count: month.tokens, n: formatCount(locale, month.tokens) })}
           </p>
           <p className={styles.statNote}>
-            {t('settings.usage.cost', { usd: formatMicroUsd(locale, month.costMicroUsd) })} ·{' '}
-            {t('settings.usage.requests', { count: month.requests, n: formatCount(locale, month.requests) })}
+            {t('settings.usage.costRequests', {
+              count: month.requests,
+              usd: formatMicroUsd(locale, month.costMicroUsd),
+              n: formatCount(locale, month.requests),
+            })}
           </p>
           {usage.perMessage === null ? null : (
             <p className={styles.statNote}>
@@ -614,6 +634,32 @@ function UsageRow({
         </div>
       </div>
     </Row>
+  );
+}
+
+/** A button that opens an allow-listed page in the browser; its name says so, the «↗» is decoration. */
+function ExternalLink({
+  label,
+  url,
+  settings,
+  t,
+}: {
+  readonly label: string;
+  readonly url: string;
+  readonly settings: Settings;
+  readonly t: Translate;
+}) {
+  return (
+    <button
+      type="button"
+      className={styles.link}
+      aria-label={t('settings.link.external', { label })}
+      onClick={() => {
+        settings.actions.openLink(url);
+      }}
+    >
+      {label} <span aria-hidden="true">↗</span>
+    </button>
   );
 }
 
@@ -696,8 +742,8 @@ export function AiSection({
   const chosenOff = cloudOff && chosenDef?.kind === 'cloud';
 
   return (
-    <section className={styles.section} aria-labelledby="settings-ai-title">
-      <h2 id="settings-ai-title" className={styles.sectionTitle}>
+    <section className={styles.section} aria-labelledby={AI_HEADING_ID}>
+      <h2 id={AI_HEADING_ID} className={styles.sectionTitle} tabIndex={-1}>
         {t('settings.ai.title')}
       </h2>
       <p className={styles.intro}>{t('settings.ai.intro')}</p>
@@ -774,24 +820,8 @@ export function AiSection({
       <Row title={t('settings.billing.title')}>
         <p className={styles.prose}>{t('settings.billing')}</p>
         <div className={styles.actions}>
-          <button
-            type="button"
-            className={styles.link}
-            onClick={() => {
-              settings.actions.openLink(BILLING_URL);
-            }}
-          >
-            {t('settings.billing.link')} ↗
-          </button>
-          <button
-            type="button"
-            className={styles.link}
-            onClick={() => {
-              settings.actions.openLink(OLLAMA_URL);
-            }}
-          >
-            {t('settings.ollama.link')} ↗
-          </button>
+          <ExternalLink label={t('settings.billing.link')} url={BILLING_URL} settings={settings} t={t} />
+          <ExternalLink label={t('settings.ollama.link')} url={OLLAMA_URL} settings={settings} t={t} />
         </div>
       </Row>
     </section>

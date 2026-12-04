@@ -2,17 +2,22 @@
 // `chat:stream`) and calls the typed preload API through the store's actions; main decides everything else (whether a
 // turn runs, what is stored, the disclosure, the copy text). Keyboard: Enter sends, Shift+Enter adds a line, Esc closes
 // (the page owns Esc once loaded: `chat:close`). The message list is a `log` (polite live region) that is `aria-busy`
-// while a turn runs, so a screen reader reads the final reply once, not every streamed chunk; an error end is an alert.
-// Focus: the input on show, the disclosure's ack while it is needed (nothing can be sent before it), and back to the
-// input whenever the focused control went away or turned disabled (a chip, Stop, the ack, Undo).
-import { useEffect, useLayoutEffect, useRef, type KeyboardEvent } from 'react';
+// while a turn runs, so a screen reader reads the final reply once, not every streamed chunk. M2-29 review: the log is
+// the only live region for what is in it (an end line, a copy result): no live region nests inside it, so nothing is
+// announced twice. Focus: the input on show, the disclosure's ack while it is needed (nothing can be sent before it),
+// the disabled card's «Settings» while chat is off, and back there whenever the focused control went away or turned
+// disabled (a chip, Stop, the ack, Undo).
+import { memo, useEffect, useLayoutEffect, useRef, type KeyboardEvent } from 'react';
 import { useStore } from 'zustand';
 import { USER_MESSAGE_MAX } from '../../content/ai.ts';
 import { isMessageKey, type Locale, type MessageKey, type Translate } from '../../i18n/translator.ts';
-import type { ChatChip, ChatState } from '../../shared/ipc.ts';
+import type { ChatChip, ChatState, PayloadOf } from '../../shared/ipc.ts';
 import { CHAT_CHIPS } from '../../shared/ipc.ts';
 import { BUILTIN_PREFIX } from '../../shared/pack.ts';
+import { cx } from '../shared/cx.ts';
 import { Icon } from '../shared/icons.tsx';
+import shared from '../shared/shared.module.css';
+import { withSlots } from '../shared/slots.tsx';
 import styles from './Chat.module.css';
 import { Countdown } from './Countdown.tsx';
 import { CopyButton } from './CopyButton.tsx';
@@ -138,9 +143,6 @@ const noticeKey = (notice: Notice): MessageKey => {
   }
 };
 
-/** Class names that are set (CSS-module lookups are `string | undefined` under `noUncheckedIndexedAccess`). */
-const cx = (...names: readonly (string | false | undefined)[]): string => names.filter(Boolean).join(' ');
-
 /** The character's line `line.<id>.<moment>`, when the locales carry it (built-ins only). */
 function characterLine(t: Translate, characterKey: string, moment: string | undefined): string | undefined {
   if (moment === undefined || !characterKey.startsWith(BUILTIN_PREFIX)) return undefined;
@@ -152,6 +154,41 @@ function characterLine(t: Translate, characterKey: string, moment: string | unde
 function ReplyCopy({ messageId, actions, t }: { messageId: number; actions: ChatActions; t: Translate }) {
   return <CopyButton label="chat.copy" className={styles.copy} onCopy={() => actions.copy(messageId)} t={t} />;
 }
+
+/** A history row (memoised: a streamed chunk re-renders the turn, never the stored rows). */
+const HistoryRow = memo(function HistoryRow({
+  row,
+  actions,
+  t,
+}: {
+  readonly row: PayloadOf<'chat:state'>['history'][number];
+  readonly actions: ChatActions;
+  readonly t: Translate;
+}) {
+  return row.role === 'user' ? (
+    <div className={styles.user}>
+      <span className={shared.visuallyHidden}>{t('chat.you')}: </span>
+      <PlainText text={row.text} />
+    </div>
+  ) : (
+    <div className={styles.assistant}>
+      <MessageText text={row.text} messageId={row.id} actions={actions} t={t} />
+      <ReplyCopy messageId={row.id} actions={actions} t={t} />
+    </div>
+  );
+});
+
+/** State is not colour alone (UI-GUIDE §1 p. 8): a ✓ / ✗ glyph by outcome, hidden from assistive tech. */
+const TRACE_GLYPH: Record<TraceLine['state'], string> = {
+  running: '',
+  ok: '✓ ',
+  duplicate: '✓ ',
+  denied: '✗ ',
+  unavailable: '✗ ',
+  secret: '✗ ',
+  full: '✗ ',
+  'not-stored': '✗ ',
+};
 
 /** Tool calls faster than this show «< 0,1 с» (a rounded «0,0 с» reads as nothing measured). */
 const TRACE_FAST_MS = 100;
@@ -183,13 +220,14 @@ function Trace({
       {/* The separator stays on the tool's line when the state wraps. */}
       <span className={styles.traceHead}>
         <Icon name="gear" className={styles.traceIcon} />
-        <span className={styles.visuallyHidden}>{t('chat.trace.source.builtin')}</span>
+        <span className={shared.visuallyHidden}>{t('chat.trace.source.builtin')}</span>
         <span className={styles.tool} title={line.tool}>
           {t(TOOL_LABEL[line.tool])}
         </span>
         <span aria-hidden="true">·</span>
       </span>
-      <span className={cx(styles.traceState, line.state !== 'ok' && line.state !== 'running' && styles.traceBad)}>
+      <span className={cx(styles.traceState, TRACE_GLYPH[line.state] === '✗ ' && styles.traceBad)}>
+        {TRACE_GLYPH[line.state] === '' ? null : <span aria-hidden="true">{TRACE_GLYPH[line.state]}</span>}
         {state}
       </span>
       {line.state === 'full' ? (
@@ -240,7 +278,7 @@ function TurnView({
     <>
       {asked === undefined ? null : (
         <div className={styles.user}>
-          <span className={styles.visuallyHidden}>{t('chat.you')}: </span>
+          <span className={shared.visuallyHidden}>{t('chat.you')}: </span>
           <PlainText text={asked} />
         </div>
       )}
@@ -256,7 +294,7 @@ function TurnView({
           <p className={styles.note}>{t('chat.disclosure.held')}</p>
         ) : (
           <p className={styles.thinking}>
-            <span className={styles.visuallyHidden}>{t('chat.thinking')}</span>
+            <span className={shared.visuallyHidden}>{t('chat.thinking')}</span>
             <span className={styles.dots} aria-hidden="true">
               <span />
               <span />
@@ -266,7 +304,7 @@ function TurnView({
         )
       ) : null}
       {turn.text.length === 0 ? null : (
-        <div className={cx(styles.assistant, status.kind === 'streaming' && styles.streaming)}>
+        <div className={styles.assistant}>
           <MessageText
             text={turn.text}
             messageId={status.kind === 'done' ? status.messageId : null}
@@ -280,7 +318,8 @@ function TurnView({
         </div>
       )}
       {status.kind === 'error' ? (
-        <p className={styles.end} role={status.code === 'aborted' ? 'status' : 'alert'}>
+        // No role: the log around it announces the line once (a nested alert would read it twice).
+        <p className={styles.end}>
           <span>{t(END_LABEL[status.code])}</span>
           {END_DETAIL[status.code] ? (
             <span className={styles.detail}>{t('chat.end.details', { code: status.code })}</span>
@@ -316,6 +355,7 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const ackRef = useRef<HTMLButtonElement>(null);
+  const settingsRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => actions.connect(), [actions]);
 
@@ -335,15 +375,22 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
 
   const shown = info !== undefined;
   const needsAck = destination !== undefined;
-  // First focus: the input, or the disclosure's ack when it is needed (then whenever it appears).
+  const off = info?.status.kind === 'disabled';
+  /** Where focus goes when the page places it: the input, or the disabled card's «Settings» while chat is off. */
+  const home = (): void => {
+    if (off) settingsRef.current?.focus();
+    else inputRef.current?.focus();
+  };
+  // First focus: the input (or «Settings» while chat is off), or the disclosure's ack when it is needed (then whenever
+  // it appears).
   useEffect(() => {
     if (!shown) return;
     if (needsAck) ackRef.current?.focus();
-    else inputRef.current?.focus();
-  }, [shown, needsAck]);
+    else home();
+  }, [shown, needsAck, off]);
 
-  // Focus lost with its control (Stop and the card unmount, chips and Undo turn disabled or go): back to the input.
-  // Focus the user placed elsewhere (the log, a copy button) is left alone.
+  // Focus lost with its control (Stop and the card unmount, chips and Undo turn disabled or go): back home. A disabled
+  // input is never a place to land. Focus the user placed elsewhere (the log, a copy button) is left alone.
   useEffect(() => {
     if (needsAck) return;
     const active = document.activeElement;
@@ -351,9 +398,9 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
       active === null ||
       active === document.body ||
       !active.isConnected ||
-      (active instanceof HTMLButtonElement && active.disabled);
-    if (lost) inputRef.current?.focus();
-  }, [needsAck, running, sendable, turns]);
+      ((active instanceof HTMLButtonElement || active instanceof HTMLTextAreaElement) && active.disabled);
+    if (lost) home();
+  }, [needsAck, running, sendable, turns, off]);
 
   // Keep the newest message in view, again once the web fonts have loaded (they change the line heights).
   useLayoutEffect(() => {
@@ -440,19 +487,9 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
               <MessageText text={greeting} actions={actions} t={t} />
             </div>
           )}
-          {info.history.map((row) =>
-            row.role === 'user' ? (
-              <div key={row.id} className={styles.user}>
-                <span className={styles.visuallyHidden}>{t('chat.you')}: </span>
-                <PlainText text={row.text} />
-              </div>
-            ) : (
-              <div key={row.id} className={styles.assistant}>
-                <MessageText text={row.text} messageId={row.id} actions={actions} t={t} />
-                <ReplyCopy messageId={row.id} actions={actions} t={t} />
-              </div>
-            ),
-          )}
+          {info.history.map((row) => (
+            <HistoryRow key={row.id} row={row} actions={actions} t={t} />
+          ))}
           {turns.map((turn) => (
             <TurnView
               key={turn.requestId}
@@ -478,7 +515,7 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
             <button
               ref={ackRef}
               type="button"
-              className={styles.primary}
+              className={shared.primary}
               onClick={() => {
                 actions.ackPrivacy();
               }}
@@ -496,8 +533,9 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
             {disabledLine === undefined ? null : <p className={styles.cardLine}>{disabledLine}</p>}
             <p className={styles.cardBody}>{t('chat.disabled.hint')}</p>
             <button
+              ref={settingsRef}
               type="button"
-              className={styles.primary}
+              className={shared.primary}
               onClick={() => {
                 actions.openSettings();
               }}
@@ -508,7 +546,12 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
         ) : null}
 
         <p role="status" className={styles.notice}>
-          {notice === undefined ? null : t(noticeKey(notice))}
+          {notice === undefined ? null : (
+            <>
+              <span aria-hidden="true">✗ </span>
+              {t(noticeKey(notice))}
+            </>
+          )}
         </p>
 
         <div role="group" aria-label={t('chat.chips')} className={styles.chips}>
@@ -576,7 +619,7 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
             </button>
           )}
           <p id="chat-hint" className={styles.hint}>
-            <kbd>Enter</kbd> {t('chat.hint.send')} · <kbd>Shift+Enter</kbd> {t('chat.hint.newline')}
+            {withSlots(t, 'chat.hint', { send: <kbd>Enter</kbd>, newline: <kbd>Shift+Enter</kbd> })}
           </p>
         </form>
       </section>

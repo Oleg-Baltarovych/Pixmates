@@ -10,7 +10,9 @@ import { useEffect, useId, useRef, useState, type SubmitEvent } from 'react';
 import { useStore } from 'zustand';
 import { MEMORY_FACTS } from '../../content/ai.ts';
 import type { MessageKey, Translate } from '../../i18n/translator.ts';
-import { NoteLine, cx, type Note } from './AiSection.tsx';
+import { cx } from '../shared/cx.ts';
+import shared from '../shared/shared.module.css';
+import { NoteLine, type Note } from './AiSection.tsx';
 import type { ConfirmRequest } from './ConfirmDialog.tsx';
 import styles from './Settings.module.css';
 import type { MemoryFact, Settings } from './store.ts';
@@ -46,7 +48,10 @@ function FactItem({
   const textId = useId();
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(fact.text);
+  /** A refused edit: shown under the field it is about (M2-29 review), cleared when the field changes or closes. */
+  const [editNote, setEditNote] = useState<Note>();
   const editId = useId();
+  const editNoteId = useId();
   const editRef = useRef<HTMLTextAreaElement>(null);
   const editButtonRef = useRef<HTMLButtonElement>(null);
   const wasEditing = useRef(false);
@@ -57,14 +62,22 @@ function FactItem({
     wasEditing.current = editing;
   }, [editing]);
 
+  const empty = text.trim().length === 0;
+  const close = (): void => {
+    setEditing(false);
+    setText(fact.text);
+    setEditNote(undefined);
+  };
   const save = async (event: SubmitEvent): Promise<void> => {
     event.preventDefault();
+    if (empty) return;
     const outcome = await settings.actions.updateFact(fact.id, text);
     if (outcome === 'ok') {
       setEditing(false);
+      setEditNote(undefined);
       onNote({ key: 'settings.saved', tone: 'ok' });
-    } else if (outcome === 'rate-limited' || outcome === 'failed') onNote(failureNote(outcome));
-    else onNote({ key: FACT_RESULT[outcome], tone: 'bad' });
+    } else if (outcome === 'rate-limited' || outcome === 'failed') setEditNote(failureNote(outcome));
+    else setEditNote({ key: FACT_RESULT[outcome], tone: 'bad' });
   };
 
   if (editing) {
@@ -76,7 +89,7 @@ function FactItem({
             void save(event);
           }}
         >
-          <label htmlFor={editId} className={styles.visuallyHidden}>
+          <label htmlFor={editId} className={shared.visuallyHidden}>
             {t('settings.memory.editLabel')}
           </label>
           <textarea
@@ -86,29 +99,26 @@ function FactItem({
             maxLength={MEMORY_FACTS.textMax}
             value={text}
             ref={editRef}
+            aria-invalid={editNote?.tone === 'bad' ? true : undefined}
+            aria-describedby={editNoteId}
             onChange={(event) => {
               setText(event.target.value);
+              setEditNote(undefined);
             }}
             onKeyDown={(event) => {
               if (event.key === 'Escape') {
                 event.preventDefault();
-                setEditing(false);
-                setText(fact.text);
+                close();
               }
             }}
           />
+          <NoteLine id={editNoteId} note={editNote} t={t} />
           <div className={styles.actions}>
-            <button type="submit" className={styles.primary} disabled={text.trim().length === 0}>
+            {/* aria-disabled, not disabled: focus stays on Save while the field is empty (M2-29 review). */}
+            <button type="submit" className={shared.primary} aria-disabled={empty}>
               {t('settings.save')}
             </button>
-            <button
-              type="button"
-              className={styles.button}
-              onClick={() => {
-                setEditing(false);
-                setText(fact.text);
-              }}
-            >
+            <button type="button" className={styles.button} onClick={close}>
               {t('settings.cancel')}
             </button>
           </div>
@@ -122,7 +132,7 @@ function FactItem({
       <span id={textId} className={styles.factText}>
         {fact.text}
       </span>
-      <span className={cx(styles.tag, fact.source === 'user' ? styles.tagFree : styles.tagRec)}>
+      <span className={cx(styles.tag, fact.source === 'user' ? styles.tagSourceUser : styles.tagSourceModel)}>
         {t(fact.source === 'user' ? 'settings.memory.source.user' : 'settings.memory.source.model')}
       </span>
       <span className={styles.factActions}>

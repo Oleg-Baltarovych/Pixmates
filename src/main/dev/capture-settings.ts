@@ -239,9 +239,8 @@ export function captureSettingsForDev(deps: SettingsCaptureDeps, dir: string): v
             await shoot(full, `settings-${scenario.name}-${suffix}`);
             if (scenario.confirm === true) {
               full.focus();
-              // Tab: the nav item, then «Reset keys» (the first control of the section when the file is locked); Space
-              // presses it.
-              press(full, 'Tab');
+              // The page focuses its h1 once loaded (M2-29 review); Tab goes on to «Reset keys» (the first control of
+              // the section when the file is locked); Space presses it.
               press(full, 'Tab');
               press(full, 'Space');
               await captureWait(SETTLE_MS);

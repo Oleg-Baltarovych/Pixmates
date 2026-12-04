@@ -230,10 +230,10 @@ describe('MessageText: code copy', () => {
     const user = userEvent.setup();
     await user.click(buttons[1] as HTMLElement);
     expect(copy).toHaveBeenCalledWith(9, 1);
-    // Announced by the live region beside the button; the button keeps its name.
-    const live = (buttons[1] as HTMLElement).nextElementSibling;
-    expect(live?.getAttribute('aria-live')).toBe('polite');
-    expect(live?.textContent).toBe('Скопійовано');
+    // Text beside the button, announced by the chat log around it (no nested live region); the button keeps its name.
+    const feedback = (buttons[1] as HTMLElement).nextElementSibling;
+    expect(feedback?.hasAttribute('aria-live')).toBe(false);
+    expect(feedback?.textContent).toBe('Скопійовано');
     expect(buttons[1]?.getAttribute('aria-label')).toBe('Копіювати код');
   });
 
