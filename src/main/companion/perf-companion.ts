@@ -2,7 +2,7 @@
 // starts the loopback listener with the `/mcp` route and, after `PERF_DEV_MCP_CALL_MS`, makes one MCP call to itself
 // (legacy `initialize` + `tools/call`), which loads the SDK chunk. So the memory of «listening» and «after the first
 // MCP call» can be measured on the real build. A production switch honoured only with a temp profile (like the AI
-// perf switches, rules/security.md); the token is random per run, in memory only, and never logged.
+// perf switches, rules/security.md; gate: `perf-switch.ts`); the token is random per run, in memory only, never logged.
 // The self call uses `node:http` (already loaded by the listener), not `fetch`, so the client side adds no module.
 import { randomBytes } from 'node:crypto';
 import { request } from 'node:http';
@@ -11,12 +11,6 @@ import { type LocalServer, startLocalServer } from './server.ts';
 
 /** When the one self call runs after the listener is up, ms: room for a «listening only» window before it. */
 export const PERF_DEV_MCP_CALL_MS = 90_000;
-
-/** Logged once when the switch is given without `--user-data-dir` (fixed text, nothing from argv). */
-export const PERF_DEV_IGNORED = '[companion] perf switch ignored: no --user-data-dir';
-
-/** `--perf-dev-companion` (exact switch, no value) given to the app. */
-export const perfDevCompanionArg = (argv: readonly string[]): boolean => argv.includes('--perf-dev-companion');
 
 /** The legacy (2025) handshake: one request answered as one SSE event (M4-00). */
 const CALLS = [

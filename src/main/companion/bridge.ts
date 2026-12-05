@@ -6,24 +6,65 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
-/** The request body as a web stream, read from the socket only as the handler pulls (unbuffered). */
-function streamOf(req: IncomingMessage): ReadableStream<Uint8Array<ArrayBuffer>> {
-  // No `setEncoding` is ever called on it, so a Node request stream yields Buffers (Readable typings say `any`).
-  const chunks = (req as AsyncIterable<Buffer>)[Symbol.asyncIterator]();
-  return new ReadableStream({
-    async pull(controller) {
-      const next = await chunks.next();
-      if (next.done === true) controller.close();
-      else controller.enqueue(new Uint8Array(next.value));
+/**
+ * The request body as a web stream, read from the socket only as the handler pulls (one chunk queued at most). A
+ * cancel (or the end of the exchange, {@link toWebRequest}) stops reading and drains the rest: it never destroys the
+ * request, whose socket must stay up for the answer (a destroyed one would reach the client as a reset, not a status).
+ */
+function streamOf(req: IncomingMessage): { body: ReadableStream<Uint8Array<ArrayBuffer>>; release(): void } {
+  let released = false;
+  let onData: ((chunk: Buffer) => void) | undefined;
+  let onEnd: (() => void) | undefined;
+  let onError: ((error: Error) => void) | undefined;
+  let onClose: (() => void) | undefined;
+  const release = (): void => {
+    if (released) return;
+    released = true;
+    if (onData !== undefined) req.off('data', onData);
+    if (onEnd !== undefined) req.off('end', onEnd);
+    if (onError !== undefined) req.off('error', onError);
+    if (onClose !== undefined) req.off('close', onClose);
+    // No `data` listener is left, so a flowing request discards what still arrives.
+    req.resume();
+  };
+  const body = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    start(controller) {
+      // No `setEncoding` is ever called on it, so a Node request stream yields Buffers (typings say `any`).
+      onData = (chunk) => {
+        controller.enqueue(new Uint8Array(chunk));
+        if ((controller.desiredSize ?? 0) <= 0) req.pause();
+      };
+      onEnd = () => {
+        release();
+        controller.close();
+      };
+      onError = (error) => {
+        release();
+        controller.error(error);
+      };
+      onClose = () => {
+        // Closed before its end (`end` releases first): the client went away mid-body.
+        release();
+        controller.error(new Error('request closed before its end'));
+      };
+      req.on('data', onData).on('end', onEnd).on('error', onError).on('close', onClose).pause();
     },
-    async cancel() {
-      await chunks.return?.();
+    pull() {
+      if (!released) req.resume();
+    },
+    cancel() {
+      release();
     },
   });
+  return { body, release };
 }
 
-/** A web `Request` for a Node request on the loopback listener (`url` = the request target, path + query). */
-export function toWebRequest(req: IncomingMessage, origin: string): Request {
+/**
+ * A web `Request` for a Node request on the loopback listener (`url` = the request target, path + query). Its
+ * `signal` aborts when the response closes before it finished (the client went away); once the response is done, a
+ * body the handler left unread is drained.
+ */
+export function toWebRequest(req: IncomingMessage, res: ServerResponse, origin: string): Request {
   const headers = new Headers();
   for (const [name, value] of Object.entries(req.headers)) {
     if (value === undefined) continue;
@@ -31,10 +72,17 @@ export function toWebRequest(req: IncomingMessage, origin: string): Request {
   }
   const method = req.method ?? 'GET';
   const hasBody = method !== 'GET' && method !== 'HEAD';
+  const stream = hasBody ? streamOf(req) : undefined;
+  const abort = new AbortController();
+  res.once('close', () => {
+    stream?.release();
+    if (!res.writableFinished) abort.abort();
+  });
   return new Request(new URL(req.url ?? '/', origin), {
     method,
     headers,
-    ...(hasBody ? { body: streamOf(req), duplex: 'half' as const } : {}),
+    signal: abort.signal,
+    ...(stream === undefined ? {} : { body: stream.body, duplex: 'half' as const }),
   });
 }
 

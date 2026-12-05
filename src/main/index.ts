@@ -26,7 +26,8 @@ import { CHANNEL } from '../shared/ipc.ts';
 import { WINDOW_ROLES } from '../shared/windows.ts';
 import { AI_WORKER_FILE, aiWorkerEnv, aiWorkerForkOptions, startPerfAiLoad } from './ai-host/worker-process.ts';
 import { PERF_SWITCH_IGNORED, perfAiSwitch } from './ai-host/perf-switch.ts';
-import { PERF_DEV_IGNORED, perfDevCompanionArg, startPerfDevCompanion } from './companion/perf-companion.ts';
+import { startPerfDevCompanion } from './companion/perf-companion.ts';
+import { PERF_DEV_IGNORED, perfDevSwitch } from './companion/perf-switch.ts';
 import { startPerfAiUnload } from './ai-host/perf-unload.ts';
 import { registerAiSettingsIpc } from './ai-host/settings-ipc.ts';
 import { createUsageMeter } from './ai-host/usage.ts';
@@ -688,10 +689,10 @@ function main(): void {
       // `--perf-dev-companion` (M4-01 spike, M4-23): the dev companion's loopback listener up, then one MCP call to
       // itself that loads the SDK chunk, so «listening» and «after the first MCP call» can be measured on the packaged
       // build. A production switch honoured only with a temp profile (rules/security.md).
-      const perfDevSwitch = perfDevCompanionArg(process.argv);
-      if (perfDevSwitch && userDataDir.kind !== 'dir') console.warn(PERF_DEV_IGNORED);
+      const perfDevRun = perfDevSwitch(process.argv, userDataDir.kind === 'dir');
+      if (perfDevRun === 'ignored') console.warn(PERF_DEV_IGNORED);
       const perfDev =
-        perfDevSwitch && userDataDir.kind === 'dir'
+        perfDevRun === 'run'
           ? startPerfDevCompanion({
               now: () => performance.now(),
               log: (line) => {

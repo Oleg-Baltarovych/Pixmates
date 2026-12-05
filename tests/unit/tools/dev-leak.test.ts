@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -103,6 +103,8 @@ describe('findDevLeaks', () => {
       'import{McpServer as e}from"@modelcontextprotocol/server";',
       'const m = await import("@modelcontextprotocol/server");',
       "import { Client } from '@modelcontextprotocol/client';",
+      'const { McpServer } = require("@modelcontextprotocol/server");',
+      "const c=require('@modelcontextprotocol/client/stdio');",
     ];
     for (const line of sdk) {
       expect(findDevLeaks(outDir({ 'index.js': 'main();', 'chunks/mcp-server.js': line }))).toEqual([]);
@@ -118,6 +120,32 @@ describe('findDevLeaks', () => {
     expect(findDevLeaks(outDir({ 'chunks/mcp-server-a1b2.js': 'x();' }))).toEqual([
       'chunks/mcp-server-a1b2.js: not in the main bundle',
     ]);
+  });
+
+  // `ai-worker.js` inlines its deps (`externalizeDeps: false`): an inlined SDK leaves no import string, only its text.
+  it('fails inlined MCP SDK code anywhere but the mcp-server chunk', () => {
+    const inlined = 'const RELATED_TASK_META_KEY = "io.modelcontextprotocol/related-task";';
+    expect(findDevLeaks(outDir({ 'ai-worker.js': inlined }))).toEqual([
+      'ai-worker.js: inlines the MCP SDK (only chunks/mcp-server.js may load it)',
+    ]);
+    expect(findDevLeaks(outDir({ 'index.js': inlined }))).toEqual([
+      'index.js: inlines the MCP SDK (only chunks/mcp-server.js may load it)',
+    ]);
+    expect(findDevLeaks(outDir({ 'chunks/mcp-server.js': inlined }))).toEqual([]);
+  });
+
+  // The marker must be text the installed SDK really carries, or the check would pass on a real inline.
+  it('matches the installed MCP SDK core', () => {
+    // pnpm: `core` is the server package's sibling in its store folder.
+    const server = realpathSync(join(root, 'node_modules', '@modelcontextprotocol', 'server'));
+    const dist = join(server, '..', 'core', 'dist');
+    const text = readdirSync(dist)
+      .filter((name) => name.endsWith('.mjs'))
+      .map((name) => readFileSync(join(dist, name), 'utf8'))
+      .join('\n');
+    expect(findDevLeaks(outDir({ 'ai-worker.js': text }))).toContain(
+      'ai-worker.js: inlines the MCP SDK (only chunks/mcp-server.js may load it)',
+    );
   });
 
   // The markers must be what the dev code really contains, or the check would pass on a real leak.

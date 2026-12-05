@@ -25,9 +25,18 @@ const header = (req: IncomingMessage, name: string): string | undefined => {
   return Array.isArray(value) ? value.join(',') : value;
 };
 
-/** An empty answer (every rejection; the body is never read). */
-function reject(res: ServerResponse, status: number): void {
-  res.writeHead(status, { 'Content-Length': '0' });
+/**
+ * An empty answer, and the connection ends with it (every rejection; the body is never read). Kept alive, Node would
+ * drain a chunked body that never ends until `requestTimeout` (with `Connection: close` alone it still waits for the
+ * body's end), so the socket is destroyed once the answer is flushed.
+ */
+function reject(req: IncomingMessage, res: ServerResponse, status: number): void {
+  // Taken now: Node detaches the socket from the response once it is finished.
+  const { socket } = req;
+  res.once('finish', () => {
+    socket.destroy();
+  });
+  res.writeHead(status, { 'Content-Length': '0', Connection: 'close' });
   res.end();
 }
 
@@ -54,6 +63,10 @@ export async function startLocalServer({
       resolve();
     });
   });
+  // A later listener error (after the listen) would otherwise be an uncaught exception in main. Fixed text only.
+  server.on('error', () => {
+    log('[companion] server error');
+  });
   const address = server.address();
   // A TCP listen always yields an `AddressInfo`; a string would mean a pipe, which this never opens.
   if (address === null || typeof address === 'string') throw new Error('local server: no TCP address');
@@ -74,17 +87,19 @@ export async function startLocalServer({
     if (!result.ok) {
       // Only a served path is logged; any other request path is the caller's text.
       log(`[companion] ${routes.some((r) => r.path === path) ? path : '(other)'} ${String(result.status)}`);
-      reject(res, result.status);
+      reject(req, res, result.status);
       return;
     }
     const { route } = result;
-    route
-      .handle(toWebRequest(req, origin))
+    // Inside the chain: a throw while building the request (an odd header or target) or a synchronous throw from the
+    // handler reaches the same 500 as a rejection, instead of an uncaught exception in main and a hanging socket.
+    Promise.resolve()
+      .then(() => route.handle(toWebRequest(req, res, origin)))
       .then((response) => sendWebResponse(res, response))
       .catch(() => {
         log(`[companion] ${route.path} 500`);
         if (res.headersSent) res.destroy();
-        else reject(res, 500);
+        else reject(req, res, 500);
       });
   });
   return {

@@ -2,7 +2,7 @@
 // with the official MCP client on both protocol eras, and the guard's Host / Origin / token / method rejections.
 import { request } from 'node:http';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMcpRoute } from '../../../src/main/companion/mcp-route.ts';
 import { type LocalServer, startLocalServer } from '../../../src/main/companion/server.ts';
 
@@ -186,5 +186,176 @@ describe('local server + /mcp (M4-01 spike)', () => {
     await server.close();
     await expect(raw({ headers: { ...good(), Host: `127.0.0.1:${String(port)}` } }, INIT)).rejects.toThrow();
     server = await startLocalServer({ port: 0, token: TOKEN, routes: [], log: () => undefined });
+  });
+});
+
+// M4-01 review: the bridge and listener under failure — a throwing route, a body the route stops reading, a client that
+// goes away mid-stream, and a rejected request whose body never ends.
+describe('local server failure paths (M4-01 review)', () => {
+  let custom: LocalServer | undefined;
+
+  afterEach(async () => {
+    await custom?.close();
+    custom = undefined;
+  });
+
+  async function serve(handle: (request: Request) => Promise<Response>): Promise<number> {
+    custom = await startLocalServer({
+      port: 0,
+      token: TOKEN,
+      routes: [{ path: '/x', method: 'POST', handle }],
+      log: (line) => logs.push(line),
+    });
+    return custom.port;
+  }
+
+  const headersFor = (port: number, auth = true): Record<string, string> => ({
+    Host: `127.0.0.1:${String(port)}`,
+    ...(auth ? { Authorization: `Bearer ${TOKEN}` } : {}),
+    'Content-Type': 'application/json',
+  });
+
+  /**
+   * A chunked POST whose body keeps coming (one chunk every 10 ms) until the socket closes: `status`
+   * resolves with the response status or rejects on a reset; `closed` resolves when the connection is gone.
+   */
+  function endless(port: number, headers: Record<string, string>): { status: Promise<number>; closed: Promise<void> } {
+    const req = request({ host: '127.0.0.1', port, path: '/x', method: 'POST', headers });
+    req.write('{"a":"');
+    const timer = setInterval(() => {
+      if (!req.destroyed) req.write('x'.repeat(1024));
+    }, 10);
+    const status = new Promise<number>((resolve, reject) => {
+      req.on('response', (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      req.on('error', reject);
+    });
+    const closed = new Promise<void>((resolve) => {
+      req.on('socket', (socket) => {
+        socket.on('close', () => {
+          clearInterval(timer);
+          resolve();
+        });
+      });
+    });
+    // Writes after the server ended the exchange may fail; only `status` reports that.
+    status.catch(() => undefined);
+    return { status, closed };
+  }
+
+  it('answers a route that throws synchronously with an empty 500 and keeps serving', async () => {
+    let calls = 0;
+    const port = await serve(() => {
+      calls++;
+      if (calls === 1) throw new Error('boom');
+      return Promise.resolve(new Response(null, { status: 204 }));
+    });
+    const call = (): Promise<{ status: number; body: string }> =>
+      new Promise((resolve, reject) => {
+        const req = request(
+          { host: '127.0.0.1', port, path: '/x', method: 'POST', headers: headersFor(port) },
+          (res) => {
+            let text = '';
+            res.setEncoding('utf8');
+            res.on('data', (chunk: string) => (text += chunk));
+            res.on('end', () => {
+              resolve({ status: res.statusCode ?? 0, body: text });
+            });
+          },
+        );
+        req.on('error', reject);
+        req.end('{}');
+      });
+    expect(await call()).toEqual({ status: 500, body: '' });
+    expect(await call()).toEqual({ status: 204, body: '' });
+    expect(logs).toContain('[companion] /x 500');
+  });
+
+  it('answers with a status, not a reset, when the route stops reading the body', async () => {
+    const port = await serve(async (req) => {
+      const reader = req.body?.getReader();
+      await reader?.read();
+      await reader?.cancel();
+      // A beat after the cancel, so a socket torn down by it would be gone before the answer.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return new Response(null, { status: 413 });
+    });
+    const { status } = endless(port, headersFor(port));
+    expect(await status).toBe(413);
+  });
+
+  it('answers an oversize MCP body with the SDK 413, not a reset', async () => {
+    const port = server.port;
+    const body = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'ping',
+      params: { pad: 'x'.repeat(5 * 1024 * 1024) },
+    });
+    const res = await new Promise<number>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port, path: '/mcp', method: 'POST', headers: good() }, (r) => {
+        r.resume();
+        resolve(r.statusCode ?? 0);
+      });
+      req.on('error', reject);
+      // Chunked (no Content-Length), so the SDK reads past its 4 MiB limit before it answers.
+      req.end(body);
+    });
+    expect(res).toBe(413);
+  });
+
+  it('aborts the request signal and cancels the response body when the client goes away mid-stream', async () => {
+    let signal: AbortSignal | undefined;
+    let cancelled = false;
+    const port = await serve((req) => {
+      signal = req.signal;
+      let timer: NodeJS.Timeout | undefined;
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          timer = setInterval(() => {
+            controller.enqueue(new TextEncoder().encode('data: tick\n\n'));
+          }, 20);
+        },
+        cancel() {
+          clearInterval(timer);
+          cancelled = true;
+        },
+      });
+      return Promise.resolve(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }));
+    });
+    await new Promise<void>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port, path: '/x', method: 'POST', headers: headersFor(port) }, (res) => {
+        res.once('data', () => {
+          req.destroy();
+          resolve();
+        });
+      });
+      req.on('error', () => undefined);
+      req.on('error', reject);
+      req.end('{}');
+    });
+    await vi.waitFor(() => {
+      expect(signal?.aborted).toBe(true);
+      expect(cancelled).toBe(true);
+    });
+  });
+
+  it('closes the connection of a rejected request whose chunked body never ends', async () => {
+    let called = false;
+    const port = await serve(() => {
+      called = true;
+      return Promise.resolve(new Response(null, { status: 204 }));
+    });
+    const { status, closed } = endless(port, headersFor(port, false));
+    let isClosed = false;
+    void closed.then(() => (isClosed = true));
+    expect(await status).toBe(401);
+    // Kept alive, Node would drain the endless body for `requestTimeout` (300 s by default).
+    await vi.waitFor(() => {
+      expect(isClosed).toBe(true);
+    }, 2_000);
+    expect(called).toBe(false);
   });
 });
