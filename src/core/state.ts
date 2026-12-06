@@ -5,6 +5,7 @@ import { seedRng } from './rng.ts';
 import type {
   CharacterSpec,
   CoreState,
+  DevState,
   Effect,
   MoodState,
   RejectReason,
@@ -28,6 +29,9 @@ export type InitResult =
 
 /** No effects: one shared empty list for the handlers that change nothing visible. */
 export const NOTHING: readonly Effect[] = [];
+
+/** No dev memory: no sessions, nothing fired, no red CI outstanding, nothing queued (M4-03). */
+export const NO_DEV: DevState = { slots: [], firedAt: {}, ci: { kind: 'quiet', lastRedRun: null }, pending: [] };
 
 /** A stored resting state, stamped to start `now`; it lasts until an event (or the engine's next pick) ends it. */
 export const resumeBehavior = (resume: Resume, now: number): RestingBehavior => ({
@@ -63,6 +67,7 @@ export function initialState({ seed, character, world, mood, now }: InitInput): 
       mood: mood ?? { ...NEW_CHARACTER_MOOD, updatedAt: now },
       throttle: { firedAt: {}, lastLineAt: null, pending: {} },
       cursor: { trail: [], pokes: [] },
+      dev: NO_DEV,
       presence: { idleMs: 0, away: null, shown: true },
       switching: null,
       chat: null,

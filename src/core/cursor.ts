@@ -134,7 +134,7 @@ function pettingTurns(state: CoreState, trail: readonly CursorSample[], now: num
  * The rest deadline a reaction entered from `state` keeps: an interrupted `sit_edge`/`activity`'s `wakeAt`, a chained
  * reaction's own; otherwise none (the engine re-picks when the reaction ends, M1-14).
  */
-function restUntilOf(state: CoreState): number | null {
+export function restUntilOf(state: CoreState): number | null {
   switch (state.behavior.kind) {
     case 'sit_edge':
     case 'activity':
@@ -147,7 +147,7 @@ function restUntilOf(state: CoreState): number | null {
 }
 
 /** What a reaction entered from `behavior` returns to: a resting state as it is; walk, turn and the rest → base idle. */
-function resumeOf(behavior: Behavior, idle: AnimName): Resume {
+export function resumeOf(behavior: Behavior, idle: AnimName): Resume {
   switch (behavior.kind) {
     case 'idle':
       return { kind: 'idle', anim: behavior.anim };

@@ -6,6 +6,8 @@
 import { describe, expect, it } from 'vitest';
 import { CHAT_EMOTIONS } from '../../../src/content/ai-actions.ts';
 import { USER_IDLE_SLEEP_MS } from '../../../src/content/behavior.ts';
+import { DEV_REACTIONS, DEV_SLOTS_MAX } from '../../../src/content/dev.ts';
+import { AGENT_KINDS, CI_KINDS, NOTIFY_LEVELS, type DevSignal } from '../../../src/core/dev/signals.ts';
 import { SPRITE_FRAME_HEIGHT_ART } from '../../../src/content/stage.ts';
 import { nextFloat } from '../../../src/core/rng.ts';
 import { ANIM_NAME_MAX } from '../../../src/shared/limits.ts';
@@ -22,6 +24,7 @@ import type {
   World,
 } from '../../../src/core/types.ts';
 import { makeCharacter, makeCoreState, makeWorld } from '../../fixtures/core-state.ts';
+import { step } from '../../../src/core/behavior/engine.ts';
 import { drive, driveFrom, effectsOf, input, shows, type Entry, type Script } from '../../fixtures/engine.ts';
 
 type ShowEffect = Extract<Effect, { type: 'Show' }>;
@@ -144,6 +147,7 @@ class Stream {
   #event(): CoreEvent {
     const draw = this.#draw;
     const { workArea } = this.#world;
+    if (draw.chance(0.06)) return { type: 'dev', signal: this.#signal() };
     const roll = draw.float();
     if (roll < 0.12) {
       this.#world = randomWorld(draw, this.#world);
@@ -186,6 +190,21 @@ class Stream {
     if (roll < 0.97) return { type: 'chat', op: 'close' };
     if (roll < 0.99) return this.#turn();
     return { type: 'tick' };
+  }
+
+  /** A dev signal (M4-03): a few session slots (more than `DEV_SLOTS_MAX` now and then), a few run ids, every kind. */
+  #signal(): DevSignal {
+    const draw = this.#draw;
+    const roll = draw.float();
+    if (roll < 0.6) {
+      const slot = `s${String(draw.chance(0.9) ? draw.int(0, 2) : draw.int(0, DEV_SLOTS_MAX + 2))}`;
+      return { source: 'agent', kind: draw.pick(AGENT_KINDS), slot };
+    }
+    if (roll < 0.8) return { source: 'ci', kind: draw.pick(CI_KINDS), runId: draw.int(1, 4) };
+    if (roll < 0.85) return { source: 'handoff', kind: 'taken' };
+    if (roll < 0.9) return { source: 'mcp', kind: 'emote', emotion: draw.pick(CHAT_EMOTIONS) };
+    if (roll < 0.95) return { source: 'mcp', kind: 'say' };
+    return { source: 'mcp', kind: 'notify', level: draw.pick(NOTIFY_LEVELS) };
   }
 
   /** A turn phase with a random emotion / action (chat emotions, pack poses, random names, `neutral`, none). */
@@ -310,6 +329,11 @@ function broken({ now, event, result }: Entry): string | null {
   if (behavior.kind === 'chat' && state.chat === null) return `chat without a session: ${at}`;
   if (state.chat !== null && !CHAT_HOLDERS.has(behavior.kind)) return `chat open while ${behavior.kind}: ${at}`;
   if (state.chat !== null && state.presence.away !== null) return `chat open while away: ${at}`;
+  const { dev } = state;
+  if (dev.slots.length > DEV_SLOTS_MAX) return `${String(dev.slots.length)} dev slots: ${at}`;
+  if (dev.slots.some((slot) => slot.helpers < 0)) return `negative helpers: ${at}`;
+  if (new Set(dev.slots.map((slot) => slot.id)).size !== dev.slots.length) return `duplicate dev slot: ${at}`;
+  if (behavior.kind === 'hidden' && dev.pending.length > 0) return `dev signals queued while hidden: ${at}`;
   if (behavior.kind === 'chat' && behavior.phase === 'talking' && behavior.until !== null) {
     if (!(CHAT_EMOTIONS as readonly string[]).includes(behavior.anim)) return `beat of ${behavior.anim}: ${at}`;
   }
@@ -329,6 +353,20 @@ function broken({ now, event, result }: Entry): string | null {
   const [last] = shown;
   const problem = (last === undefined ? null : showMismatch(last, state)) ?? commitMismatch(effects);
   return problem === null ? null : `${problem}: ${at}`;
+}
+
+/**
+ * A dev signal while hidden or away (lock / suspend) shows nothing: its step's effects are those a plain tick at the
+ * same `now` would have had (deadlines caught up), only the dev memory may differ.
+ */
+function silencedMismatch({ now, event, result }: Entry, before: CoreState): string | null {
+  if (event.type !== 'dev') return null;
+  const { presence, behavior } = before;
+  if (presence.shown && behavior.kind !== 'hidden' && presence.away === null) return null;
+  const ticked = step(before, { type: 'tick' }, now);
+  return JSON.stringify(ticked.effects) === JSON.stringify(result.effects)
+    ? null
+    : `dev signal shown while hidden or away: ${behavior.kind} at ${String(now)}`;
 }
 
 /** Replays the net `SetSensing`s from the start's cadence: after every step it must equal `sensingOf` the state. */
@@ -402,11 +440,11 @@ describe('fuzz: invariants after every step', () => {
       from,
       (state) => stream.next(state),
       undefined,
-      (entry) => {
+      (entry, before) => {
         const { behavior } = entry.result.state;
         kindsSeen.add(behavior.kind);
         if (behavior.kind === 'react') reactionsSeen.add(behavior.reaction);
-        const problem = broken(entry) ?? sensing(entry);
+        const problem = broken(entry) ?? sensing(entry) ?? silencedMismatch(entry, before);
         if (problem !== null && failures.length < 5) failures.push(problem);
       },
     );
@@ -416,6 +454,8 @@ describe('fuzz: invariants after every step', () => {
 
   it('across the seeds the streams reached every state and gesture the invariants must hold in', () => {
     expect(REQUIRED_KINDS.filter((kind) => !kindsSeen.has(kind))).toEqual([]);
-    expect([...reactionsSeen].sort()).toEqual(['petted', 'poked', 'startle']);
+    expect(['petted', 'poked', 'startle'].filter((reaction) => !reactionsSeen.has(reaction))).toEqual([]);
+    // Dev reactions (M4-03): every row with a body reaction of its own was entered somewhere.
+    expect(Object.keys(DEV_REACTIONS).filter((key) => !reactionsSeen.has(key))).toEqual([]);
   });
 });

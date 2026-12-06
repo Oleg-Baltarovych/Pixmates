@@ -7,6 +7,8 @@ import type { Facing } from '../shared/pack.ts';
 import type { SharedActivityId } from '../content/activities.ts';
 import type { AiActionId } from '../content/ai-actions.ts';
 import type { OwnActivityId } from '../content/characters/index.ts';
+import type { DevSignalKey } from '../content/dev.ts';
+import type { DevSignal, RunId, SlotId } from './dev/signals.ts';
 
 export type { Direction, Motion, PathSegment };
 
@@ -98,7 +100,7 @@ export interface MoodState {
 
 /** User-initiated, silent cursor reactions (SPEC §4.1/4.3, D-27: second-scale cooldowns). */
 export type CursorReaction = 'startle' | 'petted' | 'poked';
-/** Reactions the throttle tracks; M3/M4 add system and dev reactions. */
+/** Reactions the throttle tracks (cursor); dev reactions keep their own memory (`DevState`), M3 adds system ones. */
 export type ReactionKey = CursorReaction;
 
 /** Anti-spam memory (SPEC §4.1): per-reaction last fire, the last unsolicited line, the dedup queue. */
@@ -222,6 +224,41 @@ interface Open {
   readonly until: number | null;
 }
 
+/** One Claude Code session as the core tracks it (plan M4 Design → Core): its helper count and per-slot cooldowns. */
+export interface DevSlot {
+  readonly id: SlotId;
+  /** Last signal from it; unseen for `DEV_SLOT_TTL_MS` → pruned. */
+  readonly seenAt: number;
+  /** Subagents running (`helpers-start` − `helpers-stop`, never below 0). */
+  readonly helpers: number;
+  /** Last fire of each `scope: 'slot'` reaction for this session. */
+  readonly firedAt: Readonly<Partial<Record<DevSignalKey, number>>>;
+}
+
+/**
+ * The watched CI as the reactions know it: `red` = the last outcome was this failed run (a green now reacts);
+ * `quiet` = no red outstanding, `lastRedRun` = the last red already reacted to (it never reacts twice).
+ */
+export type CiMemory =
+  { readonly kind: 'quiet'; readonly lastRedRun: RunId | null } | { readonly kind: 'red'; readonly runId: RunId };
+
+/** A dev signal waiting in the dedup queue (one per `DEV_REACTIONS` row, the newest wins). */
+export interface QueuedDev {
+  readonly signal: DevSignal;
+  readonly queuedAt: number;
+}
+
+/** Dev reaction memory (`core/dev/reactions.ts`): sessions, global cooldowns, CI dedup, the queue. */
+export interface DevState {
+  /** ≤ `DEV_SLOTS_MAX`, least recently seen first. */
+  readonly slots: readonly DevSlot[];
+  /** Last fire of each `scope: 'global'` reaction. */
+  readonly firedAt: Readonly<Partial<Record<DevSignalKey, number>>>;
+  readonly ci: CiMemory;
+  /** Oldest first. */
+  readonly pending: readonly QueuedDev[];
+}
+
 /** States a reaction returns to when it ends. */
 export type RestingBehavior =
   | (Open & { readonly kind: 'idle'; readonly anim: AnimName })
@@ -320,7 +357,8 @@ export type Behavior =
     })
   | (Timed & {
       readonly kind: 'react';
-      readonly reaction: CursorReaction;
+      /** A cursor gesture, or a dev signal's `DEV_REACTIONS` row (it runs at that row's priority). */
+      readonly reaction: CursorReaction | DevSignalKey;
       readonly anim: AnimName;
       readonly resume: Resume;
       /**
@@ -352,7 +390,10 @@ export type BehaviorKind = Behavior['kind'];
  * Rows of the SPEC §4.1 priority table M1 uses (numbers in `content/behavior.ts` `PRIORITY`). `activity` is the
  * baseline row («нічого»): every resting or travelling state runs at it. M3/M4 add system and dev reaction rows.
  */
-export type Interrupt = 'drag' | 'hidden' | 'switch' | 'chat' | 'menu' | 'cursor' | 'sleep' | 'activity';
+export type Interrupt = 'drag' | 'hidden' | 'switch' | 'chat' | 'menu' | 'cursor' | 'sleep' | 'activity' | 'dev';
+
+/** Rows with one fixed priority (`PRIORITY`); a `dev` reaction runs at its own `DEV_REACTIONS` row's (M4-03). */
+export type FixedRow = Exclude<Interrupt, 'dev'>;
 
 /**
  * After a wake from `sleep` / `hidden` (desktop sensing was off, SPEC §4.2) the next activity pick waits for the first
@@ -374,6 +415,8 @@ export interface CoreState {
   readonly mood: MoodState;
   readonly throttle: ThrottleState;
   readonly cursor: CursorMemory;
+  /** Dev reaction memory (M4-03). */
+  readonly dev: DevState;
   readonly presence: Presence;
   /** A requested switch not yet on stage (`core/switch.ts`); null = none. */
   readonly switching: SwitchRequest | null;
@@ -440,7 +483,9 @@ export type CoreEvent =
    */
   | { readonly type: 'turn'; readonly phase: 'thinking' }
   | { readonly type: 'turn'; readonly phase: 'talking'; readonly emotion: string | null }
-  | { readonly type: 'turn'; readonly phase: 'done'; readonly action: AiActionId | null };
+  | { readonly type: 'turn'; readonly phase: 'done'; readonly action: AiActionId | null }
+  /** A Claude Code / CI / handoff / MCP signal (plan M4 Design → Core, M4-03). */
+  | { readonly type: 'dev'; readonly signal: DevSignal };
 
 export type CoreEventType = CoreEvent['type'];
 

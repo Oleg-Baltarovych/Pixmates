@@ -220,6 +220,8 @@ export const DEV_REACTIONS = {
 /** Claude Code sessions tracked at once, and when an unseen slot is pruned (helper counter per slot). */
 export const DEV_SLOTS_MAX = 8;
 export const DEV_SLOT_TTL_MS = 6 * 60 * MIN;
+/** Longest slot id main may mint (the core refuses a longer one). */
+export const DEV_SLOT_ID_MAX = 64;
 /** How long a notice stays over the character unless hovered / focused. */
 export const NOTICE_SHOW_MS = 8 * SEC;
 

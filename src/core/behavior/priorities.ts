@@ -6,25 +6,23 @@
 // activity) is not stored — the engine re-derives it from world / idle / power state when the current timed state
 // ends (M1-14).
 import { PRIORITY } from '../../content/behavior.ts';
-import type { Behavior, Interrupt, ReactionKey, ThrottleState } from '../types.ts';
+import { DEV_REACTIONS, type DevSignalKey } from '../../content/dev.ts';
+import type { Behavior, CursorReaction, FixedRow, Interrupt, ThrottleState } from '../types.ts';
 
 type Pending = ThrottleState['pending'];
 
 /** Rows whose state ignores cursor reactions outright instead of queueing them. */
 const DROPS_CURSOR: ReadonlySet<Interrupt> = new Set(['hidden', 'sleep']);
 
-/** The table row a reaction runs at. Every M1 reaction is a cursor one; M3/M4 reactions get their own rows. */
-const reactionRow = (reaction: ReactionKey): Interrupt => {
-  switch (reaction) {
-    case 'startle':
-    case 'petted':
-    case 'poked':
-      return 'cursor';
-  }
-};
+const isDevReaction = (reaction: CursorReaction | DevSignalKey): reaction is DevSignalKey =>
+  Object.hasOwn(DEV_REACTIONS, reaction);
 
-/** The table row the current state runs at. A fling's fall and landing belong to the drag row (SPEC §4.1, 100). */
-export function rowOf(behavior: Behavior): Interrupt {
+/** The table row a reaction runs at: a cursor gesture's, or `dev` (its priority is its `DEV_REACTIONS` row's). */
+const reactionRow = (reaction: CursorReaction | DevSignalKey): Interrupt =>
+  isDevReaction(reaction) ? 'dev' : 'cursor';
+
+/** The table row a state other than a reaction runs at. A fling's fall and landing belong to the drag row (SPEC §4.1, 100). */
+function stateRow(behavior: Exclude<Behavior, { kind: 'react' }>): FixedRow {
   switch (behavior.kind) {
     case 'idle':
     case 'sit_edge':
@@ -32,8 +30,6 @@ export function rowOf(behavior: Behavior): Interrupt {
     case 'turn':
     case 'walk':
       return 'activity';
-    case 'react':
-      return reactionRow(behavior.reaction);
     case 'drag':
     case 'fall':
     case 'land':
@@ -52,7 +48,16 @@ export function rowOf(behavior: Behavior): Interrupt {
   }
 }
 
-export const priorityOf = (behavior: Behavior): number => PRIORITY[rowOf(behavior)];
+/** The table row the current state runs at. */
+export const rowOf = (behavior: Behavior): Interrupt =>
+  behavior.kind === 'react' ? reactionRow(behavior.reaction) : stateRow(behavior);
+
+/** The current state's priority: its row's, or a dev reaction's own `DEV_REACTIONS` row's. */
+export function priorityOf(behavior: Behavior): number {
+  if (behavior.kind !== 'react') return PRIORITY[stateRow(behavior)];
+  const { reaction } = behavior;
+  return isDevReaction(reaction) ? DEV_REACTIONS[reaction].priority : PRIORITY.cursor;
+}
 
 /**
  * `preempt` = enter it now; `drop` = forget it; `defer` = it waits: a reaction goes to the dedup queue, a
@@ -61,13 +66,19 @@ export const priorityOf = (behavior: Behavior): number => PRIORITY[rowOf(behavio
  */
 export type Verdict = 'preempt' | 'defer' | 'drop';
 
-export function arbitrate(current: Behavior, incoming: Interrupt): Verdict {
+export function arbitrate(current: Behavior, incoming: FixedRow): Verdict {
   // Drag beats everything (rules/core.md), so a falling character can be caught (fall shares the drag row).
   if (incoming === 'drag') return 'preempt';
   if (incoming === 'cursor' && DROPS_CURSOR.has(rowOf(current))) return 'drop';
-  if (PRIORITY[incoming] > priorityOf(current)) return 'preempt';
-  return 'defer';
+  return arbitrateAt(current, PRIORITY[incoming]);
 }
+
+/**
+ * A reaction at `priority` (a dev row, M4-03) against the current state: `preempt` only above it, else `defer`. What a
+ * dev reaction drops (hidden, away) is decided by `core/dev/reactions.ts` before it asks.
+ */
+export const arbitrateAt = (current: Behavior, priority: number): Verdict =>
+  priority > priorityOf(current) ? 'preempt' : 'defer';
 
 /** The queue once `next` has been entered: `hidden` drops every waiting reaction (SPEC §4.1). */
 export const queueAfterEnter = (next: Behavior, pending: Pending): Pending => (next.kind === 'hidden' ? {} : pending);

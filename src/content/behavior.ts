@@ -1,5 +1,5 @@
 // Behaviour numbers (SPEC §4, plan M1 Content). Data only; the core reads them, never hard-codes them.
-import type { AnimName, CoverMark, CursorReaction, FxMark, Interrupt, QuietHours, ReactionKey } from '../core/types.ts';
+import type { AnimName, CoverMark, CursorReaction, FixedRow, FxMark, QuietHours, ReactionKey } from '../core/types.ts';
 import { COORD_MAX_DIP } from '../shared/limits.ts';
 
 /**
@@ -16,7 +16,7 @@ export const PRIORITY = {
   cursor: 55,
   sleep: 40,
   activity: 10,
-} as const satisfies Record<Interrupt, number>;
+} as const satisfies Record<FixedRow, number>;
 
 /**
  * How long a queued reaction stays worth playing (`core/behavior/throttle.ts` `dequeue`). 3 s ≈ a menu glance or a

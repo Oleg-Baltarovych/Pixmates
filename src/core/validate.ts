@@ -1,7 +1,8 @@
 // Input sanity checks (rules/core.md): the core never throws on sensor or user data. A broken value is refused
 // with a reason, and the caller keeps its state unchanged. Bounds come from content/behavior.ts.
-import { AI_ACTION_IDS } from '../content/ai-actions.ts';
+import { AI_ACTION_IDS, CHAT_EMOTIONS } from '../content/ai-actions.ts';
 import { INPUT_LIMITS } from '../content/behavior.ts';
+import { DEV_REACTIONS, DEV_SLOT_ID_MAX } from '../content/dev.ts';
 import { MOOD_RANGE } from '../content/mood.ts';
 import { IDLE_NAMES } from '../shared/anim.ts';
 import { ANIM_NAME_MAX, PACK_LIMITS } from '../shared/limits.ts';
@@ -16,6 +17,7 @@ import {
   type RejectReason,
   type World,
 } from './types.ts';
+import { NOTIFY_LEVELS, type DevSignal } from './dev/signals.ts';
 
 type Check = RejectReason | undefined;
 
@@ -127,6 +129,33 @@ function checkTurn(event: Extract<CoreEvent, { type: 'turn' }>): Check {
   }
 }
 
+/**
+ * A `dev` signal (M4-03): its `source.kind` names a `DEV_REACTIONS` row, a slot id is 1…`DEV_SLOT_ID_MAX` chars, a run
+ * id a positive safe integer, an emote one of `CHAT_EMOTIONS`, a notify level one of `NOTIFY_LEVELS`. Main parses the
+ * hook / MCP / CI input with zod first; this keeps the core from acting on anything that slipped past the types.
+ */
+function checkDev(signal: DevSignal): Check {
+  const key: string = `${signal.source}.${signal.kind}`;
+  if (!Object.hasOwn(DEV_REACTIONS, key)) return 'out-of-range';
+  switch (signal.source) {
+    case 'agent':
+      return typeof signal.slot === 'string' ? length(DEV_SLOT_ID_MAX, signal.slot) : 'out-of-range';
+    case 'ci':
+      return Number.isSafeInteger(signal.runId) && signal.runId >= 1 ? undefined : 'out-of-range';
+    case 'handoff':
+      return undefined;
+    case 'mcp':
+      switch (signal.kind) {
+        case 'emote':
+          return oneOf(CHAT_EMOTIONS, signal.emotion);
+        case 'notify':
+          return oneOf(NOTIFY_LEVELS, signal.level);
+        case 'say':
+          return undefined;
+      }
+  }
+}
+
 /** Why `event` (at `now`) is unusable, or undefined when it is fine. */
 export function checkEvent(event: CoreEvent, now: number): Check {
   const clock = finite(now);
@@ -146,6 +175,8 @@ export function checkEvent(event: CoreEvent, now: number): Check {
       return event.op === 'open' ? oneOf(CHAT_SIDES, event.side) : undefined;
     case 'turn':
       return checkTurn(event);
+    case 'dev':
+      return checkDev(event.signal);
     case 'tick':
     case 'power':
     case 'visibility':
