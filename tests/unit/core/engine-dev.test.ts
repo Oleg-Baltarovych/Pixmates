@@ -137,7 +137,8 @@ describe('priority against current behaviours', () => {
   it('a row-50 signal waits behind the menu: it plays on close up to DEV_PENDING_MAX_AGE_MS, not after', () => {
     const waiting = step(menuOpen(), notify, 1_500);
     expect(waiting.state.behavior.kind).toBe('menu');
-    expect(waiting.effects).toEqual([]);
+    // The notice is told when the signal arrives (M4-04); only the body waits.
+    expect(waiting.effects).toEqual([{ type: 'Notice', notice: { kind: 'notify', level: 'info' } }]);
     const atEdge = step(waiting.state, { type: 'menu-closed' }, 1_500 + DEV_PENDING_MAX_AGE_MS);
     expect(reactionOf(atEdge.state)).toBe('mcp.notify');
     const stale = step(waiting.state, { type: 'menu-closed' }, 1_500 + DEV_PENDING_MAX_AGE_MS + 1);

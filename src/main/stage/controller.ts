@@ -770,6 +770,9 @@ export class StageController {
         // idempotently (a refused open re-emits it) and whatever the order with the bubble's own open / close IPC.
         this.#deps.endChat?.(effect.reason);
         return;
+      case 'Notice':
+        // M4-17 wires it (`companion/notices.ts`: the text from main's own record of the signal, bubble or chat line).
+        return;
       case 'Rejected':
         this.#logCounted(this.#rejected, `[core] rejected ${effect.event}`, effect.reason, console.warn);
         return;

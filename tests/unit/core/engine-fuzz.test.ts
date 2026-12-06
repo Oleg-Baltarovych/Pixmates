@@ -5,13 +5,14 @@
 // stepping back) never break the engine's invariants after any step, nor those of its effect stream.
 import { describe, expect, it } from 'vitest';
 import { CHAT_EMOTIONS } from '../../../src/content/ai-actions.ts';
-import { USER_IDLE_SLEEP_MS } from '../../../src/content/behavior.ts';
+import { THROTTLE, USER_IDLE_SLEEP_MS } from '../../../src/content/behavior.ts';
 import { DEV_REACTIONS, DEV_SLOTS_MAX } from '../../../src/content/dev.ts';
 import { AGENT_KINDS, CI_KINDS, NOTIFY_LEVELS, type DevSignal } from '../../../src/core/dev/signals.ts';
 import { SPRITE_FRAME_HEIGHT_ART } from '../../../src/content/stage.ts';
 import { nextFloat } from '../../../src/core/rng.ts';
 import { ANIM_NAME_MAX } from '../../../src/shared/limits.ts';
 import { sensingOf, type Sensing } from '../../../src/core/sensing.ts';
+import { lineVerdict } from '../../../src/core/behavior/throttle.ts';
 import type {
   Behavior,
   CoreEvent,
@@ -369,6 +370,24 @@ function silencedMismatch({ now, event, result }: Entry, before: CoreState): str
     : `dev signal shown while hidden or away: ${behavior.kind} at ${String(now)}`;
 }
 
+/**
+ * Dev notices (M4-04): at most one per step, only for a dev signal; a character line only when the line gap and quiet
+ * hours allowed it before the step, and it stamps `lastLineAt`; agent words never stamp it.
+ */
+function noticeMismatch({ now, event, result }: Entry, before: CoreState): string | null {
+  const told = effectsOf(result.effects, 'Notice');
+  const stamped = result.state.throttle.lastLineAt !== before.throttle.lastLineAt;
+  if (told.length > 1) return `${String(told.length)} Notices at ${String(now)}`;
+  const [notice] = told;
+  if (notice === undefined) return stamped ? `line gap stamped without a notice at ${String(now)}` : null;
+  if (event.type !== 'dev') return `Notice after ${event.type} at ${String(now)}`;
+  const agentWords = notice.notice.kind === 'quote' || notice.notice.kind === 'notify';
+  if (agentWords) return stamped ? `agent words stamped the line gap at ${String(now)}` : null;
+  const rules = { ...THROTTLE, tzOffsetMin: before.world.tzOffsetMin };
+  if (!lineVerdict(before.throttle.lastLineAt, now, rules).ok) return `line inside the gap at ${String(now)}`;
+  return result.state.throttle.lastLineAt === now ? null : `line not stamped at ${String(now)}`;
+}
+
 /** Replays the net `SetSensing`s from the start's cadence: after every step it must equal `sensingOf` the state. */
 function sensingTracker(start: CoreState): (entry: Entry) => string | null {
   let current: Sensing = sensingOf(start);
@@ -429,6 +448,7 @@ describe('replay determinism', () => {
 describe('fuzz: invariants after every step', () => {
   const kindsSeen = new Set<string>();
   const reactionsSeen = new Set<string>();
+  const noticesSeen = new Set<string>();
 
   it.each([1, 2, 3, 4, 5, 6, 7, 8])('seed %i: 5 000 random events', (seed) => {
     const failures: string[] = [];
@@ -444,7 +464,9 @@ describe('fuzz: invariants after every step', () => {
         const { behavior } = entry.result.state;
         kindsSeen.add(behavior.kind);
         if (behavior.kind === 'react') reactionsSeen.add(behavior.reaction);
-        const problem = broken(entry) ?? sensing(entry) ?? silencedMismatch(entry, before);
+        for (const told of effectsOf(entry.result.effects, 'Notice')) noticesSeen.add(told.notice.kind);
+        const problem =
+          broken(entry) ?? sensing(entry) ?? silencedMismatch(entry, before) ?? noticeMismatch(entry, before);
         if (problem !== null && failures.length < 5) failures.push(problem);
       },
     );
@@ -457,5 +479,8 @@ describe('fuzz: invariants after every step', () => {
     expect(['petted', 'poked', 'startle'].filter((reaction) => !reactionsSeen.has(reaction))).toEqual([]);
     // Dev reactions (M4-03): every row with a body reaction of its own was entered somewhere.
     expect(Object.keys(DEV_REACTIONS).filter((key) => !reactionsSeen.has(key))).toEqual([]);
+    // Dev notices (M4-04): every kind was told somewhere, so `noticeMismatch` checked each.
+    const kinds = ['line', 'ci-red', 'handoff-taken', 'quote', 'notify'];
+    expect(kinds.filter((kind) => !noticesSeen.has(kind))).toEqual([]);
   });
 });

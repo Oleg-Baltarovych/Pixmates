@@ -8,7 +8,7 @@ import type { SharedActivityId } from '../content/activities.ts';
 import type { AiActionId } from '../content/ai-actions.ts';
 import type { OwnActivityId } from '../content/characters/index.ts';
 import type { DevReactionKey } from '../content/dev.ts';
-import type { DevSignal, RunId, SlotId } from './dev/signals.ts';
+import type { DevSignal, Notice, RunId, SlotId } from './dev/signals.ts';
 
 export type { Direction, Motion, PathSegment };
 
@@ -534,6 +534,12 @@ export type Effect =
    * idempotent there (a refused open while hidden re-emits it). A user close needs none.
    */
   | { readonly type: 'EndChat'; readonly reason: 'hidden' | 'switch' | 'away' }
+  /**
+   * A dev signal asks main to tell something (M4-04, `core/dev/notices.ts`): the core already decided it may (not
+   * hidden or away, quiet hours, the line gap for character lines); main fills the text and shows it in the bubble, or
+   * as a line in an open chat (M4-17).
+   */
+  | { readonly type: 'Notice'; readonly notice: Notice }
   | { readonly type: 'Rejected'; readonly event: CoreEventType; readonly reason: RejectReason };
 
 export interface StepResult {

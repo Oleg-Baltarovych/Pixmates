@@ -2,9 +2,9 @@
 // session slots), the watched CI run, a taken handoff and MCP calls. Plain data, one discriminated union keyed by
 // `source` + `kind`; each maps to one `DEV_REACTIONS` row (`content/dev.ts`) through `reactionKeyOf`, or to none
 // (`DEV_FACT_ONLY`: it only updates the facts). Texts (an MCP `say`, a notify title, a CI job name) never enter the
-// core: main keeps them and fills the notice (M4-04 `Notice`).
+// core: main keeps them and fills the notice (`Notice`, M4-04).
 import type { ChatEmotion } from '../../content/ai-actions.ts';
-import { DEV_REACTIONS, type DevReactionKey, type DevSignalKey } from '../../content/dev.ts';
+import { DEV_REACTIONS, type DevLineMoment, type DevReactionKey, type DevSignalKey } from '../../content/dev.ts';
 
 /** Opaque Claude Code session slot minted by main (never the session id itself; ≤ `DEV_SLOT_ID_MAX` chars). */
 export type SlotId = string;
@@ -41,6 +41,21 @@ export type DevSignal =
   | { readonly source: 'mcp'; readonly kind: 'notify'; readonly level: NotifyLevel };
 
 export type DevSource = DevSignal['source'];
+
+/** Line moments told as a plain character line; `ciRed` and `handoffTaken` have notice kinds of their own. */
+export type ChatterMoment = Exclude<DevLineMoment, 'ciRed' | 'handoffTaken'>;
+
+/**
+ * What a dev signal asks main to tell (M4-04; main fills the text and shows it, M4-17). Character lines (`line`,
+ * `ci-red`, `handoff-taken`) are the character's own voice and keep the global line gap; `quote` (an MCP `say`) and
+ * `notify` are the agent's words, shown with their source. `ci-red` names the run main's watcher reported.
+ */
+export type Notice =
+  | { readonly kind: 'line'; readonly moment: ChatterMoment }
+  | { readonly kind: 'ci-red'; readonly runId: RunId }
+  | { readonly kind: 'handoff-taken' }
+  | { readonly kind: 'quote' }
+  | { readonly kind: 'notify'; readonly level: NotifyLevel };
 
 /** The signal's `source.kind` key. */
 export function devKeyOf(signal: DevSignal): DevSignalKey {

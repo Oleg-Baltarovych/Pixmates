@@ -7,9 +7,9 @@
 // the row's mark shows and the body stays in the chat (Q3). Otherwise it runs at its row's priority: it preempts a
 // lower state (a sleeper wakes for it and sleeps again after; an open menu's window closes as main sees the core leave
 // `menu`), or waits in the dedup queue (one per row, the newest wins) for up to `DEV_PENDING_MAX_AGE_MS`.
-// Seams: M4-04 adds the `Notice` effect (the row's `line` moment, gated by the line gap / quiet hours / hidden) and
-// the `DEV_MOOD` deltas where `onDev` decides; M4-05's `ciStep` emits the `ci` signals (its `WatchedRunId` narrows
-// `RunId`).
+// A signal that is not dropped also asks for its `Notice` (`notices.ts`: line gap / quiet hours) and, when fresh,
+// moves mood by `DEV_MOOD` (`mood.ts`, M4-04). Seam: M4-05's `ciStep` emits the `ci` signals (its `WatchedRunId`
+// narrows `RunId`).
 import { NEUTRAL } from '../../content/ai-actions.ts';
 import { PRIORITY } from '../../content/behavior.ts';
 import {
@@ -38,6 +38,8 @@ import type {
   QueuedDev,
   StepResult,
 } from '../types.ts';
+import { moveMood } from './mood.ts';
+import { tell } from './notices.ts';
 import { reactionKeyOf, type DevSignal, type SlotId } from './signals.ts';
 
 /** A signal with a reaction row, and that row's key. */
@@ -217,27 +219,30 @@ const silenced = ({ presence, behavior }: CoreState): boolean =>
 const keepsSleeping = (state: CoreState, reacting: Reacting): boolean =>
   state.behavior.kind === 'sleep' && !rowOf(reacting).wakes;
 
+/** The body's part of a reaction that is not dropped: react now, the mark only (chat open, Q3), or queue it. */
+function show(state: CoreState, reacting: Reacting, now: number): StepResult {
+  if (state.chat !== null) return markOnly(state, reacting, now);
+  if (arbitrateAt(state.behavior, rowOf(reacting).priority) === 'preempt')
+    return enterDevReaction(state, reacting, now);
+  return { state: { ...state, dev: enqueueDev(state.dev, reacting, now) }, effects: NOTHING };
+}
+
 /**
- * A `dev` event (plan M4 Design → Core): record its facts, then react, show the mark only, queue it, or drop it (no
- * reaction row, not news, silenced, cooling down, or a sleeper it must not wake).
+ * A `dev` event (plan M4 Design → Core): record its facts, then drop it (no reaction row, silenced, or a sleeper it
+ * must not wake) or tell its notice (`notices.ts`: character lines only when fresh, agent words even while the body
+ * cools down). A fresh reaction (news, cooled down) then moves mood (`mood.ts`) and shows; a stale one shows nothing.
  */
 export function onDev(state: CoreState, signal: DevSignal, now: number): StepResult {
   const recorded = record(state.dev, signal, now);
   const noted: CoreState = { ...state, dev: recorded.dev };
   const reacting = reactingOf(signal);
-  if (
-    reacting === null ||
-    !recorded.news ||
-    silenced(noted) ||
-    !cooled(noted.dev, reacting, now) ||
-    keepsSleeping(noted, reacting)
-  ) {
-    return { state: noted, effects: NOTHING };
-  }
-  if (noted.chat !== null) return markOnly(noted, reacting, now);
-  if (arbitrateAt(noted.behavior, rowOf(reacting).priority) === 'preempt')
-    return enterDevReaction(noted, reacting, now);
-  return { state: { ...noted, dev: enqueueDev(noted.dev, reacting, now) }, effects: NOTHING };
+  if (reacting === null || silenced(noted) || keepsSleeping(noted, reacting)) return { state: noted, effects: NOTHING };
+  const fresh = recorded.news && cooled(noted.dev, reacting, now);
+  const told = tell(noted, signal, fresh, now);
+  if (!fresh) return told;
+  const moved = moveMood(told.state, signal, now);
+  const shown = show(moved.state, reacting, now);
+  return { state: shown.state, effects: [...told.effects, ...moved.effects, ...shown.effects] };
 }
 
 // --- the queue ------------------------------------------------------------------------------------------------------

@@ -1,0 +1,24 @@
+// Dev mood (plan M4 Design → Core, M4-04; SPEC §4.5, Q8, D-28): an agent done / failed and a CI green / red move the
+// character's mood by `DEV_MOOD` — the first source that lowers it. The caller (`onDev`) applies it only to a fresh
+// reaction it does not drop (news, cooled down, not hidden or away), so a CI run counts once, a green only after a
+// red, an agent fact at most once per its row's cooldown in its session, and nothing moves while hidden or away.
+import { DEV_MOOD } from '../../content/dev.ts';
+import { raiseMood } from '../mood.ts';
+import type { StepResult, CoreState } from '../types.ts';
+import type { DevSignal } from './signals.ts';
+
+type DevMoodKey = keyof typeof DEV_MOOD;
+
+function moodKeyOf(signal: DevSignal): DevMoodKey | null {
+  if (signal.source === 'agent') return signal.kind === 'done' || signal.kind === 'failed' ? signal.kind : null;
+  if (signal.source === 'ci') return signal.kind === 'running' ? null : signal.kind;
+  return null;
+}
+
+/** The signal's mood delta added to the mood drifted to `now` (clamped, re-dated) + `PersistMood`; else unchanged. */
+export function moveMood(state: CoreState, signal: DevSignal, now: number): StepResult {
+  const key = moodKeyOf(signal);
+  if (key === null) return { state, effects: [] };
+  const mood = raiseMood(state.mood, DEV_MOOD[key], now);
+  return { state: { ...state, mood }, effects: [{ type: 'PersistMood', id: state.character.id, mood }] };
+}

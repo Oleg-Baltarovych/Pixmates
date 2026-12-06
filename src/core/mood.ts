@@ -1,6 +1,7 @@
 // Mood (SPEC §4.5, plan M1-12): per-character `mood` and `affinity`, 0–100. Mood drifts back to neutral analytically
-// from `updatedAt` (no timer, nothing stored while it drifts); gains (petting now; Pomodoro and chat later) add to the
-// drifted value and re-date it. The band (`bandOf`) biases activity picks. Numbers live in `content/mood.ts`.
+// from `updatedAt` (no timer, nothing stored while it drifts); gains (petting; dev signals, which may be negative,
+// M4-04; Pomodoro and chat later) add to the drifted value and re-date it. The band (`bandOf`) biases activity picks.
+// Numbers live in `content/mood.ts`.
 import { MOOD_BANDS, MOOD_DRIFT, MOOD_RANGE } from '../content/mood.ts';
 import type { MoodBand, MoodState } from './types.ts';
 
@@ -29,7 +30,7 @@ export function bandOf(state: MoodState, now: number): MoodBand {
   return mood >= MOOD_BANDS.highFrom ? 'high' : 'mid';
 }
 
-/** Adds `gain` to the mood drifted to `now` and to affinity, each capped at the range, dated `now`. */
+/** Adds `gain` (negative lowers) to the mood drifted to `now` and to affinity, each capped at the range, dated `now`. */
 export const raiseMood = (state: MoodState, gain: MoodGain, now: number): MoodState => ({
   mood: clamp(moodAt(state, now) + gain.mood),
   affinity: clamp(state.affinity + gain.affinity),
