@@ -6,11 +6,9 @@
 // The self call uses `node:http` (already loaded by the listener), not `fetch`, so the client side adds no module.
 import { randomBytes } from 'node:crypto';
 import { request } from 'node:http';
+import { PERF_DEV_MCP_CALL_MS } from '../../content/dev.ts';
 import { createMcpRoute } from './mcp-route.ts';
 import { type LocalServer, startLocalServer } from './server.ts';
-
-/** When the one self call runs after the listener is up, ms: room for a «listening only» window before it. */
-export const PERF_DEV_MCP_CALL_MS = 90_000;
 
 /** The legacy (2025) handshake: one request answered as one SSE event (M4-00). */
 const CALLS = [

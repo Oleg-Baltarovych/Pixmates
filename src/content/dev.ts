@@ -1,0 +1,260 @@
+// Dev companion numbers (plan docs/plans/2026-12-04-m4.md «Content», ADR 018 / 019; M4-02). Data only: the local
+// server, hook / MCP caps and rates, the reactions to Claude Code / CI / MCP signals, the CI watcher, the exec runner
+// and the handoff queue. Starting values: persona-designer and the owner tune them by feel (M4-25). No new pose:
+// every anim is one all 8 built-in packs have, every mark one of `HeadMark` (plan check (h)).
+import type { AnimName, FxMark } from '../core/types.ts';
+
+const KIB = 1024;
+const MIB = 1024 * KIB;
+
+/** Token bucket: `burst` requests back to back, `perMin` on average (ADR 018 §4). */
+export interface RateLimit {
+  readonly burst: number;
+  readonly perMin: number;
+}
+
+// ---- Local server (ADR 018) ----
+/** Hook body cap; a larger body is drained up to `HOOK_DRAIN_MAX`, answered 204 and produces the event without fields. */
+export const HOOK_BODY_MAX = 64 * KIB;
+export const HOOK_DRAIN_MAX = 4 * MIB;
+/** Hooks over the rate: `204` and dropped, so Claude Code never sees an error. */
+export const HOOK_RATE = { burst: 30, perMin: 240 } as const satisfies RateLimit;
+/** The hooks JSON we generate sets `timeout` (seconds) so a stuck Pixmates never holds Claude Code. */
+export const HOOK_TIMEOUT_S = 2;
+export const MCP_BODY_MAX = 64 * KIB;
+export const MCP_RATE = { burst: 10, perMin: 60 } as const satisfies RateLimit;
+/** MCP `say` text cap (chars) and its own rate (+ quiet hours), not the 10-min line gap (Q9). */
+export const MCP_SAY_MAX = 280;
+export const MCP_SAY_RATE = { burst: 2, perMin: 3 } as const satisfies RateLimit;
+export const NOTIFY_TITLE_MAX = 80;
+/** `http.Server` limits; `keepAliveTimeoutMs` closes idle sockets (M4-01 review deferral). */
+export const LOCAL_SERVER = {
+  maxConnections: 16,
+  headersTimeoutMs: 5_000,
+  requestTimeoutMs: 10_000,
+  keepAliveTimeoutMs: 5_000,
+} as const;
+
+// ---- Reactions ----
+export type DevSignalKey =
+  | 'agent.session-start'
+  | 'agent.needs-you'
+  | 'agent.done'
+  | 'agent.failed'
+  | 'agent.helpers-start'
+  | 'agent.helpers-stop'
+  | 'agent.session-end'
+  | 'ci.running'
+  | 'ci.red'
+  | 'ci.green'
+  | 'handoff.taken'
+  | 'mcp.emote'
+  | 'mcp.say'
+  | 'mcp.notify';
+
+/** Line moments a dev reaction may ask for (`line.<id>.<moment>`, texts: M4-20); the core still gates them. */
+export type DevLineMoment = 'ciRed' | 'ciGreen' | 'handoffTaken' | 'helpers';
+
+export interface DevReaction {
+  /** SPEC §4.1 priority: needs-you 90, done / failed 65 (above chat 62), the rest 50. */
+  readonly priority: number;
+  /** Pack animation played; null = chosen by the signal (MCP `emote` maps its emotion). */
+  readonly anim: AnimName | null;
+  readonly mark: FxMark | null;
+  readonly holdMs: number;
+  /** Per `scope` (a Claude Code session slot, or the whole character). 0 = no time cooldown (dedup rule below). */
+  readonly cooldownMs: number;
+  readonly scope: 'slot' | 'global';
+  readonly line: DevLineMoment | null;
+  /** Extra dedup the core applies besides the cooldown: red once per run id, green only after a red. */
+  readonly dedup: 'none' | 'run' | 'after-red';
+}
+
+const SEC = 1_000;
+const MIN = 60 * SEC;
+
+/** One row per signal kind. Silent reactions cool down in seconds to minutes (Q2, D-27 analogue). */
+export const DEV_REACTIONS = {
+  'agent.session-start': {
+    priority: 50,
+    anim: 'wave',
+    mark: null,
+    holdMs: 2 * SEC,
+    cooldownMs: 10 * MIN,
+    scope: 'slot',
+    line: null,
+    dedup: 'none',
+  },
+  'agent.needs-you': {
+    priority: 90,
+    anim: 'worried',
+    mark: 'exclaim',
+    holdMs: 3 * SEC,
+    cooldownMs: 60 * SEC,
+    scope: 'slot',
+    line: null,
+    dedup: 'none',
+  },
+  'agent.done': {
+    priority: 65,
+    anim: 'happy',
+    mark: 'heart',
+    holdMs: 2 * SEC,
+    cooldownMs: 90 * SEC,
+    scope: 'slot',
+    line: null,
+    dedup: 'none',
+  },
+  'agent.failed': {
+    priority: 65,
+    anim: 'worried',
+    mark: 'sweat',
+    holdMs: 2 * SEC,
+    cooldownMs: 120 * SEC,
+    scope: 'slot',
+    line: null,
+    dedup: 'none',
+  },
+  'agent.helpers-start': {
+    priority: 50,
+    anim: 'think',
+    mark: null,
+    holdMs: 2 * SEC,
+    cooldownMs: 5 * MIN,
+    scope: 'slot',
+    line: 'helpers',
+    dedup: 'none',
+  },
+  'agent.helpers-stop': {
+    priority: 50,
+    anim: 'idle_a',
+    mark: null,
+    holdMs: 1 * SEC,
+    cooldownMs: 5 * MIN,
+    scope: 'slot',
+    line: null,
+    dedup: 'none',
+  },
+  'agent.session-end': {
+    priority: 50,
+    anim: 'wave',
+    mark: null,
+    holdMs: 2 * SEC,
+    cooldownMs: 10 * MIN,
+    scope: 'slot',
+    line: null,
+    dedup: 'none',
+  },
+  'ci.running': {
+    priority: 50,
+    anim: 'think',
+    mark: null,
+    holdMs: 2 * SEC,
+    cooldownMs: 5 * MIN,
+    scope: 'global',
+    line: null,
+    dedup: 'none',
+  },
+  'ci.red': {
+    priority: 65,
+    anim: 'worried',
+    mark: 'sweat',
+    holdMs: 3 * SEC,
+    cooldownMs: 0,
+    scope: 'global',
+    line: 'ciRed',
+    dedup: 'run',
+  },
+  'ci.green': {
+    priority: 65,
+    anim: 'happy',
+    mark: 'heart',
+    holdMs: 3 * SEC,
+    cooldownMs: 0,
+    scope: 'global',
+    line: 'ciGreen',
+    dedup: 'after-red',
+  },
+  'handoff.taken': {
+    priority: 50,
+    anim: 'happy',
+    mark: null,
+    holdMs: 2 * SEC,
+    cooldownMs: 10 * SEC,
+    scope: 'global',
+    line: 'handoffTaken',
+    dedup: 'none',
+  },
+  'mcp.emote': {
+    priority: 50,
+    anim: null,
+    mark: null,
+    holdMs: 3 * SEC,
+    cooldownMs: 5 * SEC,
+    scope: 'global',
+    line: null,
+    dedup: 'none',
+  },
+  'mcp.say': {
+    priority: 50,
+    anim: 'talk',
+    mark: null,
+    holdMs: 3 * SEC,
+    cooldownMs: 20 * SEC,
+    scope: 'global',
+    line: null,
+    dedup: 'none',
+  },
+  'mcp.notify': {
+    priority: 50,
+    anim: 'wave',
+    mark: 'question',
+    holdMs: 3 * SEC,
+    cooldownMs: 30 * SEC,
+    scope: 'global',
+    line: null,
+    dedup: 'none',
+  },
+} as const satisfies Record<DevSignalKey, DevReaction>;
+
+/** Claude Code sessions tracked at once, and when an unseen slot is pruned (helper counter per slot). */
+export const DEV_SLOTS_MAX = 8;
+export const DEV_SLOT_TTL_MS = 6 * 60 * MIN;
+/** How long a notice stays over the character unless hovered / focused. */
+export const NOTICE_SHOW_MS = 8 * SEC;
+
+/** Mood deltas (SPEC §4.5, Q8): small; failures lower mood a little, never affinity. */
+export const DEV_MOOD = {
+  done: { mood: 2, affinity: 0 },
+  green: { mood: 3, affinity: 0 },
+  failed: { mood: -2, affinity: 0 },
+  red: { mood: -2, affinity: 0 },
+} as const satisfies Record<string, { readonly mood: number; readonly affinity: number }>;
+
+// ---- CI watcher (ADR 019 §3) ----
+/** Never below 60 s (GitHub rate limits). */
+export const CI_POLL_ACTIVE_MS = 60 * SEC;
+export const CI_POLL_IDLE_MS = 5 * MIN;
+/** A Claude Code event within this window keeps the active cadence. */
+export const CI_ACTIVE_WINDOW_MS = 30 * MIN;
+
+// ---- Exec runner (ADR 019 §2) ----
+export const EXEC_TIMEOUT_MS = 15 * SEC;
+export const CI_LOG_TIMEOUT_MS = 30 * SEC;
+/** JSON calls over this are refused. */
+export const EXEC_JSON_MAX = 256 * KIB;
+/** The log call keeps the last this-many bytes; the model sees at most `CI_LOG_TAIL_MAX` chars of them. */
+export const CI_LOG_READ_MAX = 1 * MIB;
+export const CI_LOG_TAIL_MAX = 6_000;
+
+// ---- Handoff (SPEC §7) ----
+export const HANDOFF_TITLE_MAX = 120;
+export const HANDOFF_BODY_MAX = 4_000;
+export const HANDOFF_QUEUE_MAX = 5;
+export const HANDOFF_TTL_MS = 24 * 60 * MIN;
+export const HANDOFF_KEEP_DAYS = 7;
+/** `draft_handoff` calls per chat turn. */
+export const DRAFT_HANDOFF_PER_TURN = 1;
+
+/** `--perf-dev-companion`: when the one self MCP call runs after the listener is up, ms (room for a «listening only» window). */
+export const PERF_DEV_MCP_CALL_MS = 90 * SEC;
