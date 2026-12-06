@@ -85,8 +85,11 @@ export interface DevReaction {
   readonly gapExempt: boolean;
   /** Wakes a character asleep from user idle for the reaction (false = dropped while it sleeps; lock / suspend never). */
   readonly wakes: boolean;
-  /** Extra dedup the core applies besides the cooldown: red once per run id, green only after a red. */
-  readonly dedup: 'none' | 'run' | 'after-red';
+  /**
+   * Extra dedup the core applies besides the cooldown: `run` = once per run id (CI red, a backstop). Green-after-red is
+   * `ciStep`'s alone (`core/dev/ci.ts`): it saw reds the engine never did (its silent baseline).
+   */
+  readonly dedup: 'none' | 'run';
 }
 
 const SEC = 1_000;
@@ -200,7 +203,7 @@ export const DEV_REACTIONS = {
     line: 'ciGreen',
     gapExempt: false,
     wakes: true,
-    dedup: 'after-red',
+    dedup: 'none',
   },
   'handoff.taken': {
     priority: 50,

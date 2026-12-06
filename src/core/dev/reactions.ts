@@ -2,15 +2,17 @@
 // `dev` event here. A signal first updates the facts it carries — the session slot (seen time, helper count; pruned
 // after `DEV_SLOT_TTL_MS`, at most `DEV_SLOTS_MAX`) and the CI memory — whatever is on stage. Then its
 // `DEV_REACTIONS` row decides whether it shows (a fact-only signal, `helpers-stop`, has none): helpers react on 0 → 1,
-// CI red once per run and green only after a red, each row cooled down per session slot or globally (Q2). Hidden or
+// CI red once per run, each row cooled down per session slot or globally (Q2). Hidden or
 // away (lock / suspend) drops it, and so does user-idle sleep for a row that does not `wake`. With a chat open only
 // the row's mark shows and the body stays in the chat (Q3). Otherwise it runs at its row's priority: it preempts a
 // lower state (a sleeper wakes for it and sleeps again after; an open menu's window closes as main sees the core leave
 // `menu`), or waits in the dedup queue (one per row, the newest wins) for up to `DEV_PENDING_MAX_AGE_MS`.
 // A signal that is not dropped also asks for its `Notice` (`notices.ts`: line gap / quiet hours) on arrival; its mood
 // delta (`DEV_MOOD`, `mood.ts`, M4-04) applies when the reaction shows — live, dequeued or as the mark over a chat —
-// together with the cooldown stamp, so a reaction queued twice moves mood once. The `ci` signals come from `ciStep`
-// (`ci.ts`, M4-05), which mints their `WatchedRunId` and already dedups the same way; this memory stays the backstop.
+// together with the cooldown stamp, so a reaction queued twice moves mood once. The `ci` signals come only from `ciStep`
+// (`ci.ts`, M4-05), which mints their `WatchedRunId` and owns the dedup: red once per run, green only after a red it
+// saw — including one at its silent baseline, which this memory never saw, so a green is not gated here. The red
+// once-per-run check stays as the backstop.
 import { NEUTRAL } from '../../content/ai-actions.ts';
 import { PRIORITY } from '../../content/behavior.ts';
 import {
@@ -88,12 +90,12 @@ const lastRedOf = (ci: CiMemory): RunId | null => (ci.kind === 'red' ? ci.runId 
 
 /**
  * The CI memory after a CI signal (a red marks its run outstanding, a green clears it), and whether the row's dedup
- * lets it react, judged on the memory before: `run` = not the red already reacted to; `after-red` = a red outstanding.
+ * lets it react, judged on the memory before: `run` = not the red already reacted to.
  */
 function recordCi(dev: DevState, signal: Extract<DevSignal, { source: 'ci' }>): Recorded {
   const { ci } = dev;
   const { dedup } = DEV_REACTIONS[`ci.${signal.kind}`];
-  const news = dedup === 'run' ? lastRedOf(ci) !== signal.runId : dedup === 'after-red' ? ci.kind === 'red' : true;
+  const news = dedup === 'run' ? lastRedOf(ci) !== signal.runId : true;
   switch (signal.kind) {
     case 'red':
       return { dev: { ...dev, ci: { kind: 'red', runId: signal.runId } }, news };

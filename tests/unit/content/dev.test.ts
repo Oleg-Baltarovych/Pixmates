@@ -66,7 +66,7 @@ describe('content/dev reactions (M4-02)', () => {
     expect(DEV_REACTIONS['agent.done'].priority).toBe(65);
     expect(DEV_REACTIONS['agent.failed'].priority).toBe(65);
     expect(DEV_REACTIONS['ci.red'].dedup).toBe('run');
-    expect(DEV_REACTIONS['ci.green'].dedup).toBe('after-red');
+    expect(DEV_REACTIONS['ci.green'].dedup).toBe('none');
   });
 
   it('holds are positive and a reaction never outlasts the notice window', () => {

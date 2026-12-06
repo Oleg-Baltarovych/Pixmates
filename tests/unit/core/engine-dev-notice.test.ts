@@ -240,10 +240,10 @@ describe('mood (Q8, SPEC §4.5): DEV_MOOD deltas', () => {
     }
   });
 
-  it('CI per run: a red run counts once, a green without a red outstanding counts nothing', () => {
+  it('CI per run: a red run counts once; a green counts (ciStep sends one only after a red)', () => {
     const once = step(calm(), ci('red', 4), 2_000);
     expect(moodsOf(step(once.state, ci('red', 4), 3_000))).toEqual([]);
-    expect(moodsOf(step(calm(), ci('green', 4), 2_000))).toEqual([]);
+    expect(moodsOf(step(calm(), ci('green', 4), 2_000))).toHaveLength(1);
   });
 
   it('agent facts count once per row cooldown per session; another session counts on its own', () => {

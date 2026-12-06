@@ -236,8 +236,8 @@ export interface DevSlot {
 }
 
 /**
- * The watched CI as the reactions know it: `red` = the last outcome was this failed run (a green now reacts);
- * `quiet` = no red outstanding, `lastRedRun` = the last red already reacted to (it never reacts twice).
+ * The watched CI as the reactions know it (the backstop to `ciStep`'s own dedup): `red` = the last outcome was this
+ * failed run; `quiet` = no red outstanding, `lastRedRun` = the last red already reacted to (it never reacts twice).
  */
 export type CiMemory =
   { readonly kind: 'quiet'; readonly lastRedRun: RunId | null } | { readonly kind: 'red'; readonly runId: RunId };

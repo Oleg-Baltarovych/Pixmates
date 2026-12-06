@@ -1,7 +1,7 @@
 // Dev signals (plan M4 Design → Core, M4-03): the `dev` event turns a Claude Code / CI / handoff / MCP signal into a
 // silent reaction from `content/dev.ts` `DEV_REACTIONS` — its anim and mark, at its SPEC §4.1 priority (needs-you 90,
-// done / failed 65, the rest 50), cooled down per session slot or globally (Q2), CI red once per run and green only
-// after a red. While a chat is open only the mark shows and the body stays in the chat (Q3); it wakes a character
+// done / failed 65, the rest 50), cooled down per session slot or globally (Q2), CI red once per run (green-after-red
+// is `ciStep`'s, end to end below). While a chat is open only the mark shows and the body stays in the chat (Q3); it wakes a character
 // asleep from user idle, never one asleep from a lock or suspend; hidden drops everything. Replayed with explicit
 // seeds and `now` through the public `step`.
 import { describe, expect, it } from 'vitest';
@@ -12,9 +12,16 @@ import {
   REACTION_COOLDOWN_MS,
   USER_IDLE_SLEEP_MS,
 } from '../../../src/content/behavior.ts';
-import { DEV_PENDING_MAX_AGE_MS, DEV_REACTIONS, DEV_SLOT_TTL_MS, DEV_SLOTS_MAX } from '../../../src/content/dev.ts';
+import {
+  CI_POLL_IDLE_MS,
+  DEV_PENDING_MAX_AGE_MS,
+  DEV_REACTIONS,
+  DEV_SLOT_TTL_MS,
+  DEV_SLOTS_MAX,
+} from '../../../src/content/dev.ts';
 import { step } from '../../../src/core/behavior/engine.ts';
 import { priorityOf } from '../../../src/core/behavior/priorities.ts';
+import { CI_OFF, ciStep, type CiInput, type CiRunConclusion } from '../../../src/core/dev/ci.ts';
 import { dequeueReaction } from '../../../src/core/dev/reactions.ts';
 import type { AgentKind, DevSignal } from '../../../src/core/dev/signals.ts';
 import type { CoreEvent, CoreState, Effect, EngineStep } from '../../../src/core/types.ts';
@@ -341,7 +348,7 @@ describe('slots and helpers', () => {
 });
 
 describe('CI dedup', () => {
-  it('red once per run, green only after a red', () => {
+  it('red once per run; every green ciStep sends plays (it sends one only after a red)', () => {
     const red = DEV_REACTIONS['ci.red'].anim;
     const green = DEV_REACTIONS['ci.green'].anim;
     const t = (i: number): number => 1_000 + i * 60_000;
@@ -355,11 +362,11 @@ describe('CI dedup', () => {
       [t(6), ci('red', 2)],
       [t(7), ci('red', 3)],
     ]);
-    expect(shownAt(run, t(0))).not.toContain(green);
+    expect(shownAt(run, t(0))).toEqual([green]);
     expect(shownAt(run, t(1))).toEqual([red]);
     expect(shownAt(run, t(2))).toEqual([]);
     expect(shownAt(run, t(3))).toEqual([green]);
-    expect(shownAt(run, t(4))).not.toContain(green);
+    expect(shownAt(run, t(4))).toEqual([green]);
     expect(shownAt(run, t(5))).toEqual([red]);
     expect(shownAt(run, t(6))).toEqual([]);
     expect(shownAt(run, t(7))).toEqual([red]);
@@ -372,6 +379,44 @@ describe('CI dedup', () => {
       [121_000, ci('red', 7)],
     ]);
     expect(shownAt(run, 121_000)).toEqual([]);
+  });
+});
+
+describe('CI end to end: ciStep signals through step', () => {
+  const MAIN = 'main';
+  const done = (id: number, conclusion: CiRunConclusion, branch = MAIN): CiInput => ({
+    kind: 'run',
+    branch,
+    row: { id, branch, status: 'completed', conclusion },
+  });
+  const t = (i: number): number => 1_000 + i * CI_POLL_IDLE_MS;
+
+  /** Polls `inputs` through `ciStep` at `t(i)` and drives every signal it sends into the engine. */
+  function polls(inputs: readonly CiInput[]): Run {
+    let tracker = ciStep(CI_OFF, { kind: 'enable' }, 0).state;
+    const script: [number, CoreEvent][] = [];
+    inputs.forEach((poll, i) => {
+      const result = ciStep(tracker, poll, t(i));
+      tracker = result.state;
+      if (result.signal !== null) script.push([t(i), dev(result.signal)]);
+    });
+    return drive(calm(), script);
+  }
+  const noticesAt = (run: Run, now: number): unknown[] =>
+    run.log
+      .filter((entry) => entry.now === now)
+      .flatMap((entry) => effectsOf(entry.result.effects, 'Notice').map((e) => e.notice));
+
+  it('a green after a red seen at the baseline plays its reaction and the ciGreen line', () => {
+    const run = polls([done(10, 'failure'), done(11, 'success')]);
+    expect(shownAt(run, t(1))).toEqual([DEV_REACTIONS['ci.green'].anim]);
+    expect(noticesAt(run, t(1))).toEqual([{ kind: 'line', moment: 'ciGreen' }]);
+  });
+
+  it('a branch round-trip baseline: the old red is not told again, the green after it plays', () => {
+    const run = polls([done(10, 'failure'), done(20, 'failure', 'feat/x'), done(10, 'failure'), done(11, 'success')]);
+    expect(run.log.flatMap((entry) => shownAnims(entry.result.effects))).toEqual([DEV_REACTIONS['ci.green'].anim]);
+    expect(noticesAt(run, t(3))).toEqual([{ kind: 'line', moment: 'ciGreen' }]);
   });
 });
 
@@ -418,6 +463,19 @@ describe('chat open (Q3): mark only, the body stays in the chat', () => {
     expect(result.state.behavior.kind).toBe('drag');
     expect(shows(result.effects)).toEqual([]);
     expect(marks(result.effects)).toEqual([DEV_REACTIONS['agent.done'].mark]);
+  });
+
+  it('a chat opened during a reaction above it (65 / 90) takes the body at once; the mark plays out', () => {
+    for (const kind of ['done', 'needs-you'] as const) {
+      const reacting = step(calm(), agent(kind), 2_000);
+      expect(reactionOf(reacting.state)).toBe(`agent.${kind}`);
+      const result = step(reacting.state, { type: 'chat', op: 'open', side: 'left' }, 2_500);
+      expect(result.state.behavior.kind, kind).toBe('chat');
+      expect(shownAnims(result.effects)).toEqual(
+        shownAnims(step(calm(), { type: 'chat', op: 'open', side: 'left' }, 2_500).effects),
+      );
+      expect(marks(result.effects)).toEqual([]);
+    }
   });
 
   it('the chat body anims are the chat ones still after the mark', () => {

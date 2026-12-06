@@ -2,10 +2,11 @@
 // --limit 1`, parses the row with zod and feeds it here together with its context; `ciStep` returns the next state, at
 // most one `ci` signal for the engine's `dev` event and when to poll next. Pure: time is `now`, main owns the timer.
 // - Signals: `running` when a run enters progress (a re-run too), `red` once per run id, `green` only after a red on
-//   the same branch (the same memory shape as `reactions.ts` `CiMemory`, so both dedups agree). The first poll on a
-//   branch is a baseline: a settled run there is remembered, not told (no old red announced on every launch or branch
-//   switch); a run in progress is. A branch change forgets the red (memory is per branch). A row older than the one
-//   seen is stale (a newer run was deleted) and ignored.
+//   the same branch. The only source of `ci` signals: the engine does not re-gate green (its `CiMemory` never saw a
+//   baseline red) and keeps red once per run as a backstop. The first poll on a branch is a baseline: a settled run
+//   there is remembered, not told (no old red announced on every launch or branch switch); a run in progress is. A
+//   branch change forgets the red (memory is per branch). A row older than the one seen is stale (a newer run was
+//   deleted) and ignored.
 // - Cadence: `CI_POLL_ACTIVE_MS` while the seen run is in progress or a Claude Code event came within
 //   `CI_ACTIVE_WINDOW_MS`, else `CI_POLL_IDLE_MS`; always counted from the last poll, so polls stay ≥ the active
 //   period apart. A failed or invalid poll keeps the memory and backs off to idle until a good poll. Away (asleep,

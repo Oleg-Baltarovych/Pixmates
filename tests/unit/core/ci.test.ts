@@ -163,6 +163,18 @@ describe('ciStep invalid rows', () => {
     // The red of run 9 is still held: its green fires.
     expect(ciStep(result.state, run(done(11, 'success')), T0 + 20 * CI_POLL_ACTIVE_MS).signal?.kind).toBe('green');
   });
+
+  it('an invalid row for another branch does not switch the branch: the old one keeps its red, no new baseline', () => {
+    const base = last(replay([none(), run(done(9, 'failure'))])).state;
+    const result = ciStep(
+      base,
+      run({ ...done(20, 'failure', 'feat/x'), id: 0 }, 'feat/x'),
+      T0 + 10 * CI_POLL_ACTIVE_MS,
+    );
+    expect(result.signal).toBeNull();
+    expect(result.state.kind === 'on' ? result.state.branch?.name : null).toBe(MAIN);
+    expect(ciStep(result.state, run(done(11, 'success')), T0 + 20 * CI_POLL_ACTIVE_MS).signal?.kind).toBe('green');
+  });
 });
 
 describe('ciStep cadence', () => {
@@ -244,6 +256,22 @@ describe('ciStep away and off', () => {
       kind: 'red',
       runId: 10,
     });
+  });
+
+  it('a failed poll that lands while away is dropped too: the last good outcome and its cadence stay', () => {
+    const polled = ciStep(on(), run(going(10)), T0);
+    const away = ciStep(polled.state, { kind: 'away' }, T0 + 1_000);
+    const landed = ciStep(away.state, failed, T0 + 2_000);
+    // Not backed off: the in-progress run still polls actively, counted from the dropped poll.
+    expect(ciStep(landed.state, { kind: 'back' }, T0 + 3_000).pollInMs).toBe(CI_POLL_ACTIVE_MS - 1_000);
+  });
+
+  it('a failed poll that lands while away before any poll counts as a good one: no back-off', () => {
+    const agent = ciStep(on(), { kind: 'agent' }, T0);
+    const away = ciStep(agent.state, { kind: 'away' }, T0 + 500);
+    const landed = ciStep(away.state, failed, T0 + 1_000);
+    // A recent Claude Code event keeps the active cadence; a back-off would make it idle.
+    expect(ciStep(landed.state, { kind: 'back' }, T0 + 2_000).pollInMs).toBe(CI_POLL_ACTIVE_MS - 1_000);
   });
 
   it('a failed poll stays backed off across away and back', () => {
