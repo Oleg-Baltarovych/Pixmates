@@ -1,18 +1,20 @@
 // Turn planner (plan M2 Design → Core `ai/turn.ts`, M2-06; ADR 013 §3 as amended by D-43; D-39, D-40, D-41). Pure:
 // main gathers the facts (provider and key state, disclosure, clipboard kind, the history window's taint, the budget
-// verdict) and runs the plan — a model call, a template line or the disclosure. The step caps, the budget numbers and
+// verdict, the dev features that are on) and runs the plan — a model call, a template line or the disclosure. The step caps, the budget numbers and
 // which tool results are untrusted come from `content/ai.ts`, the line moments from `content/lines.ts`. Unknown values
 // fail closed: nothing is sent, the smaller cap applies, an unknown taint or tool result still taints.
 import {
   BUILTIN_TOOL_RESULT,
-  BUILTIN_TOOLS,
+  BUILTIN_TOOL_TURN_CAPS,
   CHARS_PER_TOKEN_EST,
   STABLE_PREFIX_TOKENS_EST,
   STEP_CAP,
   STEP_OUTPUT_TOKENS_MAX,
   STEP_TOOL_RESULTS_TOKENS_EST,
-  type BuiltinToolId,
+  TURN_TOOLS,
+  type DevToolId,
   type TurnFailure,
+  type TurnToolId,
 } from '../../content/ai.ts';
 import { INPUT_LIMITS } from '../../content/behavior.ts';
 import type { AiLineMoment } from '../../content/lines.ts';
@@ -22,9 +24,14 @@ import type { TaintSource } from '../tools/policy.ts';
 /** What the OS clipboard holds when «explain this» reads it (main reads it only on that action, D-39). */
 export type ClipboardContent = 'text' | 'empty' | 'not-text';
 
-/** A typed message, or the explicit «explain this» chip / tray item, the only path that reads the clipboard. */
+/**
+ * A typed message, the explicit «explain this» chip / tray item (the only path that reads the clipboard), or the CI
+ * notice's «Чому червоний?» chip (`explain-ci`: main attaches the tracker's failure, plan M4 Design → Core).
+ */
 export type TurnTrigger =
-  { readonly kind: 'message' } | { readonly kind: 'explain-clipboard'; readonly clipboard: ClipboardContent };
+  | { readonly kind: 'message' }
+  | { readonly kind: 'explain-clipboard'; readonly clipboard: ClipboardContent }
+  | { readonly kind: 'explain-ci' };
 
 /** `none`: no provider configured; `no-secrets`: a key is saved but `safeStorage` cannot read it. */
 export type ProviderState = 'ready' | 'none' | 'no-secrets';
@@ -42,6 +49,19 @@ export type DisclosureState = 'acked' | 'needed';
 /** Whether the turn offers MCP tools (M-MCP; always `none` in M2). It sets the step cap. */
 export type McpOffer = 'none' | 'offered';
 
+/**
+ * The dev-companion facts that gate the dev tools (SPEC §6.4, §7); main reads them from its settings and the CI
+ * tracker at planning time. Anything but a real `true` counts as off (fail closed).
+ */
+export interface DevOffer {
+  /** The CI tracker holds a red run's failure main can read (`get_ci_failure`, and what `explain-ci` attaches). */
+  readonly ciFailure: boolean;
+  /** The local MCP server is on, so Claude Code can take a handoff (`draft_handoff`). */
+  readonly handoff: boolean;
+  /** Hooks or the CI watcher is on (`get_dev_status`). */
+  readonly status: boolean;
+}
+
 export interface TurnInput {
   readonly trigger: TurnTrigger;
   readonly provider: ProviderState;
@@ -54,51 +74,99 @@ export interface TurnInput {
    */
   readonly historyTaint: readonly TaintSource[];
   readonly mcp: McpOffer;
+  readonly dev: DevOffer;
 }
 
 /** The line moments a plan can end in without a model call. */
 export type PlanMoment = Extract<AiLineMoment, 'noProvider' | 'noSecrets' | 'emptyClipboard' | 'budget'>;
 
+/**
+ * The template answers of `explain-ci` without a model call: `ciRed` names the failed job / step (main fills them from
+ * the tracker's failure, SPEC §7 «Без LLM — шаблон із назвою job/кроку»), `ciNone` says no red run is known.
+ */
+export type CiTemplateMoment = 'ciRed' | 'ciNone';
+
+/** Untrusted text main attaches to the turn's first message (D-39); either one taints the turn `external`. */
+export type TurnAttachment = 'clipboard' | 'ci-failure';
+
 export type TurnPlan =
   | {
       readonly kind: 'llm';
-      /** The tools of step one: always `toolsAfter(taint)`. Later steps: `toolsAfter(taintAfterStep(…))`. */
-      readonly tools: readonly BuiltinToolId[];
+      /**
+       * The tools of step one: always `toolsAfter(taint, availableTools(dev))`. Later steps:
+       * `toolsAfter(taintAfterStep(…), tools)` — a step only narrows the turn's set.
+       */
+      readonly tools: readonly TurnToolId[];
       /** `stepCap(input.mcp)`. */
       readonly maxSteps: number;
-      /** True only for «explain this» with text on the clipboard. */
-      readonly attachClipboard: boolean;
-      /** `historyTaint` + `external` for a clipboard attachment: the policy's start-of-turn taint (tainted = non-empty). */
+      /** `clipboard` only for «explain this» with text on it, `ci-failure` only for `explain-ci` with a failure. */
+      readonly attachment: TurnAttachment | null;
+      /** `historyTaint` + `external` for an attachment: the policy's start-of-turn taint (tainted = non-empty). */
       readonly taint: readonly TaintSource[];
     }
   /** Answer with `line.<id>.<moment>` (main builds the key with `aiLineKey`); no model call. */
   | { readonly kind: 'template'; readonly moment: PlanMoment }
+  /** Answer `explain-ci` with a CI line (main fills the job / step for `ciRed`); no model call. */
+  | { readonly kind: 'ci-template'; readonly moment: CiTemplateMoment }
   /** Show the disclosure first; after the ack main plans the turn again (see `DisclosureState`). */
   | { readonly kind: 'disclose' };
 
 const EXTERNAL: TaintSource = { kind: 'external' };
 
+/** Which `DevOffer` fact turns each dev tool on (plan M4 Design → Core). */
+const DEV_TOOL_GATE: Record<DevToolId, keyof DevOffer> = {
+  get_dev_status: 'status',
+  get_ci_failure: 'ciFailure',
+  draft_handoff: 'handoff',
+};
+
+const isDevTool = (tool: TurnToolId): tool is DevToolId => Object.hasOwn(DEV_TOOL_GATE, tool);
+
 /**
- * The tools for the next step given the taint so far: every built-in while the prompt holds no untrusted text, all but
- * `remember_fact` once anything taints it (a clipboard attachment, tainted history, an untrusted built-in result, an
- * MCP result). For built-ins any source taints; MCP calls use `decideToolCall`'s per-server rule. One taint definition
- * with the policy: tainted = `taint.length > 0`. Memory facts in the prompt are intentionally not taint: they are saved
- * only in untainted turns and the user can see and edit them.
+ * The tools a turn may offer at all, in `TURN_TOOLS` order: every M2 built-in, plus each dev tool whose feature is on.
+ * A flag that is not a real `true` (or a missing input) keeps its tool off.
  */
-export const toolsAfter = (taint: readonly TaintSource[]): readonly BuiltinToolId[] =>
-  taint.length > 0 ? BUILTIN_TOOLS.filter((t) => t !== 'remember_fact') : [...BUILTIN_TOOLS];
+export const availableTools = (dev: DevOffer): TurnToolId[] =>
+  // Widened to `| undefined`: a caller bug may pass no input; it must read as «all off», not throw.
+  TURN_TOOLS.filter((tool) => !isDevTool(tool) || (dev as DevOffer | undefined)?.[DEV_TOOL_GATE[tool]] === true);
+
+/**
+ * The tools for the next step given the taint so far, out of `offered` (the turn's set): all of them while the prompt
+ * holds no untrusted text, all but `remember_fact` once anything taints it (an attachment, tainted history, an
+ * untrusted built-in result, an MCP result). `draft_handoff` stays: the user approves the exact text and the card
+ * carries the tainted badge (D-50 Q5). For built-ins any source taints; MCP calls use `decideToolCall`'s per-server
+ * rule. One taint definition with the policy: tainted = `taint.length > 0`. Memory facts in the prompt are
+ * intentionally not taint: they are saved only in untainted turns and the user can see and edit them.
+ */
+export const toolsAfter = <T extends TurnToolId>(taint: readonly TaintSource[], offered: readonly T[]): T[] =>
+  taint.length > 0 ? offered.filter((t) => t !== 'remember_fact') : [...offered];
 
 /** Is this result outside text? An unknown id is (fail closed). */
-const untrustedResult = (tool: BuiltinToolId): boolean =>
+const untrustedResult = (tool: TurnToolId): boolean =>
   !Object.hasOwn(BUILTIN_TOOL_RESULT, tool) || BUILTIN_TOOL_RESULT[tool] !== 'trusted';
 
 /**
  * The taint after a completed step: `taint` plus `external` when any of the step's built-in results is untrusted
  * (`BUILTIN_TOOL_RESULT`). Never drops a source. The worker's `prepareStep` offers `toolsAfter` of this (plan M2-16).
  */
-export const taintAfterStep = (taint: readonly TaintSource[], completed: readonly BuiltinToolId[]): TaintSource[] => {
+export const taintAfterStep = (taint: readonly TaintSource[], completed: readonly TurnToolId[]): TaintSource[] => {
   const adds = completed.some(untrustedResult) && !taint.some((t) => t.kind === 'external');
   return adds ? [...taint, EXTERNAL] : [...taint];
+};
+
+const PER_TOOL_CAP: Partial<Record<TurnToolId, number>> = {
+  remember_fact: BUILTIN_TOOL_TURN_CAPS.remember,
+  draft_handoff: BUILTIN_TOOL_TURN_CAPS.handoff,
+};
+
+/**
+ * Would one more `tool` call break a per-turn cap (`BUILTIN_TOOL_TURN_CAPS`)? `admitted` = the turn's calls main has
+ * already admitted (run), any tool, in any step. Every id counts towards `calls`, an unknown one too.
+ */
+export const overTurnCap = (admitted: readonly TurnToolId[], tool: TurnToolId): boolean => {
+  if (admitted.length >= BUILTIN_TOOL_TURN_CAPS.calls) return true;
+  const cap = Object.hasOwn(PER_TOOL_CAP, tool) ? PER_TOOL_CAP[tool] : undefined;
+  return cap !== undefined && admitted.filter((t) => t === tool).length >= cap;
 };
 
 /** The step cap of a turn: `STEP_CAP.mcp` once MCP tools are offered, else (and for an unknown value) the built-in cap. */
@@ -118,11 +186,37 @@ const providerMoment = (provider: ProviderState): PlanMoment | null =>
 const clipboardMissing = (trigger: TurnTrigger): boolean =>
   trigger.kind === 'explain-clipboard' && trigger.clipboard !== 'text';
 
+const ATTACHMENT: Partial<Record<TurnTrigger['kind'], TurnAttachment>> = {
+  'explain-clipboard': 'clipboard',
+  'explain-ci': 'ci-failure',
+};
+
+/** The trigger's attachment; a plain message (and an unknown trigger) has none. */
+const attachmentOf = (trigger: TurnTrigger): TurnAttachment | null =>
+  (Object.hasOwn(ATTACHMENT, trigger.kind) ? ATTACHMENT[trigger.kind] : undefined) ?? null;
+
+/**
+ * `explain-ci` answered without a model call: `ciNone` when no failure is known (nothing to explain, whatever the
+ * provider), `ciRed` when one is but no call can be made (no provider, an unreadable key, the budget): the template
+ * still names the failed job / step. Null = go on to the disclosure and the model call.
+ */
+const ciTemplateMoment = (input: TurnInput): CiTemplateMoment | null => {
+  // Widened as in `availableTools`: a missing input means no failure.
+  if ((input.dev as DevOffer | undefined)?.ciFailure !== true) return 'ciNone';
+  if (providerMoment(input.provider) !== null || input.budget.kind !== 'ok') return 'ciRed';
+  return null;
+};
+
 /**
  * Plan one user turn. Order: provider (nothing could be sent) → empty clipboard → budget (both answer without a call)
- * → disclosure (asked right before the first call) → model call.
+ * → disclosure (asked right before the first call) → model call. `explain-ci` answers its own templates first
+ * (`ciTemplateMoment`), then the disclosure.
  */
 export const planTurn = (input: TurnInput): TurnPlan => {
+  if (input.trigger.kind === 'explain-ci') {
+    const moment = ciTemplateMoment(input);
+    if (moment !== null) return { kind: 'ci-template', moment };
+  }
   const providerLine = providerMoment(input.provider);
   if (providerLine !== null) return { kind: 'template', moment: providerLine };
   if (clipboardMissing(input.trigger)) return { kind: 'template', moment: 'emptyClipboard' };
@@ -130,9 +224,10 @@ export const planTurn = (input: TurnInput): TurnPlan => {
   if (input.budget.kind !== 'ok') return { kind: 'template', moment: 'budget' };
   if (input.disclosure !== 'acked') return { kind: 'disclose' };
 
-  const attachClipboard = input.trigger.kind === 'explain-clipboard';
-  const taint = attachClipboard ? [...input.historyTaint, EXTERNAL] : [...input.historyTaint];
-  return { kind: 'llm', tools: toolsAfter(taint), maxSteps: stepCap(input.mcp), attachClipboard, taint };
+  const attachment = attachmentOf(input.trigger);
+  const taint = attachment === null ? [...input.historyTaint] : [...input.historyTaint, EXTERNAL];
+  const tools = toolsAfter(taint, availableTools(input.dev));
+  return { kind: 'llm', tools, maxSteps: stepCap(input.mcp), attachment, taint };
 };
 
 // --- Budget (D-41) ---

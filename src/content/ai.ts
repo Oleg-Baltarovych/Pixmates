@@ -2,6 +2,7 @@
 // read them, nothing is hard-coded there. Limits are in characters unless the name says otherwise. Starting values the
 // owner tunes after the real session (M2-31); the two lifecycle timers are the ones D-41 names.
 import type { MoodBand } from '../core/types.ts';
+import { DRAFT_HANDOFF_PER_TURN } from './dev.ts';
 
 // --- Text limits (untrusted text is always cut to one of these before it reaches a prompt) ---
 /** Clipboard text attached to the first message of an «explain this» turn: ≈ 1.3k tokens, room for a long stack trace. */
@@ -36,12 +37,26 @@ export const BUILTIN_TOOLS = [
 export type BuiltinToolId = (typeof BUILTIN_TOOLS)[number];
 
 /**
+ * The dev-companion built-ins of M4 (SPEC §6.4, §7), offered only while their feature is on (`core/ai/turn.ts`
+ * `availableTools`): `get_dev_status` with hooks or the CI watcher, `get_ci_failure` with a red run's failure in the
+ * tracker, `draft_handoff` (an in-app action: a draft card in the chat, handed over only by the user's «Передати») with
+ * the MCP server. Not yet in `BUILTIN_TOOLS`: their args, descriptions, port variants and runners land with M4-07 /
+ * M4-15, until then main passes every dev feature off, so no plan offers them.
+ */
+export const DEV_TOOLS = ['get_dev_status', 'get_ci_failure', 'draft_handoff'] as const;
+export type DevToolId = (typeof DEV_TOOLS)[number];
+
+/** Every tool a turn plan may offer, in the order they are offered. */
+export const TURN_TOOLS = [...BUILTIN_TOOLS, ...DEV_TOOLS] as const;
+export type TurnToolId = (typeof TURN_TOOLS)[number];
+
+/**
  * Whether a built-in tool's result puts outside text into the prompt (D-43 review). An `untrusted` result taints the
  * rest of the turn (`core/ai/turn.ts` `taintAfterStep` adds `external`), so `remember_fact` is no longer offered and is
  * refused if called. Any text the user or another program controls (process, volume, adapter or host names) is
  * untrusted; when in doubt, mark it untrusted.
  */
-export const BUILTIN_TOOL_RESULT: Record<BuiltinToolId, 'untrusted' | 'trusted'> = {
+export const BUILTIN_TOOL_RESULT: Record<TurnToolId, 'untrusted' | 'trusted'> = {
   /** The OS and CPU model strings come from the system (and the vendor's registry text). */
   get_system_summary: 'untrusted',
   /** Process names are chosen by whoever ships the program. */
@@ -58,14 +73,21 @@ export const BUILTIN_TOOL_RESULT: Record<BuiltinToolId, 'untrusted' | 'trusted'>
   get_network_status: 'trusted',
   /** Trusted: the result is main's fixed confirmation (saved / refused + fact id), never the fact text read back. */
   remember_fact: 'trusted',
+  /** Claude Code event kinds, times, `tool_name` and the git branch: names other programs choose (F4). */
+  get_dev_status: 'untrusted',
+  /** Workflow / job / step names and the failed steps' log tail: anyone who can push controls them (SPEC §7). */
+  get_ci_failure: 'untrusted',
+  /** Trusted: main's fixed confirmation (card shown / refused), never the draft read back (plan M4 Design → Core). */
+  draft_handoff: 'trusted',
 };
 
 /**
  * Per-turn caps main enforces on built-in calls (`main/ai-host/tools.ts`, M2-13 review), answered with the generic
  * denial: `calls` built-in calls run per turn (2 per step at the 4-step cap: «CPU and RAM» plus a summary fit), of
- * them at most `remember` `remember_fact` calls (one answer rarely holds more than two lasting facts).
+ * them at most `remember` `remember_fact` calls (one answer rarely holds more than two lasting facts) and `handoff`
+ * `draft_handoff` calls (one card per answer; `core/ai/turn.ts` `overTurnCap`). Dev tools count towards `calls`.
  */
-export const BUILTIN_TOOL_TURN_CAPS = { calls: 8, remember: 2 } as const;
+export const BUILTIN_TOOL_TURN_CAPS = { calls: 8, remember: 2, handoff: DRAFT_HANDOFF_PER_TURN } as const;
 
 // --- A turn ---
 /**

@@ -23,6 +23,7 @@
 // - Body: one core `turn` event per phase (thinking → talking with the emotion → done with the action).
 // - `ai:test` probes go through the same worker (`probe` / `probe-result`), each with its own deadline.
 import {
+  BUILTIN_TOOLS,
   CLIPBOARD_MAX,
   CLIPBOARD_PRECUT,
   HISTORY_ROWS_MAX,
@@ -32,7 +33,9 @@ import {
   STREAM_COALESCE_HZ,
   TURN_FAILURES,
   TURN_TIMEOUT_MS,
+  type BuiltinToolId,
   type TurnFailure,
+  type TurnToolId,
 } from '../../content/ai.ts';
 import type { AiActionId } from '../../content/ai-actions.ts';
 import { lineCharacterOf, aiLineKey, type AiLineMoment } from '../../content/lines.ts';
@@ -44,6 +47,7 @@ import {
   stepCap,
   turnEstimate,
   type ClipboardContent,
+  type DevOffer,
   type PlanMoment,
   type ProviderState,
   type TurnEstimate,
@@ -169,6 +173,15 @@ type Target =
     };
 type ReadyTarget = Extract<Target, { kind: 'ready' }>;
 type LlmPlan = Extract<TurnPlan, { kind: 'llm' }>;
+
+/**
+ * Not available until M4-15: the dev tools have no port variant, runner or args yet, so main plans with every dev
+ * feature off (no plan offers one, and no `explain-ci` trigger is built).
+ */
+const DEV_OFF: DevOffer = { ciFailure: false, handoff: false, status: false };
+
+/** The tools the tool host runs today (M2 built-ins); a dev tool is unreachable until M4-15 (`DEV_OFF`). */
+const isRunnable = (tool: TurnToolId): tool is BuiltinToolId => BUILTIN_TOOLS.some((t) => t === tool);
 type Prompt = ReturnType<typeof assemblePrompt>;
 
 /** A model turn in flight. */
@@ -628,10 +641,16 @@ export class ChatTurns {
       budget: verdict,
       historyTaint: prompt.historyTaint,
       mcp: 'none',
+      dev: DEV_OFF,
     });
     switch (plan.kind) {
       case 'template':
         this.#endTemplate(requestId, PLAN_CODE[plan.moment], plan.moment, character.id);
+        return;
+      case 'ci-template':
+        // Not available until M4-15: no `explain-ci` trigger is planned yet.
+        deps.log('[chat] ci template before M4-15');
+        this.#endTemplate(requestId, 'provider', 'error', character.id);
         return;
       case 'disclose':
         // A backstop: `#begin` holds an unacked request before planning.
@@ -718,7 +737,8 @@ export class ChatTurns {
     this.#current = turn;
     deps.tools.beginTurn({
       id,
-      tools: plan.tools,
+      // The port parse above refuses a dev tool; the filter only narrows the type until M4-15.
+      tools: plan.tools.filter(isRunnable),
       taint: plan.taint,
       maxSteps: plan.maxSteps,
       conversationId: turn.conversationId,

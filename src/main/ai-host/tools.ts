@@ -25,8 +25,8 @@
 // `get_top_processes` scans each order (cpu, ram) at most once per turn; a repeat gets the same result. The host owns
 // the system reader's lifetime (`dispose` at quit); the reader stays lazy (nothing native loads before the first
 // call). Nothing here reads or writes settings or secrets.
-import { BUILTIN_TOOL_RESULT, BUILTIN_TOOL_TURN_CAPS, type BuiltinToolId } from '../../content/ai.ts';
-import { taintAfterStep } from '../../core/ai/turn.ts';
+import { BUILTIN_TOOL_RESULT, type BuiltinToolId } from '../../content/ai.ts';
+import { overTurnCap, taintAfterStep } from '../../core/ai/turn.ts';
 import { decideToolCall, type TaintSource } from '../../core/tools/policy.ts';
 import type { MainToWorker, WorkerToMain } from '../../shared/ai-worker.ts';
 import {
@@ -249,7 +249,6 @@ interface TurnState {
   lastStep: number;
   /** The highest step the worker reported done (`usage`); -1 before any. */
   doneStep: number;
-  remembered: number;
 }
 
 export function createToolHost(deps: ToolHostDeps): ToolHost {
@@ -332,10 +331,12 @@ export function createToolHost(deps: ToolHostDeps): ToolHost {
     return parsed.success ? ({ name: message.name, args: parsed.data } as BuiltinToolCall) : undefined;
   };
 
-  /** Over a per-turn cap (`BUILTIN_TOOL_TURN_CAPS`)? */
+  /** Over a per-turn cap (`BUILTIN_TOOL_TURN_CAPS`, core `overTurnCap`)? */
   const overCap = (state: TurnState, tool: BuiltinToolId): boolean =>
-    state.admitted.length >= BUILTIN_TOOL_TURN_CAPS.calls ||
-    (tool === 'remember_fact' && state.remembered >= BUILTIN_TOOL_TURN_CAPS.remember);
+    overTurnCap(
+      state.admitted.map((a) => a.tool),
+      tool,
+    );
 
   const answer = (message: ToolCallMessage, result: RunResult): ToolHandled => ({
     kind: 'answered',
@@ -350,7 +351,7 @@ export function createToolHost(deps: ToolHostDeps): ToolHost {
 
   return {
     beginTurn(turn) {
-      current = { turn, seen: new Set(), admitted: [], top: new Map(), lastStep: 0, doneStep: -1, remembered: 0 };
+      current = { turn, seen: new Set(), admitted: [], top: new Map(), lastStep: 0, doneStep: -1 };
     },
     endTurn(id) {
       if (current?.turn.id !== id) return undefined;
@@ -387,7 +388,6 @@ export function createToolHost(deps: ToolHostDeps): ToolHost {
       if (overCap(state, call.name)) return deny(message);
       const admitted: Admitted = { tool: call.name, answered: false };
       state.admitted.push(admitted);
-      if (call.name === 'remember_fact') state.remembered += 1;
 
       const result = await run(call, state);
       // The turn ended (or a new one began) while the tool ran: its result goes nowhere, and a fact it wrote would

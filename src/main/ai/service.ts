@@ -13,7 +13,7 @@
 //   the runner's own (`c<n>`), never the provider's. Args the tool's schema refuses never reach main: the model gets
 //   the same generic denial (`TOOL_DENIED_TEXT`; the schema still goes to the model as the tool's input schema).
 // - Each step (`prepareStep`): `activeTools = toolsAfter(taintAfterStep(turn.taint, built-in calls of completed
-//   steps))` ∩ the turn's tools (D-43: an untrusted result takes `remember_fact` away for the rest of the turn; main's
+//   steps), the turn's tools)` (D-43: an untrusted result takes `remember_fact` away for the rest of the turn; main's
 //   `tainted-memory` deny is the backstop), `maxOutputTokens = STEP_OUTPUT_TOKENS_MAX`; the last allowed step
 //   (`maxSteps − 1`) sets `toolChoice: 'none'` so the loop ends in an answer. `stopWhen` = `isStepCount(maxSteps)`.
 //   Cache consequence (decided here, plan M2-16): narrowing the tool list mid-turn changes the request's first block
@@ -315,10 +315,9 @@ async function runTurn(run: TurnRun, { build, timeoutMs, pending }: RunContext):
         const completed = steps.flatMap((s) =>
           s.toolCalls.flatMap((c) => offered.filter((name) => name === c.toolName)),
         );
-        const allowed = toolsAfter(taintAfterStep(turn.taint, completed));
         const last = stepNumber >= turn.maxSteps - 1;
         return {
-          activeTools: offered.filter((name) => allowed.includes(name)),
+          activeTools: toolsAfter(taintAfterStep(turn.taint, completed), offered),
           maxOutputTokens: STEP_OUTPUT_TOKENS_MAX,
           ...(last ? { toolChoice: 'none' as const } : {}),
         };

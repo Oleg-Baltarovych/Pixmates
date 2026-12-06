@@ -489,6 +489,7 @@ describe('the turn’s final taint (endTurn)', () => {
       budget: { kind: 'ok', day: 1, usedToday: 0, remaining: 500_000 },
       historyTaint: final ?? [],
       mcp: 'none',
+      dev: { ciFailure: false, handoff: false, status: false },
     });
     if (plan.kind !== 'llm') throw new Error('expected a model turn');
     expect(plan.tools).not.toContain('remember_fact');
