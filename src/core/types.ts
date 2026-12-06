@@ -7,7 +7,7 @@ import type { Facing } from '../shared/pack.ts';
 import type { SharedActivityId } from '../content/activities.ts';
 import type { AiActionId } from '../content/ai-actions.ts';
 import type { OwnActivityId } from '../content/characters/index.ts';
-import type { DevSignalKey } from '../content/dev.ts';
+import type { DevReactionKey } from '../content/dev.ts';
 import type { DevSignal, RunId, SlotId } from './dev/signals.ts';
 
 export type { Direction, Motion, PathSegment };
@@ -232,7 +232,7 @@ export interface DevSlot {
   /** Subagents running (`helpers-start` − `helpers-stop`, never below 0). */
   readonly helpers: number;
   /** Last fire of each `scope: 'slot'` reaction for this session. */
-  readonly firedAt: Readonly<Partial<Record<DevSignalKey, number>>>;
+  readonly firedAt: Readonly<Partial<Record<DevReactionKey, number>>>;
 }
 
 /**
@@ -242,7 +242,7 @@ export interface DevSlot {
 export type CiMemory =
   { readonly kind: 'quiet'; readonly lastRedRun: RunId | null } | { readonly kind: 'red'; readonly runId: RunId };
 
-/** A dev signal waiting in the dedup queue (one per `DEV_REACTIONS` row, the newest wins). */
+/** A dev signal with a reaction row waiting in the dedup queue (one per `DEV_REACTIONS` row, the newest wins). */
 export interface QueuedDev {
   readonly signal: DevSignal;
   readonly queuedAt: number;
@@ -253,7 +253,7 @@ export interface DevState {
   /** ≤ `DEV_SLOTS_MAX`, least recently seen first. */
   readonly slots: readonly DevSlot[];
   /** Last fire of each `scope: 'global'` reaction. */
-  readonly firedAt: Readonly<Partial<Record<DevSignalKey, number>>>;
+  readonly firedAt: Readonly<Partial<Record<DevReactionKey, number>>>;
   readonly ci: CiMemory;
   /** Oldest first. */
   readonly pending: readonly QueuedDev[];
@@ -358,7 +358,7 @@ export type Behavior =
   | (Timed & {
       readonly kind: 'react';
       /** A cursor gesture, or a dev signal's `DEV_REACTIONS` row (it runs at that row's priority). */
-      readonly reaction: CursorReaction | DevSignalKey;
+      readonly reaction: CursorReaction | DevReactionKey;
       readonly anim: AnimName;
       readonly resume: Resume;
       /**

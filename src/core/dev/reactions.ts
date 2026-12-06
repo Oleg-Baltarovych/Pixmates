@@ -1,22 +1,24 @@
 // Dev reactions (plan M4 Design → Core, M4-03; SPEC §4.1 rows 90 / 65 and the D-50 exceptions). The engine routes the
 // `dev` event here. A signal first updates the facts it carries — the session slot (seen time, helper count; pruned
 // after `DEV_SLOT_TTL_MS`, at most `DEV_SLOTS_MAX`) and the CI memory — whatever is on stage. Then its
-// `DEV_REACTIONS` row decides whether it shows: helpers react on 0 → 1 (stop on 1 → 0), CI red once per run and
-// green only after a red, each row cooled down per session slot or globally (Q2). Hidden or away (lock / suspend)
-// drops it. With a chat open only the row's mark shows and the body stays in the chat (Q3). Otherwise it runs at its
-// row's priority: it preempts a lower state (user-idle sleep included: it wakes for the reaction and sleeps again
-// after), or waits in the dedup queue (one per row, the newest wins) like a cursor reaction.
+// `DEV_REACTIONS` row decides whether it shows (a fact-only signal, `helpers-stop`, has none): helpers react on 0 → 1,
+// CI red once per run and green only after a red, each row cooled down per session slot or globally (Q2). Hidden or
+// away (lock / suspend) drops it, and so does user-idle sleep for a row that does not `wake`. With a chat open only
+// the row's mark shows and the body stays in the chat (Q3). Otherwise it runs at its row's priority: it preempts a
+// lower state (a sleeper wakes for it and sleeps again after; an open menu's window closes as main sees the core leave
+// `menu`), or waits in the dedup queue (one per row, the newest wins) for up to `DEV_PENDING_MAX_AGE_MS`.
 // Seams: M4-04 adds the `Notice` effect (the row's `line` moment, gated by the line gap / quiet hours / hidden) and
 // the `DEV_MOOD` deltas where `onDev` decides; M4-05's `ciStep` emits the `ci` signals (its `WatchedRunId` narrows
 // `RunId`).
 import { NEUTRAL } from '../../content/ai-actions.ts';
-import { PENDING_MAX_AGE_MS, PRIORITY } from '../../content/behavior.ts';
+import { PRIORITY } from '../../content/behavior.ts';
 import {
+  DEV_PENDING_MAX_AGE_MS,
   DEV_REACTIONS,
   DEV_SLOT_TTL_MS,
   DEV_SLOTS_MAX,
   type DevReaction,
-  type DevSignalKey,
+  type DevReactionKey,
 } from '../../content/dev.ts';
 import { arbitrateAt } from '../behavior/priorities.ts';
 import type { QueueLimits } from '../behavior/throttle.ts';
@@ -36,9 +38,20 @@ import type {
   QueuedDev,
   StepResult,
 } from '../types.ts';
-import { devKeyOf, type DevSignal, type SlotId } from './signals.ts';
+import { reactionKeyOf, type DevSignal, type SlotId } from './signals.ts';
 
-const rowOf = (signal: DevSignal): DevReaction => DEV_REACTIONS[devKeyOf(signal)];
+/** A signal with a reaction row, and that row's key. */
+export interface Reacting {
+  readonly signal: DevSignal;
+  readonly key: DevReactionKey;
+}
+
+function reactingOf(signal: DevSignal): Reacting | null {
+  const key = reactionKeyOf(signal);
+  return key === null ? null : { signal, key };
+}
+
+const rowOf = ({ key }: Reacting): DevReaction => DEV_REACTIONS[key];
 
 // --- facts ----------------------------------------------------------------------------------------------------------
 
@@ -51,7 +64,8 @@ interface Recorded {
 /**
  * The slots after an agent signal: the ones unseen for `DEV_SLOT_TTL_MS` (or stamped after `now`, clock stepped back)
  * pruned; `session-end` forgets its slot; any other kind touches it (created on first sight) and moves it to the back,
- * the least recently seen dropping out past `DEV_SLOTS_MAX`. Helpers count up and down, never below 0.
+ * the least recently seen dropping out past `DEV_SLOTS_MAX`. A slot that goes (ended, pruned, evicted) takes its
+ * per-slot cooldown memory with it. Helpers count up and down, never below 0; only the 0 → 1 start is news.
  */
 function recordAgent(dev: DevState, signal: Extract<DevSignal, { source: 'agent' }>, now: number): Recorded {
   const live = dev.slots.filter((slot) => runsAt(now, slot.seenAt, DEV_SLOT_TTL_MS));
@@ -61,7 +75,7 @@ function recordAgent(dev: DevState, signal: Extract<DevSignal, { source: 'agent'
   const before = known?.helpers ?? 0;
   const helpers =
     signal.kind === 'helpers-start' ? before + 1 : signal.kind === 'helpers-stop' ? Math.max(0, before - 1) : before;
-  const news = signal.kind === 'helpers-start' ? before === 0 : signal.kind === 'helpers-stop' ? before === 1 : true;
+  const news = signal.kind === 'helpers-start' ? before === 0 : true;
   const slot: DevSlot = { id: signal.slot, seenAt: now, helpers, firedAt: known?.firedAt ?? {} };
   return { dev: { ...dev, slots: [...others, slot].slice(-DEV_SLOTS_MAX) }, news };
 }
@@ -73,8 +87,9 @@ const lastRedOf = (ci: CiMemory): number | null => (ci.kind === 'red' ? ci.runId
  * The CI memory after a CI signal (a red marks its run outstanding, a green clears it), and whether the row's dedup
  * lets it react, judged on the memory before: `run` = not the red already reacted to; `after-red` = a red outstanding.
  */
-function recordCi(dev: DevState, signal: Extract<DevSignal, { source: 'ci' }>, dedup: DevReaction['dedup']): Recorded {
+function recordCi(dev: DevState, signal: Extract<DevSignal, { source: 'ci' }>): Recorded {
   const { ci } = dev;
+  const { dedup } = DEV_REACTIONS[`ci.${signal.kind}`];
   const news = dedup === 'run' ? lastRedOf(ci) !== signal.runId : dedup === 'after-red' ? ci.kind === 'red' : true;
   switch (signal.kind) {
     case 'red':
@@ -91,7 +106,7 @@ function record(dev: DevState, signal: DevSignal, now: number): Recorded {
     case 'agent':
       return recordAgent(dev, signal, now);
     case 'ci':
-      return recordCi(dev, signal, rowOf(signal).dedup);
+      return recordCi(dev, signal);
     case 'handoff':
     case 'mcp':
       return { dev, news: true };
@@ -101,30 +116,29 @@ function record(dev: DevState, signal: DevSignal, now: number): Recorded {
 // --- cooldowns ------------------------------------------------------------------------------------------------------
 
 /** The session slot a row cools down in: an agent signal's, when its row is `scope: 'slot'`; else null (global). */
-const slotScope = (signal: DevSignal): SlotId | null =>
-  signal.source === 'agent' && rowOf(signal).scope === 'slot' ? signal.slot : null;
+const slotScope = (reacting: Reacting): SlotId | null =>
+  reacting.signal.source === 'agent' && rowOf(reacting).scope === 'slot' ? reacting.signal.slot : null;
 
 /**
- * When the signal's row last fired in its scope. A slot that is gone (ended, pruned, evicted) has no memory: its
- * reaction counts as never fired.
+ * When the row last fired in its scope. A slot that is gone (ended, pruned, evicted) has no memory: its reaction
+ * counts as never fired.
  */
-function lastFire(dev: DevState, signal: DevSignal): number | undefined {
-  const key = devKeyOf(signal);
-  const slot = slotScope(signal);
-  if (slot === null) return dev.firedAt[key];
-  return dev.slots.find((s) => s.id === slot)?.firedAt[key];
+function lastFire(dev: DevState, reacting: Reacting): number | undefined {
+  const slot = slotScope(reacting);
+  if (slot === null) return dev.firedAt[reacting.key];
+  return dev.slots.find((s) => s.id === slot)?.firedAt[reacting.key];
 }
 
 /** Has the row cooled down at `now`? A fire stamped after `now` (clock stepped back) counts as cooled (`runsAt`). */
-function cooled(dev: DevState, signal: DevSignal, now: number): boolean {
-  const last = lastFire(dev, signal);
-  return last === undefined || !runsAt(now, last, rowOf(signal).cooldownMs);
+function cooled(dev: DevState, reacting: Reacting, now: number): boolean {
+  const last = lastFire(dev, reacting);
+  return last === undefined || !runsAt(now, last, rowOf(reacting).cooldownMs);
 }
 
 /** Stamps the row's fire in its scope (a slot that is gone keeps nothing). */
-function fire(dev: DevState, signal: DevSignal, now: number): DevState {
-  const key: DevSignalKey = devKeyOf(signal);
-  const slot = slotScope(signal);
+function fire(dev: DevState, reacting: Reacting, now: number): DevState {
+  const { key } = reacting;
+  const slot = slotScope(reacting);
   if (slot === null) return { ...dev, firedAt: { ...dev.firedAt, [key]: now } };
   return {
     ...dev,
@@ -151,9 +165,9 @@ function animOf(state: CoreState, signal: DevSignal, row: DevReaction): AnimName
  * interrupted rest resumes after it as after a cursor reaction (a sleeper resumes idle, then `settle` puts it back to
  * sleep while the user is still idle).
  */
-export function enterDevReaction(state: CoreState, signal: DevSignal, now: number): StepResult {
-  const row = rowOf(signal);
-  const anim = animOf(state, signal, row);
+export function enterDevReaction(state: CoreState, reacting: Reacting, now: number): StepResult {
+  const row = rowOf(reacting);
+  const anim = animOf(state, reacting.signal, row);
   const until = now + row.holdMs;
   const x = travelX(state, now);
   const { y } = state.pos;
@@ -165,14 +179,14 @@ export function enterDevReaction(state: CoreState, signal: DevSignal, now: numbe
       pos: { ...state.pos, x },
       behavior: {
         kind: 'react',
-        reaction: devKeyOf(signal),
+        reaction: reacting.key,
         anim,
         resume: resumeOf(state.behavior, state.character.idle),
         restUntil: restUntilOf(state),
         since: now,
         until,
       },
-      dev: fire(state.dev, signal, now),
+      dev: fire(state.dev, reacting, now),
       wakeAt: until,
     },
     effects,
@@ -180,19 +194,18 @@ export function enterDevReaction(state: CoreState, signal: DevSignal, now: numbe
 }
 
 /** Chat open (Q3): the row's mark over the chat body for `holdMs`, counted as the fire; no mark = nothing to show. */
-function markOnly(state: CoreState, signal: DevSignal, now: number): StepResult {
-  const { mark, holdMs } = rowOf(signal);
+function markOnly(state: CoreState, reacting: Reacting, now: number): StepResult {
+  const { mark, holdMs } = rowOf(reacting);
   if (mark === null) return { state, effects: NOTHING };
   return {
-    state: { ...state, dev: fire(state.dev, signal, now) },
+    state: { ...state, dev: fire(state.dev, reacting, now) },
     effects: [{ type: 'Fx', mark, untilMs: now + holdMs }],
   };
 }
 
 /** Queued behind an equal or higher state: one entry per row, the newest replacing an older one (moved to the back). */
-function enqueueDev(dev: DevState, signal: DevSignal, now: number): DevState {
-  const key = devKeyOf(signal);
-  const others = dev.pending.filter((entry) => devKeyOf(entry.signal) !== key);
+function enqueueDev(dev: DevState, { signal, key }: Reacting, now: number): DevState {
+  const others = dev.pending.filter((entry) => reactionKeyOf(entry.signal) !== key);
   return { ...dev, pending: [...others, { signal, queuedAt: now }] };
 }
 
@@ -200,30 +213,56 @@ function enqueueDev(dev: DevState, signal: DevSignal, now: number): DevState {
 const silenced = ({ presence, behavior }: CoreState): boolean =>
   !presence.shown || behavior.kind === 'hidden' || presence.away !== null;
 
-/** A `dev` event (plan M4 Design → Core): record its facts, then react, show the mark only, queue or drop it. */
+/** A user-idle sleeper (lock / suspend is `silenced` already) stays asleep for a row that does not wake it. */
+const keepsSleeping = (state: CoreState, reacting: Reacting): boolean =>
+  state.behavior.kind === 'sleep' && !rowOf(reacting).wakes;
+
+/**
+ * A `dev` event (plan M4 Design → Core): record its facts, then react, show the mark only, queue it, or drop it (no
+ * reaction row, not news, silenced, cooling down, or a sleeper it must not wake).
+ */
 export function onDev(state: CoreState, signal: DevSignal, now: number): StepResult {
   const recorded = record(state.dev, signal, now);
   const noted: CoreState = { ...state, dev: recorded.dev };
-  if (!recorded.news || silenced(noted) || !cooled(noted.dev, signal, now)) return { state: noted, effects: NOTHING };
-  if (noted.chat !== null) return markOnly(noted, signal, now);
-  switch (arbitrateAt(noted.behavior, rowOf(signal).priority)) {
-    case 'preempt':
-      return enterDevReaction(noted, signal, now);
-    case 'defer':
-    case 'drop':
-      return { state: { ...noted, dev: enqueueDev(noted.dev, signal, now) }, effects: NOTHING };
+  const reacting = reactingOf(signal);
+  if (
+    reacting === null ||
+    !recorded.news ||
+    silenced(noted) ||
+    !cooled(noted.dev, reacting, now) ||
+    keepsSleeping(noted, reacting)
+  ) {
+    return { state: noted, effects: NOTHING };
   }
+  if (noted.chat !== null) return markOnly(noted, reacting, now);
+  if (arbitrateAt(noted.behavior, rowOf(reacting).priority) === 'preempt')
+    return enterDevReaction(noted, reacting, now);
+  return { state: { ...noted, dev: enqueueDev(noted.dev, reacting, now) }, effects: NOTHING };
 }
 
 // --- the queue ------------------------------------------------------------------------------------------------------
 
-/** Queued at or before `now` and at most `PENDING_MAX_AGE_MS` ago (one stamped after `now` has an unknown age: stale). */
+/**
+ * Queued at or before `now` and at most `DEV_PENDING_MAX_AGE_MS` ago (one stamped after `now` has an unknown age:
+ * stale). Longer than the cursor queue's: a needs-you deferred by a drag or a switch still matters after it.
+ */
 const fresh = (entry: QueuedDev, now: number): boolean =>
-  now >= entry.queuedAt && now - entry.queuedAt <= PENDING_MAX_AGE_MS;
+  now >= entry.queuedAt && now - entry.queuedAt <= DEV_PENDING_MAX_AGE_MS;
+
+/** A waiting entry worth running now: it has a row, is fresh, and its row has cooled down while it waited. */
+interface Ready extends Reacting {
+  readonly queuedAt: number;
+}
+
+function readyOf(dev: DevState, entry: QueuedDev, now: number): readonly Ready[] {
+  const reacting = reactingOf(entry.signal);
+  if (reacting === null || !fresh(entry, now) || !cooled(dev, reacting, now)) return [];
+  return [{ ...reacting, queuedAt: entry.queuedAt }];
+}
 
 /** The next reaction to run from the dedup queues, cursor or dev. */
 export type NextReaction =
-  { readonly kind: 'cursor'; readonly reaction: CursorReaction } | { readonly kind: 'dev'; readonly signal: DevSignal };
+  { readonly kind: 'cursor'; readonly reaction: CursorReaction } | ({ readonly kind: 'dev' } & Reacting);
 
 export interface Dequeued {
   readonly next: NextReaction | null;
@@ -238,20 +277,22 @@ export interface Dequeued {
  */
 export function dequeueReaction(state: CoreState, now: number, limits: QueueLimits): Dequeued {
   const cursor = dequeueReady(state.throttle, now, limits);
-  const ready = state.dev.pending.filter((entry) => fresh(entry, now) && cooled(state.dev, entry.signal, now));
-  const best = ready.reduce<QueuedDev | null>(
-    (top, entry) => (top === null || rowOf(entry.signal).priority > rowOf(top.signal).priority ? entry : top),
+  const ready = state.dev.pending.flatMap((entry) => readyOf(state.dev, entry, now));
+  const best = ready.reduce<Ready | null>(
+    (top, entry) => (top === null || rowOf(entry).priority > rowOf(top).priority ? entry : top),
     null,
   );
   const devFirst =
     best !== null &&
     (cursor.next === null ||
-      rowOf(best.signal).priority > PRIORITY.cursor ||
-      (rowOf(best.signal).priority === PRIORITY.cursor && best.queuedAt <= cursor.next.queuedAt));
+      rowOf(best).priority > PRIORITY.cursor ||
+      (rowOf(best).priority === PRIORITY.cursor && best.queuedAt <= cursor.next.queuedAt));
+  const keep = (taken: Ready | null): QueuedDev[] =>
+    ready.filter((entry) => entry !== taken).map(({ signal, queuedAt }) => ({ signal, queuedAt }));
   if (!devFirst) {
     return {
       next: cursor.next === null ? null : { kind: 'cursor', reaction: cursor.next.reaction },
-      state: { ...state, throttle: cursor.throttle, dev: { ...state.dev, pending: ready } },
+      state: { ...state, throttle: cursor.throttle, dev: { ...state.dev, pending: keep(null) } },
     };
   }
   // The cursor entry `dequeueReady` took stays queued, at its own time.
@@ -260,11 +301,11 @@ export function dequeueReaction(state: CoreState, now: number, limits: QueueLimi
       ? cursor.throttle.pending
       : enqueue(cursor.throttle.pending, cursor.next.reaction, cursor.next.queuedAt);
   return {
-    next: { kind: 'dev', signal: best.signal },
+    next: { kind: 'dev', signal: best.signal, key: best.key },
     state: {
       ...state,
       throttle: { ...cursor.throttle, pending },
-      dev: { ...state.dev, pending: ready.filter((entry) => entry !== best) },
+      dev: { ...state.dev, pending: keep(best) },
     },
   };
 }

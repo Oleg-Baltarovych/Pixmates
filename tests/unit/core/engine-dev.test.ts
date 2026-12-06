@@ -6,10 +6,16 @@
 // seeds and `now` through the public `step`.
 import { describe, expect, it } from 'vitest';
 import { CHAT_BODY } from '../../../src/content/ai-actions.ts';
-import { PENDING_MAX_AGE_MS, USER_IDLE_SLEEP_MS } from '../../../src/content/behavior.ts';
-import { DEV_REACTIONS, DEV_SLOT_TTL_MS, DEV_SLOTS_MAX } from '../../../src/content/dev.ts';
+import {
+  PENDING_MAX_AGE_MS,
+  PRIORITY,
+  REACTION_COOLDOWN_MS,
+  USER_IDLE_SLEEP_MS,
+} from '../../../src/content/behavior.ts';
+import { DEV_PENDING_MAX_AGE_MS, DEV_REACTIONS, DEV_SLOT_TTL_MS, DEV_SLOTS_MAX } from '../../../src/content/dev.ts';
 import { step } from '../../../src/core/behavior/engine.ts';
 import { priorityOf } from '../../../src/core/behavior/priorities.ts';
+import { dequeueReaction } from '../../../src/core/dev/reactions.ts';
 import type { AgentKind, DevSignal } from '../../../src/core/dev/signals.ts';
 import type { CoreEvent, CoreState, Effect, EngineStep } from '../../../src/core/types.ts';
 import { makeCharacter, makeCoreState } from '../../fixtures/core-state.ts';
@@ -112,17 +118,31 @@ describe('priority against current behaviours', () => {
     expect(result.state.pos.x).not.toBe(behavior.x0);
   });
 
-  it('needs-you and done preempt the radial menu (90, 65 > 60); a row-50 signal waits and goes stale', () => {
-    const menu = step(calm(), input({ kind: 'context-menu', x: 10, y: 10 }), 1_000).state;
+  const menuOpen = (): CoreState => step(calm(), input({ kind: 'context-menu', x: 10, y: 10 }), 1_000).state;
+
+  it('needs-you and done preempt the radial menu (90, 65 > 60): the core leaves `menu`, so main closes its window', () => {
+    const menu = menuOpen();
     expect(menu.behavior.kind).toBe('menu');
-    expect(reactionOf(step(menu, agent('needs-you'), 1_500).state)).toBe('agent.needs-you');
-    expect(reactionOf(step(menu, agent('done'), 1_500).state)).toBe('agent.done');
-    const waiting = step(menu, notify, 1_500);
+    for (const kind of ['needs-you', 'done', 'failed'] as const) {
+      const preempted = step(menu, agent(kind), 1_500);
+      expect(reactionOf(preempted.state)).toBe(`agent.${kind}`);
+      // `MenuService.sync` closes the window after every dispatch once the behaviour is no longer `menu` (as for a
+      // drag, hidden or a switch); the window's own late `menu-closed` is then a no-op that keeps the reaction.
+      const late = step(preempted.state, { type: 'menu-closed' }, 1_600);
+      expect(late.state).toBe(preempted.state);
+      expect(late.effects).toEqual([]);
+    }
+  });
+
+  it('a row-50 signal waits behind the menu: it plays on close up to DEV_PENDING_MAX_AGE_MS, not after', () => {
+    const waiting = step(menuOpen(), notify, 1_500);
     expect(waiting.state.behavior.kind).toBe('menu');
     expect(waiting.effects).toEqual([]);
-    // The menu closes after the queue age: the signal no longer plays.
-    const closed = drive(waiting.state, [[1_500 + PENDING_MAX_AGE_MS + 1, { type: 'menu-closed' }]]);
-    expect(closed.log.some((entry) => reactionOf(entry.result.state) === 'mcp.notify')).toBe(false);
+    const atEdge = step(waiting.state, { type: 'menu-closed' }, 1_500 + DEV_PENDING_MAX_AGE_MS);
+    expect(reactionOf(atEdge.state)).toBe('mcp.notify');
+    const stale = step(waiting.state, { type: 'menu-closed' }, 1_500 + DEV_PENDING_MAX_AGE_MS + 1);
+    expect(reactionOf(stale.state)).toBeNull();
+    expect(stale.state.dev.pending).toEqual([]);
   });
 
   it('a row-50 signal waits behind a cursor reaction (55) and plays when it ends; done (65) preempts one', () => {
@@ -158,11 +178,18 @@ describe('priority against current behaviours', () => {
     expect([...starts]).toEqual([1_000, 1_000 + row.holdMs]);
   });
 
-  it('drag beats everything: a signal during a drag waits (and is gone if the drag outlasts the queue age)', () => {
+  it('drag beats everything: needs-you during a drag longer than the cursor queue age still plays after it', () => {
     const dragged = step(calm(), input({ kind: 'drag-start' }), 1_000).state;
     const during = step(dragged, agent('needs-you'), 1_100);
     expect(during.state.behavior.kind).toBe('drag');
     expect(shows(during.effects)).toEqual([]);
+    expect(during.state.dev.pending).toHaveLength(1);
+    const dropAt = 1_100 + PENDING_MAX_AGE_MS + 2_000;
+    const after = driveFrom(at(during, 1_100), [[dropAt, input({ kind: 'drag-end', x: 0, y: 0, vx: 0, vy: 0 })]]);
+    const settled = driveFrom(after, [], dropAt + 10_000);
+    expect([...after.log, ...settled.log].some((entry) => reactionOf(entry.result.state) === 'agent.needs-you')).toBe(
+      true,
+    );
   });
 
   it('a switch on stage (92) holds even needs-you (90)', () => {
@@ -203,24 +230,48 @@ describe('cooldowns (Q2)', () => {
     expect(reactionOf(later.state)).toBe('mcp.notify');
   });
 
-  it('a dequeued signal has its cooldown checked again', () => {
-    // needs-you shows, a second one from the same slot queues behind it; when the first ends it is still cooling down.
+  it('a dequeued signal has its cooldown checked again (stamped while it waited)', () => {
+    // notify queues behind a poke (50 < 55); a chat opens over the poke, a second notify shows its mark only and stamps
+    // the global cooldown; when the chat closes the waiting one is fresh but cooling down: dropped, never played.
     const run = drive(calm(), [
-      [1_000, agent('needs-you', 'a')],
-      [1_500, agent('needs-you', 'a')],
+      [1_000, input({ kind: 'click' })],
+      [1_100, notify],
+      [1_200, { type: 'chat', op: 'open', side: 'left' }],
+      [1_300, notify],
+      [1_400, { type: 'chat', op: 'close' }],
     ]);
-    const after = driveFrom(run, [], 30_000);
-    const starts = new Set(
-      [...run.log, ...after.log].flatMap(({ result: { state } }) =>
-        reactionOf(state) === 'agent.needs-you' ? [state.behavior.since] : [],
-      ),
-    );
-    expect([...starts]).toEqual([1_000]);
+    const queued = run.log.find((entry) => entry.now === 1_100)?.result.state;
+    expect(queued?.dev.pending.map((entry) => entry.queuedAt)).toEqual([1_100]);
+    expect(marks(run.log.find((entry) => entry.now === 1_300)?.result.effects ?? [])).toEqual([
+      DEV_REACTIONS['mcp.notify'].mark,
+    ]);
+    const after = driveFrom(run, [], 10_000);
+    expect([...run.log, ...after.log].some((entry) => reactionOf(entry.result.state) === 'mcp.notify')).toBe(false);
+    expect(after.state.dev.pending).toEqual([]);
+  });
+
+  it('session start / end cool down globally: a burst of sessions gives one reaction', () => {
+    for (const kind of ['session-start', 'session-end'] as const) {
+      const key = `agent.${kind}` as const;
+      const { cooldownMs, holdMs } = DEV_REACTIONS[key];
+      const t0 = 1_000;
+      const run = drive(calm(), [
+        [t0, agent(kind, 'a')],
+        [t0 + holdMs + 100, agent(kind, 'b')],
+        [t0 + holdMs + 200, agent(kind, 'c')],
+      ]);
+      const starts = run.log.flatMap(({ result: { state } }) =>
+        reactionOf(state) === key && state.behavior.kind === 'react' ? [state.behavior.since] : [],
+      );
+      expect(new Set(starts), kind).toEqual(new Set([t0]));
+      const later = driveFrom(run, [[t0 + cooldownMs, agent(kind, 'd')]]);
+      expect(reactionOf(later.state), kind).toBe(key);
+    }
   });
 });
 
 describe('slots and helpers', () => {
-  it('helpers-start reacts once on 0 → 1; helpers-stop once on 1 → 0', () => {
+  it('helpers-start reacts once on 0 → 1; helpers-stop only counts down, never reacts', () => {
     const { cooldownMs } = DEV_REACTIONS['agent.helpers-start'];
     const gap = cooldownMs + 1;
     const run = drive(calm(), [
@@ -231,13 +282,15 @@ describe('slots and helpers', () => {
       [1_000 + 4 * gap, agent('helpers-start')],
     ]);
     const think = DEV_REACTIONS['agent.helpers-start'].anim;
-    const stop = DEV_REACTIONS['agent.helpers-stop'].anim;
     expect(shownAt(run, 1_000)).toEqual([think]);
     expect(shownAt(run, 1_000 + gap)).not.toContain(think);
-    expect(shownAt(run, 1_000 + 2 * gap)).not.toContain(stop);
-    expect(reactionOf(run.log.find((e) => e.now === 1_000 + 3 * gap)?.result.state ?? run.state)).toBe(
-      'agent.helpers-stop',
-    );
+    for (const i of [2, 3]) {
+      const entry = run.log.find((e) => e.now === 1_000 + i * gap && e.event.type === 'dev');
+      expect(entry?.result.effects, `stop ${String(i)}`).toEqual([]);
+      expect(entry?.result.state.behavior.kind, `stop ${String(i)}`).not.toBe('react');
+    }
+    expect(run.log.find((e) => e.now === 1_000 + 3 * gap)?.result.state.dev.slots[0]?.helpers).toBe(0);
+    // Counted down to 0, so the next start is a 0 → 1 again.
     expect(shownAt(run, 1_000 + 4 * gap)).toEqual([think]);
   });
 
@@ -387,6 +440,28 @@ describe('sleep, away and hidden', () => {
     expect(after.state.behavior.kind).toBe('sleep');
   });
 
+  it('low-value rows (session start / end, CI running) never wake a user-idle sleeper and are not queued', () => {
+    const sleeping = asleep();
+    for (const event of [agent('session-start'), agent('session-end'), ci('running', 3)]) {
+      const result = step(sleeping, event, 2_000);
+      expect(result.effects).toEqual([]);
+      expect(result.state.behavior).toEqual(sleeping.behavior);
+      expect(result.state.dev.pending).toEqual([]);
+    }
+  });
+
+  it('needs-you, failed, CI red, handoff and MCP rows wake a user-idle sleeper', () => {
+    for (const event of [
+      agent('needs-you'),
+      agent('failed'),
+      ci('red', 3),
+      dev({ source: 'handoff', kind: 'taken' }),
+      notify,
+    ]) {
+      expect(step(asleep(), event, 2_000).state.behavior.kind).toBe('react');
+    }
+  });
+
   it.each(['lock', 'suspend'] as const)('asleep from %s: dropped, no effects, not queued', (power) => {
     const sleeping = step(calm(), { type: 'power', state: power }, 1_000).state;
     expect(sleeping.behavior.kind).toBe('sleep');
@@ -490,5 +565,63 @@ describe('determinism', () => {
     const a = drive(calm({}, 3), script, 200_000);
     const b = drive(calm({}, 3), script, 200_000);
     expect(JSON.stringify(a.log)).toBe(JSON.stringify(b.log));
+  });
+});
+
+describe('dequeueReaction: the cursor and dev queues merged', () => {
+  const LIMITS = { maxAgeMs: PENDING_MAX_AGE_MS, cooldownMs: REACTION_COOLDOWN_MS } as const;
+  const needsYou: DevSignal = { source: 'agent', kind: 'needs-you', slot: 'a' };
+  const notifySignal: DevSignal = { source: 'mcp', kind: 'notify', level: 'info' };
+  const saySignal: DevSignal = { source: 'mcp', kind: 'say' };
+  const queued = (poked: number | null, devQueue: readonly (readonly [DevSignal, number])[]): CoreState => {
+    const base = calm();
+    return {
+      ...base,
+      throttle: { ...base.throttle, pending: poked === null ? {} : { poked } },
+      dev: { ...base.dev, pending: devQueue.map(([signal, queuedAt]) => ({ signal, queuedAt })) },
+    };
+  };
+
+  it('a dev entry above the cursor priority goes first, though newer; the cursor entry stays at its own time', () => {
+    expect(DEV_REACTIONS['agent.needs-you'].priority).toBeGreaterThan(PRIORITY.cursor);
+    const { next, state } = dequeueReaction(queued(1_000, [[needsYou, 1_500]]), 2_000, LIMITS);
+    expect(next).toEqual({ kind: 'dev', signal: needsYou, key: 'agent.needs-you' });
+    expect(state.throttle.pending).toEqual({ poked: 1_000 });
+    expect(state.dev.pending).toEqual([]);
+  });
+
+  it('a row-50 dev entry loses to a cursor entry (55), though older; it stays queued', () => {
+    expect(DEV_REACTIONS['mcp.notify'].priority).toBeLessThan(PRIORITY.cursor);
+    const { next, state } = dequeueReaction(queued(1_500, [[notifySignal, 1_000]]), 2_000, LIMITS);
+    expect(next).toEqual({ kind: 'cursor', reaction: 'poked' });
+    expect(state.throttle.pending).toEqual({});
+    expect(state.dev.pending).toEqual([{ signal: notifySignal, queuedAt: 1_000 }]);
+  });
+
+  it('a priority tie goes to the older entry', () => {
+    expect(DEV_REACTIONS['mcp.say'].priority).toBe(DEV_REACTIONS['mcp.notify'].priority);
+    const { next, state } = dequeueReaction(
+      queued(null, [
+        [notifySignal, 1_000],
+        [saySignal, 1_200],
+      ]),
+      2_000,
+      LIMITS,
+    );
+    expect(next).toEqual({ kind: 'dev', signal: notifySignal, key: 'mcp.notify' });
+    expect(state.dev.pending).toEqual([{ signal: saySignal, queuedAt: 1_200 }]);
+  });
+
+  it('dev entries keep DEV_PENDING_MAX_AGE_MS, longer than the cursor queue age', () => {
+    expect(DEV_PENDING_MAX_AGE_MS).toBeGreaterThan(PENDING_MAX_AGE_MS);
+    const start = queued(null, [[needsYou, 1_000]]);
+    expect(dequeueReaction(start, 1_000 + DEV_PENDING_MAX_AGE_MS, LIMITS).next).toEqual({
+      kind: 'dev',
+      signal: needsYou,
+      key: 'agent.needs-you',
+    });
+    const stale = dequeueReaction(start, 1_000 + DEV_PENDING_MAX_AGE_MS + 1, LIMITS);
+    expect(stale.next).toBeNull();
+    expect(stale.state.dev.pending).toEqual([]);
   });
 });

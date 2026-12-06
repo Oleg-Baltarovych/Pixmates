@@ -52,6 +52,14 @@ export type DevSignalKey =
   | 'mcp.say'
   | 'mcp.notify';
 
+/**
+ * Signals that only update facts and never react: helpers react on 0 → 1 only, `helpers-stop` just counts down (plan
+ * M4 Design → Core). They have no `DEV_REACTIONS` row, so the core cannot show, queue or cool one down.
+ */
+export const DEV_FACT_ONLY = ['agent.helpers-stop'] as const satisfies readonly DevSignalKey[];
+/** A signal with a reaction row. */
+export type DevReactionKey = Exclude<DevSignalKey, (typeof DEV_FACT_ONLY)[number]>;
+
 /** Line moments a dev reaction may ask for (`line.<id>.<moment>`, texts: M4-20); the core still gates them. */
 export type DevLineMoment = 'ciRed' | 'ciGreen' | 'handoffTaken' | 'helpers';
 
@@ -62,10 +70,16 @@ export interface DevReaction {
   readonly anim: AnimName | null;
   readonly mark: FxMark | null;
   readonly holdMs: number;
-  /** Per `scope` (a Claude Code session slot, or the whole character). 0 = no time cooldown (dedup rule below). */
+  /**
+   * Per `scope` (a Claude Code session slot, or the whole character). 0 = no time cooldown (dedup rule below). A slot's
+   * memory goes with the slot: a session that ends, is pruned or evicted starts over. Rows whose signal creates or
+   * removes the slot (session start / end) are therefore global, else their cooldown never applies.
+   */
   readonly cooldownMs: number;
   readonly scope: 'slot' | 'global';
   readonly line: DevLineMoment | null;
+  /** Wakes a character asleep from user idle for the reaction (false = dropped while it sleeps; lock / suspend never). */
+  readonly wakes: boolean;
   /** Extra dedup the core applies besides the cooldown: red once per run id, green only after a red. */
   readonly dedup: 'none' | 'run' | 'after-red';
 }
@@ -81,8 +95,9 @@ export const DEV_REACTIONS = {
     mark: null,
     holdMs: 2 * SEC,
     cooldownMs: 10 * MIN,
-    scope: 'slot',
+    scope: 'global',
     line: null,
+    wakes: false,
     dedup: 'none',
   },
   'agent.needs-you': {
@@ -93,6 +108,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 60 * SEC,
     scope: 'slot',
     line: null,
+    wakes: true,
     dedup: 'none',
   },
   'agent.done': {
@@ -103,6 +119,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 90 * SEC,
     scope: 'slot',
     line: null,
+    wakes: true,
     dedup: 'none',
   },
   'agent.failed': {
@@ -113,6 +130,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 120 * SEC,
     scope: 'slot',
     line: null,
+    wakes: true,
     dedup: 'none',
   },
   'agent.helpers-start': {
@@ -123,16 +141,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 5 * MIN,
     scope: 'slot',
     line: 'helpers',
-    dedup: 'none',
-  },
-  'agent.helpers-stop': {
-    priority: 50,
-    anim: 'idle_a',
-    mark: null,
-    holdMs: 1 * SEC,
-    cooldownMs: 5 * MIN,
-    scope: 'slot',
-    line: null,
+    wakes: true,
     dedup: 'none',
   },
   'agent.session-end': {
@@ -141,8 +150,9 @@ export const DEV_REACTIONS = {
     mark: null,
     holdMs: 2 * SEC,
     cooldownMs: 10 * MIN,
-    scope: 'slot',
+    scope: 'global',
     line: null,
+    wakes: false,
     dedup: 'none',
   },
   'ci.running': {
@@ -153,6 +163,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 5 * MIN,
     scope: 'global',
     line: null,
+    wakes: false,
     dedup: 'none',
   },
   'ci.red': {
@@ -163,6 +174,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 0,
     scope: 'global',
     line: 'ciRed',
+    wakes: true,
     dedup: 'run',
   },
   'ci.green': {
@@ -173,6 +185,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 0,
     scope: 'global',
     line: 'ciGreen',
+    wakes: true,
     dedup: 'after-red',
   },
   'handoff.taken': {
@@ -183,6 +196,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 10 * SEC,
     scope: 'global',
     line: 'handoffTaken',
+    wakes: true,
     dedup: 'none',
   },
   'mcp.emote': {
@@ -193,6 +207,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 5 * SEC,
     scope: 'global',
     line: null,
+    wakes: true,
     dedup: 'none',
   },
   'mcp.say': {
@@ -203,6 +218,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 20 * SEC,
     scope: 'global',
     line: null,
+    wakes: true,
     dedup: 'none',
   },
   'mcp.notify': {
@@ -213,9 +229,16 @@ export const DEV_REACTIONS = {
     cooldownMs: 30 * SEC,
     scope: 'global',
     line: null,
+    wakes: true,
     dedup: 'none',
   },
-} as const satisfies Record<DevSignalKey, DevReaction>;
+} as const satisfies Record<DevReactionKey, DevReaction>;
+
+/**
+ * How long a dev reaction waits in the queue behind a drag, a switch, the menu or an equal reaction (the cursor queue's
+ * `PENDING_MAX_AGE_MS` is 3 s: a poke is stale after that, a needs-you is not). At most the needs-you cooldown.
+ */
+export const DEV_PENDING_MAX_AGE_MS = 30 * SEC;
 
 /** Claude Code sessions tracked at once, and when an unseen slot is pruned (helper counter per slot). */
 export const DEV_SLOTS_MAX = 8;

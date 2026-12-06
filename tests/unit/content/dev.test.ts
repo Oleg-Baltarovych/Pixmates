@@ -3,7 +3,8 @@
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_CHARACTERS } from '../../../src/content/characters/index.ts';
 import * as dev from '../../../src/content/dev.ts';
-import { DEV_REACTIONS, type DevSignalKey } from '../../../src/content/dev.ts';
+import { PENDING_MAX_AGE_MS } from '../../../src/content/behavior.ts';
+import { DEV_FACT_ONLY, DEV_REACTIONS, type DevSignalKey } from '../../../src/content/dev.ts';
 import { manifestSchema } from '../../../src/shared/pack.ts';
 import { buildOutput } from '../../../tools/lib/sprite-outputs.ts';
 import { loadMasterPalette, renderContext } from '../../../tools/lib/sprites.ts';
@@ -34,7 +35,7 @@ const SIGNAL_KEYS: readonly DevSignalKey[] = [
 ];
 
 /** Cooldown floors stated in the plan (Q2). */
-const MIN_COOLDOWN_MS: Readonly<Partial<Record<DevSignalKey, number>>> = {
+const MIN_COOLDOWN_MS: Readonly<Partial<Record<keyof typeof DEV_REACTIONS, number>>> = {
   'agent.needs-you': 60_000,
   'agent.done': 90_000,
   'agent.failed': 120_000,
@@ -43,8 +44,11 @@ const MIN_COOLDOWN_MS: Readonly<Partial<Record<DevSignalKey, number>>> = {
 };
 
 describe('content/dev reactions (M4-02)', () => {
-  it('has exactly one reaction row per signal kind', () => {
-    expect(Object.keys(DEV_REACTIONS).sort()).toEqual([...SIGNAL_KEYS].sort());
+  it('has one reaction row per signal kind except the fact-only ones (helpers-stop only counts down)', () => {
+    expect([...DEV_FACT_ONLY]).toEqual(['agent.helpers-stop']);
+    expect(Object.keys(DEV_REACTIONS).sort()).toEqual(
+      SIGNAL_KEYS.filter((key) => !(DEV_FACT_ONLY as readonly string[]).includes(key)).sort(),
+    );
   });
 
   it.each(BUILTIN_CHARACTERS)('%s: every reaction anim exists in the pack', (packId) => {
@@ -56,7 +60,7 @@ describe('content/dev reactions (M4-02)', () => {
 
   it('keeps the plan cooldown floors, priorities and one-shot dedup', () => {
     for (const [key, min] of Object.entries(MIN_COOLDOWN_MS)) {
-      expect(DEV_REACTIONS[key as DevSignalKey].cooldownMs, key).toBeGreaterThanOrEqual(min);
+      expect(DEV_REACTIONS[key as keyof typeof DEV_REACTIONS].cooldownMs, key).toBeGreaterThanOrEqual(min);
     }
     expect(DEV_REACTIONS['agent.needs-you'].priority).toBe(90);
     expect(DEV_REACTIONS['agent.done'].priority).toBe(65);
@@ -72,10 +76,23 @@ describe('content/dev reactions (M4-02)', () => {
     }
   });
 
-  it('agent rows are per slot, the rest global', () => {
+  it('per-session agent rows cool down per slot; session start / end (a slot born or gone) and the rest globally', () => {
+    const perSlot = ['agent.needs-you', 'agent.done', 'agent.failed', 'agent.helpers-start'];
     for (const [key, row] of Object.entries(DEV_REACTIONS)) {
-      expect(row.scope, key).toBe(key.startsWith('agent.') ? 'slot' : 'global');
+      expect(row.scope, key).toBe(perSlot.includes(key) ? 'slot' : 'global');
     }
+  });
+
+  it('only rows worth it wake a user-idle sleeper (not session start / end, not CI running)', () => {
+    const quiet = ['agent.session-start', 'agent.session-end', 'ci.running'];
+    for (const [key, row] of Object.entries(DEV_REACTIONS)) {
+      expect(row.wakes, key).toBe(!quiet.includes(key));
+    }
+  });
+
+  it('a dev signal may wait longer than a cursor poke (a drag or a switch must not lose a needs-you)', () => {
+    expect(dev.DEV_PENDING_MAX_AGE_MS).toBeGreaterThan(PENDING_MAX_AGE_MS);
+    expect(dev.DEV_PENDING_MAX_AGE_MS).toBeLessThanOrEqual(DEV_REACTIONS['agent.needs-you'].cooldownMs);
   });
 
   it('mood deltas are small and never touch affinity downward', () => {

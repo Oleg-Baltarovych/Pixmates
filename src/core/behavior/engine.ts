@@ -405,7 +405,7 @@ function afterRest(state: CoreState, now: number, entered: boolean): StepResult 
   return then(settled, (from) => {
     const { next, state: queued } = dequeueReaction(from, now, QUEUE_LIMITS);
     if (next?.kind === 'cursor') return enterReaction(queued, next.reaction, now, cursorContext(queued));
-    if (next?.kind === 'dev') return enterDevReaction(queued, next.signal, now);
+    if (next?.kind === 'dev') return enterDevReaction(queued, next, now);
     const shown = entered ? reshow(queued, now).effects : NOTHING;
     if (queued.wakeAt === null || queued.wakeAt > now) return { state: queued, effects: shown };
     const wait = queued.worldWait;

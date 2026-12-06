@@ -1,9 +1,10 @@
 // Dev signals (plan M4 Design → Core, M4-03): what main tells the core about the user's Claude Code sessions (hooks →
 // session slots), the watched CI run, a taken handoff and MCP calls. Plain data, one discriminated union keyed by
-// `source` + `kind`; each maps to one `DEV_REACTIONS` row (`content/dev.ts`) through `devKeyOf`. Texts (an MCP `say`,
-// a notify title, a CI job name) never enter the core: main keeps them and fills the notice (M4-04 `Notice`).
+// `source` + `kind`; each maps to one `DEV_REACTIONS` row (`content/dev.ts`) through `reactionKeyOf`, or to none
+// (`DEV_FACT_ONLY`: it only updates the facts). Texts (an MCP `say`, a notify title, a CI job name) never enter the
+// core: main keeps them and fills the notice (M4-04 `Notice`).
 import type { ChatEmotion } from '../../content/ai-actions.ts';
-import type { DevSignalKey } from '../../content/dev.ts';
+import { DEV_REACTIONS, type DevReactionKey, type DevSignalKey } from '../../content/dev.ts';
 
 /** Opaque Claude Code session slot minted by main (never the session id itself; ≤ `DEV_SLOT_ID_MAX` chars). */
 export type SlotId = string;
@@ -41,7 +42,7 @@ export type DevSignal =
 
 export type DevSource = DevSignal['source'];
 
-/** The `DEV_REACTIONS` row of a signal. */
+/** The signal's `source.kind` key. */
 export function devKeyOf(signal: DevSignal): DevSignalKey {
   switch (signal.source) {
     case 'agent':
@@ -53,4 +54,12 @@ export function devKeyOf(signal: DevSignal): DevSignalKey {
     case 'mcp':
       return `mcp.${signal.kind}`;
   }
+}
+
+const hasRow = (key: DevSignalKey): key is DevReactionKey => Object.hasOwn(DEV_REACTIONS, key);
+
+/** The signal's `DEV_REACTIONS` row key; null for a fact-only signal (`DEV_FACT_ONLY`), which never reacts. */
+export function reactionKeyOf(signal: DevSignal): DevReactionKey | null {
+  const key = devKeyOf(signal);
+  return hasRow(key) ? key : null;
 }

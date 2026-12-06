@@ -2,7 +2,7 @@
 // with a reason, and the caller keeps its state unchanged. Bounds come from content/behavior.ts.
 import { AI_ACTION_IDS, CHAT_EMOTIONS } from '../content/ai-actions.ts';
 import { INPUT_LIMITS } from '../content/behavior.ts';
-import { DEV_REACTIONS, DEV_SLOT_ID_MAX } from '../content/dev.ts';
+import { DEV_FACT_ONLY, DEV_REACTIONS, DEV_SLOT_ID_MAX } from '../content/dev.ts';
 import { MOOD_RANGE } from '../content/mood.ts';
 import { IDLE_NAMES } from '../shared/anim.ts';
 import { ANIM_NAME_MAX, PACK_LIMITS } from '../shared/limits.ts';
@@ -129,14 +129,17 @@ function checkTurn(event: Extract<CoreEvent, { type: 'turn' }>): Check {
   }
 }
 
+/** Every `source.kind` the core knows: the reaction rows and the fact-only signals (`helpers-stop`). */
+const DEV_SIGNAL_KEYS: ReadonlySet<string> = new Set([...Object.keys(DEV_REACTIONS), ...DEV_FACT_ONLY]);
+
 /**
- * A `dev` signal (M4-03): its `source.kind` names a `DEV_REACTIONS` row, a slot id is 1…`DEV_SLOT_ID_MAX` chars, a run
+ * A `dev` signal (M4-03): its `source.kind` names a `DEV_REACTIONS` row or a fact-only signal, a slot id is 1…`DEV_SLOT_ID_MAX` chars, a run
  * id a positive safe integer, an emote one of `CHAT_EMOTIONS`, a notify level one of `NOTIFY_LEVELS`. Main parses the
  * hook / MCP / CI input with zod first; this keeps the core from acting on anything that slipped past the types.
  */
 function checkDev(signal: DevSignal): Check {
   const key: string = `${signal.source}.${signal.kind}`;
-  if (!Object.hasOwn(DEV_REACTIONS, key)) return 'out-of-range';
+  if (!DEV_SIGNAL_KEYS.has(key)) return 'out-of-range';
   switch (signal.source) {
     case 'agent':
       return typeof signal.slot === 'string' ? length(DEV_SLOT_ID_MAX, signal.slot) : 'out-of-range';

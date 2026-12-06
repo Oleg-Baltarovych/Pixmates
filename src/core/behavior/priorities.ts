@@ -6,7 +6,7 @@
 // activity) is not stored — the engine re-derives it from world / idle / power state when the current timed state
 // ends (M1-14).
 import { PRIORITY } from '../../content/behavior.ts';
-import { DEV_REACTIONS, type DevSignalKey } from '../../content/dev.ts';
+import { DEV_REACTIONS, type DevReactionKey } from '../../content/dev.ts';
 import type { Behavior, CursorReaction, FixedRow, Interrupt, ThrottleState } from '../types.ts';
 
 type Pending = ThrottleState['pending'];
@@ -14,11 +14,11 @@ type Pending = ThrottleState['pending'];
 /** Rows whose state ignores cursor reactions outright instead of queueing them. */
 const DROPS_CURSOR: ReadonlySet<Interrupt> = new Set(['hidden', 'sleep']);
 
-const isDevReaction = (reaction: CursorReaction | DevSignalKey): reaction is DevSignalKey =>
+const isDevReaction = (reaction: CursorReaction | DevReactionKey): reaction is DevReactionKey =>
   Object.hasOwn(DEV_REACTIONS, reaction);
 
 /** The table row a reaction runs at: a cursor gesture's, or `dev` (its priority is its `DEV_REACTIONS` row's). */
-const reactionRow = (reaction: CursorReaction | DevSignalKey): Interrupt =>
+const reactionRow = (reaction: CursorReaction | DevReactionKey): Interrupt =>
   isDevReaction(reaction) ? 'dev' : 'cursor';
 
 /** The table row a state other than a reaction runs at. A fling's fall and landing belong to the drag row (SPEC §4.1, 100). */
@@ -74,10 +74,10 @@ export function arbitrate(current: Behavior, incoming: FixedRow): Verdict {
 }
 
 /**
- * A reaction at `priority` (a dev row, M4-03) against the current state: `preempt` only above it, else `defer`. What a
- * dev reaction drops (hidden, away) is decided by `core/dev/reactions.ts` before it asks.
+ * A reaction at `priority` (a dev row, M4-03) against the current state: `preempt` only above it, else `defer` (never
+ * `drop`: what a dev reaction drops — hidden, away, a sleeper it must not wake — `core/dev/reactions.ts` decides first).
  */
-export const arbitrateAt = (current: Behavior, priority: number): Verdict =>
+export const arbitrateAt = (current: Behavior, priority: number): Exclude<Verdict, 'drop'> =>
   priority > priorityOf(current) ? 'preempt' : 'defer';
 
 /** The queue once `next` has been entered: `hidden` drops every waiting reaction (SPEC §4.1). */
