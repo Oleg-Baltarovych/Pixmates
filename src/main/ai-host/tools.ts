@@ -255,6 +255,8 @@ interface TurnState {
   lastStep: number;
   /** The highest step the worker reported done (`usage`); -1 before any. */
   doneStep: number;
+  /** A refused dev call was logged this turn (one line per turn, not per call: M4-07 security review). */
+  devRefusalLogged: boolean;
 }
 
 const isBuiltinCall = (message: ToolCallMessage): message is BuiltinCallMessage =>
@@ -360,7 +362,15 @@ export function createToolHost(deps: ToolHostDeps): ToolHost {
 
   return {
     beginTurn(turn) {
-      current = { turn, seen: new Set(), admitted: [], top: new Map(), lastStep: 0, doneStep: -1 };
+      current = {
+        turn,
+        seen: new Set(),
+        admitted: [],
+        top: new Map(),
+        lastStep: 0,
+        doneStep: -1,
+        devRefusalLogged: false,
+      };
     },
     endTurn(id) {
       if (current?.turn.id !== id) return undefined;
@@ -377,7 +387,8 @@ export function createToolHost(deps: ToolHostDeps): ToolHost {
       if (state.seen.has(message.callId)) return { kind: 'ignored', why: 'repeated-call' };
       state.seen.add(message.callId);
       if (!isBuiltinCall(message)) {
-        deps.log('[tools] dev tool call refused (not wired)');
+        if (!state.devRefusalLogged) deps.log('[tools] dev tool call refused (not wired)');
+        state.devRefusalLogged = true;
         return {
           kind: 'refused',
           reply: { type: 'tool-result', id: message.id, callId: message.callId, ok: false, text: TEXT.denied },

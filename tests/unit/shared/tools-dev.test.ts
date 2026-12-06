@@ -2,7 +2,8 @@
 // only from the core tracker, never from the model, ADR 019); `draft_handoff{title, body}` is bounded by the content
 // caps and cleaned before the length check, so the draft card shows exactly what Claude Code would get.
 import { describe, expect, it } from 'vitest';
-import { BUILTIN_TOOLS, DEV_TOOLS, TURN_TOOLS } from '../../../src/content/ai.ts';
+import type { z } from 'zod';
+import { BUILTIN_TOOLS, CLEAN_RAW_FACTOR, DEV_TOOLS, MEMORY_FACTS, TURN_TOOLS } from '../../../src/content/ai.ts';
 import { HANDOFF_BODY_MAX, HANDOFF_TITLE_MAX } from '../../../src/content/dev.ts';
 import { BUILTIN_TOOL_ARGS, DEV_TOOL_ARGS, TURN_TOOL_ARGS } from '../../../src/shared/tools.ts';
 import { cleanBlockText } from '../../../src/shared/text.ts';
@@ -59,6 +60,43 @@ describe('draft_handoff{title, body}', () => {
   it('checks the length after cleaning (hidden padding cannot push a body over, nor sneak one in)', () => {
     const padded = 'b'.repeat(HANDOFF_BODY_MAX) + '\u200b'.repeat(50);
     expect(handoff({ title: 't', body: padded }).success).toBe(true);
+  });
+});
+
+describe('raw caps: a cleaned field refuses an over-long raw string before cleaning it (M4-07 security review)', () => {
+  /** A string over `max` × `CLEAN_RAW_FACTOR` that cleaning would shrink to a valid value. */
+  const overRaw = (max: number): string => `x${' '.repeat(max * CLEAN_RAW_FACTOR)}`;
+  /** The only issue is the raw cap: the cleaner and the cleaned-length checks never ran. */
+  const refusedRaw = (result: z.ZodSafeParseResult<unknown>, max: number, path: string): void => {
+    expect(result.success).toBe(false);
+    expect(result.error?.issues).toEqual([
+      expect.objectContaining({ code: 'too_big', maximum: max * CLEAN_RAW_FACTOR, path: [path] }),
+    ]);
+  };
+
+  it('draft_handoff body and title', () => {
+    refusedRaw(handoff({ title: 't', body: overRaw(HANDOFF_BODY_MAX) }), HANDOFF_BODY_MAX, 'body');
+    refusedRaw(handoff({ title: overRaw(HANDOFF_TITLE_MAX), body: 'b' }), HANDOFF_TITLE_MAX, 'title');
+  });
+
+  it('remember_fact text', () => {
+    const parsed = BUILTIN_TOOL_ARGS.remember_fact.safeParse({ text: overRaw(MEMORY_FACTS.textMax) });
+    refusedRaw(parsed, MEMORY_FACTS.textMax, 'text');
+  });
+
+  it('a raw string at the cap is still cleaned and then checked', () => {
+    const body = `b${' '.repeat(HANDOFF_BODY_MAX * CLEAN_RAW_FACTOR - 1)}`;
+    const r = handoff({ title: 't', body });
+    expect(r.success && r.data.body).toBe('b');
+  });
+
+  it('a 100k whitespace body is refused fast (main parses every worker message with this schema)', () => {
+    for (const run of [' ', '\n', ' \t\n']) {
+      const body = `a${run.repeat(Math.ceil(100_000 / run.length))}x`;
+      const start = performance.now();
+      expect(handoff({ title: 't', body }).success).toBe(false);
+      expect(performance.now() - start).toBeLessThan(50);
+    }
   });
 });
 

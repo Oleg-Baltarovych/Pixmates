@@ -5,6 +5,7 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { CHAT_EMOTIONS } from '../../../src/content/ai-actions.ts';
 import {
+  CLEAN_RAW_FACTOR,
   DAILY_BUDGET_MIN,
   HISTORY_ROWS_MAX,
   MEMORY_FACTS,
@@ -521,6 +522,11 @@ describe('memory:* (settings memory editor)', () => {
     expect(accepts(m.request, { id: 2, text: '\u200b' })).toBe(false);
     expect(accepts(m.request, { id: 2, text: 'x'.repeat(MEMORY_FACTS.textMax + 1) })).toBe(false);
     expect(accepts(m.request, { id: 0, text: 'x' })).toBe(false);
+    // Raw cap before cleaning (M4-07 security review): refused on length alone, the cleaner never runs.
+    const overRaw = m.request.safeParse({ id: 2, text: `x${' '.repeat(MEMORY_FACTS.textMax * CLEAN_RAW_FACTOR)}` });
+    expect(overRaw.error?.issues).toEqual([
+      expect.objectContaining({ code: 'too_big', maximum: MEMORY_FACTS.textMax * CLEAN_RAW_FACTOR, path: ['text'] }),
+    ]);
     expect(accepts(m.response, { ok: true })).toBe(true);
     for (const code of ['not-found', 'duplicate', 'secret', 'not-stored']) {
       expect(accepts(m.response, { ok: false, code }), code).toBe(true);

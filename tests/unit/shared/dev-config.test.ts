@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { HOOK_TIMEOUT_S } from '../../../src/content/dev.ts';
 import {
+  devSnippets,
   hooksConfig,
   hooksSnippet,
   maskToken,
@@ -14,8 +15,11 @@ import {
 } from '../../../src/shared/dev-config.ts';
 import { HOOK_EVENT_NAMES, HOOK_EVENTS } from '../../../src/shared/hooks.ts';
 
-/** base64url like the real `devToken` (43 chars), deliberately low-entropy so no secret scanner flags it. */
-const TOKEN = 'fake-dev-token_for-unit-tests_only-0000000000';
+/**
+ * base64url and 43 chars like the real `devToken`, one repeated letter so its entropy is 0 and no secret scanner
+ * (gitleaks generic-api-key: entropy > 3.5) flags it (M4-07 security review).
+ */
+const TOKEN = 'a'.repeat(43);
 const PORT = 49_731;
 
 describe('hooksSnippet', () => {
@@ -52,7 +56,7 @@ describe('hooksSnippet', () => {
 describe('mcpAddLine', () => {
   it('matches the snapshot (real and masked)', () => {
     expect(mcpAddLine({ port: PORT, token: TOKEN })).toMatchSnapshot();
-    expect(mcpAddLine({ port: PORT, token: maskToken(TOKEN) })).toMatchSnapshot();
+    expect(mcpAddLine({ port: PORT, token: TOKEN_MASK })).toMatchSnapshot();
   });
 
   it('is one line registering the user-scope http server at /mcp', () => {
@@ -66,15 +70,15 @@ describe('mcpAddLine', () => {
 describe('masking (the token never crosses IPC: the page shows masked snippets)', () => {
   it('maskToken shows no character run of the token', () => {
     expect(maskToken(TOKEN)).toBe(TOKEN_MASK);
-    expect(maskToken('')).toBe('');
+    expect(maskToken('')).toBeNull();
+    expect(maskToken(null)).toBeNull();
     for (const ch of new Set(TOKEN)) expect(TOKEN_MASK).not.toContain(ch);
   });
 
   it('masked snippets never contain the token or any 4-character piece of it', () => {
-    const masked = [
-      hooksSnippet({ port: PORT, token: maskToken(TOKEN) }),
-      mcpAddLine({ port: PORT, token: maskToken(TOKEN) }),
-    ];
+    const snippets = devSnippets(PORT, maskToken(TOKEN));
+    if (snippets.kind !== 'ready') throw new Error('a token masks to the mask');
+    const masked = [snippets.hooks, snippets.mcpAdd];
     for (const text of masked) {
       expect(text).not.toContain(TOKEN);
       for (let i = 0; i + 4 <= TOKEN.length; i += 1) expect(text).not.toContain(TOKEN.slice(i, i + 4));
@@ -105,5 +109,26 @@ describe('inputs are checked (a programming error, never user text)', () => {
   it('accepts the port range ends', () => {
     expect(mcpAddLine({ port: 1, token: TOKEN })).toContain('http://127.0.0.1:1/mcp ');
     expect(mcpAddLine({ port: 65_535, token: TOKEN })).toContain('http://127.0.0.1:65535/mcp ');
+  });
+});
+
+describe('devSnippets (the no-token state is a result, never a throw: it runs in an IPC handler)', () => {
+  it.each([null, '', maskToken(null), maskToken('')])('token %j → no-token', (token) => {
+    expect(devSnippets(PORT, token)).toEqual({ kind: 'no-token' });
+  });
+
+  it('a token (real or masked) → both snippets', () => {
+    for (const token of [TOKEN, TOKEN_MASK, maskToken(TOKEN)]) {
+      if (token === null) throw new Error('a token masks to the mask');
+      expect(devSnippets(PORT, token)).toEqual({
+        kind: 'ready',
+        hooks: hooksSnippet({ port: PORT, token }),
+        mcpAdd: mcpAddLine({ port: PORT, token }),
+      });
+    }
+  });
+
+  it('a bad port is still a programming error', () => {
+    expect(() => devSnippets(0, TOKEN)).toThrow(RangeError);
   });
 });

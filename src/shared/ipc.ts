@@ -37,7 +37,7 @@ import {
   unitPoint,
 } from './pack.ts';
 import { cleanFactText } from './text.ts';
-import { TOOL_TRACE_STATUSES } from './tools.ts';
+import { cleanedText, TOOL_TRACE_STATUSES } from './tools.ts';
 import type { WindowRole } from './windows.ts';
 
 export { CHANNEL };
@@ -365,7 +365,7 @@ const link = z.url({ protocol: /^https$/ }).max(LIMITS.linkMax);
 const say = z.string().min(1).max(SAY_MAX);
 const modelId = z.string().min(1).max(AI_WORKER_LIMITS.modelIdMax);
 const dailyTokenBudget = z.int().min(DAILY_BUDGET_MIN).max(AI_WORKER_LIMITS.tokensMax);
-const memoryText = z.string().overwrite(cleanFactText).min(1).max(MEMORY_FACTS.textMax);
+const memoryText = cleanedText(cleanFactText, MEMORY_FACTS.textMax);
 /** Main refused the turn before it began (the stream sends nothing for it). */
 const turnAck = z.discriminatedUnion('accepted', [
   z.object({ accepted: z.literal(true) }).strict(),

@@ -244,6 +244,18 @@ describe('main enforces each tool call itself', () => {
     ).toEqual({ tool: 'get_disk_usage', status: 'ok' });
   });
 
+  it('refused dev calls log once per turn, not once per call (M4-07 security review: no log flood)', async () => {
+    const { host, log } = setup();
+    const dev = (callId: string, id = TURN) =>
+      ({ type: 'tool-call', id, callId, step: 0, name: 'get_dev_status', args: {} }) as ToolCallMessage;
+    for (let i = 0; i < 20; i += 1) expect((await host.handle(dev(`d-${String(i)}`))).kind).toBe('refused');
+    expect(log.mock.calls).toEqual([['[tools] dev tool call refused (not wired)']]);
+    host.endTurn(TURN);
+    host.beginTurn({ id: 'turn-2', tools: [...BUILTIN_TOOLS], taint: [], maxSteps: 4, conversationId: 7 });
+    for (let i = 0; i < 3; i += 1) await host.handle(dev(`e-${String(i)}`, 'turn-2'));
+    expect(log).toHaveBeenCalledTimes(2);
+  });
+
   it('a call for a step before one already seen is denied (steps never go back)', async () => {
     const { host, r, call } = setup();
     answered(await host.handle(call('get_network_status', {}, 1)));

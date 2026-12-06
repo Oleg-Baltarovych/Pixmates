@@ -10,7 +10,7 @@ exports[`hooksSnippet > matches the snapshot (all 9 events, http handlers, timeo
             "type": "http",
             "url": "http://127.0.0.1:49731/hook/session-start",
             "headers": {
-              "Authorization": "Bearer fake-dev-token_for-unit-tests_only-0000000000"
+              "Authorization": "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
             "timeout": 2
           }
@@ -24,7 +24,7 @@ exports[`hooksSnippet > matches the snapshot (all 9 events, http handlers, timeo
             "type": "http",
             "url": "http://127.0.0.1:49731/hook/permission-request",
             "headers": {
-              "Authorization": "Bearer fake-dev-token_for-unit-tests_only-0000000000"
+              "Authorization": "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
             "timeout": 2
           }
@@ -38,7 +38,7 @@ exports[`hooksSnippet > matches the snapshot (all 9 events, http handlers, timeo
             "type": "http",
             "url": "http://127.0.0.1:49731/hook/notification",
             "headers": {
-              "Authorization": "Bearer fake-dev-token_for-unit-tests_only-0000000000"
+              "Authorization": "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
             "timeout": 2
           }
@@ -52,7 +52,7 @@ exports[`hooksSnippet > matches the snapshot (all 9 events, http handlers, timeo
             "type": "http",
             "url": "http://127.0.0.1:49731/hook/stop",
             "headers": {
-              "Authorization": "Bearer fake-dev-token_for-unit-tests_only-0000000000"
+              "Authorization": "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
             "timeout": 2
           }
@@ -66,7 +66,7 @@ exports[`hooksSnippet > matches the snapshot (all 9 events, http handlers, timeo
             "type": "http",
             "url": "http://127.0.0.1:49731/hook/stop-failure",
             "headers": {
-              "Authorization": "Bearer fake-dev-token_for-unit-tests_only-0000000000"
+              "Authorization": "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
             "timeout": 2
           }
@@ -80,7 +80,7 @@ exports[`hooksSnippet > matches the snapshot (all 9 events, http handlers, timeo
             "type": "http",
             "url": "http://127.0.0.1:49731/hook/post-tool-use-failure",
             "headers": {
-              "Authorization": "Bearer fake-dev-token_for-unit-tests_only-0000000000"
+              "Authorization": "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
             "timeout": 2
           }
@@ -94,7 +94,7 @@ exports[`hooksSnippet > matches the snapshot (all 9 events, http handlers, timeo
             "type": "http",
             "url": "http://127.0.0.1:49731/hook/subagent-start",
             "headers": {
-              "Authorization": "Bearer fake-dev-token_for-unit-tests_only-0000000000"
+              "Authorization": "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
             "timeout": 2
           }
@@ -108,7 +108,7 @@ exports[`hooksSnippet > matches the snapshot (all 9 events, http handlers, timeo
             "type": "http",
             "url": "http://127.0.0.1:49731/hook/subagent-stop",
             "headers": {
-              "Authorization": "Bearer fake-dev-token_for-unit-tests_only-0000000000"
+              "Authorization": "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
             "timeout": 2
           }
@@ -122,7 +122,7 @@ exports[`hooksSnippet > matches the snapshot (all 9 events, http handlers, timeo
             "type": "http",
             "url": "http://127.0.0.1:49731/hook/session-end",
             "headers": {
-              "Authorization": "Bearer fake-dev-token_for-unit-tests_only-0000000000"
+              "Authorization": "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
             "timeout": 2
           }
@@ -133,6 +133,6 @@ exports[`hooksSnippet > matches the snapshot (all 9 events, http handlers, timeo
 }"
 `;
 
-exports[`mcpAddLine > matches the snapshot (real and masked) 1`] = `"claude mcp add --transport http pixmates http://127.0.0.1:49731/mcp --scope user --header "Authorization: Bearer fake-dev-token_for-unit-tests_only-0000000000""`;
+exports[`mcpAddLine > matches the snapshot (real and masked) 1`] = `"claude mcp add --transport http pixmates http://127.0.0.1:49731/mcp --scope user --header "Authorization: Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa""`;
 
 exports[`mcpAddLine > matches the snapshot (real and masked) 2`] = `"claude mcp add --transport http pixmates http://127.0.0.1:49731/mcp --scope user --header "Authorization: Bearer ••••••••""`;

@@ -169,6 +169,12 @@ export const HISTORY_KEEP_DAYS = 30;
  * user deletes facts in settings), so a model cannot grow the table without bound.
  */
 export const MEMORY_FACTS = { min: 3, max: 7, textMax: 200, storedMax: 50 } as const;
+/**
+ * Wire text a cleaner shrinks (`cleanFactText`, `cleanBlockText`: memory facts, `draft_handoff`) is refused above this
+ * many times its cleaned cap before cleaning runs (M4-07 security review): room for hidden characters and whitespace
+ * runs, never an unbounded string in main's event loop.
+ */
+export const CLEAN_RAW_FACTOR = 2;
 
 /**
  * The day part named in a prompt's state summary (SPEC §6.5 «час доби»), by the local hour it starts at, ascending from

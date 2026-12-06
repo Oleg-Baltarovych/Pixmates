@@ -2,9 +2,17 @@
 // both sides check them: the worker port (`ai-worker.ts` `tool-call`) refuses a call whose args do not match its tool,
 // and main parses them again before running it (`main/ai-host/tools.ts`). M2-16 hands the same schemas to the model as
 // the tools' input schemas. No field is free-form beyond `remember_fact.text` (≤ `MEMORY_FACTS.textMax`, cleaned by
-// `cleanFactText` before the length check: NFC, invisible characters stripped).
+// `cleanFactText` before the length check: NFC, invisible characters stripped) and the `draft_handoff` texts; each is
+// raw-capped before cleaning (`cleanedText`).
 import { z } from 'zod';
-import { MEMORY_FACTS, TOP_PROCESSES_MAX, type BuiltinToolId, type DevToolId, type TurnToolId } from '../content/ai.ts';
+import {
+  CLEAN_RAW_FACTOR,
+  MEMORY_FACTS,
+  TOP_PROCESSES_MAX,
+  type BuiltinToolId,
+  type DevToolId,
+  type TurnToolId,
+} from '../content/ai.ts';
 import { HANDOFF_BODY_MAX, HANDOFF_TITLE_MAX } from '../content/dev.ts';
 import { cleanBlockText, cleanFactText } from './text.ts';
 
@@ -28,6 +36,20 @@ export const TOP_BY = ['cpu', 'ram'] as const;
 
 const noArgs = z.object({}).strict();
 
+/**
+ * Wire text cleaned before its bounds: refused above `max` × `CLEAN_RAW_FACTOR` raw (aborting, so the cleaner never
+ * sees an unbounded string; M4-07 security review), then cleaned, then 1…`max`. The JSON schema a model reads keeps
+ * the smaller `maxLength` (`max`).
+ */
+export function cleanedText(clean: (text: string) => string, max: number) {
+  return z
+    .string()
+    .max(max * CLEAN_RAW_FACTOR, { abort: true })
+    .overwrite(clean)
+    .min(1)
+    .max(max);
+}
+
 /** Each built-in tool's arguments. */
 export const BUILTIN_TOOL_ARGS = {
   get_system_summary: noArgs,
@@ -45,12 +67,9 @@ export const BUILTIN_TOOL_ARGS = {
   get_network_status: noArgs,
   remember_fact: z
     .object({
-      text: z
-        .string()
-        .overwrite(cleanFactText)
-        .min(1)
-        .max(MEMORY_FACTS.textMax)
-        .describe(`one short third-person note about the user, ≤ ${String(MEMORY_FACTS.textMax)} characters`),
+      text: cleanedText(cleanFactText, MEMORY_FACTS.textMax).describe(
+        `one short third-person note about the user, ≤ ${String(MEMORY_FACTS.textMax)} characters`,
+      ),
     })
     .strict(),
 } as const satisfies Record<BuiltinToolId, z.ZodType>;
@@ -73,18 +92,12 @@ export const DEV_TOOL_ARGS = {
   get_ci_failure: noArgs,
   draft_handoff: z
     .object({
-      title: z
-        .string()
-        .overwrite(cleanFactText)
-        .min(1)
-        .max(HANDOFF_TITLE_MAX)
-        .describe(`one-line task title, ≤ ${String(HANDOFF_TITLE_MAX)} characters`),
-      body: z
-        .string()
-        .overwrite(cleanBlockText)
-        .min(1)
-        .max(HANDOFF_BODY_MAX)
-        .describe(`the task for the coding agent in plain Markdown, ≤ ${String(HANDOFF_BODY_MAX)} characters`),
+      title: cleanedText(cleanFactText, HANDOFF_TITLE_MAX).describe(
+        `one-line task title, ≤ ${String(HANDOFF_TITLE_MAX)} characters`,
+      ),
+      body: cleanedText(cleanBlockText, HANDOFF_BODY_MAX).describe(
+        `the task for the coding agent in plain Markdown, ≤ ${String(HANDOFF_BODY_MAX)} characters`,
+      ),
     })
     .strict(),
 } as const satisfies Record<DevToolId, z.ZodType>;

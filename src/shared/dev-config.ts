@@ -26,12 +26,15 @@ const PORT_MAX = 0xffff;
 /** base64url: nothing that could end the JSON string, the header value or the command line's double quotes. */
 const TOKEN_CHARSET = /^[A-Za-z0-9_-]+$/;
 
-/** The token as the settings page shows it: `TOKEN_MASK`, or '' when there is none yet. */
-export function maskToken(token: string): string {
-  return token.length === 0 ? '' : TOKEN_MASK;
+/** The token as the settings page shows it: `TOKEN_MASK`, or null when there is none yet (null or ''). */
+export function maskToken(token: string | null): typeof TOKEN_MASK | null {
+  return token === null || token.length === 0 ? null : TOKEN_MASK;
 }
 
-/** Refuses a port outside 1…65535 or a token that is neither base64url nor the mask (a programming error). */
+/**
+ * Refuses a port outside 1…65535 or a token that is neither base64url nor the mask (a programming error). A missing
+ * token is not an error: callers go through `devSnippets`, which answers `no-token` before this runs.
+ */
 function checked({ port, token }: SnippetInput): SnippetInput {
   if (!Number.isInteger(port) || port < 1 || port > PORT_MAX) throw new RangeError('snippet port out of range');
   if (token !== TOKEN_MASK && !TOKEN_CHARSET.test(token)) throw new RangeError('snippet token is not base64url');
@@ -82,4 +85,17 @@ export function mcpAddLine(input: SnippetInput): string {
     `claude mcp add --transport http ${MCP_SERVER_NAME} ${origin(port)}/mcp --scope user ` +
     `--header "Authorization: ${bearer(token)}"`
   );
+}
+
+/** Both snippets, or `no-token` while the dev token does not exist yet (the settings page shows a hint instead). */
+export type DevSnippets =
+  { readonly kind: 'no-token' } | { readonly kind: 'ready'; readonly hooks: string; readonly mcpAdd: string };
+
+/**
+ * The snippets for `port` and `token` (real for «Copy», `maskToken`'s for the page). No token (null or '') →
+ * `no-token`, never a throw: this runs on an IPC handler path (M4-07 security review). A bad port still throws.
+ */
+export function devSnippets(port: number, token: string | null): DevSnippets {
+  if (token === null || token.length === 0) return { kind: 'no-token' };
+  return { kind: 'ready', hooks: hooksSnippet({ port, token }), mcpAdd: mcpAddLine({ port, token }) };
 }
