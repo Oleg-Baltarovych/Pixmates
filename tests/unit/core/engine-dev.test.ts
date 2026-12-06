@@ -20,6 +20,7 @@ import type { AgentKind, DevSignal } from '../../../src/core/dev/signals.ts';
 import type { CoreEvent, CoreState, Effect, EngineStep } from '../../../src/core/types.ts';
 import { makeCharacter, makeCoreState } from '../../fixtures/core-state.ts';
 import { drive, driveFrom, effectsOf, input, shownAnims, shows, type Run } from '../../fixtures/engine.ts';
+import { runId as id } from '../../fixtures/run-id.ts';
 
 const ANIMS = ['idle_a', 'idle_b', 'walk', 'turn', 'drag', 'happy', 'wave', 'think', 'talk', 'worried', 'startle'];
 
@@ -29,7 +30,7 @@ const calm = (overrides: Partial<CoreState> = {}, seed = 7): CoreState =>
 
 const dev = (signal: DevSignal): CoreEvent => ({ type: 'dev', signal });
 const agent = (kind: AgentKind, slot = 's1'): CoreEvent => dev({ source: 'agent', kind, slot });
-const ci = (kind: 'running' | 'red' | 'green', runId = 1): CoreEvent => dev({ source: 'ci', kind, runId });
+const ci = (kind: 'running' | 'red' | 'green', runId = 1): CoreEvent => dev({ source: 'ci', kind, runId: id(runId) });
 const notify: CoreEvent = dev({ source: 'mcp', kind: 'notify', level: 'info' });
 
 const marks = (effects: readonly Effect[]): string[] => effectsOf(effects, 'Fx').map((fx) => fx.mark);
@@ -69,8 +70,8 @@ describe('dev reaction → Show + Fx', () => {
       [{ source: 'agent', kind: 'failed', slot: 'a' }, 'agent.failed'],
       [{ source: 'agent', kind: 'helpers-start', slot: 'a' }, 'agent.helpers-start'],
       [{ source: 'agent', kind: 'session-end', slot: 'a' }, 'agent.session-end'],
-      [{ source: 'ci', kind: 'running', runId: 4 }, 'ci.running'],
-      [{ source: 'ci', kind: 'red', runId: 4 }, 'ci.red'],
+      [{ source: 'ci', kind: 'running', runId: id(4) }, 'ci.running'],
+      [{ source: 'ci', kind: 'red', runId: id(4) }, 'ci.red'],
       [{ source: 'handoff', kind: 'taken' }, 'handoff.taken'],
       [{ source: 'mcp', kind: 'say' }, 'mcp.say'],
       [{ source: 'mcp', kind: 'notify', level: 'warn' }, 'mcp.notify'],
@@ -532,9 +533,9 @@ describe('input checks', () => {
     const broken: readonly DevSignal[] = [
       { source: 'agent', kind: 'done', slot: '' },
       { source: 'agent', kind: 'done', slot: 'x'.repeat(1_000) },
-      { source: 'ci', kind: 'red', runId: Number.NaN },
-      { source: 'ci', kind: 'red', runId: 0 },
-      { source: 'ci', kind: 'red', runId: 1.5 },
+      { source: 'ci', kind: 'red', runId: id(Number.NaN) },
+      { source: 'ci', kind: 'red', runId: id(0) },
+      { source: 'ci', kind: 'red', runId: id(1.5) },
       // Runtime garbage past the type (main validates with zod; the core never throws on it either).
       JSON.parse('{"source":"agent","kind":"explode","slot":"a"}') as DevSignal,
       JSON.parse('{"source":"mcp","kind":"emote","emotion":"walk"}') as DevSignal,

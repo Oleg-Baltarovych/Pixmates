@@ -9,6 +9,7 @@ import type { DevSignal } from '../../../src/core/dev/signals.ts';
 import type { CoreEvent, CoreState, Effect } from '../../../src/core/types.ts';
 import { makeCharacter, makeCoreState, makeWorld } from '../../fixtures/core-state.ts';
 import { effectsOf, shownAnims } from '../../fixtures/engine.ts';
+import { runId as id } from '../../fixtures/run-id.ts';
 
 // 22:00–07:00 local.
 vi.mock('../../../src/content/behavior.ts', async (original) => {
@@ -32,7 +33,7 @@ const notices = (effects: readonly Effect[]): unknown[] => effectsOf(effects, 'N
 
 const EVENTS: readonly CoreEvent[] = [
   dev({ source: 'agent', kind: 'helpers-start', slot: 's' }),
-  dev({ source: 'ci', kind: 'red', runId: 3 }),
+  dev({ source: 'ci', kind: 'red', runId: id(3) }),
   dev({ source: 'handoff', kind: 'taken' }),
   dev({ source: 'mcp', kind: 'say' }),
   dev({ source: 'mcp', kind: 'notify', level: 'error' }),

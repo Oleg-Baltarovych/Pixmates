@@ -27,6 +27,7 @@ import type {
 import { makeCharacter, makeCoreState, makeWorld } from '../../fixtures/core-state.ts';
 import { step } from '../../../src/core/behavior/engine.ts';
 import { drive, driveFrom, effectsOf, input, shows, type Entry, type Script } from '../../fixtures/engine.ts';
+import { runId as id } from '../../fixtures/run-id.ts';
 
 type ShowEffect = Extract<Effect, { type: 'Show' }>;
 
@@ -201,7 +202,7 @@ class Stream {
       const slot = `s${String(draw.chance(0.9) ? draw.int(0, 2) : draw.int(0, DEV_SLOTS_MAX + 2))}`;
       return { source: 'agent', kind: draw.pick(AGENT_KINDS), slot };
     }
-    if (roll < 0.8) return { source: 'ci', kind: draw.pick(CI_KINDS), runId: draw.int(1, 4) };
+    if (roll < 0.8) return { source: 'ci', kind: draw.pick(CI_KINDS), runId: id(draw.int(1, 4)) };
     if (roll < 0.85) return { source: 'handoff', kind: 'taken' };
     if (roll < 0.9) return { source: 'mcp', kind: 'emote', emotion: draw.pick(CHAT_EMOTIONS) };
     if (roll < 0.95) return { source: 'mcp', kind: 'say' };

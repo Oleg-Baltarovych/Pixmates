@@ -4,6 +4,7 @@
 // (`DEV_FACT_ONLY`: it only updates the facts). Texts (an MCP `say`, a notify title, a CI job name) never enter the
 // core: main keeps them and fills the notice (`Notice`, M4-04).
 import type { ChatEmotion } from '../../content/ai-actions.ts';
+import type { WatchedRunId } from './ci.ts';
 import { DEV_REACTIONS, type DevLineMoment, type DevReactionKey, type DevSignalKey } from '../../content/dev.ts';
 
 /** Opaque Claude Code session slot minted by main (never the session id itself; ≤ `DEV_SLOT_ID_MAX` chars). */
@@ -26,11 +27,8 @@ export type CiKind = (typeof CI_KINDS)[number];
 export const NOTIFY_LEVELS = ['info', 'warn', 'error'] as const;
 export type NotifyLevel = (typeof NOTIFY_LEVELS)[number];
 
-/**
- * A GitHub Actions run id (positive integer). M4-05 brands the ids its tracker mints (`WatchedRunId`); here it only
- * keys the CI dedup (red once per run).
- */
-export type RunId = number;
+/** A GitHub Actions run id: only the CI tracker (`ci.ts`, M4-05) mints one, from a parsed `run list` row. */
+export type RunId = WatchedRunId;
 
 export type DevSignal =
   | { readonly source: 'agent'; readonly kind: AgentKind; readonly slot: SlotId }

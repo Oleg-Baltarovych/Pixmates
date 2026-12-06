@@ -9,8 +9,8 @@
 // `menu`), or waits in the dedup queue (one per row, the newest wins) for up to `DEV_PENDING_MAX_AGE_MS`.
 // A signal that is not dropped also asks for its `Notice` (`notices.ts`: line gap / quiet hours) on arrival; its mood
 // delta (`DEV_MOOD`, `mood.ts`, M4-04) applies when the reaction shows — live, dequeued or as the mark over a chat —
-// together with the cooldown stamp, so a reaction queued twice moves mood once. Seam: M4-05's `ciStep` emits the `ci` signals (its `WatchedRunId`
-// narrows `RunId`).
+// together with the cooldown stamp, so a reaction queued twice moves mood once. The `ci` signals come from `ciStep`
+// (`ci.ts`, M4-05), which mints their `WatchedRunId` and already dedups the same way; this memory stays the backstop.
 import { NEUTRAL } from '../../content/ai-actions.ts';
 import { PRIORITY } from '../../content/behavior.ts';
 import {
@@ -41,7 +41,7 @@ import type {
 } from '../types.ts';
 import { moveMood } from './mood.ts';
 import { tell } from './notices.ts';
-import { reactionKeyOf, type DevSignal, type SlotId } from './signals.ts';
+import { reactionKeyOf, type DevSignal, type RunId, type SlotId } from './signals.ts';
 
 /** A signal with a reaction row, and that row's key. */
 export interface Reacting {
@@ -84,7 +84,7 @@ function recordAgent(dev: DevState, signal: Extract<DevSignal, { source: 'agent'
 }
 
 /** The last red already reacted to: the outstanding one, or the one remembered after a green. */
-const lastRedOf = (ci: CiMemory): number | null => (ci.kind === 'red' ? ci.runId : ci.lastRedRun);
+const lastRedOf = (ci: CiMemory): RunId | null => (ci.kind === 'red' ? ci.runId : ci.lastRedRun);
 
 /**
  * The CI memory after a CI signal (a red marks its run outstanding, a green clears it), and whether the row's dedup

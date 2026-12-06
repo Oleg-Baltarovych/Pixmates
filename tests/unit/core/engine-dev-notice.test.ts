@@ -14,6 +14,7 @@ import { moodAt } from '../../../src/core/mood.ts';
 import type { CoreEvent, CoreState, Effect, EngineStep } from '../../../src/core/types.ts';
 import { makeCharacter, makeCoreState } from '../../fixtures/core-state.ts';
 import { drive, driveFrom, effectsOf, input, shownAnims, type Run } from '../../fixtures/engine.ts';
+import { runId as id } from '../../fixtures/run-id.ts';
 
 const ANIMS = ['idle_a', 'idle_b', 'walk', 'turn', 'drag', 'happy', 'wave', 'think', 'talk', 'worried', 'startle'];
 const GAP = THROTTLE.lineGapMs;
@@ -23,7 +24,7 @@ const calm = (overrides: Partial<CoreState> = {}, seed = 7): CoreState =>
 
 const dev = (signal: DevSignal): CoreEvent => ({ type: 'dev', signal });
 const agent = (kind: AgentKind, slot = 's1'): CoreEvent => dev({ source: 'agent', kind, slot });
-const ci = (kind: 'running' | 'red' | 'green', runId = 1): CoreEvent => dev({ source: 'ci', kind, runId });
+const ci = (kind: 'running' | 'red' | 'green', runId = 1): CoreEvent => dev({ source: 'ci', kind, runId: id(runId) });
 const say: CoreEvent = dev({ source: 'mcp', kind: 'say' });
 const notifyWarn: CoreEvent = dev({ source: 'mcp', kind: 'notify', level: 'warn' });
 const taken: CoreEvent = dev({ source: 'handoff', kind: 'taken' });
