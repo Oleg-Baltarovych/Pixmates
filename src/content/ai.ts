@@ -40,8 +40,9 @@ export type BuiltinToolId = (typeof BUILTIN_TOOLS)[number];
  * The dev-companion built-ins of M4 (SPEC §6.4, §7), offered only while their feature is on (`core/ai/turn.ts`
  * `availableTools`): `get_dev_status` with hooks or the CI watcher, `get_ci_failure` with a red run's failure in the
  * tracker, `draft_handoff` (an in-app action: a draft card in the chat, handed over only by the user's «Передати») with
- * the MCP server. Not yet in `BUILTIN_TOOLS`: their args, descriptions, port variants and runners land with M4-07 /
- * M4-15, until then main passes every dev feature off, so no plan offers them.
+ * the MCP server. Not in `BUILTIN_TOOLS`: their args and port variants exist (M4-07, `shared/tools.ts`
+ * `DEV_TOOL_ARGS`), their descriptions and runners land with M4-15; until then main passes every dev feature off, so
+ * no plan offers them, and the tool host refuses a call of one.
  */
 export const DEV_TOOLS = ['get_dev_status', 'get_ci_failure', 'draft_handoff'] as const;
 export type DevToolId = (typeof DEV_TOOLS)[number];

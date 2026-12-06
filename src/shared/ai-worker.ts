@@ -15,13 +15,13 @@
 // Shared must not import core values: the taint schema mirrors `core/tools/policy.ts` `TaintSource` (checked by type).
 import { z } from 'zod';
 import { CHAT_EMOTIONS } from '../content/ai-actions.ts';
-import { BUILTIN_TOOLS, SAY_MAX, TURN_FAILURES, type BuiltinToolId } from '../content/ai.ts';
+import { BUILTIN_TOOLS, SAY_MAX, TURN_FAILURES, type TurnToolId } from '../content/ai.ts';
 import { PRESET_IDS, PROVIDER_PRESETS, type PresetId } from '../content/providers.ts';
 import type { TaintSource } from '../core/tools/policy.ts';
 import type { TokenUsage } from './cost.ts';
 import { AI_WORKER_LIMITS as LIMITS } from './limits.ts';
 import { safeReplySchema } from './reply.ts';
-import { BUILTIN_TOOL_ARGS } from './tools.ts';
+import { TURN_TOOL_ARGS } from './tools.ts';
 
 const ms = z.number().min(0).max(LIMITS.msMax);
 
@@ -159,8 +159,8 @@ export const destinationSchema = baseUrlSchema.refine((value) => destinationOf(v
   message: 'not an origin as destinationOf gives it',
 });
 
-/** One tool's `tool-call` message: its name and its own args schema (`BUILTIN_TOOL_ARGS`). */
-const toolCall = <T extends BuiltinToolId>(name: T) =>
+/** One tool's `tool-call` message: its name and its own args schema (`TURN_TOOL_ARGS`). */
+const toolCall = <T extends TurnToolId>(name: T) =>
   z
     .object({
       type: z.literal('tool-call'),
@@ -168,7 +168,7 @@ const toolCall = <T extends BuiltinToolId>(name: T) =>
       callId: id,
       step,
       name: z.literal(name),
-      args: BUILTIN_TOOL_ARGS[name],
+      args: TURN_TOOL_ARGS[name],
     })
     .strict();
 
@@ -191,7 +191,9 @@ const workerToMain = z.discriminatedUnion('type', [
   z.object({ type: z.literal('delta'), id, text: z.string().min(1).max(SAY_MAX) }).strict(),
   /**
    * A built-in tool call to run in main; main answers with `tool-result{callId}`. `args` must match the tool's own
-   * schema (`BUILTIN_TOOL_ARGS`, strict and bounded); main parses them again before running the tool.
+   * schema (`TURN_TOOL_ARGS`, strict and bounded); main parses them again before running the tool. The dev tools
+   * (M4-07) are part of the contract already; main refuses them until M4-15 wires their runners, and `turn.tools`
+   * still lists built-ins only, so no worker offers one yet.
    */
   z.discriminatedUnion('name', [
     toolCall('get_system_summary'),
@@ -199,6 +201,9 @@ const workerToMain = z.discriminatedUnion('type', [
     toolCall('get_disk_usage'),
     toolCall('get_network_status'),
     toolCall('remember_fact'),
+    toolCall('get_dev_status'),
+    toolCall('get_ci_failure'),
+    toolCall('draft_handoff'),
   ]),
   /** One step's tokens (main counts the budget and the cost from these). */
   z.object({ type: z.literal('usage'), id, step, usage }).strict(),

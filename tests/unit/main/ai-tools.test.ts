@@ -220,6 +220,30 @@ describe('main enforces each tool call itself', () => {
     expect(r.reader.diskUsage).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['get_dev_status', {}],
+    ['get_ci_failure', {}],
+    ['draft_handoff', { title: 'Fix the CI', body: 'The lint step fails.' }],
+  ] as const)('%s (a dev tool, not wired until M4-15) is refused, untraced, even when offered', async (name, args) => {
+    // Offered on purpose: the host must refuse it on its own, not only because the plan never offers one yet.
+    const offered = (id: string): BuiltinToolId => id as BuiltinToolId; // a plan main cannot build before M4-15
+    const tools = [...BUILTIN_TOOLS, offered(name)];
+    const { host, r, m, log } = setup({ tools });
+    const message = { type: 'tool-call', id: TURN, callId: 'c-dev', step: 0, name, args } as ToolCallMessage;
+    expect(await host.handle(message)).toEqual({
+      kind: 'refused',
+      reply: { type: 'tool-result', id: TURN, callId: 'c-dev', ok: false, text: DENIED },
+    });
+    expect(await host.handle(message)).toEqual({ kind: 'ignored', why: 'repeated-call' });
+    expect(log).toHaveBeenCalledWith('[tools] dev tool call refused (not wired)');
+    expect(m.facts.size).toBe(0);
+    expect(r.reader.summary).not.toHaveBeenCalled();
+    // A refused dev call does not count towards the turn's caps: the built-ins still run.
+    expect(
+      answered(await host.handle({ ...message, callId: 'c-next', name: 'get_disk_usage', args: {} })).trace,
+    ).toEqual({ tool: 'get_disk_usage', status: 'ok' });
+  });
+
   it('a call for a step before one already seen is denied (steps never go back)', async () => {
     const { host, r, call } = setup();
     answered(await host.handle(call('get_network_status', {}, 1)));

@@ -28,6 +28,7 @@ import { createTranslator } from '../../../src/main/i18n.ts';
 import type { SystemReader } from '../../../src/main/sensors/system.ts';
 import type { KeyRead } from '../../../src/main/storage/secrets.ts';
 import { DEFAULT_SETTINGS, type Settings } from '../../../src/main/storage/settings.ts';
+import { TOOL_DENIED_TEXT } from '../../../src/shared/tools.ts';
 import type { MainToWorker } from '../../../src/shared/ai-worker.ts';
 import type { PayloadOf } from '../../../src/shared/ipc.ts';
 import type { NewMessage, StoredMessage } from '../../../src/main/storage/db.ts';
@@ -755,6 +756,17 @@ describe('tools and taint (D-43, M2-13 review)', () => {
     h.reply({ type: 'done', reply: { emotion: 'neutral', say: 'code.exe' } });
     const external: TaintSource[] = [{ kind: 'external' }];
     expect(h.messages.map((m) => m.taint)).toEqual([external, external]);
+  });
+
+  it('a dev tool call (not wired until M4-15) gets the generic denial and no trace line', async () => {
+    const h = harness();
+    h.turns.start('r1', { kind: 'message', text: 'Що з CI?' });
+    h.reply({ type: 'tool-call', callId: 'c1', step: 0, name: 'get_ci_failure', args: {} });
+    await flush();
+    expect(h.posted.filter((m) => m.type === 'tool-result')).toEqual([
+      { type: 'tool-result', id: 'turn-1', callId: 'c1', ok: false, text: TOOL_DENIED_TEXT },
+    ]);
+    expect(h.of('trace')).toEqual([]);
   });
 
   it('the next turn’s history taint is the stored taint: remember_fact is not offered; a new chat clears it', async () => {

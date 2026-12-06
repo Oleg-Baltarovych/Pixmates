@@ -13,6 +13,8 @@
 //      comes from the worker, and its step labels never clean it — so `remember_fact` is denied once an untrusted
 //      result came back (`tainted-memory`);
 //   7. the per-turn caps (`BUILTIN_TOOL_TURN_CAPS`: built-in calls, `remember_fact` calls).
+// A dev tool (`DEV_TOOLS`: the port carries their calls since M4-07) is refused before any of 3–7 until M4-15 wires
+// its runner: the generic denial, no trace line (`refused`).
 // A denial answers one generic result (the model is told not to retry). `endTurn` returns the turn's FINAL taint (the
 // same rule over every answered result), which the chat stores on the turn's messages (M2-18). Tools are read-only,
 // except `remember_fact`, an in-app action that writes one memory fact (source `model`, the turn's conversation; a
@@ -25,7 +27,7 @@
 // `get_top_processes` scans each order (cpu, ram) at most once per turn; a repeat gets the same result. The host owns
 // the system reader's lifetime (`dispose` at quit); the reader stays lazy (nothing native loads before the first
 // call). Nothing here reads or writes settings or secrets.
-import { BUILTIN_TOOL_RESULT, type BuiltinToolId } from '../../content/ai.ts';
+import { BUILTIN_TOOL_RESULT, BUILTIN_TOOLS, type BuiltinToolId } from '../../content/ai.ts';
 import { overTurnCap, taintAfterStep } from '../../core/ai/turn.ts';
 import { decideToolCall, type TaintSource } from '../../core/tools/policy.ts';
 import type { MainToWorker, WorkerToMain } from '../../shared/ai-worker.ts';
@@ -71,6 +73,8 @@ export const BUILTIN_TOOL_REGISTRY: { readonly [T in BuiltinToolId]: BuiltinTool
 };
 
 export type ToolCallMessage = Extract<WorkerToMain, { type: 'tool-call' }>;
+/** A call of one of the built-ins this host runs. */
+type BuiltinCallMessage = Extract<ToolCallMessage, { name: BuiltinToolId }>;
 export type ToolResultMessage = Extract<MainToWorker, { type: 'tool-result' }>;
 
 /** What main sent the worker for this turn (the chat controller passes the same values, M2-18). */
@@ -94,6 +98,8 @@ export interface ToolTrace {
 
 export type ToolHandled =
   | { readonly kind: 'answered'; readonly reply: ToolResultMessage; readonly trace: ToolTrace }
+  /** A tool this host does not run yet (a dev tool until M4-15): the generic denial, without a trace line. */
+  | { readonly kind: 'refused'; readonly reply: ToolResultMessage }
   /** Not answered: a call of another (or no) turn, a repeated call id, or a result that landed after its turn ended. */
   | { readonly kind: 'ignored'; readonly why: 'stale-turn' | 'repeated-call' };
 
@@ -251,6 +257,9 @@ interface TurnState {
   doneStep: number;
 }
 
+const isBuiltinCall = (message: ToolCallMessage): message is BuiltinCallMessage =>
+  BUILTIN_TOOLS.some((tool) => tool === message.name);
+
 export function createToolHost(deps: ToolHostDeps): ToolHost {
   let current: TurnState | undefined;
   /** Facts `remember_fact` saved this session → their `created_at` (the undo guard). */
@@ -325,7 +334,7 @@ export function createToolHost(deps: ToolHostDeps): ToolHost {
   };
 
   /** The call with its args parsed by the tool's own schema, or undefined. */
-  const parseCall = (message: ToolCallMessage): BuiltinToolCall | undefined => {
+  const parseCall = (message: BuiltinCallMessage): BuiltinToolCall | undefined => {
     const parsed = BUILTIN_TOOL_ARGS[message.name].safeParse(message.args);
     // The schema of `message.name` produced these args, so the pair is one `BuiltinToolCall` variant.
     return parsed.success ? ({ name: message.name, args: parsed.data } as BuiltinToolCall) : undefined;
@@ -338,7 +347,7 @@ export function createToolHost(deps: ToolHostDeps): ToolHost {
       tool,
     );
 
-  const answer = (message: ToolCallMessage, result: RunResult): ToolHandled => ({
+  const answer = (message: BuiltinCallMessage, result: RunResult): ToolHandled => ({
     kind: 'answered',
     reply: { type: 'tool-result', id: message.id, callId: message.callId, ok: result.ok, text: result.text },
     trace:
@@ -346,7 +355,7 @@ export function createToolHost(deps: ToolHostDeps): ToolHost {
         ? { tool: message.name, status: result.status }
         : { tool: message.name, status: result.status, factId: result.factId },
   });
-  const deny = (message: ToolCallMessage): ToolHandled =>
+  const deny = (message: BuiltinCallMessage): ToolHandled =>
     answer(message, { ok: false, text: TEXT.denied, status: 'denied' });
 
   return {
@@ -367,6 +376,13 @@ export function createToolHost(deps: ToolHostDeps): ToolHost {
       if (state === undefined || state.turn.id !== message.id) return { kind: 'ignored', why: 'stale-turn' };
       if (state.seen.has(message.callId)) return { kind: 'ignored', why: 'repeated-call' };
       state.seen.add(message.callId);
+      if (!isBuiltinCall(message)) {
+        deps.log('[tools] dev tool call refused (not wired)');
+        return {
+          kind: 'refused',
+          reply: { type: 'tool-result', id: message.id, callId: message.callId, ok: false, text: TEXT.denied },
+        };
+      }
 
       const { turn } = state;
       if (

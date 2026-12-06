@@ -175,8 +175,8 @@ type ReadyTarget = Extract<Target, { kind: 'ready' }>;
 type LlmPlan = Extract<TurnPlan, { kind: 'llm' }>;
 
 /**
- * Not available until M4-15: the dev tools have no port variant, runner or args yet, so main plans with every dev
- * feature off (no plan offers one, and no `explain-ci` trigger is built).
+ * Not available until M4-15: the dev tools have args and port variants (M4-07) but no runner or description yet, so
+ * main plans with every dev feature off (no plan offers one, and no `explain-ci` trigger is built).
  */
 const DEV_OFF: DevOffer = { ciFailure: false, handoff: false, status: false };
 
@@ -778,18 +778,21 @@ export class ChatTurns {
   #toolCall(turn: LiveTurn, call: ToolCallMessage): void {
     const deps = this.#deps;
     turn.startedSteps.add(call.step);
-    const traceId = turn.traces < LIMITS.tracesMax ? turn.traces++ : undefined;
+    // Only the tools the host runs get a trace line (the `chat:stream` trace lists built-ins); a dev tool before M4-15
+    // is refused by the host with the generic denial.
+    const tool = isRunnable(call.name) ? call.name : undefined;
+    const traceId = tool !== undefined && turn.traces < LIMITS.tracesMax ? turn.traces++ : undefined;
     const trace = (
       state: Extract<Stream, { kind: 'trace' }>['state'],
       ms: number | null,
       factId: number | null,
     ): void => {
-      if (traceId === undefined || this.#current !== turn) return;
+      if (traceId === undefined || tool === undefined || this.#current !== turn) return;
       deps.push({
         requestId: turn.requestId,
         kind: 'trace',
         traceId,
-        tool: call.name,
+        tool,
         source: 'builtin',
         state,
         ms,
@@ -803,6 +806,7 @@ export class ChatTurns {
       .then((handled) => {
         if (handled.kind === 'ignored' || this.#current !== turn) return;
         deps.worker.post(handled.reply);
+        if (handled.kind === 'refused') return;
         const ms = Math.min(Math.max(0, Math.round(deps.clock() - startedAt)), AI_WORKER_LIMITS.msMax);
         trace(handled.trace.status, ms, handled.trace.factId ?? null);
       })

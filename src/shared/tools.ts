@@ -1,11 +1,12 @@
-// Built-in AI tool arguments (SPEC §6.4 M2 rows, plan M2-13): one strict, bounded zod schema per tool. Shared because
+// Built-in AI tool arguments (SPEC §6.4 M2 rows, plan M2-13; dev tools M4-07): one strict, bounded zod schema per tool. Shared because
 // both sides check them: the worker port (`ai-worker.ts` `tool-call`) refuses a call whose args do not match its tool,
 // and main parses them again before running it (`main/ai-host/tools.ts`). M2-16 hands the same schemas to the model as
 // the tools' input schemas. No field is free-form beyond `remember_fact.text` (≤ `MEMORY_FACTS.textMax`, cleaned by
 // `cleanFactText` before the length check: NFC, invisible characters stripped).
 import { z } from 'zod';
-import { MEMORY_FACTS, TOP_PROCESSES_MAX, type BuiltinToolId } from '../content/ai.ts';
-import { cleanFactText } from './text.ts';
+import { MEMORY_FACTS, TOP_PROCESSES_MAX, type BuiltinToolId, type DevToolId, type TurnToolId } from '../content/ai.ts';
+import { HANDOFF_BODY_MAX, HANDOFF_TITLE_MAX } from '../content/dev.ts';
+import { cleanBlockText, cleanFactText } from './text.ts';
 
 /**
  * How a built-in tool call ended, as the chat trace line shows it (M2-21) and `chat:stream` carries it (M2-17):
@@ -60,6 +61,39 @@ export type BuiltinToolArgs<T extends BuiltinToolId> = z.infer<(typeof BUILTIN_T
 export type BuiltinToolCall = {
   [T in BuiltinToolId]: { readonly name: T; readonly args: BuiltinToolArgs<T> };
 }[BuiltinToolId];
+
+/**
+ * The dev-companion tools' arguments (M4-07, plan M4 Design → Shared). The port accepts their `tool-call`s; the tool
+ * host refuses them (no runner) and the chat plans with every dev feature off until M4-15 wires them, so no turn
+ * offers one yet. `draft_handoff` is an in-app action: its title and body only fill a draft card the user reads,
+ * edits and hands over with «Передати» (SPEC §7); main checks them again (secrets, caps) before anything is stored.
+ */
+export const DEV_TOOL_ARGS = {
+  get_dev_status: noArgs,
+  get_ci_failure: noArgs,
+  draft_handoff: z
+    .object({
+      title: z
+        .string()
+        .overwrite(cleanFactText)
+        .min(1)
+        .max(HANDOFF_TITLE_MAX)
+        .describe(`one-line task title, ≤ ${String(HANDOFF_TITLE_MAX)} characters`),
+      body: z
+        .string()
+        .overwrite(cleanBlockText)
+        .min(1)
+        .max(HANDOFF_BODY_MAX)
+        .describe(`the task for the coding agent in plain Markdown, ≤ ${String(HANDOFF_BODY_MAX)} characters`),
+    })
+    .strict(),
+} as const satisfies Record<DevToolId, z.ZodType>;
+
+/** Every tool a turn may offer (`TURN_TOOLS`): the port's `tool-call` is checked against these. */
+export const TURN_TOOL_ARGS = { ...BUILTIN_TOOL_ARGS, ...DEV_TOOL_ARGS } as const satisfies Record<
+  TurnToolId,
+  z.ZodType
+>;
 
 /**
  * What the model reads about each tool (M2-16 sends it with the args schema): when to use it, what it returns, units.

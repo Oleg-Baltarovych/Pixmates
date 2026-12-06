@@ -157,6 +157,8 @@ describe('dataBlock caps the length per kind', () => {
     mcp: MCP_LIMITS.resultMax,
     memory: UNTRUSTED_BLOCK_MAX,
     history: SAY_MAX,
+    'ci-log': CLIPBOARD_MAX,
+    'dev-status': TOOL_RESULT_MAX,
   };
 
   it.each(DATA_KINDS.map((k) => [k, caps[k]] as const))('%s → body ≤ %i, marked truncated', (kind, cap) => {

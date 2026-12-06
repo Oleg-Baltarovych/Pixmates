@@ -31,3 +31,19 @@ const INVISIBLE_ALL = new RegExp(`[${INVISIBLE_CLASS}]`, 'gu');
 export function cleanFactText(text: string): string {
   return text.normalize('NFC').replace(/\s+/gu, ' ').replace(INVISIBLE_ALL, '').replace(/ {2,}/gu, ' ').trim();
 }
+
+const INVISIBLE_BUT_TAB_LF = new RegExp(`(?![\t\n])[${INVISIBLE_CLASS}]`, 'gu');
+
+/**
+ * Multi-line text as a handoff body keeps it (M4-07, `draft_handoff`): NFC, CR / CRLF → LF, invisible characters
+ * (`INVISIBLE_CLASS`) removed but tab and LF, trailing spaces on each line and blank lines at both ends dropped. What
+ * the user sees on the draft card is exactly what Claude Code gets: no hidden text rides along.
+ */
+export function cleanBlockText(text: string): string {
+  return text
+    .normalize('NFC')
+    .replace(/\r\n?/gu, '\n')
+    .replace(INVISIBLE_BUT_TAB_LF, '')
+    .replace(/[^\S\n]+$/gmu, '')
+    .replace(/^\n+|\n+$/gu, '');
+}

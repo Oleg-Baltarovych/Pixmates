@@ -21,6 +21,10 @@ export const HOOK_DRAIN_MAX = 4 * MIB;
 export const HOOK_RATE = { burst: 30, perMin: 240 } as const satisfies RateLimit;
 /** The hooks JSON we generate sets `timeout` (seconds) so a stuck Pixmates never holds Claude Code. */
 export const HOOK_TIMEOUT_S = 2;
+/** Hook `tool_name` / `agent_type` kept only up to this length (charset `[A-Za-z0-9_:.-]`, ADR 018 §2); longer → null. */
+export const HOOK_NAME_MAX = 64;
+/** Hook `session_id` (a UUID today) refused above this length; main maps it to a slot and never stores it. */
+export const HOOK_SESSION_ID_MAX = 128;
 export const MCP_BODY_MAX = 64 * KIB;
 export const MCP_RATE = { burst: 10, perMin: 60 } as const satisfies RateLimit;
 /** MCP `say` text cap (chars) and its own rate (+ quiet hours), not the 10-min line gap (Q9). */

@@ -378,7 +378,7 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
           const handled = await host.handle(message);
           if (handled.kind === 'answered') {
             answers.push({
-              tool: message.name,
+              tool: handled.trace.tool,
               step: message.step,
               status: handled.trace.status,
               text: handled.reply.text,

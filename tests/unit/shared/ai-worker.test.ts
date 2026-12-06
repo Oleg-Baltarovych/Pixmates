@@ -4,6 +4,7 @@
 // `stopped{code: TurnFailure | 'aborted'}`, a code only, never SDK text.
 import { describe, expect, it } from 'vitest';
 import { MEMORY_FACTS, SAY_MAX, TOP_PROCESSES_MAX, TURN_FAILURES } from '../../../src/content/ai.ts';
+import { HANDOFF_TITLE_MAX } from '../../../src/content/dev.ts';
 import { AI_WORKER_LIMITS } from '../../../src/shared/limits.ts';
 import {
   apiKeySchema,
@@ -169,12 +170,28 @@ describe('parseWorkerToMain (worker messages are untrusted for main)', () => {
     args,
   });
 
-  it('checks each tool call against the tool’s own args schema (BUILTIN_TOOL_ARGS)', () => {
+  it('checks each tool call against the tool’s own args schema (TURN_TOOL_ARGS)', () => {
     expect(parseWorkerToMain(call('get_top_processes', { by: 'ram', limit: TOP_PROCESSES_MAX }))).toBeDefined();
     for (const name of ['get_system_summary', 'get_disk_usage', 'get_network_status']) {
       expect(parseWorkerToMain(call(name, {}))).toBeDefined();
     }
     expect(parseWorkerToMain(call('remember_fact', { text: 'Likes tea.' }))).toBeDefined();
+  });
+
+  it('carries the dev tools’ calls with their own args (M4-07; main refuses them until M4-15)', () => {
+    expect(parseWorkerToMain(call('get_dev_status', {}))).toMatchObject({ name: 'get_dev_status', args: {} });
+    expect(parseWorkerToMain(call('get_ci_failure', {}))).toMatchObject({ name: 'get_ci_failure', args: {} });
+    expect(parseWorkerToMain(call('draft_handoff', { title: ' Fix CI ', body: 'Lint fails.\r\n' }))).toMatchObject({
+      name: 'draft_handoff',
+      args: { title: 'Fix CI', body: 'Lint fails.' },
+    });
+    expect(parseWorkerToMain(call('get_ci_failure', { runId: 1 }))).toBeUndefined();
+    expect(parseWorkerToMain(call('get_dev_status', { verbose: true }))).toBeUndefined();
+    expect(parseWorkerToMain(call('draft_handoff', { title: 'x' }))).toBeUndefined();
+    expect(parseWorkerToMain(call('draft_handoff', { title: 'x', body: 'y', send: true }))).toBeUndefined();
+    expect(
+      parseWorkerToMain(call('draft_handoff', { title: 'x'.repeat(HANDOFF_TITLE_MAX + 1), body: 'y' })),
+    ).toBeUndefined();
   });
 
   it.each([

@@ -15,8 +15,22 @@
 import { CLIPBOARD_MAX, MCP_LIMITS, SAY_MAX, TOOL_RESULT_MAX, UNTRUSTED_BLOCK_MAX } from '../../content/ai.ts';
 import { cutText, INVISIBLE_CLASS } from '../../shared/text.ts';
 
-/** `history`: an earlier assistant reply replayed from storage whose turn was tainted (D-43; `main/ai/prompt.ts`). */
-export const DATA_KINDS = ['clipboard', 'window-title', 'tool-result', 'hook', 'mcp', 'memory', 'history'] as const;
+/**
+ * `history`: an earlier assistant reply replayed from storage whose turn was tainted (D-43; `main/ai/prompt.ts`).
+ * `ci-log`: the failed run's names + log tail (the `explain-ci` attachment and `get_ci_failure`); `dev-status`: the
+ * `get_dev_status` result (M4-07 kinds, used from M4-15).
+ */
+export const DATA_KINDS = [
+  'clipboard',
+  'window-title',
+  'tool-result',
+  'hook',
+  'mcp',
+  'memory',
+  'history',
+  'ci-log',
+  'dev-status',
+] as const;
 export type DataKind = (typeof DATA_KINDS)[number];
 
 /** Longest block body per kind, characters. */
@@ -28,6 +42,9 @@ const CAP: Record<DataKind, number> = {
   mcp: MCP_LIMITS.resultMax,
   memory: UNTRUSTED_BLOCK_MAX,
   history: SAY_MAX,
+  /** Names + labels first, then the tail (`CI_LOG_TAIL_MAX`): fits the clipboard block the budget floor counts (M4-06). */
+  'ci-log': CLIPBOARD_MAX,
+  'dev-status': TOOL_RESULT_MAX,
 };
 
 /**

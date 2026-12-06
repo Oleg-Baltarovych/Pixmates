@@ -1,0 +1,138 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`hooksSnippet > matches the snapshot (all 9 events, http handlers, timeout, bearer header) 1`] = `
+"{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:49731/hook/session-start",
+            "headers": {
+              "Authorization": "Bearer fake-dev-token_for-unit-tests_only-0000000000"
+            },
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:49731/hook/permission-request",
+            "headers": {
+              "Authorization": "Bearer fake-dev-token_for-unit-tests_only-0000000000"
+            },
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:49731/hook/notification",
+            "headers": {
+              "Authorization": "Bearer fake-dev-token_for-unit-tests_only-0000000000"
+            },
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:49731/hook/stop",
+            "headers": {
+              "Authorization": "Bearer fake-dev-token_for-unit-tests_only-0000000000"
+            },
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:49731/hook/stop-failure",
+            "headers": {
+              "Authorization": "Bearer fake-dev-token_for-unit-tests_only-0000000000"
+            },
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:49731/hook/post-tool-use-failure",
+            "headers": {
+              "Authorization": "Bearer fake-dev-token_for-unit-tests_only-0000000000"
+            },
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:49731/hook/subagent-start",
+            "headers": {
+              "Authorization": "Bearer fake-dev-token_for-unit-tests_only-0000000000"
+            },
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:49731/hook/subagent-stop",
+            "headers": {
+              "Authorization": "Bearer fake-dev-token_for-unit-tests_only-0000000000"
+            },
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:49731/hook/session-end",
+            "headers": {
+              "Authorization": "Bearer fake-dev-token_for-unit-tests_only-0000000000"
+            },
+            "timeout": 2
+          }
+        ]
+      }
+    ]
+  }
+}"
+`;
+
+exports[`mcpAddLine > matches the snapshot (real and masked) 1`] = `"claude mcp add --transport http pixmates http://127.0.0.1:49731/mcp --scope user --header "Authorization: Bearer fake-dev-token_for-unit-tests_only-0000000000""`;
+
+exports[`mcpAddLine > matches the snapshot (real and masked) 2`] = `"claude mcp add --transport http pixmates http://127.0.0.1:49731/mcp --scope user --header "Authorization: Bearer ••••••••""`;
