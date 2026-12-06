@@ -3,7 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AI_WORKER_LIMITS } from '../../../src/shared/limits.ts';
-import { SECRETS_FILE, keySlotOf, openSecrets } from '../../../src/main/storage/secrets.ts';
+import {
+  DEV_TOKEN_BYTES,
+  DEV_TOKEN_PATTERN,
+  SECRETS_FILE,
+  keySlotOf,
+  openSecrets,
+} from '../../../src/main/storage/secrets.ts';
 import type { SafeStorageLike } from '../../../src/main/storage/secrets.ts';
 
 /** A fake key: never a real one (rules: fake keys only). */
@@ -400,5 +406,178 @@ describe('reset (M2-23: the «Reset keys» recovery for a locked file)', () => {
     expect(secrets.reset()).toEqual({ ok: false, code: 'write-failed' });
     expect(secrets.locked()).toBe(true);
     expectClean(log);
+  });
+});
+
+describe('the dev token (plan M4-08, ADR 018 §5)', () => {
+  /** The token a result carries; fails the test when there is none. */
+  const tokenOf = (result: ReturnType<ReturnType<typeof openSecrets>['getOrCreateDevToken']>): string => {
+    if (!result.ok) throw new Error(`no token: ${result.code}`);
+    return result.token;
+  };
+  /** Every log line is tagged and holds none of the tokens (in any case). */
+  const expectNoToken = (log: ReturnType<typeof newLog>, tokens: readonly string[]): void => {
+    for (const [message] of log.mock.calls) {
+      expect(message).toMatch(/^\[secrets\] /u);
+      for (const token of tokens) expect(message.toLowerCase()).not.toContain(token.toLowerCase());
+    }
+  };
+
+  it('is created on first use: 32 random bytes as base64url, stored encrypted, the same after a reopen', () => {
+    const { secrets, log } = open();
+    expect(secrets.devTokenState()).toBe('available');
+    const token = tokenOf(secrets.getOrCreateDevToken());
+    expect(token).toMatch(DEV_TOKEN_PATTERN);
+    expect(Buffer.from(token, 'base64url')).toHaveLength(DEV_TOKEN_BYTES);
+    expect(Buffer.from(token, 'base64url').toString('base64url')).toBe(token);
+    expect(fileText()).not.toContain(token);
+    expect(JSON.parse(fileText())).toMatchObject({ version: 3, keys: { devToken: blobOf(token) } });
+    expect(tokenOf(secrets.getOrCreateDevToken())).toBe(token);
+    const again = open();
+    expect(tokenOf(again.secrets.getOrCreateDevToken())).toBe(token);
+    expect(log).toHaveBeenCalledOnce();
+    expect(again.log).not.toHaveBeenCalled();
+    expectNoToken(log, [token]);
+  });
+
+  it('two installs get different tokens', () => {
+    const first = tokenOf(open().secrets.getOrCreateDevToken());
+    rmSync(file());
+    expect(tokenOf(open().secrets.getOrCreateDevToken())).not.toBe(first);
+  });
+
+  it('rotate replaces the token, persists the new one and keeps the API keys', () => {
+    const { secrets, log } = open();
+    secrets.setKey('haiku', KEY);
+    const old = tokenOf(secrets.getOrCreateDevToken());
+    const rotated = tokenOf(secrets.rotateDevToken());
+    expect(rotated).toMatch(DEV_TOKEN_PATTERN);
+    expect(rotated).not.toBe(old);
+    expect(tokenOf(secrets.getOrCreateDevToken())).toBe(rotated);
+    const again = open().secrets;
+    expect(tokenOf(again.getOrCreateDevToken())).toBe(rotated);
+    expect(again.getKey('haiku')).toEqual({ kind: 'key', key: KEY });
+    expect(fileText()).not.toContain(old);
+    expect(fileText()).not.toContain(rotated);
+    expectNoToken(log, [old, rotated]);
+  });
+
+  it('rotate before any token exists creates one', () => {
+    const { secrets } = open();
+    const token = tokenOf(secrets.rotateDevToken());
+    expect(tokenOf(open().secrets.getOrCreateDevToken())).toBe(token);
+  });
+
+  it('without safeStorage: unavailable (no-secrets), nothing written; a stored token is not read either', () => {
+    safe.available = false;
+    const { secrets, log } = open();
+    expect(secrets.devTokenState()).toBe('no-secrets');
+    expect(secrets.getOrCreateDevToken()).toEqual({ ok: false, code: 'no-secrets' });
+    expect(secrets.rotateDevToken()).toEqual({ ok: false, code: 'no-secrets' });
+    expect(() => readFileSync(file())).toThrow();
+    expect(log).not.toHaveBeenCalled();
+    safe.available = true;
+    const token = tokenOf(secrets.getOrCreateDevToken());
+    safe.available = false;
+    expect(open().secrets.getOrCreateDevToken()).toEqual({ ok: false, code: 'no-secrets' });
+    safe.available = true;
+    expect(tokenOf(open().secrets.getOrCreateDevToken())).toBe(token);
+  });
+
+  it('an isEncryptionAvailable that throws counts as no safeStorage', () => {
+    safe.isEncryptionAvailable = () => {
+      throw new Error('not ready');
+    };
+    expect(open().secrets.devTokenState()).toBe('no-secrets');
+  });
+
+  it('a token that no longer decrypts (another user or machine) is replaced and logged without either token', () => {
+    const old = tokenOf(open().secrets.getOrCreateDevToken());
+    safe.failDecrypt = true;
+    const { secrets, log } = open();
+    const fresh = tokenOf(secrets.getOrCreateDevToken());
+    expect(fresh).not.toBe(old);
+    expect(log).toHaveBeenCalledOnce();
+    expect(log.mock.calls[0]?.[0]).toContain('replaced');
+    expectNoToken(log, [old, fresh]);
+  });
+
+  it('a stored blob that decrypts to something that is not a token is replaced', () => {
+    writeFileSync(file(), JSON.stringify({ version: 3, keys: { devToken: blobOf('short') } }));
+    const token = tokenOf(open().secrets.getOrCreateDevToken());
+    expect(token).toMatch(DEV_TOKEN_PATTERN);
+    expect(tokenOf(open().secrets.getOrCreateDevToken())).toBe(token);
+  });
+
+  it('an encrypt failure: write-failed, nothing written, the error text (which quotes the token) not logged', () => {
+    safe.failEncrypt = true;
+    const { secrets, log } = open();
+    expect(secrets.getOrCreateDevToken()).toEqual({ ok: false, code: 'write-failed' });
+    expect(() => readFileSync(file())).toThrow();
+    expect(log).toHaveBeenCalledOnce();
+    expect(log.mock.calls[0]?.[0]).not.toMatch(/encrypt failed for/u);
+    expectClean(log);
+  });
+
+  it('a disk failure: write-failed (never a throw), the token is not handed out unsaved', () => {
+    mkdirSync(`${file()}.tmp`);
+    const { secrets, log } = open();
+    expect(secrets.getOrCreateDevToken()).toEqual({ ok: false, code: 'write-failed' });
+    expect(secrets.rotateDevToken()).toEqual({ ok: false, code: 'write-failed' });
+    expect(() => readFileSync(file())).toThrow();
+    expectClean(log);
+  });
+
+  it('a locked file: locked, never overwritten; after «Reset keys» a token is created', () => {
+    const text = JSON.stringify({ version: 99, keys: { devToken: 'RkFLRTE=' } });
+    writeFileSync(file(), text);
+    const { secrets } = open();
+    expect(secrets.devTokenState()).toBe('locked');
+    expect(secrets.getOrCreateDevToken()).toEqual({ ok: false, code: 'locked' });
+    expect(secrets.rotateDevToken()).toEqual({ ok: false, code: 'locked' });
+    expect(fileText()).toBe(text);
+    expect(secrets.reset()).toEqual({ ok: true });
+    expect(tokenOf(secrets.getOrCreateDevToken())).toMatch(DEV_TOKEN_PATTERN);
+  });
+
+  it('«Reset keys» of a readable file removes the API keys and keeps the token', () => {
+    const { secrets } = open();
+    secrets.setKey('haiku', KEY);
+    const token = tokenOf(secrets.getOrCreateDevToken());
+    expect(secrets.reset()).toEqual({ ok: true });
+    const again = open().secrets;
+    expect(again.hasKey('haiku')).toBe(false);
+    expect(tokenOf(again.getOrCreateDevToken())).toBe(token);
+  });
+
+  it('clearKey leaves the token alone', () => {
+    const { secrets } = open();
+    secrets.setKey('haiku', KEY);
+    const token = tokenOf(secrets.getOrCreateDevToken());
+    expect(secrets.clearKey('haiku')).toEqual({ ok: true });
+    expect(tokenOf(open().secrets.getOrCreateDevToken())).toBe(token);
+  });
+
+  it('a v2 file is read (keys kept, no token) and the first save writes v3', () => {
+    writeFileSync(
+      file(),
+      JSON.stringify({
+        version: 2,
+        keys: { anthropic: blobOf(KEY), 'openai-compatible': { blob: blobOf(OTHER_KEY), origin: ORIGIN } },
+      }),
+    );
+    const { secrets, log } = open();
+    expect(secrets.locked()).toBe(false);
+    expect(secrets.getKey('haiku')).toEqual({ kind: 'key', key: KEY });
+    const token = tokenOf(secrets.getOrCreateDevToken());
+    expect(JSON.parse(fileText())).toMatchObject({ version: 3, keys: { devToken: blobOf(token) } });
+    const again = open().secrets;
+    expect(again.getKey('openai-compatible', ORIGIN)).toEqual({ kind: 'key', key: OTHER_KEY });
+    expectNoToken(log, [token]);
+  });
+
+  it('a v2 file holding a devToken is not a v2 file: locked', () => {
+    writeFileSync(file(), JSON.stringify({ version: 2, keys: { devToken: blobOf('A'.repeat(43)) } }));
+    expect(open().secrets.devTokenState()).toBe('locked');
   });
 });

@@ -10,8 +10,13 @@
 // and the destination whose data disclosure the user acknowledged: an origin exactly as `destinationOf` gives it,
 // compared with `===` only (M2-10/11 review; a loopback destination needs none and main stores null for it, so any
 // change of destination asks again). A v1 file migrates by adding the `ai` defaults; each `ai` field falls back alone.
+// v3 (plan M4-08, ADR 018 / 019) adds `dev`: the dev companion's toggles (all off), the listener's port (chosen once
+// by binding port 0 at the first enable, M4-09; null until then) and the repo the user picked (drive-letter absolute
+// path in canonical form + the `owner/name` slug `gh repo view` gave; null until picked). A v1 or v2 file migrates by
+// adding the `dev` defaults; each `dev` field falls back alone (a repo with a bad path or slug falls back to null as
+// a whole). The dev token is not here: it lives in `secrets.ts` (`devToken`).
 import { copyFileSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import { ipcMain } from 'electron';
 import Store from 'electron-store';
 import { z } from 'zod';
@@ -31,7 +36,7 @@ import { PACK_ID } from '../../shared/pack.ts';
 import type { StoragePersistence } from './persistence.ts';
 
 /** Bump with a migration in `MIGRATIONS` from the previous version (v1 is the first, anything older is unusable). */
-export const SETTINGS_VERSION = 2;
+export const SETTINGS_VERSION = 3;
 /**
  * Raw object of version N → the shape of version N + 1, keyed by N. Fields stay untrusted: `readFields` validates
  * them after the last step.
@@ -39,6 +44,8 @@ export const SETTINGS_VERSION = 2;
 const MIGRATIONS: Readonly<Record<number, (raw: Record<string, unknown>) => Record<string, unknown>>> = {
   // v1 → v2: `ai` is new; its defaults come from the schema.
   1: (raw) => raw,
+  // v2 → v3: `dev` is new; its defaults come from the schema.
+  2: (raw) => raw,
 };
 /** Oldest version a file can be migrated from. */
 const OLDEST_VERSION = 1;
@@ -70,12 +77,57 @@ const aiSchema = z.object({
   disclosureAck: destinationSchema.nullable().default(null),
 });
 
+/** Longest repo path kept (a folder dialog path; Windows long paths beyond this are not supported for the repo). */
+export const REPO_PATH_MAX = 1024;
+/** GitHub caps an owner at 39 characters and a repo name at 100: a slug past this is not one. */
+export const REPO_SLUG_MAX = 140;
+/** Highest TCP port. */
+const PORT_MAX = 0xffff;
+/** A drive-letter absolute path (`C:\…`): no UNC (`\\host`), device (`\\?\`) or relative path. */
+const DRIVE_ABSOLUTE = /^[A-Za-z]:\\/u;
+
+/**
+ * The picked repo's folder: drive-letter absolute, already canonical (`win32.resolve` leaves it unchanged: no `..`,
+ * `/`, doubled or trailing separators), no NUL. git gets it as `-C <path>` (ADR 019 §2).
+ */
+const repoPathSchema = z
+  .string()
+  .min(3)
+  .max(REPO_PATH_MAX)
+  .refine((value) => DRIVE_ABSOLUTE.test(value) && !value.includes('\0') && win32.resolve(value) === value, {
+    message: 'not a canonical drive-absolute path',
+  });
+
+/** `owner/name` as `gh repo view --json nameWithOwner` gives it (ADR 019 §1); `.` and `..` are not names. */
+export const repoSlugSchema = z
+  .string()
+  .max(REPO_SLUG_MAX)
+  .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u)
+  .refine((value) => value.split('/').every((part) => part !== '.' && part !== '..'), { message: 'dot segment' });
+
+/** Each field has its own default, so a bad one falls back alone (`readFields`). */
+const devSchema = z.object({
+  /** Claude Code hooks route on (ADR 018 §2). */
+  hooks: z.boolean().default(false),
+  /** MCP route on (ADR 018 §3). */
+  mcp: z.boolean().default(false),
+  /** git / GitHub Actions watcher on (ADR 019). */
+  ci: z.boolean().default(false),
+  /** Proactive notices in the bubble (ADR 017 §1 reuse). */
+  notices: z.boolean().default(false),
+  /** The listener's port, chosen once by binding port 0 at the first enable (ADR 018 §1); null until then. */
+  port: z.int().min(1).max(PORT_MAX).nullable().default(null),
+  /** The repo the user picked (ADR 019 §1); null = none, git/CI features hidden. */
+  repo: z.object({ path: repoPathSchema, slug: repoSlugSchema }).strict().nullable().default(null),
+});
+
 const settingsSchema = z.object({
   /** Pack id of the character on stage; whether that pack still exists is the registry's call, not this file's. */
   activeCharacter: z.string().regex(PACK_ID).default(DEFAULT_CHARACTER),
   sizePreset: sizePreset.default(DEFAULT_SIZE_PRESET),
   layer: z.enum(LAYERS).default(DEFAULT_LAYER),
   ai: aiSchema.default(aiSchema.parse({})),
+  dev: devSchema.default(devSchema.parse({})),
 });
 
 export type Settings = z.infer<typeof settingsSchema>;
@@ -271,20 +323,30 @@ function migrateFrom(version: number, raw: Record<string, unknown>): Record<stri
   return migrated;
 }
 
+/** The sections read field by field (`readFields`). */
+const SECTIONS = { ai: aiSchema.shape, dev: devSchema.shape } as const satisfies Record<
+  string,
+  Readonly<Record<string, z.ZodType>>
+>;
+
 /**
- * Each field on its own, one object level deep (`ai.*`): one that fails its schema gets its default. Only schema keys
- * are named, never values; unknown keys are dropped.
+ * Each field on its own, one object level deep (`ai.*`, `dev.*`): one that fails its schema gets its default. Only
+ * schema keys are named, never values; unknown keys are dropped.
  */
 function readFields(raw: Record<string, unknown>): { settings: Settings; invalid: string[] } {
-  // An `ai` object is read field by field; anything else in its place is one invalid field.
-  const nested = isRecord(raw['ai']) ? validFields(aiSchema.shape, raw['ai'], 'ai.') : undefined;
+  // A section object is read field by field; anything else in its place is one invalid field.
+  const nested = Object.entries(SECTIONS).flatMap(([name, shape]) => {
+    const value = raw[name];
+    return isRecord(value) ? [{ name, ...validFields(shape, value, `${name}.`) }] : [];
+  });
+  const sectionNames = new Set(nested.map(({ name }) => name));
   const top = validFields(
     settingsSchema.shape,
-    nested === undefined ? raw : Object.fromEntries(Object.entries(raw).filter(([key]) => key !== 'ai')),
+    Object.fromEntries(Object.entries(raw).filter(([key]) => !sectionNames.has(key))),
     '',
   );
-  const invalid = [...top.invalid, ...(nested?.invalid ?? [])];
-  const valid = nested === undefined ? top.valid : { ...top.valid, ai: nested.valid };
+  const invalid = [...top.invalid, ...nested.flatMap((section) => section.invalid)];
+  const valid = { ...top.valid, ...Object.fromEntries(nested.map(({ name, valid: fields }) => [name, fields])) };
   // Every field left passed its own schema, and the objects add no cross-field rule, so this cannot throw.
   return { settings: settingsSchema.parse(valid), invalid };
 }

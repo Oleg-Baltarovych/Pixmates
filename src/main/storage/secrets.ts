@@ -16,6 +16,16 @@
 // Protection: DPAPI binds a blob to this Windows user, so any process running as the same user can decrypt it (SPEC
 // §10). The file `mode 0o600` is no protection on NTFS (Node ignores it there); it only matters elsewhere. Writes are
 // durable: temp file written and fsynced, then renamed over the old one.
+// v3 (plan M4-08, ADR 018 §5) adds the dev companion's token, slot `devToken`: one per install, `DEV_TOKEN_BYTES`
+// random bytes as base64url, encrypted like a key. `getOrCreateDevToken` makes it on first use (the first enable of
+// hooks or MCP) and `rotateDevToken` replaces it («Rotate token»); both refuse without `safeStorage` (the dev servers
+// then cannot be enabled, the reason shown) or with a locked file. A stored token that no longer decrypts (another
+// Windows user or machine) or is not a token is replaced on the next `getOrCreateDevToken` (logged): Claude Code's
+// configs must be copied again either way. The token goes to the listener and the clipboard writer in main only, never
+// over IPC (the settings page shows masked snippets) and never into a log. «Reset keys» of a readable file removes
+// the API keys and keeps the token (it is not an AI key; rotating is its own action); a locked file moves aside whole.
+// A v2 file is read as v3 with no token.
+import { randomBytes } from 'node:crypto';
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -25,8 +35,11 @@ import { apiKeySchema, destinationOf } from '../../shared/ai-worker.ts';
 export const SECRETS_FILE = 'secrets.json';
 /** Where «Reset keys» moves a file this version cannot use (M2-23); an older backup is replaced. */
 export const SECRETS_BACKUP_FILE = `${SECRETS_FILE}.bak`;
-/** v2: the custom endpoint's entry is `{ blob, origin }` (v1: a bare blob, read with that entry dropped). */
-const SECRETS_VERSION = 2;
+/**
+ * v3: `devToken` (M4-08). v2: the custom endpoint's entry is `{ blob, origin }` (v1: a bare blob, read with that entry
+ * dropped).
+ */
+const SECRETS_VERSION = 3;
 /**
  * A few base64 blobs; a larger main file is not this file and is not read (there is no journal sidecar: the size
  * gate is on `secrets.json` itself).
@@ -36,6 +49,10 @@ const SECRETS_MAX_BYTES = 64 * 1024;
 const BLOB_MAX_CHARS = 8 * 1024;
 
 export const KEY_SLOTS = ['anthropic', 'openai-compatible'] as const;
+/** Random bytes in the dev token (ADR 018 §5): 43 base64url characters. */
+export const DEV_TOKEN_BYTES = 32;
+/** The dev token exactly as `getOrCreateDevToken` makes it: `DEV_TOKEN_BYTES` bytes, base64url without padding. */
+export const DEV_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
 export type KeySlot = (typeof KEY_SLOTS)[number];
 
 const SLOT_OF: Readonly<Record<PresetId, KeySlot | null>> = {
@@ -77,6 +94,17 @@ export type SetKeyResult =
 
 export type ClearKeyResult = { readonly ok: true } | { readonly ok: false; readonly code: WriteRefusal };
 
+/**
+ * Whether the dev token can be made or read now: `no-secrets` = `safeStorage` cannot encrypt (the dev servers cannot
+ * be enabled); `locked` = the file is there but this version cannot use it («Reset keys» first).
+ */
+export type DevTokenState = 'available' | 'no-secrets' | 'locked';
+
+/** The token is for the listener and the clipboard writer in main only: never logged, never sent over IPC. */
+export type DevTokenResult =
+  | { readonly ok: true; readonly token: string }
+  | { readonly ok: false; readonly code: 'no-secrets' | 'locked' | 'write-failed' };
+
 /** `write-failed`: the file could not be moved aside (or the empty set not written); nothing changed. */
 export type ResetResult = { readonly ok: true } | { readonly ok: false; readonly code: 'write-failed' };
 
@@ -105,9 +133,16 @@ export interface SecretsStore {
   /**
    * «Reset keys» (M2-23, the user confirmed): a locked file is moved to `SECRETS_BACKUP_FILE` (replacing an older one,
    * which is restored when the move fails)
-   * and the store starts empty; a readable file has every key removed (a readable key is never copied aside).
+   * and the store starts empty; a readable file has every API key removed (a readable key is never copied aside) and
+   * keeps the dev token.
    */
   reset(): ResetResult;
+  /** Whether the dev token can be made or read now (the dev servers' enable check, ADR 018 §5). */
+  devTokenState(): DevTokenState;
+  /** The stored dev token, or a new one saved first (none yet, or the stored one is unreadable). */
+  getOrCreateDevToken(): DevTokenResult;
+  /** «Rotate token»: a new token replaces the stored one (saved before it is returned). */
+  rotateDevToken(): DevTokenResult;
 }
 
 export interface SecretsOptions {
@@ -126,19 +161,27 @@ const keyOriginSchema = z
   .string()
   .refine((value) => value.startsWith('https:') && destinationOf(value) === value, { message: 'not an https origin' });
 const customEntrySchema = z.object({ blob: blobSchema, origin: keyOriginSchema }).strict();
+const v2KeysSchema = z
+  .object({ anthropic: blobSchema.optional(), 'openai-compatible': customEntrySchema.optional() })
+  .strict();
 const fileSchema = z
   .object({
     version: z.literal(SECRETS_VERSION),
-    keys: z.object({ anthropic: blobSchema.optional(), 'openai-compatible': customEntrySchema.optional() }).strict(),
+    keys: v2KeysSchema.extend({ devToken: blobSchema.optional() }).strict(),
   })
   .strict();
+const fileSchemaV2 = z.object({ version: z.literal(2), keys: v2KeysSchema }).strict();
 const fileSchemaV1 = z.object({ version: z.literal(1), keys: z.partialRecord(z.enum(KEY_SLOTS), blobSchema) }).strict();
 const versionSchema = z.object({ version: z.int() });
 
 interface Entries {
   readonly anthropic?: string | undefined;
   readonly 'openai-compatible'?: { readonly blob: string; readonly origin: string } | undefined;
+  readonly devToken?: string | undefined;
 }
+
+type StoredToken =
+  { readonly kind: 'token'; readonly token: string } | { readonly kind: 'none' } | { readonly kind: 'unreadable' };
 
 type FileRead =
   | { readonly kind: 'ok'; readonly entries: Entries }
@@ -188,13 +231,60 @@ export function openSecrets({ dir, log, safeStorage, renameSync: rename = rename
     } catch (error) {
       report(`not saved (${errorCode(error)})`);
       if (fd !== undefined) closeQuietly(fd);
-      rmSync(tmp, { force: true });
+      removeQuietly(tmp);
       return false;
     }
   };
 
+  const devTokenState = (): DevTokenState => {
+    if (locked !== undefined) return 'locked';
+    return available() ? 'available' : 'no-secrets';
+  };
+
+  /** The stored token, or why there is none to use (`unreadable`: it is there but does not decrypt to a token). */
+  const readDevToken = (): StoredToken => {
+    const blob = entries.devToken;
+    if (blob === undefined) return { kind: 'none' };
+    let plain: string;
+    try {
+      plain = safeStorage.decryptString(Buffer.from(blob, 'base64'));
+    } catch {
+      return { kind: 'unreadable' };
+    }
+    return DEV_TOKEN_PATTERN.test(plain) ? { kind: 'token', token: plain } : { kind: 'unreadable' };
+  };
+
+  /** A new token, encrypted and saved before it is returned. */
+  const createDevToken = (why: string): DevTokenResult => {
+    const token = randomBytes(DEV_TOKEN_BYTES).toString('base64url');
+    let blob: string;
+    try {
+      blob = safeStorage.encryptString(token).toString('base64');
+    } catch {
+      report('devToken not encrypted');
+      return { ok: false, code: 'write-failed' };
+    }
+    if (!save({ ...entries, devToken: blob })) return { ok: false, code: 'write-failed' };
+    report(`devToken ${why}`);
+    return { ok: true, token };
+  };
+
   return {
     state: () => (available() ? 'available' : 'no-secrets'),
+    devTokenState,
+    getOrCreateDevToken() {
+      const state = devTokenState();
+      if (state !== 'available') return { ok: false, code: state };
+      const stored = readDevToken();
+      if (stored.kind === 'none') return createDevToken('created');
+      if (stored.kind === 'unreadable') return createDevToken('could not be read: replaced (copy the configs again)');
+      return { ok: true, token: stored.token };
+    },
+    rotateDevToken() {
+      const state = devTokenState();
+      if (state !== 'available') return { ok: false, code: state };
+      return createDevToken('rotated');
+    },
     hasKey(preset, destination) {
       const slot = keySlotOf(preset);
       return slot !== null && blobFor(slot, destination) !== undefined;
@@ -256,8 +346,8 @@ export function openSecrets({ dir, log, safeStorage, renameSync: rename = rename
     locked: () => locked !== undefined,
     reset() {
       if (locked === undefined) {
-        if (Object.values(entries).every((entry) => entry === undefined)) return { ok: true };
-        if (!save({})) return { ok: false, code: 'write-failed' };
+        if (KEY_SLOTS.every((slot) => entries[slot] === undefined)) return { ok: true };
+        if (!save({ devToken: entries.devToken })) return { ok: false, code: 'write-failed' };
         reported.clear();
         report('reset: every key removed');
         return { ok: true };
@@ -341,11 +431,22 @@ function readFile(path: string, report: (why: string) => void): FileRead {
   }
   const current = fileSchema.safeParse(json);
   if (current.success) return { kind: 'ok', entries: current.data.keys };
+  const v2 = fileSchemaV2.safeParse(json);
+  if (v2.success) return { kind: 'ok', entries: v2.data.keys };
   const v1 = fileSchemaV1.safeParse(json);
   if (!v1.success) return lockedBecause('has an unknown shape');
   const { anthropic, 'openai-compatible': custom } = v1.data.keys;
   if (custom !== undefined) report('openai-compatible key has no saved endpoint (version 1): dropped, set it again');
   return { kind: 'ok', entries: anthropic === undefined ? {} : { anthropic } };
+}
+
+/** Removes a leftover temp file; a failure (a directory in its place) is already reported through the write error. */
+function removeQuietly(target: string): void {
+  try {
+    rmSync(target, { force: true });
+  } catch {
+    // Nothing more to do: the save already failed and was logged.
+  }
 }
 
 function closeQuietly(fd: number): void {

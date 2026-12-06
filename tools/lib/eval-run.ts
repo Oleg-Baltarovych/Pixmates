@@ -287,6 +287,8 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
         dailyTokenBudget: c.setup.budget.limit ?? DAILY_TOKEN_BUDGET,
         disclosureAck: PROVIDER_PRESETS[target.preset].kind === 'cloud' ? PROVIDER_PRESETS.haiku.destination : null,
       },
+      // The settings v3 defaults (dev companion off); the eval runs no listener.
+      dev: { hooks: false, mcp: false, ci: false, notices: false, port: null, repo: null },
     };
     const keyRead = (): KeyRead => {
       if (c.setup.provider === 'no-secrets') return { kind: 'no-secrets' };
