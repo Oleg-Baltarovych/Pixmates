@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { CHAT_EMOTIONS } from '../../../src/content/ai-actions.ts';
 import { THROTTLE, USER_IDLE_SLEEP_MS } from '../../../src/content/behavior.ts';
 import { DEV_REACTIONS, DEV_SLOTS_MAX } from '../../../src/content/dev.ts';
-import { AGENT_KINDS, CI_KINDS, NOTIFY_LEVELS, type DevSignal } from '../../../src/core/dev/signals.ts';
+import { AGENT_KINDS, CI_KINDS, NOTIFY_LEVELS, reactionKeyOf, type DevSignal } from '../../../src/core/dev/signals.ts';
 import { SPRITE_FRAME_HEIGHT_ART } from '../../../src/content/stage.ts';
 import { nextFloat } from '../../../src/core/rng.ts';
 import { ANIM_NAME_MAX } from '../../../src/shared/limits.ts';
@@ -371,8 +371,9 @@ function silencedMismatch({ now, event, result }: Entry, before: CoreState): str
 }
 
 /**
- * Dev notices (M4-04): at most one per step, only for a dev signal; a character line only when the line gap and quiet
- * hours allowed it before the step, and it stamps `lastLineAt`; agent words never stamp it.
+ * Dev notices (M4-04): at most one per step, only for a dev signal; a character line only when the line gap (unless its
+ * row is `gapExempt`, D-51) and quiet hours allowed it before the step, and it stamps `lastLineAt`; agent words never
+ * stamp it.
  */
 function noticeMismatch({ now, event, result }: Entry, before: CoreState): string | null {
   const told = effectsOf(result.effects, 'Notice');
@@ -384,8 +385,33 @@ function noticeMismatch({ now, event, result }: Entry, before: CoreState): strin
   const agentWords = notice.notice.kind === 'quote' || notice.notice.kind === 'notify';
   if (agentWords) return stamped ? `agent words stamped the line gap at ${String(now)}` : null;
   const rules = { ...THROTTLE, tzOffsetMin: before.world.tzOffsetMin };
-  if (!lineVerdict(before.throttle.lastLineAt, now, rules).ok) return `line inside the gap at ${String(now)}`;
+  const key = reactionKeyOf(event.signal);
+  const exempt = key !== null && DEV_REACTIONS[key].gapExempt;
+  const since = exempt ? null : before.throttle.lastLineAt;
+  if (!lineVerdict(since, now, rules).ok) return `line inside the gap or quiet hours at ${String(now)}`;
   return result.state.throttle.lastLineAt === now ? null : `line not stamped at ${String(now)}`;
+}
+
+const silencedAt = ({ presence, behavior }: CoreState): boolean =>
+  !presence.shown || behavior.kind === 'hidden' || presence.away !== null;
+
+/**
+ * Mood (M4-04 review): the active character's `PersistMood` (a switch's commit aside) comes at most once per step, never
+ * while hidden or away before or after it, and only from a reaction shown in that step — a reaction entered now
+ * (petting, or a dev reaction live or dequeued) or a dev mark over an open chat. So a dev signal that is queued, dropped
+ * or silenced moves no mood; `silencedMismatch` alone covers only the dev event's own step.
+ */
+function moodMismatch({ now, event, result }: Entry, before: CoreState): string | null {
+  if (effectsOf(result.effects, 'CommitSwitch').length > 0) return null;
+  const persisted = effectsOf(result.effects, 'PersistMood');
+  if (persisted.length === 0) return null;
+  const after = result.state;
+  const at = `${after.behavior.kind} after ${event.type} at ${String(now)}`;
+  if (persisted.length > 1) return `${String(persisted.length)} PersistMoods: ${at}`;
+  if (silencedAt(before) || silencedAt(after)) return `PersistMood while hidden or away: ${at}`;
+  const entered = after.behavior.kind === 'react' && after.behavior.since === now;
+  const marked = event.type === 'dev' && after.chat !== null;
+  return entered || marked ? null : `PersistMood without a reaction shown: ${at}`;
 }
 
 /** Replays the net `SetSensing`s from the start's cadence: after every step it must equal `sensingOf` the state. */
@@ -466,7 +492,11 @@ describe('fuzz: invariants after every step', () => {
         if (behavior.kind === 'react') reactionsSeen.add(behavior.reaction);
         for (const told of effectsOf(entry.result.effects, 'Notice')) noticesSeen.add(told.notice.kind);
         const problem =
-          broken(entry) ?? sensing(entry) ?? silencedMismatch(entry, before) ?? noticeMismatch(entry, before);
+          broken(entry) ??
+          sensing(entry) ??
+          silencedMismatch(entry, before) ??
+          noticeMismatch(entry, before) ??
+          moodMismatch(entry, before);
         if (problem !== null && failures.length < 5) failures.push(problem);
       },
     );

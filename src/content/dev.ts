@@ -78,6 +78,11 @@ export interface DevReaction {
   readonly cooldownMs: number;
   readonly scope: 'slot' | 'global';
   readonly line: DevLineMoment | null;
+  /**
+   * The row's line skips the global line gap (D-51: a red CI must not be lost to an earlier line); quiet hours, hidden
+   * and away still drop it, and it still stamps the gap for the lines after it.
+   */
+  readonly gapExempt: boolean;
   /** Wakes a character asleep from user idle for the reaction (false = dropped while it sleeps; lock / suspend never). */
   readonly wakes: boolean;
   /** Extra dedup the core applies besides the cooldown: red once per run id, green only after a red. */
@@ -97,6 +102,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 10 * MIN,
     scope: 'global',
     line: null,
+    gapExempt: false,
     wakes: false,
     dedup: 'none',
   },
@@ -108,6 +114,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 60 * SEC,
     scope: 'slot',
     line: null,
+    gapExempt: false,
     wakes: true,
     dedup: 'none',
   },
@@ -119,6 +126,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 90 * SEC,
     scope: 'slot',
     line: null,
+    gapExempt: false,
     wakes: true,
     dedup: 'none',
   },
@@ -130,6 +138,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 120 * SEC,
     scope: 'slot',
     line: null,
+    gapExempt: false,
     wakes: true,
     dedup: 'none',
   },
@@ -141,6 +150,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 5 * MIN,
     scope: 'slot',
     line: 'helpers',
+    gapExempt: false,
     wakes: true,
     dedup: 'none',
   },
@@ -152,6 +162,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 10 * MIN,
     scope: 'global',
     line: null,
+    gapExempt: false,
     wakes: false,
     dedup: 'none',
   },
@@ -163,6 +174,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 5 * MIN,
     scope: 'global',
     line: null,
+    gapExempt: false,
     wakes: false,
     dedup: 'none',
   },
@@ -174,6 +186,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 0,
     scope: 'global',
     line: 'ciRed',
+    gapExempt: true,
     wakes: true,
     dedup: 'run',
   },
@@ -185,6 +198,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 0,
     scope: 'global',
     line: 'ciGreen',
+    gapExempt: false,
     wakes: true,
     dedup: 'after-red',
   },
@@ -196,6 +210,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 10 * SEC,
     scope: 'global',
     line: 'handoffTaken',
+    gapExempt: false,
     wakes: true,
     dedup: 'none',
   },
@@ -207,6 +222,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 5 * SEC,
     scope: 'global',
     line: null,
+    gapExempt: false,
     wakes: true,
     dedup: 'none',
   },
@@ -218,6 +234,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 20 * SEC,
     scope: 'global',
     line: null,
+    gapExempt: false,
     wakes: true,
     dedup: 'none',
   },
@@ -229,6 +246,7 @@ export const DEV_REACTIONS = {
     cooldownMs: 30 * SEC,
     scope: 'global',
     line: null,
+    gapExempt: false,
     wakes: true,
     dedup: 'none',
   },

@@ -7,8 +7,9 @@
 // the row's mark shows and the body stays in the chat (Q3). Otherwise it runs at its row's priority: it preempts a
 // lower state (a sleeper wakes for it and sleeps again after; an open menu's window closes as main sees the core leave
 // `menu`), or waits in the dedup queue (one per row, the newest wins) for up to `DEV_PENDING_MAX_AGE_MS`.
-// A signal that is not dropped also asks for its `Notice` (`notices.ts`: line gap / quiet hours) and, when fresh,
-// moves mood by `DEV_MOOD` (`mood.ts`, M4-04). Seam: M4-05's `ciStep` emits the `ci` signals (its `WatchedRunId`
+// A signal that is not dropped also asks for its `Notice` (`notices.ts`: line gap / quiet hours) on arrival; its mood
+// delta (`DEV_MOOD`, `mood.ts`, M4-04) applies when the reaction shows — live, dequeued or as the mark over a chat —
+// together with the cooldown stamp, so a reaction queued twice moves mood once. Seam: M4-05's `ciStep` emits the `ci` signals (its `WatchedRunId`
 // narrows `RunId`).
 import { NEUTRAL } from '../../content/ai-actions.ts';
 import { PRIORITY } from '../../content/behavior.ts';
@@ -163,9 +164,9 @@ function animOf(state: CoreState, signal: DevSignal, row: DevReaction): AnimName
 
 /**
  * Enters the reaction without asking (the caller arbitrated and checked the cooldown): stops a walk at its live stride
- * x, shows the anim front-facing with the row's mark for `holdMs`, stamps the fire, wakes the core at the end; the
- * interrupted rest resumes after it as after a cursor reaction (a sleeper resumes idle, then `settle` puts it back to
- * sleep while the user is still idle).
+ * x, shows the anim front-facing with the row's mark for `holdMs`, stamps the fire and moves mood (`moveMood`), wakes
+ * the core at the end; the interrupted rest resumes after it as after a cursor reaction (a sleeper resumes idle, then
+ * `settle` puts it back to sleep while the user is still idle).
  */
 export function enterDevReaction(state: CoreState, reacting: Reacting, now: number): StepResult {
   const row = rowOf(reacting);
@@ -175,9 +176,11 @@ export function enterDevReaction(state: CoreState, reacting: Reacting, now: numb
   const { y } = state.pos;
   const effects: Effect[] = [{ type: 'Show', anim, facing: 'front', playback: 'fwd', motion: { kind: 'still', x, y } }];
   if (row.mark !== null) effects.push({ type: 'Fx', mark: row.mark, untilMs: until });
+  const moved = moveMood(state, reacting.signal, now);
+  effects.push(...moved.effects);
   return {
     state: {
-      ...state,
+      ...moved.state,
       pos: { ...state.pos, x },
       behavior: {
         kind: 'react',
@@ -195,13 +198,17 @@ export function enterDevReaction(state: CoreState, reacting: Reacting, now: numb
   };
 }
 
-/** Chat open (Q3): the row's mark over the chat body for `holdMs`, counted as the fire; no mark = nothing to show. */
+/**
+ * Chat open (Q3): the row's mark over the chat body for `holdMs`, counted as the fire and moving mood; no mark =
+ * nothing to show, no fire, no mood.
+ */
 function markOnly(state: CoreState, reacting: Reacting, now: number): StepResult {
   const { mark, holdMs } = rowOf(reacting);
   if (mark === null) return { state, effects: NOTHING };
+  const moved = moveMood(state, reacting.signal, now);
   return {
-    state: { ...state, dev: fire(state.dev, reacting, now) },
-    effects: [{ type: 'Fx', mark, untilMs: now + holdMs }],
+    state: { ...moved.state, dev: fire(state.dev, reacting, now) },
+    effects: [{ type: 'Fx', mark, untilMs: now + holdMs }, ...moved.effects],
   };
 }
 
@@ -230,7 +237,8 @@ function show(state: CoreState, reacting: Reacting, now: number): StepResult {
 /**
  * A `dev` event (plan M4 Design → Core): record its facts, then drop it (no reaction row, silenced, or a sleeper it
  * must not wake) or tell its notice (`notices.ts`: character lines only when fresh, agent words even while the body
- * cools down). A fresh reaction (news, cooled down) then moves mood (`mood.ts`) and shows; a stale one shows nothing.
+ * cools down). A fresh reaction (news, cooled down) then shows — or queues, its mood moving only when it plays; a
+ * stale one shows nothing.
  */
 export function onDev(state: CoreState, signal: DevSignal, now: number): StepResult {
   const recorded = record(state.dev, signal, now);
@@ -240,9 +248,8 @@ export function onDev(state: CoreState, signal: DevSignal, now: number): StepRes
   const fresh = recorded.news && cooled(noted.dev, reacting, now);
   const told = tell(noted, signal, fresh, now);
   if (!fresh) return told;
-  const moved = moveMood(told.state, signal, now);
-  const shown = show(moved.state, reacting, now);
-  return { state: shown.state, effects: [...told.effects, ...moved.effects, ...shown.effects] };
+  const shown = show(told.state, reacting, now);
+  return { state: shown.state, effects: [...told.effects, ...shown.effects] };
 }
 
 // --- the queue ------------------------------------------------------------------------------------------------------

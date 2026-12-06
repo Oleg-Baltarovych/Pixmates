@@ -2,7 +2,9 @@
 // taken, agent quotes and notifications — waits out quiet hours (dropped, not queued); the body reaction still plays.
 // Quiet hours come from content until the M5 settings (`THROTTLE.quietHours`), so this file sets a window there.
 import { describe, expect, it, vi } from 'vitest';
+import { THROTTLE } from '../../../src/content/behavior.ts';
 import { step } from '../../../src/core/behavior/engine.ts';
+import { isQuietHours } from '../../../src/core/behavior/throttle.ts';
 import type { DevSignal } from '../../../src/core/dev/signals.ts';
 import type { CoreEvent, CoreState, Effect } from '../../../src/core/types.ts';
 import { makeCharacter, makeCoreState, makeWorld } from '../../fixtures/core-state.ts';
@@ -37,6 +39,12 @@ const EVENTS: readonly CoreEvent[] = [
 ];
 
 describe('quiet hours', () => {
+  it('sanity: the mocked window is in force (22:00–07:00 local), so the drops below are quiet hours, not a no-op', () => {
+    expect(THROTTLE.quietHours).toEqual({ fromMin: 22 * 60, toMin: 7 * 60 });
+    expect(isQuietHours(localAt(23), TZ_MIN, THROTTLE.quietHours)).toBe(true);
+    expect(isQuietHours(localAt(21), TZ_MIN, THROTTLE.quietHours)).toBe(false);
+  });
+
   it('inside the local window: no notice of any kind, the body still reacts, the gap is not stamped', () => {
     for (const event of EVENTS) {
       const result = step(calm(), event, localAt(23));
