@@ -86,6 +86,17 @@ export type PlanMoment = Extract<AiLineMoment, 'noProvider' | 'noSecrets' | 'emp
  */
 export type CiTemplateMoment = 'ciRed' | 'ciNone';
 
+/**
+ * Why `ciRed` answered without a model call: the M2 template moment the turn would have ended in, so main can append
+ * that moment's explanation line after the CI facts.
+ */
+export type CiTemplateReason = Extract<PlanMoment, 'noProvider' | 'noSecrets' | 'budget'>;
+
+/** `ciRed` always carries its reason; `ciNone` (nothing to explain, whatever the provider) has none. */
+export type CiTemplate =
+  | { readonly moment: 'ciRed'; readonly reason: CiTemplateReason }
+  | { readonly moment: 'ciNone'; readonly reason: null };
+
 /** Untrusted text main attaches to the turn's first message (D-39); either one taints the turn `external`. */
 export type TurnAttachment = 'clipboard' | 'ci-failure';
 
@@ -93,7 +104,8 @@ export type TurnPlan =
   | {
       readonly kind: 'llm';
       /**
-       * The tools of step one: always `toolsAfter(taint, availableTools(dev))`. Later steps:
+       * The tools of step one: always `toolsAfter(taint, availableTools(dev))` minus what the attachment drops (no
+       * `draft_handoff` beside attached text, no `get_ci_failure` beside the attached failure). Later steps:
        * `toolsAfter(taintAfterStep(…), tools)` — a step only narrows the turn's set.
        */
       readonly tools: readonly TurnToolId[];
@@ -106,8 +118,8 @@ export type TurnPlan =
     }
   /** Answer with `line.<id>.<moment>` (main builds the key with `aiLineKey`); no model call. */
   | { readonly kind: 'template'; readonly moment: PlanMoment }
-  /** Answer `explain-ci` with a CI line (main fills the job / step for `ciRed`); no model call. */
-  | { readonly kind: 'ci-template'; readonly moment: CiTemplateMoment }
+  /** Answer `explain-ci` with a CI line (main fills the job / step for `ciRed`, then the reason's line); no model call. */
+  | ({ readonly kind: 'ci-template' } & CiTemplate)
   /** Show the disclosure first; after the ack main plans the turn again (see `DisclosureState`). */
   | { readonly kind: 'disclose' };
 
@@ -131,10 +143,27 @@ export const availableTools = (dev: DevOffer): TurnToolId[] =>
   TURN_TOOLS.filter((tool) => !isDevTool(tool) || (dev as DevOffer | undefined)?.[DEV_TOOL_GATE[tool]] === true);
 
 /**
+ * Tools a turn with this attachment never offers. Any attachment: no `draft_handoff`, so untrusted attached text (a
+ * copied page, a CI log) cannot induce a handoff card the user never asked for (SPEC §6.7: only on the user's
+ * request; their next typed turn offers it again, tainted, D-50 Q5). `ci-failure` also drops `get_ci_failure`: the
+ * failure is already attached, a second copy would break the tool-result cap and the turn estimate.
+ */
+const ATTACHMENT_DROPS: Record<TurnAttachment, readonly TurnToolId[]> = {
+  clipboard: ['draft_handoff'],
+  'ci-failure': ['draft_handoff', 'get_ci_failure'],
+};
+
+/** `tools` without what `attachment` (always one `attachmentOf` returned) drops. */
+const toolsWith = (attachment: TurnAttachment | null, tools: readonly TurnToolId[]): TurnToolId[] => {
+  const drops = attachment === null ? [] : ATTACHMENT_DROPS[attachment];
+  return tools.filter((t) => !drops.includes(t));
+};
+
+/**
  * The tools for the next step given the taint so far, out of `offered` (the turn's set): all of them while the prompt
  * holds no untrusted text, all but `remember_fact` once anything taints it (an attachment, tainted history, an
  * untrusted built-in result, an MCP result). `draft_handoff` stays: the user approves the exact text and the card
- * carries the tainted badge (D-50 Q5). For built-ins any source taints; MCP calls use `decideToolCall`'s per-server
+ * carries the tainted badge (D-50 Q5); only an attachment turn drops it (`ATTACHMENT_DROPS`, before this filter). For built-ins any source taints; MCP calls use `decideToolCall`'s per-server
  * rule. One taint definition with the policy: tainted = `taint.length > 0`. Memory facts in the prompt are
  * intentionally not taint: they are saved only in untainted turns and the user can see and edit them.
  */
@@ -172,14 +201,16 @@ export const overTurnCap = (admitted: readonly TurnToolId[], tool: TurnToolId): 
 /** The step cap of a turn: `STEP_CAP.mcp` once MCP tools are offered, else (and for an unknown value) the built-in cap. */
 export const stepCap = (mcp: McpOffer): number => (mcp === 'offered' ? STEP_CAP.mcp : STEP_CAP.builtin);
 
-const PROVIDER_MOMENT: Record<ProviderState, PlanMoment | null> = {
+type ProviderMoment = Extract<PlanMoment, 'noProvider' | 'noSecrets'>;
+
+const PROVIDER_MOMENT: Record<ProviderState, ProviderMoment | null> = {
   ready: null,
   'no-secrets': 'noSecrets',
   none: 'noProvider',
 };
 
 /** The template answer for a provider that cannot be called; an unknown state counts as no provider. */
-const providerMoment = (provider: ProviderState): PlanMoment | null =>
+const providerMoment = (provider: ProviderState): ProviderMoment | null =>
   Object.hasOwn(PROVIDER_MOMENT, provider) ? PROVIDER_MOMENT[provider] : 'noProvider';
 
 /** Has «explain this» found no text to attach? An unknown clipboard kind has none. */
@@ -197,13 +228,16 @@ const attachmentOf = (trigger: TurnTrigger): TurnAttachment | null =>
 
 /**
  * `explain-ci` answered without a model call: `ciNone` when no failure is known (nothing to explain, whatever the
- * provider), `ciRed` when one is but no call can be made (no provider, an unreadable key, the budget): the template
- * still names the failed job / step. Null = go on to the disclosure and the model call.
+ * provider), `ciRed` when one is but no call can be made: the template still names the failed job / step, and the
+ * reason is the M2 moment in the M2 order (no provider / an unreadable key, then the budget, `invalid` included).
+ * Null = go on to the disclosure and the model call.
  */
-const ciTemplateMoment = (input: TurnInput): CiTemplateMoment | null => {
+const ciTemplate = (input: TurnInput): CiTemplate | null => {
   // Widened as in `availableTools`: a missing input means no failure.
-  if ((input.dev as DevOffer | undefined)?.ciFailure !== true) return 'ciNone';
-  if (providerMoment(input.provider) !== null || input.budget.kind !== 'ok') return 'ciRed';
+  if ((input.dev as DevOffer | undefined)?.ciFailure !== true) return { moment: 'ciNone', reason: null };
+  const providerLine = providerMoment(input.provider);
+  if (providerLine !== null) return { moment: 'ciRed', reason: providerLine };
+  if (input.budget.kind !== 'ok') return { moment: 'ciRed', reason: 'budget' };
   return null;
 };
 
@@ -214,8 +248,8 @@ const ciTemplateMoment = (input: TurnInput): CiTemplateMoment | null => {
  */
 export const planTurn = (input: TurnInput): TurnPlan => {
   if (input.trigger.kind === 'explain-ci') {
-    const moment = ciTemplateMoment(input);
-    if (moment !== null) return { kind: 'ci-template', moment };
+    const template = ciTemplate(input);
+    if (template !== null) return { kind: 'ci-template', ...template };
   }
   const providerLine = providerMoment(input.provider);
   if (providerLine !== null) return { kind: 'template', moment: providerLine };
@@ -226,7 +260,7 @@ export const planTurn = (input: TurnInput): TurnPlan => {
 
   const attachment = attachmentOf(input.trigger);
   const taint = attachment === null ? [...input.historyTaint] : [...input.historyTaint, EXTERNAL];
-  const tools = toolsAfter(taint, availableTools(input.dev));
+  const tools = toolsAfter(taint, toolsWith(attachment, availableTools(input.dev)));
   return { kind: 'llm', tools, maxSteps: stepCap(input.mcp), attachment, taint };
 };
 

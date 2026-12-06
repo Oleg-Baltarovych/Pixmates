@@ -23,6 +23,8 @@
 //   (`BUILTIN_TOOLS` order), so an unchanged list stays byte-identical across steps and turns. The last step's
 //   `toolChoice: 'none'` likely invalidates the message-level cache as well (the system prefix survives) —
 //   unverified, measured in M2-27.
+//   Likewise the turn's offered dev tool set (M4-06: gated by the dev features, narrowed in attachment turns) changes
+//   the tools block, so toggling it invalidates the cached prefix for that turn — accepted, it is rare.
 // - Output: native mode asks for `replySchema` (`Output.object`); tag mode for `[emotion] text`. The runner parses the
 //   final step's text itself. Native: one surrounding code fence is stripped; text that opens with `{` is JSON — whole,
 //   else repaired (a `length` cut) — and is never shown as text: no `say` in it → `provider`. Other native text is

@@ -32,6 +32,7 @@ import {
   UNTRUSTED_BLOCK_MAX,
   USER_MESSAGE_MAX,
 } from '../../../src/content/ai.ts';
+import { CI_ATTACHMENT_LABELS_MAX, CI_LOG_TAIL_MAX, CI_NAME_MAX } from '../../../src/content/dev.ts';
 import { DEFAULT_PRESET, PRESET_IDS, PROVIDER_PRESETS, type PriceTier } from '../../../src/content/providers.ts';
 import { loadRegistry } from '../../../src/main/characters/registry.ts';
 import { builtinPackId, type Manifest } from '../../../src/shared/pack.ts';
@@ -163,6 +164,15 @@ describe('content/ai.ts numbers (M2-03)', () => {
       maxSteps: STEP_CAP.builtin,
     }).total;
     expect(real).toBeLessThanOrEqual(worstBuiltinTurn());
+  });
+
+  // M4-06 review: the «Чому червоний?» attachment (workflow / job / step names, their labels and the log tail, one
+  // `ci-log` block) must fit the attachment block `DAILY_BUDGET_MIN` is derived from, or every `explain-ci` at the
+  // minimum budget plans as over budget.
+  it('the worst-case CI failure attachment fits the clipboard block the budget floor assumes', () => {
+    const ciBody = CI_LOG_TAIL_MAX + 3 * CI_NAME_MAX + CI_ATTACHMENT_LABELS_MAX;
+    expect(ciBody).toBeLessThanOrEqual(CLIPBOARD_MAX);
+    expect(ciBody + DATA_BLOCK_RESERVE).toBeLessThanOrEqual(ATTACHMENT_CHARS_MAX);
   });
 
   it('the budget floor admits one worst-case built-in turn with little slack and stays below the default', () => {

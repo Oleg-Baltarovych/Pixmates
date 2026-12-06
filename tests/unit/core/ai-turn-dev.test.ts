@@ -58,7 +58,10 @@ const llm = (plan: TurnPlan): Extract<TurnPlan, { kind: 'llm' }> => {
   if (plan.kind !== 'llm') throw new Error(`expected an llm plan, got ${JSON.stringify(plan)}`);
   return plan;
 };
-const ciTemplate = (moment: 'ciRed' | 'ciNone') => ({ kind: 'ci-template', moment });
+const ciNone = { kind: 'ci-template', moment: 'ciNone', reason: null };
+const ciRed = (reason: 'noProvider' | 'noSecrets' | 'budget') => ({ kind: 'ci-template', moment: 'ciRed', reason });
+/** `TURN_TOOLS` without the given tools, in order. */
+const without = (...tools: TurnToolId[]): TurnToolId[] => TURN_TOOLS.filter((t) => !tools.includes(t));
 
 /** A deliberately invalid value a buggy caller could pass despite the types (fail-closed tests). */
 const raw = (value: unknown): unknown => value;
@@ -125,10 +128,15 @@ describe('planTurn — dev tools in a typed turn', () => {
     expect(plan.tools).toEqual(toolsAfter(plan.taint, availableTools(offer)));
   });
 
-  it('gates the tools of an «explain this» turn too', () => {
-    const plan = llm(planTurn(input({ trigger: { kind: 'explain-clipboard', clipboard: 'text' } })));
-    expect(plan.tools.filter((t) => DEV_TOOLS.some((d) => d === t))).toEqual([]);
+  it('gates the tools of an «explain this» turn too: no draft_handoff beside the attached text (SPEC §6.7)', () => {
+    const plan = llm(planTurn(input({ trigger: { kind: 'explain-clipboard', clipboard: 'text' }, dev: ALL_DEV })));
     expect(plan.attachment).toBe('clipboard');
+    expect(plan.tools).toEqual(without('remember_fact', 'draft_handoff'));
+  });
+
+  it('keeps every dev tool off in an «explain this» turn with no dev feature on', () => {
+    const plan = llm(planTurn(input({ trigger: { kind: 'explain-clipboard', clipboard: 'text' } })));
+    expect(plan.tools).toEqual(BUILTIN_TOOLS.filter((t) => t !== 'remember_fact'));
   });
 });
 
@@ -140,11 +148,19 @@ describe('planTurn — «Чому червоний?» (explain-ci)', () => {
     expect(plan.maxSteps).toBe(STEP_CAP.builtin);
   });
 
-  it('never offers remember_fact in an explain-ci turn (the log is untrusted)', () => {
+  it('offers neither remember_fact, draft_handoff nor get_ci_failure in an explain-ci turn', () => {
+    // The log is untrusted (no memory write), a log must not induce a handoff the user never asked for (SPEC §6.7),
+    // and the failure is already attached (a second copy would break the tool-result cap and the estimate).
     const plan = llm(planTurn(explainCi({ dev: ALL_DEV })));
-    expect(plan.tools).not.toContain('remember_fact');
-    expect(plan.tools).toContain('get_ci_failure');
-    expect(plan.tools).toContain('draft_handoff');
+    expect(plan.tools).toEqual(without('remember_fact', 'draft_handoff', 'get_ci_failure'));
+  });
+
+  it('offers draft_handoff again in the user’s next typed turn, the history tainted by the log (D-50 Q5)', () => {
+    const ci = llm(planTurn(explainCi({ dev: ALL_DEV })));
+    const next = llm(planTurn(input({ dev: ALL_DEV, historyTaint: ci.taint })));
+    expect(next.attachment).toBeNull();
+    expect(next.taint).toEqual([EXTERNAL]);
+    expect(next.tools).toEqual(without('remember_fact'));
   });
 
   it('carries the history taint and adds external', () => {
@@ -152,30 +168,34 @@ describe('planTurn — «Чому червоний?» (explain-ci)', () => {
   });
 
   it('answers ciNone without a failure, before any provider, budget or disclosure check', () => {
-    expect(planTurn(input({ trigger: EXPLAIN_CI }))).toEqual(ciTemplate('ciNone'));
+    expect(planTurn(input({ trigger: EXPLAIN_CI }))).toEqual(ciNone);
     expect(
       planTurn(input({ trigger: EXPLAIN_CI, provider: 'none', disclosure: 'needed', budget: { kind: 'invalid' } })),
-    ).toEqual(ciTemplate('ciNone'));
+    ).toEqual(ciNone);
   });
 
   it('answers ciNone for a non-boolean failure flag (fail closed: nothing is attached)', () => {
     const plan = planTurn(input({ trigger: EXPLAIN_CI, dev: { ...NO_DEV, ciFailure: raw('yes') as boolean } }));
-    expect(plan).toEqual(ciTemplate('ciNone'));
+    expect(plan).toEqual(ciNone);
   });
 
-  it('answers the ciRed template (job / step named by main) when no provider can be called', () => {
-    for (const provider of ['none', 'no-secrets', raw('maybe') as ProviderState] as const) {
-      expect(planTurn(explainCi({ provider }))).toEqual(ciTemplate('ciRed'));
-    }
+  it('answers the ciRed template (job / step named by main) with the provider reason when no call can be made', () => {
+    expect(planTurn(explainCi({ provider: 'none' }))).toEqual(ciRed('noProvider'));
+    expect(planTurn(explainCi({ provider: 'no-secrets' }))).toEqual(ciRed('noSecrets'));
+    expect(planTurn(explainCi({ provider: raw('maybe') as ProviderState }))).toEqual(ciRed('noProvider'));
   });
 
-  it('answers the ciRed template instead of the budget line (no call, the facts still help)', () => {
-    expect(planTurn(explainCi({ budget: OVER_BUDGET }))).toEqual(ciTemplate('ciRed'));
-    expect(planTurn(explainCi({ budget: { kind: 'invalid' } }))).toEqual(ciTemplate('ciRed'));
+  it('answers the ciRed template with the budget reason instead of the budget line (no call, the facts still help)', () => {
+    expect(planTurn(explainCi({ budget: OVER_BUDGET }))).toEqual(ciRed('budget'));
+    expect(planTurn(explainCi({ budget: { kind: 'invalid' } }))).toEqual(ciRed('budget'));
+  });
+
+  it('gives the provider reason before the budget one, as the M2 template order does', () => {
+    expect(planTurn(explainCi({ provider: 'no-secrets', budget: OVER_BUDGET }))).toEqual(ciRed('noSecrets'));
   });
 
   it('answers the ciRed template without asking for the disclosure when no provider is set', () => {
-    expect(planTurn(explainCi({ provider: 'none', disclosure: 'needed' }))).toEqual(ciTemplate('ciRed'));
+    expect(planTurn(explainCi({ provider: 'none', disclosure: 'needed' }))).toEqual(ciRed('noProvider'));
   });
 
   it('asks for the disclosure before the failure is sent to a provider', () => {

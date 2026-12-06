@@ -291,7 +291,17 @@ export const CI_LOG_TIMEOUT_MS = 30 * SEC;
 export const EXEC_JSON_MAX = 256 * KIB;
 /** The log call keeps the last this-many bytes; the model sees at most `CI_LOG_TAIL_MAX` chars of them. */
 export const CI_LOG_READ_MAX = 1 * MIB;
-export const CI_LOG_TAIL_MAX = 6_000;
+/**
+ * The «Чому червоний?» attachment (one `ci-log` block: workflow, job and step names with their labels, then the log
+ * tail) must fit the clipboard block `DAILY_BUDGET_MIN` is derived from (`CLIPBOARD_MAX` 4 000), or every `explain-ci`
+ * plans as over budget at the minimum budget: 3 500 + 3 × 96 + 128 = 3 916 (M4-06 review: was 6 000; a content test
+ * checks the sum). Literal, not derived: `content/ai.ts` imports this file.
+ */
+export const CI_LOG_TAIL_MAX = 3_500;
+/** Workflow / job / step name cap after `cleanName` (ADR 019 §4). */
+export const CI_NAME_MAX = 96;
+/** The attachment's own label text around the names and the tail (`workflow:`, `job:`, `step:`, line breaks). */
+export const CI_ATTACHMENT_LABELS_MAX = 128;
 
 // ---- Handoff (SPEC §7) ----
 export const HANDOFF_TITLE_MAX = 120;
