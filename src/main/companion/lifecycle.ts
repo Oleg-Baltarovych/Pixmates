@@ -1,8 +1,9 @@
 // The dev companion listener's lifecycle (ADR 018 §1, §5): it runs only while hooks or MCP is enabled in settings.
 // The port is chosen once, by binding port 0 at the first enable, and stored in `dev.port`; a later start binds the
-// stored port and, when that bind fails (another program holds it; the bind is exclusive, so a running listener owns
-// its port), reports `port-busy` until the user picks «new port» (the configs must be copied again). The token comes
-// from `secrets.ts`; without `safeStorage` (or with a locked secrets file) the listener never starts (`no-secrets`).
+// stored port and, when that bind fails (`EADDRINUSE`: another socket holds it), reports `port-busy` until the user
+// picks «new port», which also rotates the token (the old one may have leaked with the old port; the configs must be
+// copied again either way). The token comes from `secrets.ts`; without `safeStorage` (or with a locked secrets file)
+// the listener never starts (`no-secrets`).
 // Calls are serialized, so a toggle during a start never leaves two listeners. M4-16 drives it from the settings IPC.
 import type { LocalServerLimits } from '../../content/dev.ts';
 import type { SecretsStore } from '../storage/secrets.ts';
@@ -25,7 +26,10 @@ export interface CompanionServer {
   status(): CompanionStatus;
   /** Starts, stops or re-routes the listener to match `dev.hooks` / `dev.mcp` now (a route switch keeps the port). */
   sync(): Promise<CompanionStatus>;
-  /** Forgets the stored port; when enabled, binds a fresh one (port 0) and stores it. */
+  /**
+   * Stops the listener, forgets the stored port and rotates the token; when enabled, binds a fresh port (0) and stores
+   * it. A failed rotation binds nothing: `no-secrets` while enabled (`off` otherwise).
+   */
   newPort(): Promise<CompanionStatus>;
   /** Replaces the stored token; a running listener accepts only the new one from the next request. */
   rotateToken(): RotateResult;
@@ -125,7 +129,16 @@ export function createCompanionServer({
     newPort: () =>
       serial(async () => {
         await stop();
-        if (!closed) setPort(null);
+        if (closed) return apply();
+        setPort(null);
+        const rotated = secrets.rotateDevToken();
+        if (!rotated.ok) {
+          log(`[companion] new port: token not rotated (${rotated.code})`);
+          const { dev } = settings.get();
+          status = dev.hooks || dev.mcp ? { kind: 'no-secrets' } : { kind: 'off' };
+          return status;
+        }
+        // `apply` reads the rotated token back from the store.
         return apply();
       }),
     rotateToken() {

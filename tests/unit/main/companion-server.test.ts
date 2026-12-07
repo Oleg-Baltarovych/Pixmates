@@ -4,12 +4,16 @@
 // cap → closed), rates (hook 204 + dropped, MCP 429), the server limits (timeouts, `maxConnections`), the token read
 // per request, and logs that carry route + status only.
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { IncomingMessage } from 'node:http';
+import { Socket } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   HOOK_BODY_MAX,
+  HOOK_ACTIVITY_RATE,
   HOOK_DRAIN_MAX,
-  HOOK_RATE,
+  HOOK_LIFECYCLE_RATE,
   LOCAL_SERVER,
+  LOCAL_SERVER_LOG_GAP_MS,
   type LocalServerLimits,
   MCP_BODY_MAX,
   MCP_RATE,
@@ -20,6 +24,7 @@ import { mcpRoute } from '../../../src/main/companion/mcp-route.ts';
 import {
   type HookBody,
   type LocalServer,
+  readBody,
   type Route,
   startLocalServer,
   type WebRoute,
@@ -392,19 +397,46 @@ describe('hooks (criterion 1)', () => {
     expect(produced).toEqual([]);
   });
 
-  it('over HOOK_RATE answers 204 and drops the event (Claude Code sees no error)', async () => {
+  it('over HOOK_LIFECYCLE_RATE answers 204 and drops the event (Claude Code sees no error)', async () => {
     const results: Outcome[] = [];
-    for (let i = 0; i <= HOOK_RATE.burst; i++) results.push(await post('/hook/stop', hookBody('stop')));
+    for (let i = 0; i <= HOOK_LIFECYCLE_RATE.burst; i++) results.push(await post('/hook/stop', hookBody('stop')));
     expect(results.every((r) => 'status' in r && r.status === 204 && r.body === '')).toBe(true);
-    expect(produced).toHaveLength(HOOK_RATE.burst);
-    // The paths share one bucket.
+    expect(produced).toHaveLength(HOOK_LIFECYCLE_RATE.burst);
+    // The lifecycle paths share one bucket.
     expect(await post('/hook/session-end', hookBody('session-end'))).toEqual(EMPTY_204);
-    expect(produced).toHaveLength(HOOK_RATE.burst);
+    expect(produced).toHaveLength(HOOK_LIFECYCLE_RATE.burst);
     expect(logs).toEqual(['[companion] /hook/stop 204 dropped', '[companion] /hook/session-end 204 dropped']);
     // One average gap later, one more passes.
-    clock += 60_000 / HOOK_RATE.perMin;
+    clock += 60_000 / HOOK_LIFECYCLE_RATE.perMin;
     expect(await post('/hook/stop', hookBody('stop'))).toEqual(EMPTY_204);
-    expect(produced).toHaveLength(HOOK_RATE.burst + 1);
+    expect(produced).toHaveLength(HOOK_LIFECYCLE_RATE.burst + 1);
+  });
+
+  // M4-09 security review m4: a subagent storm spends its own bucket, so the turn's Stop still arrives.
+  it('a flood of subagent / tool-failure hooks never drops a following lifecycle event', async () => {
+    const chatty = ['subagent-start', 'subagent-stop', 'post-tool-use-failure'] as const;
+    for (let i = 0; i < HOOK_ACTIVITY_RATE.burst * 2; i++) {
+      const event = chatty[i % chatty.length] ?? 'subagent-start';
+      expect(await post(`/hook/${event}`, hookBody(event))).toEqual(EMPTY_204);
+    }
+    expect(produced).toHaveLength(HOOK_ACTIVITY_RATE.burst);
+    for (const event of [
+      'stop',
+      'stop-failure',
+      'session-start',
+      'session-end',
+      'permission-request',
+      'notification',
+    ] as const)
+      expect(await post(`/hook/${event}`, hookBody(event))).toEqual(EMPTY_204);
+    expect(produced.slice(HOOK_ACTIVITY_RATE.burst).map((f) => f.event)).toEqual([
+      'stop',
+      'stop-failure',
+      'session-start',
+      'session-end',
+      'permission-request',
+      'notification',
+    ]);
   });
 
   it('answers 500 (empty) when the sink throws, and keeps serving', async () => {
@@ -567,11 +599,13 @@ describe('logs (criterion 1): route + status only', () => {
       path: `/mcp?${marker}`,
       headers: { ...goodHeaders(port), 'Content-Length': String(MCP_BODY_MAX + 1) },
     });
-    for (let i = 0; i <= HOOK_RATE.burst; i++)
+    for (let i = 0; i <= HOOK_LIFECYCLE_RATE.burst; i++)
       await raw({ port, path: '/hook/stop', headers: goodHeaders(port) }, markedBody);
-    expect(logs.length).toBeGreaterThanOrEqual(7);
+    expect(logs.length).toBeGreaterThanOrEqual(6);
     for (const line of logs) {
-      expect(line).toMatch(/^\[companion\] (\/hook\/[a-z-]+|\/mcp|\(other\)) (\d{3}|closed|204 dropped)$/);
+      expect(line).toMatch(
+        /^\[companion\] (\/hook\/[a-z-]+|\/mcp|\(other\)) (\d{3}|closed|204 dropped)( \(\+\d+ more\))?$/,
+      );
       expect(line).not.toContain(marker);
       expect(line).not.toContain(TEST_TOKEN);
     }
@@ -690,5 +724,76 @@ describe('hook route seam', () => {
     await raw({ port, path, headers: goodHeaders(port) }, '{}');
     await raw({ port, path, headers: goodHeaders(port) }, `"${'p'.repeat(HOOK_BODY_MAX)}"`);
     expect(seen).toEqual(['body', 'oversize']);
+  });
+});
+
+// M4-09 security review (low): a flood of rejected or dropped requests writes one line per burst, not one per request.
+describe('log throttle', () => {
+  it('logs the first rejection of a kind, counts the rest, and summarizes them after LOCAL_SERVER_LOG_GAP_MS', async () => {
+    const port = await serve({ routes: hookRoutes() });
+    const bad = { ...goodHeaders(port), Authorization: 'Bearer nope' };
+    for (let i = 0; i < 5; i++) await raw({ port, path: '/hook/stop', headers: bad }, hookBody('stop'));
+    // Another status (or path) is its own kind.
+    await raw({ port, path: '/nope', headers: goodHeaders(port) }, '{}');
+    expect(logs).toEqual(['[companion] /hook/stop 401', '[companion] (other) 404']);
+    clock += LOCAL_SERVER_LOG_GAP_MS - 1;
+    await raw({ port, path: '/hook/stop', headers: bad }, hookBody('stop'));
+    expect(logs).toHaveLength(2);
+    clock += 1;
+    await raw({ port, path: '/hook/stop', headers: bad }, hookBody('stop'));
+    expect(logs.slice(2)).toEqual(['[companion] /hook/stop 401 (+5 more)']);
+    // A quiet gap after it: the next one is a plain first line again.
+    clock += LOCAL_SERVER_LOG_GAP_MS;
+    await raw({ port, path: '/hook/stop', headers: bad }, hookBody('stop'));
+    expect(logs.slice(3)).toEqual(['[companion] /hook/stop 401']);
+  });
+
+  it('logs one line per burst of rate-dropped hooks and flushes the count on close', async () => {
+    const routes = hookRoutes();
+    const server = await startLocalServer({
+      port: 0,
+      token: () => TEST_TOKEN,
+      routes: () => routes,
+      limits: LOCAL_SERVER,
+      now: () => clock,
+      log: (line) => logs.push(line),
+    });
+    const { port } = server;
+    for (let i = 0; i < HOOK_LIFECYCLE_RATE.burst + 10; i++)
+      await raw({ port, path: '/hook/stop', headers: goodHeaders(port) }, hookBody('stop'));
+    expect(logs).toEqual(['[companion] /hook/stop 204 dropped']);
+    await server.close();
+    expect(logs).toEqual(['[companion] /hook/stop 204 dropped', '[companion] /hook/stop 204 dropped (+9 more)']);
+  });
+});
+
+// M4-09 security review m3: the Bearer token (and any cookie) stays in the listener, never reaching the MCP SDK.
+describe('web request bridge', () => {
+  it('hands the route no authorization, cookie or proxy-authorization header', async () => {
+    let seen: Headers | undefined;
+    const route: WebRoute = {
+      ...probeRoute().route,
+      handle: (request) => {
+        seen = request.headers;
+        return Promise.resolve(new Response(null, { status: 204 }));
+      },
+    };
+    const port = await serve({ routes: [route] });
+    const headers = { ...goodHeaders(port), Cookie: 'c=1', 'Proxy-Authorization': `Basic ${TEST_TOKEN}` };
+    expect(await raw({ port, path: '/x', headers }, '{}')).toEqual(EMPTY_204);
+    expect(seen?.get('content-type')).toBe('application/json');
+    for (const name of ['authorization', 'cookie', 'proxy-authorization']) expect(seen?.has(name), name).toBe(false);
+    expect([...(seen?.values() ?? [])].join('\n')).not.toContain(TEST_TOKEN);
+  });
+});
+
+// M4-09 security review (low): a request already gone when its body read starts never leaves a pending promise.
+describe('readBody', () => {
+  it('resolves aborted at once for a request destroyed before the read starts', async () => {
+    const req = new IncomingMessage(new Socket());
+    req.destroy();
+    await new Promise((resolve) => req.once('close', resolve));
+    expect(await settlesWithin(readBody(req, MCP_BODY_MAX, null), 1_000)).toBe(true);
+    expect(await readBody(req, MCP_BODY_MAX, HOOK_DRAIN_MAX)).toEqual({ kind: 'aborted' });
   });
 });

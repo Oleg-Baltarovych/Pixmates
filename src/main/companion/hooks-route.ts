@@ -1,8 +1,9 @@
-// `POST /hook/<event>` (ADR 018 §2): one route per Claude Code hook event, all spending one `HOOK_RATE` bucket. A body
+// `POST /hook/<event>` (ADR 018 §2): one route per Claude Code hook event; the lifecycle events spend one
+// `HOOK_LIFECYCLE_RATE` bucket and the chattier activity events another (`HOOK_ACTIVITY_RATE`). A body
 // within `HOOK_BODY_MAX` is decoded and parsed with that event's schema (`parseHook`; a refused body produces nothing);
 // an oversize body was drained unread by the listener and produces the event without fields (`bareHook`). What the
 // route produces goes to `onHook`: M4-10 maps the session to a slot and hands the signal to the stage.
-import { HOOK_BODY_MAX, HOOK_DRAIN_MAX, HOOK_RATE } from '../../content/dev.ts';
+import { HOOK_ACTIVITY_RATE, HOOK_BODY_MAX, HOOK_DRAIN_MAX, HOOK_LIFECYCLE_RATE } from '../../content/dev.ts';
 import {
   bareHook,
   HOOK_EVENTS,
@@ -55,8 +56,24 @@ function routeOf(event: HookEvent, rate: HookRoute['rate'], onHook: HookSink): H
   };
 }
 
-/** The 9 hook routes, sharing one rate bucket. */
+/**
+ * Which bucket each event spends (M4-09 security review m4): a flood of subagent or tool-failure hooks never drops a
+ * turn's `Stop` or a `PermissionRequest`. Exhaustive, so a new event must pick one.
+ */
+const BUCKET_OF = {
+  'session-start': 'lifecycle',
+  'permission-request': 'lifecycle',
+  notification: 'lifecycle',
+  stop: 'lifecycle',
+  'stop-failure': 'lifecycle',
+  'session-end': 'lifecycle',
+  'post-tool-use-failure': 'activity',
+  'subagent-start': 'activity',
+  'subagent-stop': 'activity',
+} as const satisfies Record<HookEvent, 'lifecycle' | 'activity'>;
+
+/** The 9 hook routes; each set of events shares one rate bucket (new buckets per call). */
 export function createHookRoutes(onHook: HookSink): readonly HookRoute[] {
-  const rate = rateBucket(HOOK_RATE);
-  return HOOK_EVENTS.map((event) => routeOf(event, rate, onHook));
+  const buckets = { lifecycle: rateBucket(HOOK_LIFECYCLE_RATE), activity: rateBucket(HOOK_ACTIVITY_RATE) };
+  return HOOK_EVENTS.map((event) => routeOf(event, buckets[BUCKET_OF[event]], onHook));
 }

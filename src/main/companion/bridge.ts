@@ -7,8 +7,15 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 /**
+ * Credentials the listener already checked; the SDK never needs them, so they stay in the listener (the Bearer token
+ * would otherwise sit in every `Request` the SDK holds, M4-09 security review m3).
+ */
+const STRIPPED = new Set(['authorization', 'cookie', 'proxy-authorization']);
+
+/**
  * A web `Request` for a Node request on the loopback listener (`url` = the request target, path + query) with the body
- * the listener read. Its `signal` aborts when the response closes before it finished (the client went away).
+ * the listener read, without the `STRIPPED` headers. Its `signal` aborts when the response closes before it finished
+ * (the client went away).
  */
 export function toWebRequest(
   req: IncomingMessage,
@@ -18,7 +25,8 @@ export function toWebRequest(
 ): Request {
   const headers = new Headers();
   for (const [name, value] of Object.entries(req.headers)) {
-    if (value === undefined) continue;
+    // Node lower-cases incoming header names.
+    if (value === undefined || STRIPPED.has(name)) continue;
     for (const item of Array.isArray(value) ? value : [value]) headers.append(name, item);
   }
   const method = req.method ?? 'GET';

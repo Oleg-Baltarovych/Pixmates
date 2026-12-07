@@ -17,8 +17,15 @@ export interface RateLimit {
 /** Hook body cap; a larger body is drained up to `HOOK_DRAIN_MAX`, answered 204 and produces the event without fields. */
 export const HOOK_BODY_MAX = 64 * KIB;
 export const HOOK_DRAIN_MAX = 4 * MIB;
-/** Hooks over the rate: `204` and dropped, so Claude Code never sees an error. */
-export const HOOK_RATE = { burst: 30, perMin: 240 } as const satisfies RateLimit;
+/**
+ * Hooks over their bucket's rate: `204` and dropped, so Claude Code never sees an error. Two buckets (M4-09 security
+ * review), split in `hooks-route.ts`, so a subagent storm cannot starve the events a reaction must not miss:
+ * - lifecycle (`SessionStart`, `SessionEnd`, `Stop`, `StopFailure`, `PermissionRequest`, `Notification`): about one
+ *   per turn or prompt per session; the burst covers every `DEV_SLOTS_MAX` session ending at once, twice over;
+ * - activity (`SubagentStart`, `SubagentStop`, `PostToolUseFailure`): many per turn (parallel helpers, retries).
+ */
+export const HOOK_LIFECYCLE_RATE = { burst: 16, perMin: 120 } as const satisfies RateLimit;
+export const HOOK_ACTIVITY_RATE = { burst: 30, perMin: 240 } as const satisfies RateLimit;
 /** The hooks JSON we generate sets `timeout` (seconds) so a stuck Pixmates never holds Claude Code. */
 export const HOOK_TIMEOUT_S = 2;
 /** Hook `tool_name` / `agent_type` kept only up to this length (charset `[A-Za-z0-9_:.-]`, ADR 018 §2); longer → null. */
@@ -43,6 +50,11 @@ export const LOCAL_SERVER = {
    */
   checkIntervalMs: 1_000,
 } as const satisfies LocalServerLimits;
+/**
+ * A rejected or rate-dropped request of one kind (route + status) logs its first line, then only a counted summary
+ * (`(+N more)`) at most once per this gap; the listener's close flushes what is left. A flood cannot fill the log.
+ */
+export const LOCAL_SERVER_LOG_GAP_MS = 30_000;
 /** The `http.Server` limits the listener applies (`LOCAL_SERVER`'s shape; tests inject small ones). */
 export interface LocalServerLimits {
   readonly maxConnections: number;

@@ -105,7 +105,8 @@ describe('content/dev reactions (M4-02)', () => {
 
 describe('content/dev numbers (M4-02)', () => {
   const NESTED = {
-    HOOK_RATE: dev.HOOK_RATE,
+    HOOK_LIFECYCLE_RATE: dev.HOOK_LIFECYCLE_RATE,
+    HOOK_ACTIVITY_RATE: dev.HOOK_ACTIVITY_RATE,
     MCP_RATE: dev.MCP_RATE,
     MCP_SAY_RATE: dev.MCP_SAY_RATE,
     LOCAL_SERVER: dev.LOCAL_SERVER,

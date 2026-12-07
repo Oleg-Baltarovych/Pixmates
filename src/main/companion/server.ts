@@ -6,7 +6,7 @@
 //   SDK never reads past our cap.
 // The lifecycle (stored port, `port-busy`, token, settings) is `lifecycle.ts`.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import type { LocalServerLimits } from '../../content/dev.ts';
+import { LOCAL_SERVER_LOG_GAP_MS, type LocalServerLimits } from '../../content/dev.ts';
 import { sendWebResponse, toWebRequest } from './bridge.ts';
 import { createGuard, type GuardRoute, type RejectStatus } from './guard.ts';
 
@@ -42,7 +42,10 @@ export interface LocalServerOptions {
   readonly limits: LocalServerLimits;
   /** Clock (ms) for the rate buckets. */
   readonly now: () => number;
-  /** Gets route + status only (rejections and failures), never headers, the token or body text (ADR 018 §4). */
+  /**
+   * Gets route + status only (rejections and failures), never headers, the token or body text (ADR 018 §4).
+   * Rejections and rate drops are throttled per kind (`LOCAL_SERVER_LOG_GAP_MS`).
+   */
   readonly log: (line: string) => void;
 }
 
@@ -81,9 +84,16 @@ type BodyRead =
   /** Over `drain`, or the client went away before the end: the connection is destroyed unanswered. */
   | { readonly kind: 'aborted' };
 
-/** Reads the body, keeping at most `keep` bytes; past `keep` the rest is counted and discarded up to `drain`. */
-function readBody(req: IncomingMessage, keep: number, drain: number | null): Promise<BodyRead> {
+/**
+ * Reads the body, keeping at most `keep` bytes; past `keep` the rest is counted and discarded up to `drain`. A request
+ * already destroyed (the client went away before the read began) is `aborted` at once: it would never emit again.
+ */
+export function readBody(req: IncomingMessage, keep: number, drain: number | null): Promise<BodyRead> {
   return new Promise((resolve) => {
+    if (req.destroyed) {
+      resolve({ kind: 'aborted' });
+      return;
+    }
     let chunks: Buffer[] = [];
     let total = 0;
     let over = false;
@@ -117,9 +127,41 @@ function readBody(req: IncomingMessage, keep: number, drain: number | null): Pro
   });
 }
 
+/** Throttled log lines: per kind (the exact line), the first at once, then a counted summary at most once per gap. */
+interface LogThrottle {
+  line(text: string): void;
+  /** Writes the summaries still counted (the listener closes). */
+  flush(): void;
+}
+
+const summary = (text: string, more: number): string => `${text} (+${String(more)} more)`;
+
+function createLogThrottle(log: (line: string) => void, now: () => number, gapMs: number): LogThrottle {
+  // Keys are fixed text (served path or `(other)` + status), so the map stays small.
+  const kinds = new Map<string, { at: number; more: number }>();
+  return {
+    line(text) {
+      const at = now();
+      const kind = kinds.get(text);
+      if (kind !== undefined && at - kind.at < gapMs) {
+        kind.more++;
+        return;
+      }
+      log(kind !== undefined && kind.more > 0 ? summary(text, kind.more) : text);
+      kinds.set(text, { at, more: 0 });
+    },
+    flush() {
+      for (const [text, kind] of kinds) if (kind.more > 0) log(summary(text, kind.more));
+      kinds.clear();
+    },
+  };
+}
+
 /**
- * Starts the listener on `127.0.0.1:<port>`. Rejects with the listen error (`EADDRINUSE` when the port is taken; the
- * bind is exclusive, so a listener that resolves owns the port).
+ * Starts the listener on `127.0.0.1:<port>`. Rejects with the listen error: `EADDRINUSE` when another socket holds the
+ * port. `exclusive: true` only stops cluster workers sharing the handle; it does not set `SO_EXCLUSIVEADDRUSE`. By
+ * hand (M4-09 review, Node 26 / Windows 11), a same-user socket with `SO_REUSEADDR` binding `127.0.0.1:<port>` while
+ * this listens was refused (`WSAEACCES`), with or without `exclusive` (libuv's Windows bind, not this option).
  */
 export async function startLocalServer({
   port,
@@ -153,6 +195,7 @@ export async function startLocalServer({
   const boundPort = address.port;
   const guard = createGuard({ routes, port: boundPort, token });
   const origin = `http://${LOOPBACK}:${String(boundPort)}`;
+  const quiet = createLogThrottle(log, now, LOCAL_SERVER_LOG_GAP_MS);
 
   /** A hook exchange: the body read against the caps, `receive` (null = dropped over the rate), an empty `204`. */
   async function serveHook(
@@ -202,7 +245,7 @@ export async function startLocalServer({
     });
     if (verdict.kind === 'reject') {
       // Only a served path is logged; any other request path is the caller's text.
-      log(`[companion] ${routes().some((r) => r.path === path) ? path : '(other)'} ${String(verdict.status)}`);
+      quiet.line(`[companion] ${routes().some((r) => r.path === path) ? path : '(other)'} ${String(verdict.status)}`);
       reject(req, res, verdict.status);
       return;
     }
@@ -212,7 +255,7 @@ export async function startLocalServer({
       req.socket.destroy();
       return;
     }
-    if (verdict.kind === 'drop') log(`[companion] ${route.path} 204 dropped`);
+    if (verdict.kind === 'drop') quiet.line(`[companion] ${route.path} 204 dropped`);
     // Inside the chain: a throw while building the request (an odd header or target) or from the route reaches the
     // same 500 as a rejection, instead of an uncaught exception in main and a hanging socket.
     Promise.resolve()
@@ -231,6 +274,7 @@ export async function startLocalServer({
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => {
+          quiet.flush();
           resolve();
         });
         server.closeAllConnections();

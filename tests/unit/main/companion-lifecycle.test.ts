@@ -17,6 +17,7 @@ const OTHER_TOKEN = 'b'.repeat(43);
 let settings: Settings;
 let tokenRead: DevTokenResult;
 let tokenReads: number;
+let rotation: DevTokenResult;
 let logs: string[];
 let companion: CompanionServer;
 let squatters: Server[];
@@ -33,7 +34,11 @@ const fakeSecrets = {
     tokenReads++;
     return tokenRead;
   },
-  rotateDevToken: (): DevTokenResult => ({ ok: true, token: OTHER_TOKEN, replaced: false }),
+  // Like the real store: a rotated token is saved, so the next read returns it.
+  rotateDevToken: (): DevTokenResult => {
+    if (rotation.ok) tokenRead = rotation;
+    return rotation;
+  },
 };
 
 const enable = (dev: Partial<Settings['dev']>): void => {
@@ -44,6 +49,7 @@ beforeEach(() => {
   settings = DEFAULT_SETTINGS;
   tokenRead = { ok: true, token: TEST_TOKEN, replaced: false };
   tokenReads = 0;
+  rotation = { ok: true, token: OTHER_TOKEN, replaced: false };
   logs = [];
   squatters = [];
   companion = createCompanionServer({
@@ -132,7 +138,7 @@ describe('companion lifecycle', () => {
     const fresh = portOf(await companion.newPort());
     expect(fresh).not.toBe(held);
     expect(settings.dev.port).toBe(fresh);
-    expect(await hook(fresh)).toEqual({ status: 204, body: '' });
+    expect(await hook(fresh, OTHER_TOKEN)).toEqual({ status: 204, body: '' });
   });
 
   // Windows binds the more specific address: a wildcard holder does not block us, and loopback requests (where Claude
@@ -156,11 +162,40 @@ describe('companion lifecycle', () => {
     const second = portOf(await companion.newPort());
     expect(settings.dev.port).toBe(second);
     expect(await hook(first)).toEqual({ closed: true });
-    expect(await hook(second)).toEqual({ status: 204, body: '' });
+    expect(await hook(second, OTHER_TOKEN)).toEqual({ status: 204, body: '' });
     enable({ hooks: false });
     await companion.sync();
     expect(await companion.newPort()).toEqual({ kind: 'off' });
     expect(settings.dev.port).toBeNull();
+  });
+
+  // The old token may have leaked with the old port (M4-09 security review m1): «new port» never keeps it.
+  it('newPort rotates the token: the old one gets 401 on the new port, the new one is served', async () => {
+    enable({ hooks: true });
+    portOf(await companion.sync());
+    const port = portOf(await companion.newPort());
+    expect(await hook(port, TEST_TOKEN)).toEqual({ status: 401, body: '' });
+    expect(await hook(port, OTHER_TOKEN)).toEqual({ status: 204, body: '' });
+    expect(logs.join(' ')).not.toContain(OTHER_TOKEN);
+  });
+
+  it.each(['no-secrets', 'locked', 'write-failed'] as const)(
+    'newPort whose rotation fails (%s) reports no-secrets, stops the listener and binds nothing',
+    async (code) => {
+      enable({ hooks: true });
+      const first = portOf(await companion.sync());
+      rotation = { ok: false, code };
+      expect(await companion.newPort()).toEqual({ kind: 'no-secrets' });
+      expect(companion.status()).toEqual({ kind: 'no-secrets' });
+      expect(await hook(first)).toEqual({ closed: true });
+      expect(settings.dev.port).toBeNull();
+      expect(logs).toContain(`[companion] new port: token not rotated (${code})`);
+    },
+  );
+
+  it('newPort while off with a failing rotation stays off', async () => {
+    rotation = { ok: false, code: 'locked' };
+    expect(await companion.newPort()).toEqual({ kind: 'off' });
   });
 
   it.each(['no-secrets', 'locked', 'write-failed'] as const)(
