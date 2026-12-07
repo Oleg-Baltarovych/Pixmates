@@ -18,6 +18,7 @@ import { sensingOf, type Sensing } from '../../core/sensing.ts';
 import { initialState } from '../../core/state.ts';
 import { switchTarget } from '../../core/switch.ts';
 import { shownAt, step, wakeAtOf } from '../../core/behavior/engine.ts';
+import type { DevSignal } from '../../core/dev/signals.ts';
 import type {
   CharacterId,
   CoreEvent,
@@ -396,6 +397,15 @@ export class StageController {
   /** A chat event from the chat controller (open / close, a turn phase): the core runs the body (M2-07). */
   chatEvent(event: ChatCoreEvent): void {
     this.#dispatch(event);
+  }
+
+  /**
+   * A dev signal (M4-10: a Claude Code hook mapped to its session slot; later CI, handoff, MCP): the core decides
+   * whether and how the character reacts (drops it while hidden). Same path as every event, so `syncMenu` / `syncChat`
+   * and every effect interpreter run.
+   */
+  devEvent(signal: DevSignal): void {
+    this.#dispatch({ type: 'dev', signal });
   }
 
   /** Called once the stage window exists: click-through on, layer, scale. */

@@ -27,6 +27,7 @@ import { CHANNEL } from '../shared/ipc.ts';
 import { WINDOW_ROLES } from '../shared/windows.ts';
 import { AI_WORKER_FILE, aiWorkerEnv, aiWorkerForkOptions, startPerfAiLoad } from './ai-host/worker-process.ts';
 import { PERF_SWITCH_IGNORED, perfAiSwitch } from './ai-host/perf-switch.ts';
+import { createHookSink } from './companion/hook-signals.ts';
 import { createHookRoutes } from './companion/hooks-route.ts';
 import { createCompanionServer } from './companion/lifecycle.ts';
 import { mcpRoute } from './companion/mcp-route.ts';
@@ -706,12 +707,20 @@ function main(): void {
           : undefined;
 
       // The dev companion's loopback listener (ADR 018, M4-09): up only while `dev.hooks` or `dev.mcp` is on (both off by
-      // default, so nothing listens and no token is made). Hook signals reach the stage in M4-10; the settings IPC
-      // calls `sync` / `newPort` / `rotateToken` in M4-16.
+      // default, so nothing listens and no token is made). A hook call becomes an agent signal on its session slot
+      // (`hook-signals.ts`, M4-10) and goes to the stage; the settings IPC calls `sync` / `newPort` / `rotateToken`
+      // in M4-16.
       const companion = createCompanionServer({
         settings,
         secrets,
-        hookRoutes: createHookRoutes(() => undefined),
+        hookRoutes: createHookRoutes(
+          createHookSink({
+            now: clock,
+            onSignal: (signal) => {
+              stage.devEvent(signal);
+            },
+          }),
+        ),
         mcpRoute: mcpRoute(),
         limits: LOCAL_SERVER,
         now: clock,
