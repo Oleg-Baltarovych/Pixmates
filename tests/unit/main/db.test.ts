@@ -5,7 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  HANDOFF_BODY_MAX,
+  HANDOFF_KEEP_DAYS,
+  HANDOFF_QUEUE_MAX,
+  HANDOFF_TITLE_MAX,
+  HANDOFF_TTL_MS,
+} from '../../../src/content/dev.ts';
 import { NEW_CHARACTER_MOOD } from '../../../src/content/mood.ts';
+import type { HandoffSource } from '../../../src/main/companion/mcp-tools.ts';
 import { moodAt } from '../../../src/core/mood.ts';
 import type { MoodState } from '../../../src/core/types.ts';
 import {
@@ -23,7 +31,7 @@ import {
   openDb,
   QUICK_CHECK_FULL_MAX_BYTES,
 } from '../../../src/main/storage/db.ts';
-import type { Db, NewFact, NewMessage, UsageStep } from '../../../src/main/storage/db.ts';
+import type { Db, NewFact, NewHandoff, NewMessage, UsageStep } from '../../../src/main/storage/db.ts';
 import { MIGRATIONS } from '../../../src/main/storage/migrations/index.ts';
 import type { Migration } from '../../../src/main/storage/migrations/index.ts';
 
@@ -41,7 +49,7 @@ vi.mock('../../../src/main/storage/migrations/index.ts', async (importOriginal) 
 
 const FIXTURES = join(import.meta.dirname, '../../fixtures/db');
 /** Every committed fixture, oldest first; a new schema version adds one (/db-migration). */
-const FIXTURE_VERSIONS = [0, 1, 2] as const;
+const FIXTURE_VERSIONS = [0, 1, 2, 3] as const;
 /** The v2 fixture's "now" (2025-11-30T00:00:00Z): every fixture row is younger than `HISTORY_KEEP_DAYS` then. */
 const NOW = 1_764_460_800_000;
 const DAY_MS = 86_400_000;
@@ -1339,5 +1347,264 @@ describe('bounded quick_check at open', () => {
     expect(db.loadMood('pixmates.maid')).toBeUndefined();
     expect(log).toHaveBeenCalledOnce();
     expect(log.mock.calls[0]?.[0]).toContain('quick_check');
+  });
+});
+
+describe('handoffs (migration 003, M4-12)', () => {
+  const handoff = (title: string, tainted = false): NewHandoff => ({ title, body: `Body of ${title}.`, tainted });
+  const statuses = () =>
+    raw((db) => db.prepare('SELECT id, status, taken_at AS takenAt FROM handoffs ORDER BY id').all());
+  const fill = (db: Db, count: number, at = NOW): void => {
+    for (let i = 0; i < count; i += 1) {
+      expect(db.handoffs.insertReady(handoff(`task ${String(i)}`), at + i)).toMatchObject({ ok: true });
+    }
+  };
+
+  it('is the HandoffSource get_handoff takes from', () => {
+    const { db } = open();
+    const source: HandoffSource = db.handoffs;
+    expect(source.takeOldest(NOW)).toBeNull();
+  });
+
+  it('v3 fixture: the oldest ready row once, the one past the TTL marked expired, then the next, then none', () => {
+    fromFixture(3);
+    const { db, log } = open();
+    expect(db.handoffs.takeOldest(NOW + 1)).toEqual({
+      title: 'Fix the flaky date test',
+      body: 'The date test fails near midnight UTC; pin the clock in the test.',
+      createdAt: 1764457200000,
+      tainted: true,
+    });
+    expect(db.handoffs.takeOldest(NOW + 2)).toMatchObject({ title: 'Split the settings page', tainted: false });
+    expect(db.handoffs.takeOldest(NOW + 3)).toBeNull();
+    db.close();
+    expect(statuses()).toEqual([
+      { id: 1, status: 'taken', takenAt: 1764455400000 },
+      { id: 2, status: 'taken', takenAt: NOW + 1 },
+      { id: 3, status: 'withdrawn', takenAt: null },
+      { id: 4, status: 'expired', takenAt: null },
+      { id: 5, status: 'taken', takenAt: NOW + 2 },
+    ]);
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it.each([1, 2])('v%i → v3: old rows kept, the queue starts empty and works', (version) => {
+    fromFixture(version);
+    const { db, log } = open();
+    expect(db.loadMood('pixmates.maid')?.mood).toBe(61.833333333333336);
+    expect(db.handoffs.listForSettings(NOW)).toEqual([]);
+    expect(db.handoffs.insertReady(handoff('first'), NOW)).toEqual({ ok: true, id: 1 });
+    expect(db.handoffs.takeOldest(NOW)).toEqual({
+      title: 'first',
+      body: 'Body of first.',
+      createdAt: NOW,
+      tainted: false,
+    });
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  describe('CHECK constraints (a backstop under db.ts)', () => {
+    const insertRaw = (title: string, body: string, status: string, tainted: number): void => {
+      raw((db) => {
+        db.prepare('INSERT INTO handoffs (title, body, status, created_at, tainted) VALUES (?, ?, ?, ?, ?)').run(
+          title,
+          body,
+          status,
+          NOW,
+          tainted,
+        );
+      });
+    };
+    beforeEach(() => {
+      fromFixture(3);
+    });
+
+    it('accept the content caps exactly', () => {
+      expect(() => {
+        insertRaw('t'.repeat(HANDOFF_TITLE_MAX), 'b'.repeat(HANDOFF_BODY_MAX), 'ready', 1);
+      }).not.toThrow();
+    });
+
+    it.each([
+      ['a title over the cap', 't'.repeat(HANDOFF_TITLE_MAX + 1), 'body', 'ready', 0],
+      ['an empty title', '', 'body', 'ready', 0],
+      ['a body over the cap', 'title', 'b'.repeat(HANDOFF_BODY_MAX + 1), 'ready', 0],
+      ['an empty body', 'title', '', 'ready', 0],
+      ['a draft status', 'title', 'body', 'draft', 0],
+      ['a tainted flag other than 0/1', 'title', 'body', 'ready', 2],
+    ])('reject %s', (_, title, body, status, tainted) => {
+      expect(() => {
+        insertRaw(title, body, status, tainted);
+      }).toThrow(/CHECK constraint failed/u);
+    });
+  });
+
+  it('insertReady refuses text outside the content caps (a caller bug) and stores nothing', () => {
+    const { db } = open();
+    for (const bad of [
+      { title: '', body: 'b', tainted: false },
+      { title: 't'.repeat(HANDOFF_TITLE_MAX + 1), body: 'b', tainted: false },
+      { title: 't', body: '', tainted: false },
+      { title: 't', body: 'b'.repeat(HANDOFF_BODY_MAX + 1), tainted: false },
+    ]) {
+      expect(() => db.handoffs.insertReady(bad, NOW)).toThrow(TypeError);
+    }
+    expect(() => db.handoffs.insertReady(handoff('t'), -1)).toThrow(TypeError);
+    expect(db.handoffs.takeOldest(NOW)).toBeNull();
+  });
+
+  it('takes the oldest by created_at, ties by id, whatever the insert order', () => {
+    const { db } = open();
+    db.handoffs.insertReady(handoff('newest'), NOW - 1);
+    db.handoffs.insertReady(handoff('tie A'), NOW - 2);
+    db.handoffs.insertReady(handoff('tie B'), NOW - 2);
+    const titles = [1, 2, 3, 4].map(() => db.handoffs.takeOldest(NOW)?.title ?? null);
+    expect(titles).toEqual(['tie A', 'tie B', 'newest', null]);
+  });
+
+  it('two connections on one ready row: exactly one gets it', () => {
+    const first = open().db;
+    const second = open().db;
+    first.handoffs.insertReady(handoff('only one'), NOW);
+    const takes = [second.handoffs.takeOldest(NOW), first.handoffs.takeOldest(NOW)];
+    expect(takes.filter((take) => take !== null)).toEqual([
+      { title: 'only one', body: 'Body of only one.', createdAt: NOW, tainted: false },
+    ]);
+  });
+
+  it('a take blocked by another writer hands nothing out and leaves the row ready', () => {
+    const { db, log } = open();
+    db.handoffs.insertReady(handoff('waiting'), NOW);
+    const other = new DatabaseSync(file(), { timeout: 0 });
+    try {
+      other.exec('BEGIN IMMEDIATE');
+      expect(db.handoffs.takeOldest(NOW)).toBeNull();
+      other.exec('ROLLBACK');
+    } finally {
+      other.close();
+    }
+    expect(log.mock.calls.map(([line]) => line)).toEqual([expect.stringMatching(/not saved \(SQLITE_BUSY\)/u)]);
+    expect(db.handoffs.takeOldest(NOW)?.title).toBe('waiting');
+  });
+
+  it('TTL: a ready row exactly HANDOFF_TTL_MS old is expired (marked at read); one ms younger is taken', () => {
+    const { db } = open();
+    db.handoffs.insertReady(handoff('stale'), NOW - HANDOFF_TTL_MS);
+    db.handoffs.insertReady(handoff('fresh'), NOW - HANDOFF_TTL_MS + 1);
+    expect(db.handoffs.listForSettings(NOW).map(({ title, status }) => ({ title, status }))).toEqual([
+      { title: 'fresh', status: 'ready' },
+      { title: 'stale', status: 'expired' },
+    ]);
+    // Listing writes nothing: both are still stored as ready.
+    expect(statuses().map((row) => row['status'])).toEqual(['ready', 'ready']);
+    expect(db.handoffs.takeOldest(NOW)?.title).toBe('fresh');
+    expect(statuses().map((row) => row['status'])).toEqual(['expired', 'taken']);
+  });
+
+  it(`queue cap: HANDOFF_QUEUE_MAX (${String(HANDOFF_QUEUE_MAX)}) ready rows, then queue-full until one leaves`, () => {
+    const { db } = open();
+    fill(db, HANDOFF_QUEUE_MAX);
+    expect(db.handoffs.insertReady(handoff('one too many'), NOW + 10)).toEqual({ ok: false, code: 'queue-full' });
+    expect(db.handoffs.takeOldest(NOW + 10)?.title).toBe('task 0');
+    expect(db.handoffs.insertReady(handoff('room again'), NOW + 11)).toMatchObject({ ok: true });
+    expect(db.handoffs.insertReady(handoff('full again'), NOW + 12)).toEqual({ ok: false, code: 'queue-full' });
+    // Expired rows do not hold a place.
+    expect(db.handoffs.insertReady(handoff('after the TTL'), NOW + 20 + HANDOFF_TTL_MS)).toMatchObject({ ok: true });
+    expect(statuses().filter((row) => row['status'] === 'expired')).toHaveLength(HANDOFF_QUEUE_MAX);
+  });
+
+  it('withdraw: a ready row only, once; it is never taken', () => {
+    const { db } = open();
+    const kept = db.handoffs.insertReady(handoff('kept'), NOW);
+    const gone = db.handoffs.insertReady(handoff('gone'), NOW - 1);
+    if (!kept.ok || !gone.ok) throw new Error('not stored');
+    expect(db.handoffs.withdraw(gone.id)).toBe(true);
+    expect(db.handoffs.withdraw(gone.id)).toBe(false);
+    expect(db.handoffs.withdraw(999)).toBe(false);
+    expect(db.handoffs.takeOldest(NOW)?.title).toBe('kept');
+    expect(db.handoffs.withdraw(kept.id)).toBe(false);
+    expect(statuses().map((row) => row['status'])).toEqual(['taken', 'withdrawn']);
+    expect(() => db.handoffs.withdraw(0)).toThrow(TypeError);
+  });
+
+  it('listForSettings: ≤ HANDOFF_QUEUE_MAX rows without bodies, ready first, newest first', () => {
+    fromFixture(3);
+    const { db } = open();
+    const list = db.handoffs.listForSettings(NOW);
+    expect(list).toEqual([
+      { id: 5, title: 'Split the settings page', createdAt: 1764459600000, tainted: false, status: 'ready' },
+      { id: 2, title: 'Fix the flaky date test', createdAt: 1764457200000, tainted: true, status: 'ready' },
+      { id: 3, title: 'Bump the linter', createdAt: 1764459000000, tainted: false, status: 'withdrawn' },
+      { id: 1, title: 'Rename the config loader', createdAt: 1764453600000, tainted: false, status: 'taken' },
+      { id: 4, title: 'Add a README badge', createdAt: 1764374399000, tainted: false, status: 'expired' },
+    ]);
+    fill(db, 3, NOW + 1);
+    expect(db.handoffs.listForSettings(NOW + 10)).toHaveLength(HANDOFF_QUEUE_MAX);
+    expect(db.handoffs.listForSettings(NOW + 10).every((item) => item.status === 'ready')).toBe(true);
+  });
+
+  it(`prune at open: rows older than HANDOFF_KEEP_DAYS (${String(HANDOFF_KEEP_DAYS)}) go, any status; the cutoff stays`, () => {
+    fromFixture(3);
+    // Row 4 (the oldest) is exactly at the cutoff; the rest are younger.
+    const cutoffNow = 1764374399000 + HANDOFF_KEEP_DAYS * DAY_MS;
+    open(cutoffNow).db.close();
+    expect(statuses().map((row) => row['id'])).toEqual([1, 2, 3, 4, 5]);
+    open(cutoffNow + 1).db.close();
+    expect(statuses().map((row) => row['id'])).toEqual([1, 2, 3, 5]);
+    open(1764459600000 + HANDOFF_KEEP_DAYS * DAY_MS + 1).db.close();
+    expect(statuses()).toEqual([]);
+  });
+
+  it('a clock behind the newest handoff skips the prune (logged)', () => {
+    const { db } = open(NOW);
+    db.handoffs.insertReady(handoff('from the future'), NOW + DAY_MS);
+    db.close();
+    const again = open(NOW + DAY_MS - 1);
+    expect(again.log.mock.calls[0]?.[0]).toContain('prune skipped');
+    again.db.close();
+    expect(statuses()).toHaveLength(1);
+  });
+
+  it('a read-only (newer) database hands nothing out and is never written', () => {
+    fromFixture(3);
+    raw((other) => {
+      other.exec(`PRAGMA user_version = ${String(DB_VERSION + 1)}`);
+    });
+    const before = hash(file());
+    const { db } = open();
+    expect(db.handoffs.takeOldest(NOW)).toBeNull();
+    expect(db.handoffs.insertReady(handoff('nope'), NOW)).toEqual({ ok: false, code: 'not-stored' });
+    expect(db.handoffs.withdraw(2)).toBe(false);
+    expect(db.handoffs.listForSettings(NOW)).toHaveLength(HANDOFF_QUEUE_MAX);
+    db.close();
+    expect(hash(file())).toBe(before);
+  });
+
+  it('titles and bodies never reach the log, on success or failure', () => {
+    const { db, log } = open();
+    const secret: NewHandoff = { title: `${SECRET} title`, body: `${SECRET} body`, tainted: true };
+    expect(db.handoffs.insertReady(secret, NOW)).toMatchObject({ ok: true });
+    db.handoffs.listForSettings(NOW);
+    raw((other) => {
+      other.exec(`CREATE TRIGGER stuck BEFORE UPDATE ON handoffs BEGIN SELECT RAISE(ABORT, 'stuck'); END;
+                  CREATE TRIGGER stuck_insert BEFORE INSERT ON handoffs BEGIN SELECT RAISE(ABORT, 'stuck'); END;`);
+    });
+    expect(db.handoffs.takeOldest(NOW)).toBeNull();
+    expect(db.handoffs.insertReady(secret, NOW)).toEqual({ ok: false, code: 'not-stored' });
+    raw((other) => {
+      other.exec('DROP TRIGGER stuck; DROP TRIGGER stuck_insert;');
+    });
+    expect(db.handoffs.takeOldest(NOW)).toMatchObject({ title: secret.title, body: secret.body });
+    expect(log).toHaveBeenCalled();
+    expectClean(log);
+  });
+
+  it('every call throws after close', () => {
+    const { db } = open();
+    db.close();
+    expect(() => db.handoffs.takeOldest(NOW)).toThrow(/after close/u);
+    expect(() => db.handoffs.insertReady(handoff('x'), NOW)).toThrow(/after close/u);
+    expect(() => db.handoffs.withdraw(1)).toThrow(/after close/u);
+    expect(() => db.handoffs.listForSettings(NOW)).toThrow(/after close/u);
   });
 });
