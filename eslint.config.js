@@ -50,6 +50,12 @@ const NO_SQLITE = {
   message: 'boundary[no-sqlite]: only src/main/storage/db.ts imports SQLite — use its Db interface.',
 };
 
+// ADR 019 §2 (rules/security.md «Processes»): `companion/exec.ts` is the app's only `child_process` user.
+const NO_CHILD_PROCESS = {
+  regex: '^(node:)?child_process$',
+  message: 'boundary[no-child-process]: only src/main/companion/exec.ts spawns processes — use its named builders.',
+};
+
 // M2-02 security review m4 (ADR 003 addendum): the Vercel AI gateway resolves string model ids over the network with
 // env credentials; model instances come from the provider packages only. Everywhere (the pure layers refuse `ai` whole).
 const NO_GATEWAY_MESSAGE = 'boundary[no-gateway]: never use the Vercel AI gateway — build a provider model instance.';
@@ -168,11 +174,20 @@ export default defineConfig(
   },
   {
     files: ['src/main/**/*.{ts,tsx}'],
-    rules: { 'no-restricted-imports': ['error', { paths: NO_GATEWAY, patterns: [NO_RENDERER, NO_SQLITE] }] },
+    rules: {
+      'no-restricted-imports': ['error', { paths: NO_GATEWAY, patterns: [NO_RENDERER, NO_SQLITE, NO_CHILD_PROCESS] }],
+    },
   },
   {
     // A later object replaces the rule's options, so the main patterns are repeated minus NO_SQLITE.
     files: ['src/main/storage/db.ts'],
-    rules: { 'no-restricted-imports': ['error', { paths: NO_GATEWAY, patterns: [NO_RENDERER] }] },
+    rules: {
+      'no-restricted-imports': ['error', { paths: NO_GATEWAY, patterns: [NO_RENDERER, NO_CHILD_PROCESS] }],
+    },
+  },
+  {
+    // The same, minus NO_CHILD_PROCESS: the git/gh runner (ADR 019 §2).
+    files: ['src/main/companion/exec.ts'],
+    rules: { 'no-restricted-imports': ['error', { paths: NO_GATEWAY, patterns: [NO_RENDERER, NO_SQLITE] }] },
   },
 );

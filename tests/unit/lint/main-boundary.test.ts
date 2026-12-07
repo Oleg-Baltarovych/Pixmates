@@ -52,6 +52,27 @@ describe('ESLint main boundary', () => {
     ).toEqual([]);
   });
 
+  // ADR 019 §2: `companion/exec.ts` is the only spawn site in the app.
+  it.each([
+    ["import { spawn } from 'node:child_process';\nexport { spawn };\n", 'src/main/__lint-fixture__.ts'],
+    ["import { execFile } from 'child_process';\nexport { execFile };\n", 'src/main/companion/__lint-fixture__.ts'],
+    ["import { spawn } from 'node:child_process';\nexport { spawn };\n", 'src/main/storage/db.ts'],
+    ["import { fork } from 'node:child_process';\nexport { fork };\n", 'src/main/ai-host/__lint-fixture__.ts'],
+  ])('%s in %s → boundary[no-child-process]', async (code, file) => {
+    expect(await boundaryTags(code, file)).toEqual(['no-child-process']);
+  });
+
+  it('companion/exec.ts may import child_process and still may not import SQLite or renderer code', async () => {
+    const exec = 'src/main/companion/exec.ts';
+    expect(await boundaryTags("import { spawn } from 'node:child_process';\nexport { spawn };\n", exec)).toEqual([]);
+    expect(await boundaryTags("import { DatabaseSync } from 'node:sqlite';\nexport { DatabaseSync };\n", exec)).toEqual(
+      ['no-sqlite'],
+    );
+    expect(await boundaryTags("import { x } from '../../renderer/x.ts';\nexport { x };\n", exec)).toEqual([
+      'no-renderer',
+    ]);
+  });
+
   it('storage/db.ts may import node:sqlite and still may not import renderer code', async () => {
     const db = 'src/main/storage/db.ts';
     expect(await boundaryTags("import { DatabaseSync } from 'node:sqlite';\nexport { DatabaseSync };\n", db)).toEqual(

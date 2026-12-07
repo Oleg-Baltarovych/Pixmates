@@ -343,8 +343,12 @@ export const CI_ACTIVE_WINDOW_MS = 30 * MIN;
 // ---- Exec runner (ADR 019 §2) ----
 export const EXEC_TIMEOUT_MS = 15 * SEC;
 export const CI_LOG_TIMEOUT_MS = 30 * SEC;
-/** JSON calls over this are refused. */
+/** JSON and short text calls (branch, origin URL) over this are refused. */
 export const EXEC_JSON_MAX = 256 * KIB;
+/** stderr is read only to classify a failure (never logged or returned): the first this-many bytes are scanned. */
+export const EXEC_STDERR_SCAN_MAX = 4 * KIB;
+/** Longest branch name passed to `gh run list --branch=` (git's own ref limit is the filesystem's; GitHub's 255). */
+export const GIT_BRANCH_MAX = 255;
 /** The log call keeps the last this-many bytes; the model sees at most `CI_LOG_TAIL_MAX` chars of them. */
 export const CI_LOG_READ_MAX = 1 * MIB;
 /**
