@@ -8,6 +8,7 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import { CI_ACTIVE_WINDOW_MS, CI_POLL_ACTIVE_MS, CI_POLL_IDLE_MS } from '../../../src/content/dev.ts';
 import {
   CI_OFF,
+  ciAwayOf,
   ciStep,
   type CiInput,
   type CiRunConclusion,
@@ -17,6 +18,7 @@ import {
   type WatchedRunId,
 } from '../../../src/core/dev/ci.ts';
 import type { DevSignal, RunId } from '../../../src/core/dev/signals.ts';
+import { makeCoreState } from '../../fixtures/core-state.ts';
 
 const MAIN = 'main';
 const T0 = 1_000_000;
@@ -311,5 +313,20 @@ describe('WatchedRunId', () => {
     expectTypeOf<WatchedRunId>().toExtend<number>();
     expectTypeOf<RunId>().toEqualTypeOf<WatchedRunId>();
     expectTypeOf<Extract<DevSignal, { source: 'ci' }>['runId']>().toEqualTypeOf<WatchedRunId>();
+  });
+});
+
+describe('ciAwayOf: the watcher pauses while the character sleeps or the user is away (M4-14)', () => {
+  const idleNow = makeCoreState();
+  it('is false for a present user with the character awake', () => {
+    expect(ciAwayOf(idleNow)).toBe(false);
+  });
+  it('is true while asleep, locked or suspended', () => {
+    expect(ciAwayOf({ ...idleNow, behavior: { kind: 'sleep', since: 0, until: null } })).toBe(true);
+    expect(ciAwayOf({ ...idleNow, presence: { ...idleNow.presence, away: 'lock' } })).toBe(true);
+    expect(ciAwayOf({ ...idleNow, presence: { ...idleNow.presence, away: 'suspend' } })).toBe(true);
+  });
+  it('is false while only hidden (the core drops the reaction; the watcher keeps its memory current)', () => {
+    expect(ciAwayOf({ ...idleNow, behavior: { kind: 'hidden', since: 0, until: null } })).toBe(false);
   });
 });

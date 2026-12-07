@@ -1,7 +1,7 @@
 // Main process entry (plan M0-02…07): single instance, app-wide hardening, the three windows, typed IPC,
 // the stage overlay with its core, tray and the global toggle hotkey.
 import { randomInt, randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   app,
   clipboard,
@@ -20,6 +20,7 @@ import {
 import { HOTKEY_REPEAT_QUIET_MS } from '../content/behavior.ts';
 import { BUILTIN_CHARACTERS } from '../content/characters/index.ts';
 import { LOCAL_SERVER, LOCAL_SERVER_CLOSE_MAX_MS } from '../content/dev.ts';
+import { ciAwayOf } from '../core/dev/ci.ts';
 import { bandOf } from '../core/mood.ts';
 import { APP_ID } from '../shared/app.ts';
 import { APP_ORIGIN } from '../shared/app-scheme.ts';
@@ -27,6 +28,8 @@ import { CHANNEL } from '../shared/ipc.ts';
 import { WINDOW_ROLES } from '../shared/windows.ts';
 import { AI_WORKER_FILE, aiWorkerEnv, aiWorkerForkOptions, startPerfAiLoad } from './ai-host/worker-process.ts';
 import { PERF_SWITCH_IGNORED, perfAiSwitch } from './ai-host/perf-switch.ts';
+import { createExecRunner } from './companion/exec.ts';
+import { createGitCi, type GitCi } from './companion/git-ci.ts';
 import { createHookSink } from './companion/hook-signals.ts';
 import { createHookRoutes } from './companion/hooks-route.ts';
 import { createCompanionServer } from './companion/lifecycle.ts';
@@ -183,6 +186,8 @@ function main(): void {
   // The chat bubble's controller (M2-18) is built in `ready` (keys, the worker and the clipboard need it); the stage
   // hands it `EndChat` and its post-dispatch sync through these, which do nothing until then.
   let chat: ChatController | undefined;
+  /** The git/CI watcher (M4-14), built in `ready`; it reads presence after every stage dispatch. */
+  let gitCi: GitCi | undefined;
   const stage: StageController = new StageController({
     stage: () => windows.windowOf('stage'),
     display: displayForStage,
@@ -210,6 +215,10 @@ function main(): void {
     },
     syncChat: () => {
       chat?.sync();
+    },
+    syncDev: () => {
+      const core = stage.core;
+      if (core !== undefined) gitCi?.presence(ciAwayOf(core));
     },
     animCycle: lineup !== undefined || (dev && process.argv.includes('--anim-cycle')),
     ...(fxAtlas.ok ? { fx: fxAtlas.atlas } : {}),
@@ -711,6 +720,27 @@ function main(): void {
       // default, so nothing listens and no token is made). A hook call becomes an agent signal on its session slot
       // (`hook-signals.ts`, M4-10) and goes to the stage; the settings IPC calls `sync` / `newPort` / `rotateToken`
       // in M4-16. MCP `say` / `notify` texts wait in `quotes` for the notice (M4-17); the handoff queue is the DB (M4-12).
+      // The git/CI watcher (ADR 019, M4-14): polls only while `dev.ci` is on with a picked repo and the user is here
+      // (asleep / locked / suspended pause it via `syncDev`); hook signals keep its active cadence. The runner's cwd is
+      // the app's own folder (never the repo). A runner that cannot be built (a non drive-absolute install path) leaves
+      // the feature off rather than failing the launch.
+      try {
+        gitCi = createGitCi({
+          runner: createExecRunner({ env: process.env, cwd: dirname(process.execPath), log }),
+          settings,
+          now: clock,
+          signal: (signal) => {
+            stage.devEvent(signal);
+          },
+          log,
+        });
+        gitCi.sync();
+        const core = stage.core;
+        if (core !== undefined) gitCi.presence(ciAwayOf(core));
+      } catch {
+        log('[companion] git/CI runner unavailable');
+      }
+      const ci = gitCi;
       const quotes = createPendingQuotes();
       const companion = createCompanionServer({
         settings,
@@ -720,6 +750,7 @@ function main(): void {
             now: clock,
             onSignal: (signal) => {
               stage.devEvent(signal);
+              ci?.agent();
             },
           }),
         ),
@@ -765,6 +796,8 @@ function main(): void {
         stage.dispose();
         tray?.dispose();
         tray = undefined;
+        // The watcher's timer and any running git / gh child end here (the runner kills its children).
+        ci?.close();
         // The quit waits for the listener (and any MCP call already past its body read) before `beforeQuit` closes the
         // DB, so a `get_handoff` in flight never meets a closed DB; bounded, so a hung close cannot hold the quit.
         return settledWithin(companion.close(), LOCAL_SERVER_CLOSE_MAX_MS).then((result) => {

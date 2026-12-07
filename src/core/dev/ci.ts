@@ -14,6 +14,7 @@
 // - `WatchedRunId` is minted only here, from a row whose id is a positive safe integer (real ids ≈ 4.7e10, above
 //   int32). It is the only run id `gh run view` accepts (ADR 019 §2); no tool argument or IPC field carries one.
 import { CI_ACTIVE_WINDOW_MS, CI_POLL_ACTIVE_MS, CI_POLL_IDLE_MS } from '../../content/dev.ts';
+import type { CoreState } from '../types.ts';
 import type { DevSignal } from './signals.ts';
 
 declare const watched: unique symbol;
@@ -222,3 +223,10 @@ export function ciStep(state: CiState, input: CiInput, now: number): CiStep {
       return settle(CI_OFF, now);
   }
 }
+
+/**
+ * Whether the watcher feeds `away` (no poll): the character asleep, the session locked or the PC suspended (ADR 019
+ * §3). Hidden is not away: the core drops the reaction itself, and the tracker's memory stays current.
+ */
+export const ciAwayOf = ({ behavior, presence }: CoreState): boolean =>
+  behavior.kind === 'sleep' || presence.away !== null;

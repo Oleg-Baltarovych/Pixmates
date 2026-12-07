@@ -142,6 +142,8 @@ export interface StageControllerDeps {
   readonly endChat?: (reason: EndChatReason) => void;
   /** After every dispatch, like `syncMenu`: the chat side moves the bubble once the character rests somewhere new. */
   readonly syncChat?: () => void;
+  /** After every dispatch, like `syncMenu`: the git/CI watcher reads whether the user is away (M4-14, `ciAwayOf`). */
+  readonly syncDev?: () => void;
 }
 
 /** Why the core ended the chat (`EndChat`). */
@@ -690,6 +692,7 @@ export class StageController {
     this.#pushFrame();
     this.#deps.syncMenu?.();
     this.#deps.syncChat?.();
+    this.#deps.syncDev?.();
   }
 
   #step(next: CoreStep): void {

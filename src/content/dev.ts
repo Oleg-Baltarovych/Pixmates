@@ -358,6 +358,15 @@ export const CI_LOG_READ_MAX = 1 * MIB;
  * checks the sum). Literal, not derived: `content/ai.ts` imports this file.
  */
 export const CI_LOG_TAIL_MAX = 3_500;
+/**
+ * `gh` JSON (M4-14, zod in `git-ci.ts`): a raw text field (workflow / job / step name, status, url, date) longer than
+ * this refuses the whole reply; names are then cleaned and cut to `CI_NAME_MAX`.
+ */
+export const CI_RAW_TEXT_MAX = 1_024;
+/** `gh run view --json jobs`: more jobs than this refuses the reply (GitHub's matrix limit is 256 jobs per workflow). */
+export const CI_JOBS_MAX = 256;
+/** Steps per job in that reply (GitHub allows 1 000 steps in a job). */
+export const CI_STEPS_MAX = 1_000;
 /** Workflow / job / step name cap after `cleanName` (ADR 019 §4). */
 export const CI_NAME_MAX = 96;
 /** The attachment's own label text around the names and the tail (`workflow:`, `job:`, `step:`, line breaks). */
