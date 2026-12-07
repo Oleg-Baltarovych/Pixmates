@@ -37,7 +37,20 @@ export const LOCAL_SERVER = {
   headersTimeoutMs: 5_000,
   requestTimeoutMs: 10_000,
   keepAliveTimeoutMs: 5_000,
-} as const;
+  /**
+   * How often Node checks `headersTimeout` / `requestTimeout` (`connectionsCheckingInterval`; its default 30 s would
+   * let a stalled request outlive both by up to that much). Runs only while the listener is up.
+   */
+  checkIntervalMs: 1_000,
+} as const satisfies LocalServerLimits;
+/** The `http.Server` limits the listener applies (`LOCAL_SERVER`'s shape; tests inject small ones). */
+export interface LocalServerLimits {
+  readonly maxConnections: number;
+  readonly headersTimeoutMs: number;
+  readonly requestTimeoutMs: number;
+  readonly keepAliveTimeoutMs: number;
+  readonly checkIntervalMs: number;
+}
 
 // ---- Reactions ----
 export type DevSignalKey =

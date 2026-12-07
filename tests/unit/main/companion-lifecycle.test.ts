@@ -1,0 +1,219 @@
+// The companion listener's lifecycle (ADR 018 §1, §5; plan M4-09) on real loopback sockets: off unless hooks or MCP
+// is on; the first enable binds port 0 and stores it; a later start binds the stored port, and a held port reports
+// `port-busy` until «new port»; no token → `no-secrets` and nothing listens; route switches keep the port; a rotated
+// token applies at once; close on quit.
+import { createServer, type Server } from 'node:net';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { LOCAL_SERVER } from '../../../src/content/dev.ts';
+import { createHookRoutes } from '../../../src/main/companion/hooks-route.ts';
+import { type CompanionServer, createCompanionServer } from '../../../src/main/companion/lifecycle.ts';
+import { mcpRoute } from '../../../src/main/companion/mcp-route.ts';
+import type { DevTokenResult } from '../../../src/main/storage/secrets.ts';
+import { DEFAULT_SETTINGS, type Settings } from '../../../src/main/storage/settings.ts';
+import { goodHeaders, type Outcome, raw, TEST_TOKEN } from './companion-client.ts';
+
+const OTHER_TOKEN = 'b'.repeat(43);
+
+let settings: Settings;
+let tokenRead: DevTokenResult;
+let tokenReads: number;
+let logs: string[];
+let companion: CompanionServer;
+let squatters: Server[];
+
+const fakeSettings = {
+  get: () => settings,
+  set: (change: Partial<Settings>) => {
+    settings = { ...settings, ...change };
+  },
+};
+
+const fakeSecrets = {
+  getOrCreateDevToken: (): DevTokenResult => {
+    tokenReads++;
+    return tokenRead;
+  },
+  rotateDevToken: (): DevTokenResult => ({ ok: true, token: OTHER_TOKEN, replaced: false }),
+};
+
+const enable = (dev: Partial<Settings['dev']>): void => {
+  settings = { ...settings, dev: { ...settings.dev, ...dev } };
+};
+
+beforeEach(() => {
+  settings = DEFAULT_SETTINGS;
+  tokenRead = { ok: true, token: TEST_TOKEN, replaced: false };
+  tokenReads = 0;
+  logs = [];
+  squatters = [];
+  companion = createCompanionServer({
+    settings: fakeSettings,
+    secrets: fakeSecrets,
+    hookRoutes: createHookRoutes(() => undefined),
+    mcpRoute: mcpRoute(),
+    limits: LOCAL_SERVER,
+    now: () => 0,
+    log: (line) => logs.push(line),
+  });
+});
+
+afterEach(async () => {
+  await companion.close();
+  await Promise.all(squatters.map((s) => new Promise((resolve) => s.close(resolve))));
+});
+
+const STOP = JSON.stringify({ hook_event_name: 'Stop', session_id: 's' });
+const hook = (port: number, token = TEST_TOKEN): Promise<Outcome> =>
+  raw({ port, path: '/hook/stop', headers: goodHeaders(port, token) }, STOP);
+const mcp = (port: number): Promise<Outcome> =>
+  raw(
+    { port, headers: goodHeaders(port) },
+    JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'raw', version: '0' } },
+    }),
+  );
+
+const portOf = (status: ReturnType<CompanionServer['status']>): number => {
+  if (status.kind !== 'listening') throw new Error(`not listening: ${status.kind}`);
+  return status.port;
+};
+
+/** Another program holding `host:port` (port 0 = any free one); resolves its port. */
+async function squat(host: string, port = 0): Promise<number> {
+  const server = createServer();
+  squatters.push(server);
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen({ host, port, exclusive: true }, resolve);
+  });
+  const address = server.address();
+  if (address === null || typeof address === 'string') throw new Error('no address');
+  return address.port;
+}
+
+describe('companion lifecycle', () => {
+  it('stays off with both features off (the default): no listener, no token made', async () => {
+    expect(await companion.sync()).toEqual({ kind: 'off' });
+    expect(tokenReads).toBe(0);
+    expect(settings.dev.port).toBeNull();
+  });
+
+  it('first enable binds a free port, stores it in dev.port and serves with the stored token', async () => {
+    enable({ hooks: true });
+    const status = await companion.sync();
+    const port = portOf(status);
+    expect(settings.dev.port).toBe(port);
+    expect(companion.status()).toEqual(status);
+    expect(await hook(port)).toEqual({ status: 204, body: '' });
+  });
+
+  it('a later start binds the stored port again', async () => {
+    enable({ mcp: true });
+    const first = portOf(await companion.sync());
+    enable({ mcp: false });
+    expect(await companion.sync()).toEqual({ kind: 'off' });
+    expect(await hook(first)).toEqual({ closed: true });
+    enable({ hooks: true });
+    expect(await companion.sync()).toEqual({ kind: 'listening', port: first });
+    expect(settings.dev.port).toBe(first);
+  });
+
+  it('reports port-busy when another socket holds 127.0.0.1 on the stored port; newPort binds and stores a fresh one', async () => {
+    const held = await squat('127.0.0.1');
+    enable({ hooks: true, port: held });
+    expect(await companion.sync()).toEqual({ kind: 'port-busy' });
+    expect(logs).toContain('[companion] port busy (EADDRINUSE)');
+    expect(settings.dev.port).toBe(held);
+    // Retried on the next sync, still busy.
+    expect(await companion.sync()).toEqual({ kind: 'port-busy' });
+    const fresh = portOf(await companion.newPort());
+    expect(fresh).not.toBe(held);
+    expect(settings.dev.port).toBe(fresh);
+    expect(await hook(fresh)).toEqual({ status: 204, body: '' });
+  });
+
+  // Windows binds the more specific address: a wildcard holder does not block us, and loopback requests (where Claude
+  // Code sends the token) reach our listener, not the holder (M4-08 port-squatting note).
+  it('owns 127.0.0.1 on the stored port even when another socket holds 0.0.0.0 on it', async () => {
+    let squatterAccepted = 0;
+    const held = await squat('0.0.0.0');
+    squatters[0]?.on('connection', (socket) => {
+      squatterAccepted++;
+      socket.destroy();
+    });
+    enable({ hooks: true, port: held });
+    expect(await companion.sync()).toEqual({ kind: 'listening', port: held });
+    expect(await hook(held)).toEqual({ status: 204, body: '' });
+    expect(squatterAccepted).toBe(0);
+  });
+
+  it('newPort while running moves the listener; while off it only forgets the stored port', async () => {
+    enable({ hooks: true });
+    const first = portOf(await companion.sync());
+    const second = portOf(await companion.newPort());
+    expect(settings.dev.port).toBe(second);
+    expect(await hook(first)).toEqual({ closed: true });
+    expect(await hook(second)).toEqual({ status: 204, body: '' });
+    enable({ hooks: false });
+    await companion.sync();
+    expect(await companion.newPort()).toEqual({ kind: 'off' });
+    expect(settings.dev.port).toBeNull();
+  });
+
+  it.each(['no-secrets', 'locked', 'write-failed'] as const)(
+    'reports no-secrets and never listens when the token read is %s',
+    async (code) => {
+      tokenRead = { ok: false, code };
+      enable({ hooks: true, mcp: true });
+      expect(await companion.sync()).toEqual({ kind: 'no-secrets' });
+      expect(settings.dev.port).toBeNull();
+      expect(logs).toEqual([`[companion] not started: no token (${code})`]);
+    },
+  );
+
+  it('switches routes on the running listener without changing the port', async () => {
+    enable({ hooks: true });
+    const port = portOf(await companion.sync());
+    expect(await mcp(port)).toEqual({ status: 404, body: '' });
+    enable({ mcp: true });
+    expect(await companion.sync()).toEqual({ kind: 'listening', port });
+    expect(await mcp(port)).toMatchObject({ status: 200 });
+    enable({ hooks: false });
+    expect(await companion.sync()).toEqual({ kind: 'listening', port });
+    expect(await hook(port)).toEqual({ status: 404, body: '' });
+  });
+
+  it('rotateToken applies from the next request and never returns the token', async () => {
+    enable({ hooks: true });
+    const port = portOf(await companion.sync());
+    expect(companion.rotateToken()).toEqual({ ok: true });
+    expect(await hook(port, TEST_TOKEN)).toEqual({ status: 401, body: '' });
+    expect(await hook(port, OTHER_TOKEN)).toEqual({ status: 204, body: '' });
+  });
+
+  it('logs a replaced token without the token', async () => {
+    tokenRead = { ok: true, token: TEST_TOKEN, replaced: true };
+    enable({ hooks: true });
+    portOf(await companion.sync());
+    expect(logs).toEqual(['[companion] token replaced: copy the configs again']);
+  });
+
+  it('serializes overlapping calls: a toggle during a start never leaves a second listener', async () => {
+    enable({ hooks: true });
+    const [a, b] = await Promise.all([companion.sync(), companion.sync()]);
+    expect(a).toEqual(b);
+    expect(tokenReads).toBe(1);
+  });
+
+  it('close stops the listener and later syncs stay off', async () => {
+    enable({ hooks: true });
+    const port = portOf(await companion.sync());
+    await companion.close();
+    expect(companion.status()).toEqual({ kind: 'off' });
+    expect(await hook(port)).toEqual({ closed: true });
+    expect(await companion.sync()).toEqual({ kind: 'off' });
+  });
+});

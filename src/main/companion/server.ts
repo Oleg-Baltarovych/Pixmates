@@ -1,18 +1,30 @@
-// The dev companion's one loopback listener (ADR 018 §1). Binds `127.0.0.1` only, guards every request (`guard.ts`)
-// before reading its body, and hands a guarded request to its route as a web `Request` (`bridge.ts`).
-// M4-01 spike: port 0 (OS-chosen) and the `/mcp` route; M4-09 adds the stored port / `port-busy`, the server limits
-// (`LOCAL_SERVER`), `Content-Type`, body caps and rates; M4-10 the hook routes.
+// The dev companion's one loopback listener (ADR 018 §1). Binds `127.0.0.1` only with the `LOCAL_SERVER` limits,
+// guards every request (`guard.ts`) before reading its body, then reads the body against the route's cap:
+// - a hook route (`/hook/<event>`) gets the bytes within `bodyMax`, or `oversize` after a drain up to `drainMax` (a
+//   body beyond that closes the connection), and is always answered with an empty `204`;
+// - a web route (`/mcp`) gets a web `Request` with the bytes (`bridge.ts`); a body over `bodyMax` is `413`, so the MCP
+//   SDK never reads past our cap.
+// The lifecycle (stored port, `port-busy`, token, settings) is `lifecycle.ts`.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { LocalServerLimits } from '../../content/dev.ts';
 import { sendWebResponse, toWebRequest } from './bridge.ts';
-import { createGuard, type GuardRoute } from './guard.ts';
+import { createGuard, type GuardRoute, type RejectStatus } from './guard.ts';
 
 /** Never `0.0.0.0` or `localhost` (rules/dev.md). */
-const LOOPBACK = '127.0.0.1';
+export const LOOPBACK = '127.0.0.1';
 
-/** A served path and its handler. */
-export interface Route extends GuardRoute {
+/** What a hook route receives: the body within its cap, or `oversize` (drained unread: the event without fields). */
+export type HookBody = { readonly kind: 'body'; readonly bytes: Uint8Array } | { readonly kind: 'oversize' };
+
+/** A hook path: `receive` runs once per served request; the answer is always an empty `204` (ADR 018 §2). */
+export type HookRoute = Extract<GuardRoute, { readonly kind: 'hook' }> & {
+  readonly receive: (body: HookBody) => void;
+};
+/** A path served through a web `Request` / `Response` (the MCP SDK). */
+export type WebRoute = Extract<GuardRoute, { readonly kind: 'web' }> & {
   readonly handle: (request: Request) => Promise<Response>;
-}
+};
+export type Route = HookRoute | WebRoute;
 
 export interface LocalServer {
   readonly port: number;
@@ -20,17 +32,39 @@ export interface LocalServer {
   close(): Promise<void>;
 }
 
+export interface LocalServerOptions {
+  /** `0` = any free port. */
+  readonly port: number;
+  /** Read per request: a rotated token applies without a restart; null = none (every request is `401`). */
+  readonly token: () => string | null;
+  /** Read per request: the routes the enabled features serve (a route not listed is `404`). */
+  readonly routes: () => readonly Route[];
+  readonly limits: LocalServerLimits;
+  /** Clock (ms) for the rate buckets. */
+  readonly now: () => number;
+  /** Gets route + status only (rejections and failures), never headers, the token or body text (ADR 018 §4). */
+  readonly log: (line: string) => void;
+}
+
 const header = (req: IncomingMessage, name: string): string | undefined => {
   const value = req.headers[name];
   return Array.isArray(value) ? value.join(',') : value;
 };
 
+const DIGITS = /^\d+$/;
+
+/** The declared `Content-Length` (Node's parser already refused a malformed one); null = none. */
+function contentLengthOf(req: IncomingMessage): number | null {
+  const value = req.headers['content-length'];
+  return value !== undefined && DIGITS.test(value) ? Number(value) : null;
+}
+
 /**
- * An empty answer, and the connection ends with it (every rejection; the body is never read). Kept alive, Node would
- * drain a chunked body that never ends until `requestTimeout` (with `Connection: close` alone it still waits for the
- * body's end), so the socket is destroyed once the answer is flushed.
+ * An empty answer, and the connection ends with it (every rejection; the body is not read further). Kept alive, Node
+ * would drain a chunked body that never ends until `requestTimeout` (with `Connection: close` alone it still waits for
+ * the body's end), so the socket is destroyed once the answer is flushed.
  */
-function reject(req: IncomingMessage, res: ServerResponse, status: number): void {
+function reject(req: IncomingMessage, res: ServerResponse, status: RejectStatus | 500): void {
   // Taken now: Node detaches the socket from the response once it is finished.
   const { socket } = req;
   res.once('finish', () => {
@@ -40,22 +74,68 @@ function reject(req: IncomingMessage, res: ServerResponse, status: number): void
   res.end();
 }
 
+type BodyRead =
+  | { readonly kind: 'body'; readonly bytes: Uint8Array<ArrayBuffer> }
+  /** Over `keep`: drained to its end within `drain` (hooks), or stopped at `keep` (`drain` null, web routes). */
+  | { readonly kind: 'over' }
+  /** Over `drain`, or the client went away before the end: the connection is destroyed unanswered. */
+  | { readonly kind: 'aborted' };
+
+/** Reads the body, keeping at most `keep` bytes; past `keep` the rest is counted and discarded up to `drain`. */
+function readBody(req: IncomingMessage, keep: number, drain: number | null): Promise<BodyRead> {
+  return new Promise((resolve) => {
+    let chunks: Buffer[] = [];
+    let total = 0;
+    let over = false;
+    const finish = (result: BodyRead): void => {
+      req.off('data', onData).off('end', onEnd).off('error', onAbort).off('close', onAbort);
+      chunks = [];
+      resolve(result);
+    };
+    // No `setEncoding` is ever called on it, so a Node request stream yields Buffers (typings say `any`).
+    function onData(chunk: Buffer): void {
+      total += chunk.length;
+      if (total <= keep) {
+        chunks.push(chunk);
+        return;
+      }
+      if (drain === null) finish({ kind: 'over' });
+      else if (total > drain) finish({ kind: 'aborted' });
+      else if (!over) {
+        over = true;
+        chunks = [];
+      }
+    }
+    function onEnd(): void {
+      finish(over ? { kind: 'over' } : { kind: 'body', bytes: new Uint8Array(Buffer.concat(chunks)) });
+    }
+    // `close` before `end` (which removes this listener first): the client went away mid-body.
+    function onAbort(): void {
+      finish({ kind: 'aborted' });
+    }
+    req.on('data', onData).on('end', onEnd).on('error', onAbort).on('close', onAbort);
+  });
+}
+
 /**
- * Starts the listener on `127.0.0.1:<port>` (`0` = any free port). `log` gets route + status only (rejections and
- * failures), never headers, the token or body text (ADR 018 §4).
+ * Starts the listener on `127.0.0.1:<port>`. Rejects with the listen error (`EADDRINUSE` when the port is taken; the
+ * bind is exclusive, so a listener that resolves owns the port).
  */
 export async function startLocalServer({
   port,
   token,
   routes,
+  limits,
+  now,
   log,
-}: {
-  readonly port: number;
-  readonly token: string;
-  readonly routes: readonly Route[];
-  readonly log: (line: string) => void;
-}): Promise<LocalServer> {
-  const server = createServer();
+}: LocalServerOptions): Promise<LocalServer> {
+  const server = createServer({
+    headersTimeout: limits.headersTimeoutMs,
+    requestTimeout: limits.requestTimeoutMs,
+    keepAliveTimeout: limits.keepAliveTimeoutMs,
+    connectionsCheckingInterval: limits.checkIntervalMs,
+  });
+  server.maxConnections = limits.maxConnections;
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen({ host: LOOPBACK, port, exclusive: true }, () => {
@@ -73,29 +153,73 @@ export async function startLocalServer({
   const boundPort = address.port;
   const guard = createGuard({ routes, port: boundPort, token });
   const origin = `http://${LOOPBACK}:${String(boundPort)}`;
+
+  /** A hook exchange: the body read against the caps, `receive` (null = dropped over the rate), an empty `204`. */
+  async function serveHook(
+    req: IncomingMessage,
+    res: ServerResponse,
+    route: HookRoute,
+    receive: HookRoute['receive'] | null,
+  ): Promise<void> {
+    const read = await readBody(req, receive === null ? 0 : route.bodyMax, route.drainMax);
+    if (read.kind === 'aborted') {
+      log(`[companion] ${route.path} closed`);
+      req.socket.destroy();
+      return;
+    }
+    receive?.(read.kind === 'body' ? { kind: 'body', bytes: read.bytes } : { kind: 'oversize' });
+    res.writeHead(204);
+    res.end();
+  }
+
+  async function serveWeb(req: IncomingMessage, res: ServerResponse, route: WebRoute): Promise<void> {
+    const read = await readBody(req, route.bodyMax, null);
+    if (read.kind === 'aborted') {
+      req.socket.destroy();
+      return;
+    }
+    if (read.kind === 'over') {
+      log(`[companion] ${route.path} 413`);
+      reject(req, res, 413);
+      return;
+    }
+    await sendWebResponse(res, await route.handle(toWebRequest(req, res, origin, read.bytes)));
+  }
+
   // Attached right after the listen callback, before the event loop can deliver a first request: the exact `Host`
   // needs the bound port, so the guard exists only now.
   server.on('request', (req: IncomingMessage, res: ServerResponse) => {
     const path = (req.url ?? '/').split('?', 1)[0] ?? '/';
-    const result = guard.check({
+    const verdict = guard.check({
       method: req.method ?? '',
       path,
       host: header(req, 'host'),
       origin: header(req, 'origin'),
       authorization: header(req, 'authorization'),
+      contentType: header(req, 'content-type'),
+      contentLength: contentLengthOf(req),
+      now: now(),
     });
-    if (!result.ok) {
+    if (verdict.kind === 'reject') {
       // Only a served path is logged; any other request path is the caller's text.
-      log(`[companion] ${routes.some((r) => r.path === path) ? path : '(other)'} ${String(result.status)}`);
-      reject(req, res, result.status);
+      log(`[companion] ${routes().some((r) => r.path === path) ? path : '(other)'} ${String(verdict.status)}`);
+      reject(req, res, verdict.status);
       return;
     }
-    const { route } = result;
-    // Inside the chain: a throw while building the request (an odd header or target) or a synchronous throw from the
-    // handler reaches the same 500 as a rejection, instead of an uncaught exception in main and a hanging socket.
+    const { route } = verdict;
+    if (verdict.kind === 'close') {
+      log(`[companion] ${route.path} closed`);
+      req.socket.destroy();
+      return;
+    }
+    if (verdict.kind === 'drop') log(`[companion] ${route.path} 204 dropped`);
+    // Inside the chain: a throw while building the request (an odd header or target) or from the route reaches the
+    // same 500 as a rejection, instead of an uncaught exception in main and a hanging socket.
     Promise.resolve()
-      .then(() => route.handle(toWebRequest(req, res, origin)))
-      .then((response) => sendWebResponse(res, response))
+      .then(() => {
+        if (route.kind === 'web') return serveWeb(req, res, route);
+        return serveHook(req, res, route, verdict.kind === 'drop' ? null : route.receive);
+      })
       .catch(() => {
         log(`[companion] ${route.path} 500`);
         if (res.headersSent) res.destroy();

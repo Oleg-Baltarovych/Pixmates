@@ -6,8 +6,8 @@
 // The self call uses `node:http` (already loaded by the listener), not `fetch`, so the client side adds no module.
 import { randomBytes } from 'node:crypto';
 import { request } from 'node:http';
-import { PERF_DEV_MCP_CALL_MS } from '../../content/dev.ts';
-import { createMcpRoute } from './mcp-route.ts';
+import { LOCAL_SERVER, PERF_DEV_MCP_CALL_MS } from '../../content/dev.ts';
+import { mcpRoute } from './mcp-route.ts';
 import { type LocalServer, startLocalServer } from './server.ts';
 
 /** The legacy (2025) handshake: one request answered as one SSE event (M4-00). */
@@ -59,10 +59,13 @@ export function startPerfDevCompanion({
   let server: LocalServer | undefined;
   let timer: NodeJS.Timeout | undefined;
   let disposed = false;
+  const routes = [mcpRoute()];
   const started = startLocalServer({
     port: 0,
-    token,
-    routes: [{ path: '/mcp', method: 'POST', handle: createMcpRoute() }],
+    token: () => token,
+    routes: () => routes,
+    limits: LOCAL_SERVER,
+    now,
     log,
   }).then(
     (listening) => {

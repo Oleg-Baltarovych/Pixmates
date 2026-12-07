@@ -1,78 +1,83 @@
-// M4-01 spike (ADR 018 §1, §3, §4): the loopback listener + `/mcp` route on a real `127.0.0.1:0` socket — a round trip
-// with the official MCP client on both protocol eras, and the guard's Host / Origin / token / method rejections.
-import { request } from 'node:http';
+// The dev companion's loopback listener on real `127.0.0.1:0` sockets (ADR 018 §1, §3, §4; plan M4 criterion 1).
+// M4-01: the `/mcp` round trip with the official MCP client on both protocol eras. M4-09: every guard rung and their
+// order, `415` variants, per-route body caps (hook drain → 204 + the event without fields, MCP 413, beyond the drain
+// cap → closed), rates (hook 204 + dropped, MCP 429), the server limits (timeouts, `maxConnections`), the token read
+// per request, and logs that carry route + status only.
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMcpRoute } from '../../../src/main/companion/mcp-route.ts';
-import { type LocalServer, startLocalServer } from '../../../src/main/companion/server.ts';
+import {
+  HOOK_BODY_MAX,
+  HOOK_DRAIN_MAX,
+  HOOK_RATE,
+  LOCAL_SERVER,
+  type LocalServerLimits,
+  MCP_BODY_MAX,
+  MCP_RATE,
+} from '../../../src/content/dev.ts';
+import type { RateBucket } from '../../../src/main/companion/guard.ts';
+import { createHookRoutes } from '../../../src/main/companion/hooks-route.ts';
+import { mcpRoute } from '../../../src/main/companion/mcp-route.ts';
+import {
+  type HookBody,
+  type LocalServer,
+  type Route,
+  startLocalServer,
+  type WebRoute,
+} from '../../../src/main/companion/server.ts';
+import { bareHook, HOOK_EVENT_NAMES, HOOK_EVENTS, type HookFields } from '../../../src/shared/hooks.ts';
+import { endless, goodHeaders, type Outcome, raw, settlesWithin, tcp, TEST_TOKEN } from './companion-client.ts';
 
-const TOKEN = 'test-token-not-a-secret';
-
-let server: LocalServer;
+let servers: LocalServer[] = [];
 let logs: string[];
+let produced: HookFields[];
+/** The rate clock: frozen unless a test moves it, so a bucket never refills mid-test. */
+let clock: number;
 
-beforeEach(async () => {
+beforeEach(() => {
   logs = [];
-  server = await startLocalServer({
-    port: 0,
-    token: TOKEN,
-    routes: [{ path: '/mcp', method: 'POST', handle: createMcpRoute() }],
-    log: (line) => logs.push(line),
-  });
+  produced = [];
+  clock = 0;
 });
 
 afterEach(async () => {
-  await server.close();
+  await Promise.all(servers.map((s) => s.close()));
+  servers = [];
 });
 
-const mcpUrl = (): URL => new URL(`http://127.0.0.1:${String(server.port)}/mcp`);
-
-/** The official client over Streamable HTTP; records each response's content type. */
-async function connect(mode: 'modern' | 'legacy'): Promise<{ client: Client; types: string[] }> {
-  const types: string[] = [];
-  const transport = new StreamableHTTPClientTransport(mcpUrl(), {
-    requestInit: { headers: { Authorization: `Bearer ${TOKEN}` } },
-    fetch: async (input, init) => {
-      const response = await fetch(input, init);
-      types.push(response.headers.get('content-type') ?? '');
-      return response;
-    },
+async function serve({
+  routes,
+  token = () => TEST_TOKEN,
+  limits = LOCAL_SERVER,
+}: {
+  readonly routes: readonly Route[];
+  readonly token?: () => string | null;
+  readonly limits?: LocalServerLimits;
+}): Promise<number> {
+  const server = await startLocalServer({
+    port: 0,
+    token,
+    routes: () => routes,
+    limits,
+    now: () => clock,
+    log: (line) => logs.push(line),
   });
-  const client = new Client(
-    { name: 'pixmates-test', version: '0' },
-    mode === 'modern' ? { versionNegotiation: { mode: { pin: '2026-07-28' } } } : {},
-  );
-  await client.connect(transport);
-  return { client, types };
+  servers.push(server);
+  return server.port;
 }
 
-/** A raw request, so `Host` and `Origin` can be set exactly. */
-function raw(
-  options: { method?: string; path?: string; headers?: Record<string, string> },
-  body?: string,
-): Promise<{ status: number; body: string }> {
-  return new Promise((resolve, reject) => {
-    const req = request(
-      {
-        host: '127.0.0.1',
-        port: server.port,
-        method: options.method ?? 'POST',
-        path: options.path ?? '/mcp',
-        headers: options.headers,
-      },
-      (res) => {
-        let text = '';
-        res.setEncoding('utf8');
-        res.on('data', (chunk: string) => (text += chunk));
-        res.on('end', () => {
-          resolve({ status: res.statusCode ?? 0, body: text });
-        });
-      },
-    );
-    req.on('error', reject);
-    req.end(body);
+const hookRoutes = (): readonly Route[] => createHookRoutes((fields) => produced.push(fields));
+/** Every route the companion serves: the 9 hooks + `/mcp`. */
+const allRoutes = (): readonly Route[] => [...hookRoutes(), mcpRoute()];
+
+/** A hook payload as Claude Code sends it (extra fields included: they are dropped unread). */
+const hookBody = (event: (typeof HOOK_EVENTS)[number], extra: Record<string, unknown> = {}): string =>
+  JSON.stringify({
+    hook_event_name: HOOK_EVENT_NAMES[event],
+    session_id: 'session-1',
+    cwd: 'C:\\secret-cwd',
+    transcript_path: 'C:\\secret-transcript.jsonl',
+    ...extra,
   });
-}
 
 const INIT = JSON.stringify({
   jsonrpc: '2.0',
@@ -81,14 +86,56 @@ const INIT = JSON.stringify({
   params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'raw', version: '0' } },
 });
 
-const good = (): Record<string, string> => ({
-  Host: `127.0.0.1:${String(server.port)}`,
-  Authorization: `Bearer ${TOKEN}`,
-  'Content-Type': 'application/json',
-  Accept: 'application/json, text/event-stream',
-});
+const EMPTY_204: Outcome = { status: 204, body: '' };
 
-describe('local server + /mcp (M4-01 spike)', () => {
+/** A web route answering 204, with a bucket that counts the requests that reached the rate rung. */
+function probeRoute(pass = true, bodyMax = MCP_BODY_MAX): { route: WebRoute; takes: () => number; bodies: string[] } {
+  let takes = 0;
+  const bodies: string[] = [];
+  const rate: RateBucket = {
+    take: () => {
+      takes++;
+      return pass;
+    },
+  };
+  const route: WebRoute = {
+    kind: 'web',
+    path: '/x',
+    method: 'POST',
+    bodyMax,
+    rate,
+    handle: async (request) => {
+      bodies.push(await request.text());
+      return new Response(null, { status: 204 });
+    },
+  };
+  return { route, takes: () => takes, bodies };
+}
+
+describe('/mcp round trip (M4-01)', () => {
+  let port: number;
+  beforeEach(async () => {
+    port = await serve({ routes: [mcpRoute()] });
+  });
+
+  async function connect(mode: 'modern' | 'legacy'): Promise<{ client: Client; types: string[] }> {
+    const types: string[] = [];
+    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${String(port)}/mcp`), {
+      requestInit: { headers: { Authorization: `Bearer ${TEST_TOKEN}` } },
+      fetch: async (input, init) => {
+        const response = await fetch(input, init);
+        types.push(response.headers.get('content-type') ?? '');
+        return response;
+      },
+    });
+    const client = new Client(
+      { name: 'pixmates-test', version: '0' },
+      mode === 'modern' ? { versionNegotiation: { mode: { pin: '2026-07-28' } } } : {},
+    );
+    await client.connect(transport);
+    return { client, types };
+  }
+
   it('lists and calls a tool on the 2026-07-28 era with plain JSON responses', async () => {
     const { client, types } = await connect('modern');
     expect(client.getNegotiatedProtocolVersion()).toBe('2026-07-28');
@@ -110,230 +157,508 @@ describe('local server + /mcp (M4-01 spike)', () => {
     expect(await client.callTool({ name: 'ping', arguments: {} })).toMatchObject({
       content: [{ type: 'text', text: 'pong' }],
     });
-    // Requests (initialize, list, call) come back as a short SSE stream; the bridge streamed each through.
     expect(types.filter((t) => t.startsWith('text/event-stream')).length).toBeGreaterThanOrEqual(3);
     await client.close();
   });
 
-  it('answers a raw 2025-06-18 initialize as one SSE event, then closes', async () => {
-    const res = await raw({ headers: good() }, INIT);
-    expect(res.status).toBe(200);
-    expect(res.body).toMatch(/^event: message\ndata: \{.*"protocolVersion":"2025-06-18"/s);
+  it('answers a raw 2025-06-18 initialize as one SSE event', async () => {
+    const res = await raw({ port, headers: goodHeaders(port) }, INIT);
+    expect(res).toMatchObject({ status: 200 });
+    expect('body' in res && res.body).toMatch(/^event: message\ndata: \{.*"protocolVersion":"2025-06-18"/s);
   });
+});
+
+describe('guard rungs, each alone (criterion 1)', () => {
+  let port: number;
+  beforeEach(async () => {
+    port = await serve({ routes: allRoutes() });
+  });
+  const stop = (headers: Record<string, string>): Promise<Outcome> =>
+    raw({ port, path: '/hook/stop', headers }, hookBody('stop'));
 
   it('serves the good request, so each rejection below is caused by the one header changed', async () => {
-    expect((await raw({ headers: good() }, INIT)).status).toBe(200);
+    expect(await stop(goodHeaders(port))).toEqual(EMPTY_204);
+    expect(produced).toEqual([{ event: 'stop', session: 'session-1' }]);
   });
 
   it.each([
-    ['localhost', (port: string) => `localhost:${port}`],
+    ['localhost', (p: string) => `localhost:${p}`],
     ['another port', () => '127.0.0.1:1'],
     ['no port', () => '127.0.0.1'],
-    ['a rebinding name', (port: string) => `evil.example:${port}`],
+    ['a rebinding name', (p: string) => `evil.example:${p}`],
   ])('rejects Host %s with an empty 403', async (_name, host) => {
-    const res = await raw({ headers: { ...good(), Host: host(String(server.port)) } }, INIT);
-    expect(res).toEqual({ status: 403, body: '' });
+    expect(await stop({ ...goodHeaders(port), Host: host(String(port)) })).toEqual({ status: 403, body: '' });
   });
 
   it.each(['http://127.0.0.1', 'null', 'https://evil.example', ''])(
     'rejects any Origin header (%j) with an empty 403',
     async (origin) => {
-      const res = await raw({ headers: { ...good(), Origin: origin } }, INIT);
-      expect(res).toEqual({ status: 403, body: '' });
+      expect(await stop({ ...goodHeaders(port), Origin: origin })).toEqual({ status: 403, body: '' });
     },
   );
 
   it.each([
     ['no Authorization', undefined],
-    ['a wrong token', `Bearer ${TOKEN}x`],
-    ['a token prefix', `Bearer ${TOKEN.slice(0, -1)}`],
-    ['another scheme', `Basic ${TOKEN}`],
+    ['a wrong token', `Bearer ${TEST_TOKEN}x`],
+    ['a token prefix', `Bearer ${TEST_TOKEN.slice(0, -1)}`],
+    ['another scheme', `Basic ${TEST_TOKEN}`],
     ['an empty bearer', 'Bearer '],
   ])('rejects %s with an empty 401', async (_name, authorization) => {
-    const headers = good();
+    const headers = goodHeaders(port);
     if (authorization === undefined) delete headers.Authorization;
     else headers.Authorization = authorization;
-    expect(await raw({ headers }, INIT)).toEqual({ status: 401, body: '' });
+    expect(await stop(headers)).toEqual({ status: 401, body: '' });
   });
 
-  it.each(['GET', 'DELETE', 'PUT'])('answers %s /mcp with an empty 405, even when unauthenticated', async (method) => {
-    expect(await raw({ method, headers: { Host: `127.0.0.1:${String(server.port)}` } })).toEqual({
-      status: 405,
+  it.each([
+    ['no Content-Type', undefined],
+    ['text/plain', 'text/plain'],
+    ['a JSON suffix type', 'application/json-patch+json'],
+    ['a longer essence', 'application/jsonx'],
+    ['form data', 'application/x-www-form-urlencoded'],
+    ['an empty value', ''],
+  ])('rejects %s with an empty 415, on hooks and on /mcp', async (_name, contentType) => {
+    const headers = goodHeaders(port);
+    if (contentType === undefined) delete headers['Content-Type'];
+    else headers['Content-Type'] = contentType;
+    expect(await stop(headers)).toEqual({ status: 415, body: '' });
+    expect(await raw({ port, headers }, INIT)).toEqual({ status: 415, body: '' });
+    expect(produced).toEqual([]);
+  });
+
+  it.each(['application/json; charset=utf-8', 'Application/JSON', 'application/json ; charset=UTF-8'])(
+    'accepts Content-Type %j',
+    async (contentType) => {
+      expect(await stop({ ...goodHeaders(port), 'Content-Type': contentType })).toEqual(EMPTY_204);
+      expect(produced).toHaveLength(1);
+    },
+  );
+
+  it.each(['GET', 'DELETE', 'PUT'])('answers %s with an empty 405, even unauthenticated', async (method) => {
+    const host = { Host: `127.0.0.1:${String(port)}` };
+    expect(await raw({ port, method, headers: host })).toEqual({ status: 405, body: '' });
+    expect(await raw({ port, method, path: '/hook/stop', headers: host })).toEqual({ status: 405, body: '' });
+  });
+
+  it.each(['/mcp/x', '/hook/', '/hook/pre-tool-use', '/hook/stop/', '/'])(
+    'answers the unknown path %s with an empty 404',
+    async (path) => {
+      expect(await raw({ port, path, headers: goodHeaders(port) }, '{}')).toEqual({ status: 404, body: '' });
+    },
+  );
+
+  it('answers a route of a disabled feature with 404 (the route list is read per request)', async () => {
+    let routes: readonly Route[] = [mcpRoute()];
+    const server = await startLocalServer({
+      port: 0,
+      token: () => TEST_TOKEN,
+      routes: () => routes,
+      limits: LOCAL_SERVER,
+      now: () => clock,
+      log: () => undefined,
+    });
+    servers.push(server);
+    const p = server.port;
+    expect(await raw({ port: p, path: '/hook/stop', headers: goodHeaders(p) }, hookBody('stop'))).toEqual({
+      status: 404,
       body: '',
     });
-  });
-
-  it('answers an unknown path with an empty 404', async () => {
-    expect(await raw({ path: '/mcp/x', headers: good() }, INIT)).toEqual({ status: 404, body: '' });
-  });
-
-  it('logs route + status only: no token, header value or request path text', async () => {
-    await raw({ path: '/secret-path', headers: { ...good(), Origin: 'https://evil.example' } }, INIT);
-    await raw({ headers: { ...good(), Authorization: 'Bearer leaked-guess' } }, INIT);
-    expect(logs).toEqual(['[companion] (other) 404', '[companion] /mcp 401']);
-  });
-
-  it('binds 127.0.0.1 only and stops accepting after close', async () => {
-    expect(server.port).toBeGreaterThan(0);
-    await expect(
-      new Promise((resolve, reject) => {
-        const req = request({ host: '::1', port: server.port, path: '/mcp', method: 'POST' }, resolve);
-        req.on('error', reject);
-        req.end();
-      }),
-    ).rejects.toThrow();
-    const port = server.port;
-    await server.close();
-    await expect(raw({ headers: { ...good(), Host: `127.0.0.1:${String(port)}` } }, INIT)).rejects.toThrow();
-    server = await startLocalServer({ port: 0, token: TOKEN, routes: [], log: () => undefined });
+    routes = hookRoutes();
+    expect(await raw({ port: p, path: '/hook/stop', headers: goodHeaders(p) }, hookBody('stop'))).toEqual(EMPTY_204);
+    expect(await raw({ port: p, headers: goodHeaders(p) }, INIT)).toEqual({ status: 404, body: '' });
   });
 });
 
-// M4-01 review: the bridge and listener under failure — a throwing route, a body the route stops reading, a client that
-// goes away mid-stream, and a rejected request whose body never ends.
-describe('local server failure paths (M4-01 review)', () => {
-  let custom: LocalServer | undefined;
-
-  afterEach(async () => {
-    await custom?.close();
-    custom = undefined;
+describe('guard order (ADR 018 §4): the first failing rung decides, and no rung after it runs', () => {
+  it.each([
+    ['unknown path over a bad method', 404, { path: '/nope', method: 'GET' }],
+    ['method over a bad Host', 405, { method: 'GET', host: 'evil:1' }],
+    ['Host over an Origin', 403, { host: 'evil:1', origin: 'https://evil.example' }],
+    ['Origin over a bad token', 403, { origin: 'https://evil.example', auth: 'Bearer nope' }],
+    ['token over a bad Content-Type', 401, { auth: 'Bearer nope', type: 'text/plain' }],
+    ['Content-Type over an oversize body', 415, { type: 'text/plain', length: MCP_BODY_MAX + 1 }],
+    ['body cap over the rate', 413, { length: MCP_BODY_MAX + 1, rate: false }],
+    ['rate last', 429, { rate: false }],
+  ] as const)('%s → %i', async (_name, status, change) => {
+    const c: {
+      path?: string;
+      method?: string;
+      host?: string;
+      origin?: string;
+      auth?: string;
+      type?: string;
+      length?: number;
+      rate?: boolean;
+    } = change;
+    const probe = probeRoute(c.rate ?? true);
+    const port = await serve({ routes: [probe.route] });
+    const headers = goodHeaders(port);
+    if (c.host !== undefined) headers.Host = c.host;
+    if (c.origin !== undefined) headers.Origin = c.origin;
+    if (c.auth !== undefined) headers.Authorization = c.auth;
+    if (c.type !== undefined) headers['Content-Type'] = c.type;
+    // A declared length with only the first bytes sent: a rejection never waits for the rest.
+    if (c.length !== undefined) headers['Content-Length'] = String(c.length);
+    const res = await raw({ port, method: c.method ?? 'POST', path: c.path ?? '/x', headers });
+    expect(res).toEqual({ status, body: '' });
+    // The rate rung is reached (and spent) only when every rung before it passed.
+    expect(probe.takes()).toBe(status === 429 ? 1 : 0);
+    expect(probe.bodies).toEqual([]);
   });
 
-  async function serve(handle: (request: Request) => Promise<Response>): Promise<number> {
-    custom = await startLocalServer({
+  it('a rejected request never spends the rate: a full bucket still serves after a flood of bad tokens', async () => {
+    const route = mcpRoute();
+    const port = await serve({ routes: [route] });
+    const bad = { ...goodHeaders(port), Authorization: 'Bearer nope' };
+    for (let i = 0; i < MCP_RATE.burst * 2; i++)
+      expect(await raw({ port, headers: bad }, INIT)).toMatchObject({ status: 401 });
+    for (let i = 0; i < MCP_RATE.burst; i++)
+      expect(await raw({ port, headers: goodHeaders(port) }, INIT)).toMatchObject({ status: 200 });
+  });
+});
+
+describe('hooks (criterion 1)', () => {
+  let port: number;
+  beforeEach(async () => {
+    port = await serve({ routes: hookRoutes() });
+  });
+  const post = (path: string, body: string | Buffer, headers: Record<string, string> = {}): Promise<Outcome> =>
+    raw({ port, path, headers: { ...goodHeaders(port), ...headers } }, body);
+
+  it('answers each of the 9 event paths with an empty 204 and produces the kept fields only', async () => {
+    for (const event of HOOK_EVENTS) {
+      expect(await post(`/hook/${event}`, hookBody(event, { tool_name: 'Bash', agent_type: 'Explore' }))).toEqual(
+        EMPTY_204,
+      );
+    }
+    expect(produced.map((f) => f.event)).toEqual([...HOOK_EVENTS]);
+    expect(produced.every((f) => f.session === 'session-1')).toBe(true);
+    expect(JSON.stringify(produced)).not.toMatch(/secret/);
+  });
+
+  it('answers 204 and produces nothing when hook_event_name names another event', async () => {
+    expect(await post('/hook/stop', hookBody('session-start'))).toEqual(EMPTY_204);
+    expect(produced).toEqual([]);
+  });
+
+  it.each([
+    ['not JSON', '{"hook_event_name":'],
+    ['not UTF-8', Buffer.from([0x7b, 0xff, 0x7d])],
+    ['an array', '[]'],
+    ['no session', JSON.stringify({ hook_event_name: 'Stop' })],
+  ])('answers 204 and produces nothing for a body that is %s', async (_name, body) => {
+    expect(await post('/hook/stop', body)).toEqual(EMPTY_204);
+    expect(produced).toEqual([]);
+  });
+
+  it('drains a declared oversize body, answers 204 and produces the event without fields', async () => {
+    const body = hookBody('permission-request', { tool_name: 'Bash', tool_input: 'x'.repeat(HOOK_BODY_MAX) });
+    expect(Buffer.byteLength(body)).toBeGreaterThan(HOOK_BODY_MAX);
+    expect(await post('/hook/permission-request', body, { 'Content-Length': String(Buffer.byteLength(body)) })).toEqual(
+      EMPTY_204,
+    );
+    expect(produced).toEqual([bareHook('permission-request')]);
+  });
+
+  it('drains a chunked oversize body the same way', async () => {
+    const body = hookBody('stop-failure', { error: 'rate_limit', padding: 'y'.repeat(HOOK_BODY_MAX * 2) });
+    expect(await post('/hook/stop-failure', body)).toEqual(EMPTY_204);
+    expect(produced).toEqual([bareHook('stop-failure')]);
+  });
+
+  it('serves a body of exactly HOOK_BODY_MAX bytes with its fields', async () => {
+    const base = hookBody('notification', { notification_type: 'idle_prompt', pad: '' });
+    const body = base.replace('"pad":""', `"pad":"${'z'.repeat(HOOK_BODY_MAX - Buffer.byteLength(base))}"`);
+    expect(Buffer.byteLength(body)).toBe(HOOK_BODY_MAX);
+    expect(await post('/hook/notification', body)).toEqual(EMPTY_204);
+    expect(produced).toEqual([{ event: 'notification', session: 'session-1', notificationType: 'idle_prompt' }]);
+  });
+
+  it('closes the connection unanswered when the declared length is over HOOK_DRAIN_MAX', async () => {
+    const res = await raw({
+      port,
+      path: '/hook/stop',
+      headers: { ...goodHeaders(port), 'Content-Length': String(HOOK_DRAIN_MAX + 1) },
+    });
+    expect(res).toEqual({ closed: true });
+    expect(produced).toEqual([]);
+    expect(logs).toEqual(['[companion] /hook/stop closed']);
+  });
+
+  it('closes the connection unanswered when a chunked body passes HOOK_DRAIN_MAX', async () => {
+    const { outcome, closed } = endless({ port, path: '/hook/stop', headers: goodHeaders(port) }, 256 * 1024);
+    expect(await outcome).toEqual({ closed: true });
+    await closed;
+    expect(produced).toEqual([]);
+  });
+
+  it('over HOOK_RATE answers 204 and drops the event (Claude Code sees no error)', async () => {
+    const results: Outcome[] = [];
+    for (let i = 0; i <= HOOK_RATE.burst; i++) results.push(await post('/hook/stop', hookBody('stop')));
+    expect(results.every((r) => 'status' in r && r.status === 204 && r.body === '')).toBe(true);
+    expect(produced).toHaveLength(HOOK_RATE.burst);
+    // The paths share one bucket.
+    expect(await post('/hook/session-end', hookBody('session-end'))).toEqual(EMPTY_204);
+    expect(produced).toHaveLength(HOOK_RATE.burst);
+    expect(logs).toEqual(['[companion] /hook/stop 204 dropped', '[companion] /hook/session-end 204 dropped']);
+    // One average gap later, one more passes.
+    clock += 60_000 / HOOK_RATE.perMin;
+    expect(await post('/hook/stop', hookBody('stop'))).toEqual(EMPTY_204);
+    expect(produced).toHaveLength(HOOK_RATE.burst + 1);
+  });
+
+  it('answers 500 (empty) when the sink throws, and keeps serving', async () => {
+    let calls = 0;
+    const p = await serve({
+      routes: createHookRoutes(() => {
+        calls++;
+        if (calls === 1) throw new Error('sink bug');
+      }),
+    });
+    const send = (): Promise<Outcome> =>
+      raw({ port: p, path: '/hook/stop', headers: goodHeaders(p) }, hookBody('stop'));
+    expect(await send()).toEqual({ status: 500, body: '' });
+    expect(await send()).toEqual(EMPTY_204);
+  });
+});
+
+describe('/mcp body cap and rate (criterion 1, 4)', () => {
+  it('answers a declared body over MCP_BODY_MAX with 413 before the SDK reads it', async () => {
+    const probe = probeRoute();
+    const port = await serve({ routes: [probe.route] });
+    const res = await raw({
+      port,
+      path: '/x',
+      headers: { ...goodHeaders(port), 'Content-Length': String(MCP_BODY_MAX + 1) },
+    });
+    expect(res).toEqual({ status: 413, body: '' });
+    expect(probe.bodies).toEqual([]);
+  });
+
+  it('answers a chunked body that passes MCP_BODY_MAX with 413, not a reset', async () => {
+    const probe = probeRoute();
+    const port = await serve({ routes: [probe.route] });
+    const { outcome, closed } = endless({ port, path: '/x', headers: goodHeaders(port) }, 1024);
+    expect(await outcome).toEqual({ status: 413, body: '' });
+    await closed;
+    expect(probe.bodies).toEqual([]);
+    expect(logs).toEqual(['[companion] /x 413']);
+  });
+
+  it('hands a body of exactly MCP_BODY_MAX bytes to the route intact', async () => {
+    const probe = probeRoute();
+    const port = await serve({ routes: [probe.route] });
+    const body = `"${'q'.repeat(MCP_BODY_MAX - 2)}"`;
+    expect(await raw({ port, path: '/x', headers: goodHeaders(port) }, body)).toEqual(EMPTY_204);
+    expect(probe.bodies).toEqual([body]);
+  });
+
+  it('answers over MCP_RATE with an empty 429; the bucket refills with time', async () => {
+    const port = await serve({ routes: [mcpRoute()] });
+    for (let i = 0; i < MCP_RATE.burst; i++) {
+      expect(await raw({ port, headers: goodHeaders(port) }, INIT)).toMatchObject({ status: 200 });
+    }
+    expect(await raw({ port, headers: goodHeaders(port) }, INIT)).toEqual({ status: 429, body: '' });
+    expect(logs).toEqual(['[companion] /mcp 429']);
+    clock += 60_000 / MCP_RATE.perMin;
+    expect(await raw({ port, headers: goodHeaders(port) }, INIT)).toMatchObject({ status: 200 });
+  });
+});
+
+describe('token read per request', () => {
+  it('a rotated token applies from the next request without a restart; null refuses all', async () => {
+    let token: string | null = TEST_TOKEN;
+    const port = await serve({ routes: hookRoutes(), token: () => token });
+    const send = (t: string): Promise<Outcome> =>
+      raw({ port, path: '/hook/stop', headers: goodHeaders(port, t) }, hookBody('stop'));
+    expect(await send(TEST_TOKEN)).toEqual(EMPTY_204);
+    token = 'b'.repeat(43);
+    expect(await send(TEST_TOKEN)).toEqual({ status: 401, body: '' });
+    expect(await send('b'.repeat(43))).toEqual(EMPTY_204);
+    token = null;
+    expect(await send('b'.repeat(43))).toEqual({ status: 401, body: '' });
+  });
+});
+
+describe('server limits (LOCAL_SERVER, injected small)', () => {
+  const SMALL: LocalServerLimits = {
+    maxConnections: 2,
+    headersTimeoutMs: 300,
+    requestTimeoutMs: 600,
+    keepAliveTimeoutMs: 300,
+    checkIntervalMs: 50,
+  };
+  const SLACK_MS = 3_000;
+
+  it('closes a connection whose headers never end (headersTimeout)', async () => {
+    const port = await serve({ routes: hookRoutes(), limits: SMALL });
+    const { socket, closed } = await tcp(port);
+    socket.write(`POST /hook/stop HTTP/1.1\r\nHost: 127.0.0.1:${String(port)}\r\n`);
+    expect(await settlesWithin(closed, SLACK_MS)).toBe(true);
+    expect(produced).toEqual([]);
+  });
+
+  it('closes a request whose body never ends (requestTimeout), producing nothing', async () => {
+    const port = await serve({ routes: hookRoutes(), limits: SMALL });
+    const { socket, closed } = await tcp(port);
+    const head = Object.entries({ ...goodHeaders(port), 'Content-Length': '100' })
+      .map(([k, v]) => `${k}: ${v}\r\n`)
+      .join('');
+    socket.write(`POST /hook/stop HTTP/1.1\r\n${head}\r\n{"hook`);
+    expect(await settlesWithin(closed, SLACK_MS)).toBe(true);
+    expect(produced).toEqual([]);
+  });
+
+  it('closes an idle keep-alive connection after keepAliveTimeout', async () => {
+    const port = await serve({ routes: hookRoutes(), limits: SMALL });
+    const { socket, received, closed } = await tcp(port);
+    const body = hookBody('stop');
+    const head = Object.entries({ ...goodHeaders(port), 'Content-Length': String(Buffer.byteLength(body)) })
+      .map(([k, v]) => `${k}: ${v}\r\n`)
+      .join('');
+    socket.write(`POST /hook/stop HTTP/1.1\r\n${head}\r\n${body}`);
+    expect(await settlesWithin(closed, SLACK_MS)).toBe(true);
+    expect(received()).toMatch(/^HTTP\/1\.1 204 /);
+    expect(produced).toHaveLength(1);
+  });
+
+  it('drops connections beyond maxConnections and keeps the ones it holds', async () => {
+    const port = await serve({
+      routes: hookRoutes(),
+      limits: { ...SMALL, keepAliveTimeoutMs: LOCAL_SERVER.keepAliveTimeoutMs },
+    });
+    const held = [await tcp(port), await tcp(port)];
+    const body = hookBody('stop');
+    const request = `POST /hook/stop HTTP/1.1\r\n${Object.entries({
+      ...goodHeaders(port),
+      'Content-Length': String(Buffer.byteLength(body)),
+    })
+      .map(([k, v]) => `${k}: ${v}\r\n`)
+      .join('')}\r\n${body}`;
+    // Answered = accepted and counted by the server.
+    for (const h of held) h.socket.write(request);
+    await vi.waitFor(() => {
+      expect(held.every((h) => h.received().startsWith('HTTP/1.1 204'))).toBe(true);
+    });
+    const extra = await tcp(port);
+    extra.socket.write(request);
+    expect(await settlesWithin(extra.closed, SLACK_MS)).toBe(true);
+    expect(extra.received()).toBe('');
+    expect(await settlesWithin(Promise.race(held.map((h) => h.closed)), 100)).toBe(false);
+    for (const h of held) h.socket.destroy();
+  });
+});
+
+describe('logs (criterion 1): route + status only', () => {
+  it('never carry the token, a header value, the request path or body text', async () => {
+    const port = await serve({ routes: allRoutes() });
+    const marker = 'MARKER-0123456789';
+    const markedBody = hookBody('stop', { last_assistant_message: marker, tool_input: marker });
+    const big = hookBody('stop', { tool_input: marker.repeat(HOOK_BODY_MAX / marker.length + 1) });
+    await raw({ port, path: `/${marker}`, headers: goodHeaders(port) }, markedBody);
+    await raw({ port, path: '/hook/stop', headers: { ...goodHeaders(port), Origin: `https://${marker}.example` } });
+    await raw({ port, path: '/hook/stop', headers: { ...goodHeaders(port), Host: `${marker}:1` } });
+    await raw({ port, path: '/hook/stop', headers: { ...goodHeaders(port), Authorization: `Bearer ${marker}` } });
+    await raw({ port, path: '/hook/stop', headers: { ...goodHeaders(port), 'Content-Type': `text/${marker}` } });
+    await raw({ port, path: '/hook/stop', headers: goodHeaders(port) }, markedBody);
+    await raw({ port, path: '/hook/stop', headers: goodHeaders(port) }, big);
+    await raw({
+      port,
+      path: `/mcp?${marker}`,
+      headers: { ...goodHeaders(port), 'Content-Length': String(MCP_BODY_MAX + 1) },
+    });
+    for (let i = 0; i <= HOOK_RATE.burst; i++)
+      await raw({ port, path: '/hook/stop', headers: goodHeaders(port) }, markedBody);
+    expect(logs.length).toBeGreaterThanOrEqual(7);
+    for (const line of logs) {
+      expect(line).toMatch(/^\[companion\] (\/hook\/[a-z-]+|\/mcp|\(other\)) (\d{3}|closed|204 dropped)$/);
+      expect(line).not.toContain(marker);
+      expect(line).not.toContain(TEST_TOKEN);
+    }
+  });
+});
+
+describe('listener (M4-01 review)', () => {
+  it('binds 127.0.0.1 only and stops accepting after close', async () => {
+    const server = await startLocalServer({
       port: 0,
-      token: TOKEN,
-      routes: [{ path: '/x', method: 'POST', handle }],
-      log: (line) => logs.push(line),
+      token: () => TEST_TOKEN,
+      routes: () => [mcpRoute()],
+      limits: LOCAL_SERVER,
+      now: () => clock,
+      log: () => undefined,
     });
-    return custom.port;
-  }
-
-  const headersFor = (port: number, auth = true): Record<string, string> => ({
-    Host: `127.0.0.1:${String(port)}`,
-    ...(auth ? { Authorization: `Bearer ${TOKEN}` } : {}),
-    'Content-Type': 'application/json',
-  });
-
-  /**
-   * A chunked POST whose body keeps coming (one chunk every 10 ms) until the socket closes: `status`
-   * resolves with the response status or rejects on a reset; `closed` resolves when the connection is gone.
-   */
-  function endless(port: number, headers: Record<string, string>): { status: Promise<number>; closed: Promise<void> } {
-    const req = request({ host: '127.0.0.1', port, path: '/x', method: 'POST', headers });
-    req.write('{"a":"');
-    const timer = setInterval(() => {
-      if (!req.destroyed) req.write('x'.repeat(1024));
-    }, 10);
-    const status = new Promise<number>((resolve, reject) => {
-      req.on('response', (res) => {
-        res.resume();
-        resolve(res.statusCode ?? 0);
-      });
-      req.on('error', reject);
-    });
-    const closed = new Promise<void>((resolve) => {
-      req.on('socket', (socket) => {
-        socket.on('close', () => {
-          clearInterval(timer);
-          resolve();
+    const { port } = server;
+    expect(await raw({ port, headers: { ...goodHeaders(port) } }, INIT)).toMatchObject({ status: 200 });
+    const v6 = await new Promise<boolean>((resolve) => {
+      void import('node:net').then(({ connect }) => {
+        const s = connect({ host: '::1', port });
+        s.once('connect', () => {
+          s.destroy();
+          resolve(true);
+        });
+        s.once('error', () => {
+          resolve(false);
         });
       });
     });
-    // Writes after the server ended the exchange may fail; only `status` reports that.
-    status.catch(() => undefined);
-    return { status, closed };
-  }
+    expect(v6).toBe(false);
+    await server.close();
+    expect(await raw({ port, headers: goodHeaders(port) }, INIT)).toEqual({ closed: true });
+  });
 
   it('answers a route that throws synchronously with an empty 500 and keeps serving', async () => {
     let calls = 0;
-    const port = await serve(() => {
-      calls++;
-      if (calls === 1) throw new Error('boom');
-      return Promise.resolve(new Response(null, { status: 204 }));
-    });
-    const call = (): Promise<{ status: number; body: string }> =>
-      new Promise((resolve, reject) => {
-        const req = request(
-          { host: '127.0.0.1', port, path: '/x', method: 'POST', headers: headersFor(port) },
-          (res) => {
-            let text = '';
-            res.setEncoding('utf8');
-            res.on('data', (chunk: string) => (text += chunk));
-            res.on('end', () => {
-              resolve({ status: res.statusCode ?? 0, body: text });
-            });
-          },
-        );
-        req.on('error', reject);
-        req.end('{}');
-      });
-    expect(await call()).toEqual({ status: 500, body: '' });
-    expect(await call()).toEqual({ status: 204, body: '' });
+    const route: WebRoute = {
+      ...probeRoute().route,
+      handle: () => {
+        calls++;
+        if (calls === 1) throw new Error('boom');
+        return Promise.resolve(new Response(null, { status: 204 }));
+      },
+    };
+    const port = await serve({ routes: [route] });
+    const send = (): Promise<Outcome> => raw({ port, path: '/x', headers: goodHeaders(port) }, '{}');
+    expect(await send()).toEqual({ status: 500, body: '' });
+    expect(await send()).toEqual(EMPTY_204);
     expect(logs).toContain('[companion] /x 500');
-  });
-
-  it('answers with a status, not a reset, when the route stops reading the body', async () => {
-    const port = await serve(async (req) => {
-      const reader = req.body?.getReader();
-      await reader?.read();
-      await reader?.cancel();
-      // A beat after the cancel, so a socket torn down by it would be gone before the answer.
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      return new Response(null, { status: 413 });
-    });
-    const { status } = endless(port, headersFor(port));
-    expect(await status).toBe(413);
-  });
-
-  it('answers an oversize MCP body with the SDK 413, not a reset', async () => {
-    const port = server.port;
-    const body = JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'ping',
-      params: { pad: 'x'.repeat(5 * 1024 * 1024) },
-    });
-    const res = await new Promise<number>((resolve, reject) => {
-      const req = request({ host: '127.0.0.1', port, path: '/mcp', method: 'POST', headers: good() }, (r) => {
-        r.resume();
-        resolve(r.statusCode ?? 0);
-      });
-      req.on('error', reject);
-      // Chunked (no Content-Length), so the SDK reads past its 4 MiB limit before it answers.
-      req.end(body);
-    });
-    expect(res).toBe(413);
   });
 
   it('aborts the request signal and cancels the response body when the client goes away mid-stream', async () => {
     let signal: AbortSignal | undefined;
     let cancelled = false;
-    const port = await serve((req) => {
-      signal = req.signal;
-      let timer: NodeJS.Timeout | undefined;
-      const body = new ReadableStream<Uint8Array>({
-        start(controller) {
-          timer = setInterval(() => {
-            controller.enqueue(new TextEncoder().encode('data: tick\n\n'));
-          }, 20);
-        },
-        cancel() {
-          clearInterval(timer);
-          cancelled = true;
-        },
-      });
-      return Promise.resolve(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }));
-    });
-    await new Promise<void>((resolve, reject) => {
-      const req = request({ host: '127.0.0.1', port, path: '/x', method: 'POST', headers: headersFor(port) }, (res) => {
-        res.once('data', () => {
-          req.destroy();
-          resolve();
+    const route: WebRoute = {
+      ...probeRoute().route,
+      handle: (req) => {
+        signal = req.signal;
+        let timer: NodeJS.Timeout | undefined;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            timer = setInterval(() => {
+              controller.enqueue(new TextEncoder().encode('data: tick\n\n'));
+            }, 20);
+          },
+          cancel() {
+            clearInterval(timer);
+            cancelled = true;
+          },
         });
-      });
+        return Promise.resolve(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }));
+      },
+    };
+    const port = await serve({ routes: [route] });
+    const { request } = await import('node:http');
+    await new Promise<void>((resolve) => {
+      const req = request(
+        { host: '127.0.0.1', port, path: '/x', method: 'POST', headers: goodHeaders(port) },
+        (res) => {
+          res.once('data', () => {
+            req.destroy();
+            resolve();
+          });
+        },
+      );
       req.on('error', () => undefined);
-      req.on('error', reject);
       req.end('{}');
     });
     await vi.waitFor(() => {
@@ -343,19 +668,27 @@ describe('local server failure paths (M4-01 review)', () => {
   });
 
   it('closes the connection of a rejected request whose chunked body never ends', async () => {
-    let called = false;
-    const port = await serve(() => {
-      called = true;
-      return Promise.resolve(new Response(null, { status: 204 }));
-    });
-    const { status, closed } = endless(port, headersFor(port, false));
-    let isClosed = false;
-    void closed.then(() => (isClosed = true));
-    expect(await status).toBe(401);
-    // Kept alive, Node would drain the endless body for `requestTimeout` (300 s by default).
-    await vi.waitFor(() => {
-      expect(isClosed).toBe(true);
-    }, 2_000);
-    expect(called).toBe(false);
+    const probe = probeRoute();
+    const port = await serve({ routes: [probe.route] });
+    const headers = { ...goodHeaders(port), Authorization: 'Bearer nope' };
+    const { outcome, closed } = endless({ port, path: '/x', headers }, 1024);
+    expect(await outcome).toEqual({ status: 401, body: '' });
+    // Kept alive, Node would drain the endless body until `requestTimeout`.
+    expect(await settlesWithin(closed, 2_000)).toBe(true);
+    expect(probe.bodies).toEqual([]);
+  });
+});
+
+// The `HookBody` seam M4-10 fills: an oversize body reaches the route as `oversize`, never as bytes.
+describe('hook route seam', () => {
+  it('passes bytes within the cap and `oversize` past it', async () => {
+    const seen: HookBody['kind'][] = [];
+    const [route] = createHookRoutes(() => undefined);
+    if (route === undefined) throw new Error('no hook route');
+    const port = await serve({ routes: [{ ...route, receive: (body) => seen.push(body.kind) }] });
+    const path = route.path;
+    await raw({ port, path, headers: goodHeaders(port) }, '{}');
+    await raw({ port, path, headers: goodHeaders(port) }, `"${'p'.repeat(HOOK_BODY_MAX)}"`);
+    expect(seen).toEqual(['body', 'oversize']);
   });
 });

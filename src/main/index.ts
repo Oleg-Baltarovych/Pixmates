@@ -19,6 +19,7 @@ import {
 } from 'electron';
 import { HOTKEY_REPEAT_QUIET_MS } from '../content/behavior.ts';
 import { BUILTIN_CHARACTERS } from '../content/characters/index.ts';
+import { LOCAL_SERVER } from '../content/dev.ts';
 import { bandOf } from '../core/mood.ts';
 import { APP_ID } from '../shared/app.ts';
 import { APP_ORIGIN } from '../shared/app-scheme.ts';
@@ -26,6 +27,9 @@ import { CHANNEL } from '../shared/ipc.ts';
 import { WINDOW_ROLES } from '../shared/windows.ts';
 import { AI_WORKER_FILE, aiWorkerEnv, aiWorkerForkOptions, startPerfAiLoad } from './ai-host/worker-process.ts';
 import { PERF_SWITCH_IGNORED, perfAiSwitch } from './ai-host/perf-switch.ts';
+import { createHookRoutes } from './companion/hooks-route.ts';
+import { createCompanionServer } from './companion/lifecycle.ts';
+import { mcpRoute } from './companion/mcp-route.ts';
 import { startPerfDevCompanion } from './companion/perf-companion.ts';
 import { PERF_DEV_IGNORED, perfDevSwitch } from './companion/perf-switch.ts';
 import { startPerfAiUnload } from './ai-host/perf-unload.ts';
@@ -701,6 +705,20 @@ function main(): void {
             })
           : undefined;
 
+      // The dev companion's loopback listener (ADR 018, M4-09): up only while `dev.hooks` or `dev.mcp` is on (both off by
+      // default, so nothing listens and no token is made). Hook signals reach the stage in M4-10; the settings IPC
+      // calls `sync` / `newPort` / `rotateToken` in M4-16.
+      const companion = createCompanionServer({
+        settings,
+        secrets,
+        hookRoutes: createHookRoutes(() => undefined),
+        mcpRoute: mcpRoute(),
+        limits: LOCAL_SERVER,
+        now: clock,
+        log,
+      });
+      void companion.sync();
+
       // `pnpm perf --walk` (M1-34): keep the character crossing its surface so a walk can be measured; the core runs it.
       // Created last, right before the teardown that clears it, so no earlier throw can leave it unregistered.
       const perfWalk = perfWalkArg(process.argv)
@@ -717,6 +735,7 @@ function main(): void {
         perfUnload?.dispose();
         perfChat?.dispose();
         void perfDev?.dispose();
+        void companion.close();
         screen.removeListener('display-metrics-changed', onDisplayChanged);
         screen.removeListener('display-added', onDisplayChanged);
         screen.removeListener('display-removed', onDisplayChanged);
