@@ -15,16 +15,17 @@
 // «Reset keys» in settings (`reset`: the file moves to `secrets.json.bak`, the store starts empty; M2-23).
 // Protection: DPAPI binds a blob to this Windows user, so any process running as the same user can decrypt it (SPEC
 // §10). The file `mode 0o600` is no protection on NTFS (Node ignores it there); it only matters elsewhere. Writes are
-// durable: temp file written and fsynced, then renamed over the old one.
+// durable: temp file written and fsynced, then renamed over the old one. A leftover temp file is removed and the new
+// one created exclusively (`wx`), so a link planted at that name is never written through (M4-08 security review).
 // v3 (plan M4-08, ADR 018 §5) adds the dev companion's token, slot `devToken`: one per install, `DEV_TOKEN_BYTES`
 // random bytes as base64url, encrypted like a key. `getOrCreateDevToken` makes it on first use (the first enable of
 // hooks or MCP) and `rotateDevToken` replaces it («Rotate token»); both refuse without `safeStorage` (the dev servers
 // then cannot be enabled, the reason shown) or with a locked file. A stored token that no longer decrypts (another
-// Windows user or machine) or is not a token is replaced on the next `getOrCreateDevToken` (logged): Claude Code's
-// configs must be copied again either way. The token goes to the listener and the clipboard writer in main only, never
-// over IPC (the settings page shows masked snippets) and never into a log. «Reset keys» of a readable file removes
-// the API keys and keeps the token (it is not an AI key; rotating is its own action); a locked file moves aside whole.
-// A v2 file is read as v3 with no token.
+// Windows user or machine) or is not a token is replaced on the next `getOrCreateDevToken` (logged, `replaced: true`
+// in the result): Claude Code's configs must be copied again, and M4-16/19 say so. The token goes to the listener and
+// the clipboard writer in main only, never over IPC (the settings page shows masked snippets) and never into a log.
+// «Reset keys» of a readable file removes the API keys and keeps the token (it is not an AI key; rotating is its own
+// action); a locked file moves aside whole. A v2 file is read as v3 with no token.
 import { randomBytes } from 'node:crypto';
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
@@ -102,7 +103,12 @@ export type DevTokenState = 'available' | 'no-secrets' | 'locked';
 
 /** The token is for the listener and the clipboard writer in main only: never logged, never sent over IPC. */
 export type DevTokenResult =
-  | { readonly ok: true; readonly token: string }
+  /**
+   * `replaced`: a stored token that no longer decrypted (another Windows user or machine) or was not a token was
+   * replaced by this call, so Claude Code's configs carry a dead token: M4-16/19 tell the user to copy them again.
+   * False for a first token, the stored one and a user-requested rotation.
+   */
+  | { readonly ok: true; readonly token: string; readonly replaced: boolean }
   | { readonly ok: false; readonly code: 'no-secrets' | 'locked' | 'write-failed' };
 
 /** `write-failed`: the file could not be moved aside (or the empty set not written); nothing changed. */
@@ -151,7 +157,7 @@ export interface SecretsOptions {
   readonly log: (message: string) => void;
   /** Electron's `safeStorage` (usable after `app` ready), a fake in tests. */
   readonly safeStorage: SafeStorageLike;
-  /** `fs.renameSync`; tests inject a failing one for `reset`'s recovery path. */
+  /** `fs.renameSync` for every move (saves and `reset`); tests inject a failing one. */
   readonly renameSync?: (from: string, to: string) => void;
 }
 
@@ -219,13 +225,16 @@ export function openSecrets({ dir, log, safeStorage, renameSync: rename = rename
     const tmp = `${path}.tmp`;
     let fd: number | undefined;
     try {
-      // `mode` has no effect on NTFS (see the header); DPAPI is the protection.
-      fd = openSync(tmp, 'w', 0o600);
+      // A leftover temp file (a crash, or a link planted in its place) is removed, then the name is created afresh
+      // (`wx` fails on anything there): a write never follows an existing link to another file. `mode` has no
+      // effect on NTFS (see the header); DPAPI is the protection.
+      rmSync(tmp, { force: true });
+      fd = openSync(tmp, 'wx', 0o600);
       writeSync(fd, JSON.stringify({ version: SECRETS_VERSION, keys: next }));
       fsyncSync(fd);
       closeSync(fd);
       fd = undefined;
-      renameSync(tmp, path);
+      rename(tmp, path);
       entries = next;
       return true;
     } catch (error) {
@@ -255,7 +264,7 @@ export function openSecrets({ dir, log, safeStorage, renameSync: rename = rename
   };
 
   /** A new token, encrypted and saved before it is returned. */
-  const createDevToken = (why: string): DevTokenResult => {
+  const createDevToken = (why: string, replaced: boolean): DevTokenResult => {
     const token = randomBytes(DEV_TOKEN_BYTES).toString('base64url');
     let blob: string;
     try {
@@ -266,7 +275,7 @@ export function openSecrets({ dir, log, safeStorage, renameSync: rename = rename
     }
     if (!save({ ...entries, devToken: blob })) return { ok: false, code: 'write-failed' };
     report(`devToken ${why}`);
-    return { ok: true, token };
+    return { ok: true, token, replaced };
   };
 
   return {
@@ -276,14 +285,16 @@ export function openSecrets({ dir, log, safeStorage, renameSync: rename = rename
       const state = devTokenState();
       if (state !== 'available') return { ok: false, code: state };
       const stored = readDevToken();
-      if (stored.kind === 'none') return createDevToken('created');
-      if (stored.kind === 'unreadable') return createDevToken('could not be read: replaced (copy the configs again)');
-      return { ok: true, token: stored.token };
+      if (stored.kind === 'none') return createDevToken('created', false);
+      if (stored.kind === 'unreadable') {
+        return createDevToken('could not be read: replaced (copy the configs again)', true);
+      }
+      return { ok: true, token: stored.token, replaced: false };
     },
     rotateDevToken() {
       const state = devTokenState();
       if (state !== 'available') return { ok: false, code: state };
-      return createDevToken('rotated');
+      return createDevToken('rotated', false);
     },
     hasKey(preset, destination) {
       const slot = keySlotOf(preset);

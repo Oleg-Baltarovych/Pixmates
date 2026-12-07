@@ -1,4 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -136,6 +145,36 @@ describe('round trip', () => {
   it('leaves no temp file behind', () => {
     open().secrets.setKey('haiku', KEY);
     expect(() => readFileSync(`${file()}.tmp`)).toThrow();
+  });
+
+  it('a stale temp file is replaced, not written through: a planted link never reaches its target (M4-08 review)', () => {
+    // A hard link stands for a planted link (a symlink needs a privilege on Windows): writing through the old name
+    // would overwrite the target's bytes.
+    const victim = join(dir, 'victim.txt');
+    writeFileSync(victim, 'untouched');
+    linkSync(victim, `${file()}.tmp`);
+    const { secrets, log } = open();
+    expect(secrets.setKey('haiku', KEY)).toEqual({ ok: true });
+    expect(readFileSync(victim, 'utf8')).toBe('untouched');
+    expect(open().secrets.getKey('haiku')).toEqual({ kind: 'key', key: KEY });
+    expect(readdirSync(dir).sort()).toEqual([SECRETS_FILE, 'victim.txt']);
+    expectClean(log);
+  });
+
+  it('a save goes through the injected rename: its failure is write-failed and nothing is stored', () => {
+    const log = newLog();
+    const secrets = openSecrets({
+      dir,
+      log,
+      safeStorage: safe,
+      renameSync: () => {
+        throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+      },
+    });
+    expect(secrets.setKey('haiku', KEY)).toEqual({ ok: false, code: 'write-failed' });
+    expect(secrets.hasKey('haiku')).toBe(false);
+    expect(readdirSync(dir)).toEqual([]);
+    expectClean(log);
   });
 });
 
@@ -432,9 +471,9 @@ describe('the dev token (plan M4-08, ADR 018 §5)', () => {
     expect(Buffer.from(token, 'base64url').toString('base64url')).toBe(token);
     expect(fileText()).not.toContain(token);
     expect(JSON.parse(fileText())).toMatchObject({ version: 3, keys: { devToken: blobOf(token) } });
-    expect(tokenOf(secrets.getOrCreateDevToken())).toBe(token);
+    expect(secrets.getOrCreateDevToken()).toEqual({ ok: true, token, replaced: false });
     const again = open();
-    expect(tokenOf(again.secrets.getOrCreateDevToken())).toBe(token);
+    expect(again.secrets.getOrCreateDevToken()).toEqual({ ok: true, token, replaced: false });
     expect(log).toHaveBeenCalledOnce();
     expect(again.log).not.toHaveBeenCalled();
     expectNoToken(log, [token]);
@@ -450,7 +489,10 @@ describe('the dev token (plan M4-08, ADR 018 §5)', () => {
     const { secrets, log } = open();
     secrets.setKey('haiku', KEY);
     const old = tokenOf(secrets.getOrCreateDevToken());
-    const rotated = tokenOf(secrets.rotateDevToken());
+    const rotation = secrets.rotateDevToken();
+    const rotated = tokenOf(rotation);
+    // The user asked for it: the settings page already says to copy the configs again.
+    expect(rotation).toEqual({ ok: true, token: rotated, replaced: false });
     expect(rotated).toMatch(DEV_TOKEN_PATTERN);
     expect(rotated).not.toBe(old);
     expect(tokenOf(secrets.getOrCreateDevToken())).toBe(rotated);
@@ -495,8 +537,13 @@ describe('the dev token (plan M4-08, ADR 018 §5)', () => {
     const old = tokenOf(open().secrets.getOrCreateDevToken());
     safe.failDecrypt = true;
     const { secrets, log } = open();
-    const fresh = tokenOf(secrets.getOrCreateDevToken());
+    const result = secrets.getOrCreateDevToken();
+    const fresh = tokenOf(result);
+    // `replaced`: the configs Claude Code holds carry the old token; M4-16/19 say «copy the configs again».
+    expect(result).toEqual({ ok: true, token: fresh, replaced: true });
     expect(fresh).not.toBe(old);
+    safe.failDecrypt = false;
+    expect(secrets.getOrCreateDevToken()).toEqual({ ok: true, token: fresh, replaced: false });
     expect(log).toHaveBeenCalledOnce();
     expect(log.mock.calls[0]?.[0]).toContain('replaced');
     expectNoToken(log, [old, fresh]);
@@ -504,9 +551,11 @@ describe('the dev token (plan M4-08, ADR 018 §5)', () => {
 
   it('a stored blob that decrypts to something that is not a token is replaced', () => {
     writeFileSync(file(), JSON.stringify({ version: 3, keys: { devToken: blobOf('short') } }));
-    const token = tokenOf(open().secrets.getOrCreateDevToken());
+    const result = open().secrets.getOrCreateDevToken();
+    const token = tokenOf(result);
+    expect(result).toEqual({ ok: true, token, replaced: true });
     expect(token).toMatch(DEV_TOKEN_PATTERN);
-    expect(tokenOf(open().secrets.getOrCreateDevToken())).toBe(token);
+    expect(open().secrets.getOrCreateDevToken()).toEqual({ ok: true, token, replaced: false });
   });
 
   it('an encrypt failure: write-failed, nothing written, the error text (which quotes the token) not logged', () => {

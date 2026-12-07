@@ -554,6 +554,42 @@ describe('settings v3: the dev companion section (plan M4-08)', () => {
     ['a slug with an option', { repo: { ...dev.repo, slug: 'octo/x --web' } }, 'dev.repo'],
     ['a slug of dot segments', { repo: { ...dev.repo, slug: '../..' } }, 'dev.repo'],
     ['an overlong slug', { repo: { ...dev.repo, slug: `${'o'.repeat(40)}/${'r'.repeat(101)}` } }, 'dev.repo'],
+    // M4-08 security review: GitHub's own name rules, so a slug never reads as an option.
+    ['an owner starting with -', { repo: { ...dev.repo, slug: '-octo/pixmates' } }, 'dev.repo'],
+    ['an owner that is an option', { repo: { ...dev.repo, slug: '--repo=x/pixmates' } }, 'dev.repo'],
+    ['a repo name starting with -', { repo: { ...dev.repo, slug: 'octo/-pixmates' } }, 'dev.repo'],
+    ['an owner with _', { repo: { ...dev.repo, slug: 'octo_org/pixmates' } }, 'dev.repo'],
+    ['an owner with .', { repo: { ...dev.repo, slug: 'octo.org/pixmates' } }, 'dev.repo'],
+    ['an owner of 40 characters', { repo: { ...dev.repo, slug: `${'o'.repeat(40)}/r` } }, 'dev.repo'],
+    ['a repo name of 101 characters', { repo: { ...dev.repo, slug: `o/${'r'.repeat(101)}` } }, 'dev.repo'],
+    ['a repo name ..', { repo: { ...dev.repo, slug: 'octo/..' } }, 'dev.repo'],
+    // M4-08 security review: Win32 path rules after the drive.
+    ['a repo path with an alternate data stream', { repo: { ...dev.repo, path: 'C:\\repo:stream' } }, 'dev.repo'],
+    ['a repo path with <', { repo: { ...dev.repo, path: 'C:\\re<po' } }, 'dev.repo'],
+    ['a repo path with >', { repo: { ...dev.repo, path: 'C:\\re>po' } }, 'dev.repo'],
+    ['a repo path with "', { repo: { ...dev.repo, path: 'C:\\re"po' } }, 'dev.repo'],
+    ['a repo path with |', { repo: { ...dev.repo, path: 'C:\\re|po' } }, 'dev.repo'],
+    ['a repo path with ?', { repo: { ...dev.repo, path: 'C:\\re?po' } }, 'dev.repo'],
+    ['a repo path with *', { repo: { ...dev.repo, path: 'C:\\re*po' } }, 'dev.repo'],
+    ['a repo path with a control character', { repo: { ...dev.repo, path: 'C:\\re\u0001po' } }, 'dev.repo'],
+    ['a repo path with a tab', { repo: { ...dev.repo, path: 'C:\\re\tpo' } }, 'dev.repo'],
+    ['a repo path with U+001F', { repo: { ...dev.repo, path: 'C:\\re\u001fpo' } }, 'dev.repo'],
+    ['a repo path ending in .', { repo: { ...dev.repo, path: 'C:\\Users\\repo.' } }, 'dev.repo'],
+    ['a repo path ending in a space', { repo: { ...dev.repo, path: 'C:\\Users\\repo ' } }, 'dev.repo'],
+    ['a repo path with a segment ending in .', { repo: { ...dev.repo, path: 'C:\\Users.\\repo' } }, 'dev.repo'],
+    ['a repo path with a segment ending in a space', { repo: { ...dev.repo, path: 'C:\\Users \\repo' } }, 'dev.repo'],
+    ['a repo path that is CON', { repo: { ...dev.repo, path: 'C:\\CON' } }, 'dev.repo'],
+    ['a repo path with prn', { repo: { ...dev.repo, path: 'C:\\prn\\repo' } }, 'dev.repo'],
+    ['a repo path with Aux.txt', { repo: { ...dev.repo, path: 'C:\\src\\Aux.txt' } }, 'dev.repo'],
+    ['a repo path with nul.tar.gz', { repo: { ...dev.repo, path: 'C:\\src\\nul.tar.gz' } }, 'dev.repo'],
+    ['a repo path with COM1', { repo: { ...dev.repo, path: 'C:\\COM1\\repo' } }, 'dev.repo'],
+    ['a repo path with com9.log', { repo: { ...dev.repo, path: 'C:\\src\\com9.log' } }, 'dev.repo'],
+    ['a repo path with LPT1', { repo: { ...dev.repo, path: 'C:\\LPT1' } }, 'dev.repo'],
+    ['a repo path with lpt9', { repo: { ...dev.repo, path: 'C:\\src\\lpt9' } }, 'dev.repo'],
+    ['a repo path with COM0', { repo: { ...dev.repo, path: 'C:\\COM0' } }, 'dev.repo'],
+    ['a repo path with COM¹', { repo: { ...dev.repo, path: 'C:\\COM¹' } }, 'dev.repo'],
+    ['a repo path with lpt³.txt', { repo: { ...dev.repo, path: 'C:\\src\\lpt³.txt' } }, 'dev.repo'],
+    ['a repo path with CON .txt', { repo: { ...dev.repo, path: 'C:\\src\\CON .txt' } }, 'dev.repo'],
     ['a repo with an extra field', { repo: { ...dev.repo, branch: 'main' } }, 'dev.repo'],
     ['a repo that is a string', { repo: 'C:\\repo' }, 'dev.repo'],
   ])('%s → only that dev field falls back, named in the log', (_, bad, name) => {
@@ -568,6 +604,32 @@ describe('settings v3: the dev companion section (plan M4-08)', () => {
     expect(log).toHaveBeenCalledOnce();
     expect(log.mock.calls[0]?.[0]).toContain(`(${name})`);
     expectClean(log);
+  });
+
+  it.each([
+    ['an owner of 39 characters and a repo name of 100', `${'o'.repeat(39)}/${'r'.repeat(100)}`],
+    ['a hyphenated owner and a repo name of every allowed kind', 'octo-org-1/a.b_c-d'],
+    ['a repo name starting with . or _', 'octo/.github'],
+    ['a one-character owner and repo', 'o/_'],
+  ])('a slug with %s is kept', (_, slug) => {
+    const repo = { path: 'C:\\src\\repo', slug };
+    open().settings.set({ dev: { ...DEFAULT_SETTINGS.dev, repo } });
+    expect(open().settings.get().dev.repo).toEqual(repo);
+  });
+
+  it.each([
+    'C:\\CONSOLE',
+    'C:\\src\\com10',
+    'C:\\src\\nul-ish',
+    'C:\\src\\LPT',
+    'C:\\src\\my.CON',
+    'C:\\src\\.git-free',
+    'C:\\Program Files\\repo',
+    'C:\\src\\репо',
+  ])('%s is a valid repo path', (path) => {
+    const repo = { path, slug: 'octo/root' };
+    open().settings.set({ dev: { ...DEFAULT_SETTINGS.dev, repo } });
+    expect(open().settings.get().dev.repo).toEqual(repo);
   });
 
   it('a drive root is a valid repo path', () => {

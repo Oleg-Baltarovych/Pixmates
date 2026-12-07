@@ -5,7 +5,14 @@
 import { describe, expect, it } from 'vitest';
 import { AI_ACTION_IDS, CHAT_EMOTIONS, NEUTRAL } from '../../../src/content/ai-actions.ts';
 import { SAY_MAX } from '../../../src/content/ai.ts';
-import { capSay, parseTagReply, replySchema, safeReplySchema, toSafeReply } from '../../../src/shared/reply.ts';
+import {
+  capSay,
+  parseTagReply,
+  replySchema,
+  safeReplySchema,
+  stripDataClose,
+  toSafeReply,
+} from '../../../src/shared/reply.ts';
 
 /** Fence lines (CommonMark: ≤ 3 spaces, then ≥ 3 backticks or tildes); open when the count of toggles is odd. */
 function fenceOpen(text: string): boolean {
@@ -262,5 +269,32 @@ describe('capSay', () => {
     const out = capSay(`${marker}\n${'x'.repeat(SAY_MAX)}`);
     expect(out.length).toBeLessThanOrEqual(SAY_MAX);
     expect(fenceOpen(out)).toBe(false);
+  });
+});
+
+describe('stripDataClose (M4-08 security review: linear on raw model text before the cap)', () => {
+  // The M4-07 pattern, kept here as the reference.
+  const OLD_DATA_CLOSE = /\n?[ \t]*<\/data>\s*$/;
+  const LONG = 100_000;
+
+  it('agrees with the old pattern on every short mix of close tags, blanks, line breaks and text', () => {
+    const alphabet = ['</data>', ' ', '\t', '\n', 'a', '\u00a0', '\r', '<'];
+    let layer = [''];
+    for (let length = 0; length <= 5; length += 1) {
+      for (const raw of layer) expect(stripDataClose(raw), JSON.stringify(raw)).toBe(raw.replace(OLD_DATA_CLOSE, ''));
+      layer = layer.flatMap((prefix) => alphabet.map((symbol) => prefix + symbol));
+    }
+  });
+
+  it.each([
+    ['100k spaces then a letter', `a${' '.repeat(LONG)}x`],
+    ['100k tabs and line breaks then a close tag', `a${' \t\n'.repeat(LONG / 3)}</data>`],
+    ['100k close tags', '</data>'.repeat(LONG / 7)],
+  ])('%s: a whole reply is read in < 50 ms', (_, raw) => {
+    const started = performance.now();
+    const reply = parseTagReply(`[happy] ${raw}`);
+    expect(performance.now() - started).toBeLessThan(50);
+    expect(reply?.emotion).toBe('happy');
+    expect(reply?.say.length).toBeLessThanOrEqual(SAY_MAX);
   });
 });
