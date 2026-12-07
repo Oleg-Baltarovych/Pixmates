@@ -1,6 +1,6 @@
 // `--perf-dev-companion` (M4-01 spike; M4-23 grows it into `pnpm perf --dev` with a hook burst): the packaged app
 // starts the loopback listener with the `/mcp` route and, after `PERF_DEV_MCP_CALL_MS`, makes one MCP call to itself
-// (legacy `initialize` + `tools/call`), which loads the SDK chunk. So the memory of «listening» and «after the first
+// (legacy `initialize` + `tools/list`), which loads the SDK chunk without a side effect (no signal, no handoff taken). So the memory of «listening» and «after the first
 // MCP call» can be measured on the real build. A production switch honoured only with a temp profile (like the AI
 // perf switches, rules/security.md; gate: `perf-switch.ts`); the token is random per run, in memory only, never logged.
 // The self call uses `node:http` (already loaded by the listener), not `fetch`, so the client side adds no module.
@@ -8,6 +8,8 @@ import { randomBytes } from 'node:crypto';
 import { request } from 'node:http';
 import { LOCAL_SERVER, PERF_DEV_MCP_CALL_MS } from '../../content/dev.ts';
 import { mcpRoute } from './mcp-route.ts';
+import { NO_HANDOFFS } from './mcp-tools.ts';
+import { createPendingQuotes } from './pending-quotes.ts';
 import { type LocalServer, startLocalServer } from './server.ts';
 
 /** The legacy (2025) handshake: one request answered as one SSE event (M4-00). */
@@ -18,7 +20,7 @@ const CALLS = [
     method: 'initialize',
     params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'pixmates-perf', version: '1' } },
   },
-  { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'ping', arguments: {} } },
+  { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
 ] as const;
 
 function post(port: number, token: string, body: string): Promise<number> {
@@ -59,7 +61,16 @@ export function startPerfDevCompanion({
   let server: LocalServer | undefined;
   let timer: NodeJS.Timeout | undefined;
   let disposed = false;
-  const routes = [mcpRoute()];
+  // Only `tools/list` is called: the tool callbacks never run.
+  const routes = [
+    mcpRoute({
+      now,
+      wallNow: Date.now,
+      signal: () => undefined,
+      quotes: createPendingQuotes(),
+      handoffs: NO_HANDOFFS,
+    }),
+  ];
   const started = startLocalServer({
     port: 0,
     token: () => token,

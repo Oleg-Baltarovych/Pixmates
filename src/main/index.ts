@@ -31,6 +31,8 @@ import { createHookSink } from './companion/hook-signals.ts';
 import { createHookRoutes } from './companion/hooks-route.ts';
 import { createCompanionServer } from './companion/lifecycle.ts';
 import { mcpRoute } from './companion/mcp-route.ts';
+import { NO_HANDOFFS } from './companion/mcp-tools.ts';
+import { createPendingQuotes } from './companion/pending-quotes.ts';
 import { startPerfDevCompanion } from './companion/perf-companion.ts';
 import { PERF_DEV_IGNORED, perfDevSwitch } from './companion/perf-switch.ts';
 import { startPerfAiUnload } from './ai-host/perf-unload.ts';
@@ -709,7 +711,8 @@ function main(): void {
       // The dev companion's loopback listener (ADR 018, M4-09): up only while `dev.hooks` or `dev.mcp` is on (both off by
       // default, so nothing listens and no token is made). A hook call becomes an agent signal on its session slot
       // (`hook-signals.ts`, M4-10) and goes to the stage; the settings IPC calls `sync` / `newPort` / `rotateToken`
-      // in M4-16.
+      // in M4-16. MCP `say` / `notify` texts wait in `quotes` for the notice (M4-17); the handoff queue is M4-12's DB.
+      const quotes = createPendingQuotes();
       const companion = createCompanionServer({
         settings,
         secrets,
@@ -721,7 +724,15 @@ function main(): void {
             },
           }),
         ),
-        mcpRoute: mcpRoute(),
+        mcpRoute: mcpRoute({
+          now: clock,
+          wallNow: Date.now,
+          signal: (signal) => {
+            stage.devEvent(signal);
+          },
+          quotes,
+          handoffs: NO_HANDOFFS,
+        }),
         limits: LOCAL_SERVER,
         now: clock,
         log,

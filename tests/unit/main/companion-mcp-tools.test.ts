@@ -1,0 +1,244 @@
+// MCP tools on a real `127.0.0.1:0` listener with the official client, on both protocol eras (plan M4 criterion 4;
+// ADR 018 §3, §6): exactly 4 tools with strict bounded schemas and no server instructions; each happy path dispatches
+// its signal and holds the wire text for the notice; bad args, an over-cap raw text and `say` over its rate are tool
+// errors with no signal; `MCP_RATE` → 429; `get_handoff` with a fake queue; no wire text in any log line.
+import { type Client, SdkHttpError } from '@modelcontextprotocol/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CHAT_EMOTIONS } from '../../../src/content/ai-actions.ts';
+import { CLEAN_RAW_FACTOR } from '../../../src/content/ai.ts';
+import { LOCAL_SERVER, MCP_RATE, MCP_SAY_MAX, MCP_SAY_RATE, NOTIFY_TITLE_MAX } from '../../../src/content/dev.ts';
+import { NOTIFY_LEVELS } from '../../../src/core/dev/signals.ts';
+import { mcpRoute } from '../../../src/main/companion/mcp-route.ts';
+import { type HandoffSource, type HandoffTake, MCP_RESULT } from '../../../src/main/companion/mcp-tools.ts';
+import { type LocalServer, startLocalServer } from '../../../src/main/companion/server.ts';
+import { connectMcp, type McpEra, mcpDeps } from './companion-client.ts';
+
+const SAY_PER_MS = 60_000 / MCP_SAY_RATE.perMin;
+
+let servers: LocalServer[] = [];
+let clients: Client[] = [];
+let logs: string[];
+let clock: number;
+
+beforeEach(() => {
+  logs = [];
+  clock = 0;
+});
+
+afterEach(async () => {
+  await Promise.all(clients.map((c) => c.close()));
+  await Promise.all(servers.map((s) => s.close()));
+  clients = [];
+  servers = [];
+  vi.restoreAllMocks();
+});
+
+/** A listener with only `/mcp`, the client connected on `era`, and what the tools did. */
+async function setup(era: McpEra, handoffs?: HandoffSource) {
+  const deps = mcpDeps({ now: () => clock, ...(handoffs === undefined ? {} : { handoffs }) });
+  const route = mcpRoute(deps);
+  const server = await startLocalServer({
+    port: 0,
+    token: () => 'a'.repeat(43),
+    routes: () => [route],
+    limits: LOCAL_SERVER,
+    now: () => clock,
+    log: (line) => logs.push(line),
+  });
+  servers.push(server);
+  const { client } = await connectMcp(server.port, era);
+  clients.push(client);
+  return { client, deps, port: server.port };
+}
+
+type CallResult = Awaited<ReturnType<Client['callTool']>>;
+
+const textOf = (result: CallResult): string => {
+  const [first] = result.content;
+  return first?.type === 'text' ? first.text : '';
+};
+
+/** A handoff queue holding `items` in order; each is taken once. */
+function fakeQueue(items: HandoffTake[]): HandoffSource & { readonly takenAt: number[] } {
+  const takenAt: number[] = [];
+  return {
+    takeOldest(now) {
+      takenAt.push(now);
+      return items.shift() ?? null;
+    },
+    takenAt,
+  };
+}
+
+describe.each<McpEra>(['modern', 'legacy'])('MCP tools on the %s era', (era) => {
+  it('lists exactly the 4 tools with strict, bounded schemas and no server instructions', async () => {
+    const { client } = await setup(era);
+    expect(client.getInstructions() ?? '').toBe('');
+    const { tools } = await client.listTools();
+    const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
+    expect(Object.keys(byName)).toEqual(['say', 'emote', 'notify', 'get_handoff']);
+    for (const tool of tools) {
+      expect(tool.inputSchema).toMatchObject({ type: 'object', additionalProperties: false });
+      expect(tool.description?.length).toBeGreaterThan(0);
+    }
+    expect(byName.say?.inputSchema).toMatchObject({
+      required: ['text'],
+      properties: { text: { type: 'string', minLength: 1, maxLength: MCP_SAY_MAX } },
+    });
+    expect(byName.emote?.inputSchema).toMatchObject({
+      required: ['emotion'],
+      properties: { emotion: { enum: [...CHAT_EMOTIONS] } },
+    });
+    expect(byName.notify?.inputSchema).toMatchObject({
+      required: ['level', 'title'],
+      properties: {
+        level: { enum: [...NOTIFY_LEVELS] },
+        title: { type: 'string', minLength: 1, maxLength: NOTIFY_TITLE_MAX },
+      },
+    });
+    expect(byName.get_handoff?.inputSchema.properties ?? {}).toEqual({});
+  });
+
+  it('say: dispatches mcp say, holds the cleaned text for the quote notice, answers a fixed text', async () => {
+    const { client, deps } = await setup(era);
+    const result = await client.callTool({ name: 'say', arguments: { text: '  Tests​ are   green\n' } });
+    expect(result.isError ?? false).toBe(false);
+    expect(textOf(result)).toBe(MCP_RESULT.sent);
+    expect(deps.signals).toEqual([{ source: 'mcp', kind: 'say' }]);
+    expect(deps.quotes.take('quote')).toBe('Tests are green');
+    expect(deps.quotes.take('quote')).toBeNull();
+  });
+
+  it('emote: dispatches mcp emote with the emotion', async () => {
+    const { client, deps } = await setup(era);
+    const result = await client.callTool({ name: 'emote', arguments: { emotion: 'happy' } });
+    expect(textOf(result)).toBe(MCP_RESULT.sent);
+    expect(deps.signals).toEqual([{ source: 'mcp', kind: 'emote', emotion: 'happy' }]);
+  });
+
+  it('notify: dispatches mcp notify with the level and holds the cleaned title', async () => {
+    const { client, deps } = await setup(era);
+    const result = await client.callTool({ name: 'notify', arguments: { level: 'warn', title: ' Build\tslow ' } });
+    expect(textOf(result)).toBe(MCP_RESULT.sent);
+    expect(deps.signals).toEqual([{ source: 'mcp', kind: 'notify', level: 'warn' }]);
+    expect(deps.quotes.take('notify')).toBe('Build slow');
+  });
+
+  it.each([
+    ['say', {}],
+    ['say', { text: '' }],
+    ['say', { text: ' ​ ' }],
+    ['say', { text: 'x'.repeat(MCP_SAY_MAX + 1) }],
+    ['say', { text: 'hi', extra: 1 }],
+    ['say', { text: 42 }],
+    ['emote', { emotion: 'furious' }],
+    ['emote', { emotion: 'happy', text: 'x' }],
+    ['notify', { level: 'fatal', title: 'x' }],
+    ['notify', { level: 'info', title: 'x'.repeat(NOTIFY_TITLE_MAX + 1) }],
+    ['notify', { level: 'info' }],
+    ['get_handoff', { id: 1 }],
+  ])('%s with bad args %j: a tool error, no signal', async (name, args) => {
+    const { client, deps } = await setup(era);
+    const result = await client.callTool({ name, arguments: args });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toMatch(/^Input validation error/);
+    expect(deps.signals).toEqual([]);
+    expect(deps.quotes.take('quote')).toBeNull();
+    expect(deps.quotes.take('notify')).toBeNull();
+  });
+
+  it('refuses a raw text over the cap × CLEAN_RAW_FACTOR before cleaning (it would clean to one char)', async () => {
+    const { client, deps } = await setup(era);
+    const padded = `a${' '.repeat(MCP_SAY_MAX * CLEAN_RAW_FACTOR)}`;
+    const say = await client.callTool({ name: 'say', arguments: { text: padded } });
+    const notify = await client.callTool({
+      name: 'notify',
+      arguments: { level: 'info', title: `a${' '.repeat(NOTIFY_TITLE_MAX * CLEAN_RAW_FACTOR)}` },
+    });
+    expect([say.isError, notify.isError]).toEqual([true, true]);
+    expect(deps.signals).toEqual([]);
+    // Within the raw cap the same padding cleans down and passes.
+    const within = await client.callTool({ name: 'say', arguments: { text: `a${' '.repeat(MCP_SAY_MAX)}` } });
+    expect(within.isError ?? false).toBe(false);
+    expect(deps.quotes.take('quote')).toBe('a');
+  });
+
+  it('say over MCP_SAY_RATE: a tool error with a fixed text and no signal; the bucket refills with time', async () => {
+    const { client, deps } = await setup(era);
+    for (let i = 0; i < MCP_SAY_RATE.burst; i++) {
+      expect((await client.callTool({ name: 'say', arguments: { text: `ok ${String(i)}` } })).isError ?? false).toBe(
+        false,
+      );
+    }
+    deps.quotes.take('quote');
+    const over = await client.callTool({ name: 'say', arguments: { text: 'one too many' } });
+    expect(over.isError).toBe(true);
+    expect(textOf(over)).toBe(MCP_RESULT.sayRate);
+    expect(deps.signals).toHaveLength(MCP_SAY_RATE.burst);
+    expect(deps.quotes.take('quote')).toBeNull();
+    // Other tools are not limited by the say bucket.
+    expect((await client.callTool({ name: 'emote', arguments: { emotion: 'think' } })).isError ?? false).toBe(false);
+    clock += SAY_PER_MS;
+    expect((await client.callTool({ name: 'say', arguments: { text: 'later' } })).isError ?? false).toBe(false);
+  });
+
+  it('get_handoff with an empty queue: the fixed «none» text, no signal', async () => {
+    const { client, deps } = await setup(era);
+    const result = await client.callTool({ name: 'get_handoff', arguments: {} });
+    expect(result.isError ?? false).toBe(false);
+    expect(textOf(result)).toBe(MCP_RESULT.noHandoff);
+    expect(deps.signals).toEqual([]);
+  });
+
+  it('get_handoff takes the one handoff once: its fields, handoff taken, then «none»', async () => {
+    const queue = fakeQueue([
+      { title: 'Fix the red test', body: 'Line 1\nLine 2', createdAt: Date.UTC(2026, 11, 7, 9), tainted: true },
+    ]);
+    const { client, deps } = await setup(era, queue);
+    const first = await client.callTool({ name: 'get_handoff', arguments: {} });
+    expect(JSON.parse(textOf(first))).toEqual({
+      title: 'Fix the red test',
+      body: 'Line 1\nLine 2',
+      created_at: '2026-12-07T09:00:00.000Z',
+      drafted_after_external_data: true,
+    });
+    expect(deps.signals).toEqual([{ source: 'handoff', kind: 'taken' }]);
+    expect(deps.quotes.take('handoff-taken')).toBe('Fix the red test');
+    expect(textOf(await client.callTool({ name: 'get_handoff', arguments: {} }))).toBe(MCP_RESULT.noHandoff);
+    expect(deps.signals).toHaveLength(1);
+    expect(queue.takenAt).toEqual([0, 0]);
+  });
+});
+
+describe('MCP rate and logs', () => {
+  it('over MCP_RATE the next request is an empty 429 and calls nothing', async () => {
+    const { client, deps } = await setup('modern');
+    let refused: unknown;
+    // The connect already spent part of the burst; call until the bucket refuses.
+    for (let i = 0; i <= MCP_RATE.burst && refused === undefined; i++) {
+      await client.callTool({ name: 'emote', arguments: { emotion: 'happy' } }).catch((error: unknown) => {
+        refused = error;
+      });
+    }
+    expect(refused).toBeInstanceOf(SdkHttpError);
+    expect(refused instanceof SdkHttpError && refused.status).toBe(429);
+    // Every call before the refused one was served; the refused one dispatched nothing.
+    expect(deps.signals.length).toBeLessThan(MCP_RATE.burst);
+    expect(logs).toContain('[companion] /mcp 429');
+  });
+
+  it('no say / notify / handoff text reaches a log line or the console', async () => {
+    const console_ = [vi.spyOn(console, 'log'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'error')];
+    for (const spy of console_) spy.mockImplementation(() => undefined);
+    const secret = 'SECRETWORD';
+    const queue = fakeQueue([{ title: `${secret} title`, body: `${secret} body`, createdAt: 0, tainted: false }]);
+    const { client } = await setup('legacy', queue);
+    await client.callTool({ name: 'say', arguments: { text: `${secret} say` } });
+    await client.callTool({ name: 'notify', arguments: { level: 'error', title: `${secret} notify` } });
+    await client.callTool({ name: 'say', arguments: { text: `${secret} bad`, extra: secret } });
+    await client.callTool({ name: 'get_handoff', arguments: {} });
+    await client.callTool({ name: 'say', arguments: { text: `${secret} over` } });
+    const lines = [...logs, ...console_.flatMap((spy) => spy.mock.calls.map((call) => call.map(String).join(' ')))];
+    for (const line of lines) expect(line).not.toContain(secret);
+  });
+});

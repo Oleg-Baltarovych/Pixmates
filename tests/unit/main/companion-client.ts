@@ -1,7 +1,12 @@
 // Loopback client helpers for the companion listener tests (M4-09): raw `node:http` requests (so `Host`, `Origin` and
-// `Content-Length` can be set exactly), a request whose body keeps coming, and a raw TCP socket.
+// `Content-Length` can be set exactly), a request whose body keeps coming, and a raw TCP socket. M4-11: MCP tool deps that
+// record what the tools did, and the official MCP client on either protocol era.
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { request } from 'node:http';
 import { connect, type Socket } from 'node:net';
+import type { DevSignal } from '../../../src/core/dev/signals.ts';
+import { type HandoffSource, type McpToolDeps, NO_HANDOFFS } from '../../../src/main/companion/mcp-tools.ts';
+import { createPendingQuotes, type PendingQuotes } from '../../../src/main/companion/pending-quotes.ts';
 
 export const TEST_TOKEN = 'a'.repeat(43);
 
@@ -109,4 +114,47 @@ export async function settlesWithin(promise: Promise<unknown>, ms: number): Prom
   const result = await Promise.race([promise.then(() => true as const), timeout]);
   clearTimeout(timer);
   return result;
+}
+
+/** MCP tool deps that record the signals; the clock (rate) is read through `now`. */
+export function mcpDeps({
+  now = () => 0,
+  handoffs = NO_HANDOFFS,
+}: { readonly now?: () => number; readonly handoffs?: HandoffSource } = {}): McpToolDeps & {
+  readonly signals: DevSignal[];
+  readonly quotes: PendingQuotes;
+} {
+  const signals: DevSignal[] = [];
+  return {
+    now,
+    wallNow: () => 0,
+    signal: (signal) => signals.push(signal),
+    quotes: createPendingQuotes(),
+    handoffs,
+    signals,
+  };
+}
+
+export type McpEra = 'modern' | 'legacy';
+
+/**
+ * The official client connected to `/mcp` on `port`: `modern` pins 2026-07-28 (plain JSON answers), `legacy` lets it
+ * negotiate a 2025 era (the SDK's SSE fallback). `types` collects each answer's content type.
+ */
+export async function connectMcp(port: number, era: McpEra): Promise<{ client: Client; types: string[] }> {
+  const types: string[] = [];
+  const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${String(port)}/mcp`), {
+    requestInit: { headers: { Authorization: `Bearer ${TEST_TOKEN}` } },
+    fetch: async (input, init) => {
+      const response = await fetch(input, init);
+      types.push(response.headers.get('content-type') ?? '');
+      return response;
+    },
+  });
+  const client = new Client(
+    { name: 'pixmates-test', version: '0' },
+    era === 'modern' ? { versionNegotiation: { mode: { pin: '2026-07-28' } } } : {},
+  );
+  await client.connect(transport);
+  return { client, types };
 }

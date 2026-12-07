@@ -10,7 +10,7 @@ import { type CompanionServer, createCompanionServer } from '../../../src/main/c
 import { mcpRoute } from '../../../src/main/companion/mcp-route.ts';
 import type { DevTokenResult } from '../../../src/main/storage/secrets.ts';
 import { DEFAULT_SETTINGS, type Settings } from '../../../src/main/storage/settings.ts';
-import { goodHeaders, type Outcome, raw, TEST_TOKEN } from './companion-client.ts';
+import { goodHeaders, mcpDeps, type Outcome, raw, TEST_TOKEN } from './companion-client.ts';
 
 const OTHER_TOKEN = 'b'.repeat(43);
 
@@ -56,7 +56,7 @@ beforeEach(() => {
     settings: fakeSettings,
     secrets: fakeSecrets,
     hookRoutes: createHookRoutes(() => undefined),
-    mcpRoute: mcpRoute(),
+    mcpRoute: mcpRoute(mcpDeps()),
     limits: LOCAL_SERVER,
     now: () => 0,
     log: (line) => logs.push(line),

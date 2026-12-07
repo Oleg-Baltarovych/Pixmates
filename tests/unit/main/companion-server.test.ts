@@ -1,9 +1,9 @@
 // The dev companion's loopback listener on real `127.0.0.1:0` sockets (ADR 018 §1, §3, §4; plan M4 criterion 1).
-// M4-01: the `/mcp` round trip with the official MCP client on both protocol eras. M4-09: every guard rung and their
+// M4-01: the `/mcp` round trip with the official MCP client on both protocol eras (the tools themselves: M4-11,
+// `companion-mcp-tools.test.ts`). M4-09: every guard rung and their
 // order, `415` variants, per-route body caps (hook drain → 204 + the event without fields, MCP 413, beyond the drain
 // cap → closed), rates (hook 204 + dropped, MCP 429), the server limits (timeouts, `maxConnections`), the token read
 // per request, and logs that carry route + status only.
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { IncomingMessage } from 'node:http';
 import { Socket } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -21,6 +21,7 @@ import {
 import type { RateBucket } from '../../../src/main/companion/guard.ts';
 import { createHookRoutes } from '../../../src/main/companion/hooks-route.ts';
 import { mcpRoute } from '../../../src/main/companion/mcp-route.ts';
+import { MCP_RESULT, MCP_TOOL_NAMES } from '../../../src/main/companion/mcp-tools.ts';
 import {
   type HookBody,
   type LocalServer,
@@ -30,7 +31,17 @@ import {
   type WebRoute,
 } from '../../../src/main/companion/server.ts';
 import { bareHook, HOOK_EVENT_NAMES, HOOK_EVENTS, type HookFields } from '../../../src/shared/hooks.ts';
-import { endless, goodHeaders, type Outcome, raw, settlesWithin, tcp, TEST_TOKEN } from './companion-client.ts';
+import {
+  connectMcp,
+  endless,
+  goodHeaders,
+  mcpDeps,
+  type Outcome,
+  raw,
+  settlesWithin,
+  tcp,
+  TEST_TOKEN,
+} from './companion-client.ts';
 
 let servers: LocalServer[] = [];
 let logs: string[];
@@ -72,7 +83,7 @@ async function serve({
 
 const hookRoutes = (): readonly Route[] => createHookRoutes((fields) => produced.push(fields));
 /** Every route the companion serves: the 9 hooks + `/mcp`. */
-const allRoutes = (): readonly Route[] => [...hookRoutes(), mcpRoute()];
+const allRoutes = (): readonly Route[] => [...hookRoutes(), mcpRoute(mcpDeps())];
 
 /** A hook payload as Claude Code sends it (extra fields included: they are dropped unread). */
 const hookBody = (event: (typeof HOOK_EVENTS)[number], extra: Record<string, unknown> = {}): string =>
@@ -120,34 +131,16 @@ function probeRoute(pass = true, bodyMax = MCP_BODY_MAX): { route: WebRoute; tak
 describe('/mcp round trip (M4-01)', () => {
   let port: number;
   beforeEach(async () => {
-    port = await serve({ routes: [mcpRoute()] });
+    port = await serve({ routes: [mcpRoute(mcpDeps())] });
   });
 
-  async function connect(mode: 'modern' | 'legacy'): Promise<{ client: Client; types: string[] }> {
-    const types: string[] = [];
-    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${String(port)}/mcp`), {
-      requestInit: { headers: { Authorization: `Bearer ${TEST_TOKEN}` } },
-      fetch: async (input, init) => {
-        const response = await fetch(input, init);
-        types.push(response.headers.get('content-type') ?? '');
-        return response;
-      },
-    });
-    const client = new Client(
-      { name: 'pixmates-test', version: '0' },
-      mode === 'modern' ? { versionNegotiation: { mode: { pin: '2026-07-28' } } } : {},
-    );
-    await client.connect(transport);
-    return { client, types };
-  }
-
   it('lists and calls a tool on the 2026-07-28 era with plain JSON responses', async () => {
-    const { client, types } = await connect('modern');
+    const { client, types } = await connectMcp(port, 'modern');
     expect(client.getNegotiatedProtocolVersion()).toBe('2026-07-28');
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name)).toEqual(['ping']);
-    expect(await client.callTool({ name: 'ping', arguments: {} })).toMatchObject({
-      content: [{ type: 'text', text: 'pong' }],
+    expect(tools.map((t) => t.name)).toEqual([...MCP_TOOL_NAMES]);
+    expect(await client.callTool({ name: 'get_handoff', arguments: {} })).toMatchObject({
+      content: [{ type: 'text', text: MCP_RESULT.noHandoff }],
     });
     expect(types.length).toBeGreaterThan(0);
     expect(types.every((t) => t.startsWith('application/json'))).toBe(true);
@@ -155,12 +148,12 @@ describe('/mcp round trip (M4-01)', () => {
   });
 
   it('initializes, lists and calls a tool on a 2025 era through the SDK SSE fallback', async () => {
-    const { client, types } = await connect('legacy');
+    const { client, types } = await connectMcp(port, 'legacy');
     expect(client.getNegotiatedProtocolVersion()).toMatch(/^2025-/);
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name)).toEqual(['ping']);
-    expect(await client.callTool({ name: 'ping', arguments: {} })).toMatchObject({
-      content: [{ type: 'text', text: 'pong' }],
+    expect(tools.map((t) => t.name)).toEqual([...MCP_TOOL_NAMES]);
+    expect(await client.callTool({ name: 'get_handoff', arguments: {} })).toMatchObject({
+      content: [{ type: 'text', text: MCP_RESULT.noHandoff }],
     });
     expect(types.filter((t) => t.startsWith('text/event-stream')).length).toBeGreaterThanOrEqual(3);
     await client.close();
@@ -253,7 +246,7 @@ describe('guard rungs, each alone (criterion 1)', () => {
   );
 
   it('answers a route of a disabled feature with 404 (the route list is read per request)', async () => {
-    let routes: readonly Route[] = [mcpRoute()];
+    let routes: readonly Route[] = [mcpRoute(mcpDeps())];
     const server = await startLocalServer({
       port: 0,
       token: () => TEST_TOKEN,
@@ -312,7 +305,7 @@ describe('guard order (ADR 018 §4): the first failing rung decides, and no rung
   });
 
   it('a rejected request never spends the rate: a full bucket still serves after a flood of bad tokens', async () => {
-    const route = mcpRoute();
+    const route = mcpRoute(mcpDeps());
     const port = await serve({ routes: [route] });
     const bad = { ...goodHeaders(port), Authorization: 'Bearer nope' };
     for (let i = 0; i < MCP_RATE.burst * 2; i++)
@@ -486,7 +479,7 @@ describe('/mcp body cap and rate (criterion 1, 4)', () => {
   });
 
   it('answers over MCP_RATE with an empty 429; the bucket refills with time', async () => {
-    const port = await serve({ routes: [mcpRoute()] });
+    const port = await serve({ routes: [mcpRoute(mcpDeps())] });
     for (let i = 0; i < MCP_RATE.burst; i++) {
       expect(await raw({ port, headers: goodHeaders(port) }, INIT)).toMatchObject({ status: 200 });
     }
@@ -617,7 +610,7 @@ describe('listener (M4-01 review)', () => {
     const server = await startLocalServer({
       port: 0,
       token: () => TEST_TOKEN,
-      routes: () => [mcpRoute()],
+      routes: () => [mcpRoute(mcpDeps())],
       limits: LOCAL_SERVER,
       now: () => clock,
       log: () => undefined,

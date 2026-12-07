@@ -19,7 +19,7 @@ describe('createMcpRoute', () => {
       return { createMcpFetch: () => fetch };
     });
     const { createMcpRoute } = await import('../../../src/main/companion/mcp-route.ts');
-    const route = createMcpRoute();
+    const route = createMcpRoute([]);
     const request = (): Request => new Request('http://127.0.0.1/mcp', { method: 'POST' });
 
     await expect(route(request())).rejects.toThrow();
