@@ -1,17 +1,18 @@
 // MCP tools on a real `127.0.0.1:0` listener with the official client, on both protocol eras (plan M4 criterion 4;
 // ADR 018 §3, §6): exactly 4 tools with strict bounded schemas and no server instructions; each happy path dispatches
 // its signal and holds the wire text for the notice; bad args, an over-cap raw text and `say` over its rate are tool
-// errors with no signal; `MCP_RATE` → 429; `get_handoff` with a fake queue; no wire text in any log line.
+// errors with no signal; `MCP_RATE` → 429; `get_handoff` with a fake queue (result shape, taint note); a non-refusal
+// throw → the fixed failure text; a raw `__proto__` argument key refused; no wire text in any log line.
 import { type Client, SdkHttpError } from '@modelcontextprotocol/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CHAT_EMOTIONS } from '../../../src/content/ai-actions.ts';
 import { CLEAN_RAW_FACTOR } from '../../../src/content/ai.ts';
 import { LOCAL_SERVER, MCP_RATE, MCP_SAY_MAX, MCP_SAY_RATE, NOTIFY_TITLE_MAX } from '../../../src/content/dev.ts';
 import { NOTIFY_LEVELS } from '../../../src/core/dev/signals.ts';
-import { mcpRoute } from '../../../src/main/companion/mcp-route.ts';
+import { mcpRoute, PROTO_KEY_REFUSAL } from '../../../src/main/companion/mcp-route.ts';
 import { type HandoffSource, type HandoffTake, MCP_RESULT } from '../../../src/main/companion/mcp-tools.ts';
 import { type LocalServer, startLocalServer } from '../../../src/main/companion/server.ts';
-import { connectMcp, type McpEra, mcpDeps } from './companion-client.ts';
+import { connectMcp, goodHeaders, MODERN_ERA, type McpEra, mcpDeps, raw, TEST_TOKEN } from './companion-client.ts';
 
 const SAY_PER_MS = 60_000 / MCP_SAY_RATE.perMin;
 
@@ -182,31 +183,117 @@ describe.each<McpEra>(['modern', 'legacy'])('MCP tools on the %s era', (era) => 
     expect((await client.callTool({ name: 'say', arguments: { text: 'later' } })).isError ?? false).toBe(false);
   });
 
-  it('get_handoff with an empty queue: the fixed «none» text, no signal', async () => {
+  it('get_handoff with an empty queue: JSON {none: true}, no signal', async () => {
     const { client, deps } = await setup(era);
     const result = await client.callTool({ name: 'get_handoff', arguments: {} });
     expect(result.isError ?? false).toBe(false);
-    expect(textOf(result)).toBe(MCP_RESULT.noHandoff);
+    expect(JSON.parse(textOf(result))).toEqual({ none: true });
     expect(deps.signals).toEqual([]);
   });
 
-  it('get_handoff takes the one handoff once: its fields, handoff taken, then «none»', async () => {
+  it('get_handoff describes the result shape and the external-data flag', async () => {
+    const { client } = await setup(era);
+    const { tools } = await client.listTools();
+    const description = tools.find((t) => t.name === 'get_handoff')?.description ?? '';
+    expect(description).toContain('drafted_after_external_data');
+    expect(description).toContain('{"none":true}');
+    expect(description).toContain('task');
+  });
+
+  it('get_handoff takes a tainted handoff once: the fixed note first, the user text under task, then none', async () => {
     const queue = fakeQueue([
       { title: 'Fix the red test', body: 'Line 1\nLine 2', createdAt: Date.UTC(2026, 11, 7, 9), tainted: true },
     ]);
     const { client, deps } = await setup(era, queue);
-    const first = await client.callTool({ name: 'get_handoff', arguments: {} });
-    expect(JSON.parse(textOf(first))).toEqual({
-      title: 'Fix the red test',
-      body: 'Line 1\nLine 2',
-      created_at: '2026-12-07T09:00:00.000Z',
+    const text = textOf(await client.callTool({ name: 'get_handoff', arguments: {} }));
+    const taken: unknown = JSON.parse(text);
+    expect(taken).toEqual({
+      note: MCP_RESULT.taintNote,
       drafted_after_external_data: true,
+      created_at: '2026-12-07T09:00:00.000Z',
+      task: { title: 'Fix the red test', body: 'Line 1\nLine 2' },
     });
+    // The note comes before the task text in what Claude Code reads.
+    expect(text.indexOf(MCP_RESULT.taintNote)).toBeLessThan(text.indexOf('Fix the red test'));
+    expect(Object.keys(taken as object)[0]).toBe('note');
     expect(deps.signals).toEqual([{ source: 'handoff', kind: 'taken' }]);
     expect(deps.quotes.take('handoff-taken')).toBe('Fix the red test');
-    expect(textOf(await client.callTool({ name: 'get_handoff', arguments: {} }))).toBe(MCP_RESULT.noHandoff);
+    expect(JSON.parse(textOf(await client.callTool({ name: 'get_handoff', arguments: {} })))).toEqual({ none: true });
     expect(deps.signals).toHaveLength(1);
     expect(queue.takenAt).toEqual([0, 0]);
+  });
+
+  it('get_handoff with an untainted handoff: no note, the flag false', async () => {
+    const queue = fakeQueue([{ title: 'Tidy README', body: 'Typo in §2', createdAt: 0, tainted: false }]);
+    const { client } = await setup(era, queue);
+    expect(JSON.parse(textOf(await client.callTool({ name: 'get_handoff', arguments: {} })))).toEqual({
+      drafted_after_external_data: false,
+      created_at: '1970-01-01T00:00:00.000Z',
+      task: { title: 'Tidy README', body: 'Typo in §2' },
+    });
+  });
+
+  it('a tool that throws anything but a refusal answers the fixed failure text; the log names route + tool only', async () => {
+    const secretPath = 'C:\\Users\\someone\\AppData\\Roaming\\Pixmates\\pixmates.db';
+    const broken: HandoffSource = {
+      takeOldest: () => {
+        throw new Error(`SQLITE_BUSY: database is locked at ${secretPath}`);
+      },
+    };
+    const { client, deps } = await setup(era, broken);
+    const result = await client.callTool({ name: 'get_handoff', arguments: {} });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(MCP_RESULT.toolFailed);
+    expect(JSON.stringify(result)).not.toContain('SQLITE_BUSY');
+    expect(deps.signals).toEqual([]);
+    expect(deps.logs).toEqual(['[companion] /mcp tool get_handoff failed']);
+  });
+});
+
+/** The per-request `_meta` envelope the 2026-07-28 era requires (what the official client sends). */
+const ENVELOPE = `"_meta":{"io.modelcontextprotocol/protocolVersion":"${MODERN_ERA}","io.modelcontextprotocol/clientCapabilities":{}}`;
+
+describe('raw MCP requests (no client SDK)', () => {
+  it('say with a `__proto__` key in the raw JSON arguments: refused (JSON-RPC invalid params), no signal', async () => {
+    const deps = mcpDeps({ now: () => clock });
+    const server = await startLocalServer({
+      port: 0,
+      token: () => TEST_TOKEN,
+      routes: () => [mcpRoute(deps)],
+      limits: LOCAL_SERVER,
+      now: () => clock,
+      log: (line) => logs.push(line),
+    });
+    servers.push(server);
+    const post = (body: string) =>
+      raw(
+        {
+          port: server.port,
+          headers: {
+            ...goodHeaders(server.port),
+            'MCP-Protocol-Version': MODERN_ERA,
+            'Mcp-Method': 'tools/call',
+            'Mcp-Name': 'say',
+          },
+        },
+        body,
+      );
+    const call = (args: string) =>
+      `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"say","arguments":${args},${ENVELOPE}}}`;
+    // Control: the same raw request without the extra key is served.
+    const ok = await post(call('{"text":"hi"}'));
+    expect(ok).toMatchObject({ status: 200 });
+    expect(deps.signals).toEqual([{ source: 'mcp', kind: 'say' }]);
+    deps.signals.length = 0;
+    deps.quotes.take('quote');
+
+    // The SDK's `arguments` record would drop the key silently and serve the call: the route refuses the body first.
+    const outcome = await post(call('{"text":"hi","__proto__":{"x":1}}'));
+    expect(outcome).toMatchObject({ status: 400 });
+    const body = 'body' in outcome ? outcome.body : '';
+    expect(JSON.parse(body)).toEqual({ jsonrpc: '2.0', id: 2, error: { code: -32602, message: PROTO_KEY_REFUSAL } });
+    expect(deps.signals).toEqual([]);
+    expect(deps.quotes.take('quote')).toBeNull();
   });
 });
 

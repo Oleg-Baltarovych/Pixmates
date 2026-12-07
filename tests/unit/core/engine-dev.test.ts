@@ -171,20 +171,18 @@ describe('priority against current behaviours', () => {
     expect(reactionOf(step(low, input({ kind: 'click' }), 1_100).state)).toBe('poked');
   });
 
-  it('equal priority queues: a second session asking while the first is shown plays after it', () => {
-    const row = DEV_REACTIONS['agent.needs-you'];
+  it("equal priority queues: a second session failing while the first session's done shows plays after it", () => {
+    const row = DEV_REACTIONS['agent.done'];
     const run = drive(calm(), [
-      [1_000, agent('needs-you', 'a')],
-      [1_500, agent('needs-you', 'b')],
+      [1_000, agent('done', 'a')],
+      [1_500, agent('failed', 'b')],
     ]);
-    expect(run.log.at(-1)?.result.effects).toEqual([]);
+    expect(shows(run.log.at(-1)?.result.effects ?? [])).toEqual([]);
     const after = driveFrom(run, [], 1_000 + 3 * row.holdMs);
-    const starts = new Set(
-      [...run.log, ...after.log].flatMap(({ result: { state } }) =>
-        reactionOf(state) === 'agent.needs-you' ? [state.behavior.since] : [],
-      ),
+    const starts = [...run.log, ...after.log].flatMap(({ result: { state } }) =>
+      state.behavior.kind === 'react' ? [`${state.behavior.reaction}@${String(state.behavior.since)}`] : [],
     );
-    expect([...starts]).toEqual([1_000, 1_000 + row.holdMs]);
+    expect([...new Set(starts)]).toEqual(['agent.done@1000', `agent.failed@${String(1_000 + row.holdMs)}`]);
   });
 
   it('drag beats everything: needs-you during a drag longer than the cursor queue age still plays after it', () => {
@@ -226,6 +224,45 @@ describe('cooldowns (Q2)', () => {
     expect(reactionOf(other.state)).toBe('agent.done');
     const later = driveFrom(rested, [[1_000 + cooldownMs, agent('done', 'a')]]);
     expect(reactionOf(later.state)).toBe('agent.done');
+  });
+
+  it('a slot row keeps its global floor across slots: another session reacts only after globalFloorMs', () => {
+    for (const key of ['agent.needs-you', 'agent.done', 'agent.failed', 'agent.helpers-start'] as const) {
+      const { globalFloorMs } = DEV_REACTIONS[key];
+      const kind = key.slice('agent.'.length) as AgentKind;
+      const first = step(calm(), agent(kind, 'a'), 1_000);
+      const rested = driveFrom(at(first, 1_000), [], 1_000 + globalFloorMs - 1);
+      const early = step(rested.state, agent(kind, 'b'), 1_000 + globalFloorMs - 1);
+      expect(reactionOf(early.state), key).not.toBe(key);
+      const onTime = step(rested.state, agent(kind, 'c'), 1_000 + globalFloorMs);
+      expect(reactionOf(onTime.state), key).toBe(key);
+    }
+  });
+
+  it('rotating session ids: 30 failed hooks in a minute give at most ceil(60 s / floor) reactions and mood moves', () => {
+    const { globalFloorMs } = DEV_REACTIONS['agent.failed'];
+    const minute = 60_000;
+    const t0 = 1_000;
+    const gap = minute / 30;
+    const run = drive(
+      calm(),
+      Array.from({ length: 30 }, (_, i): readonly [number, CoreEvent] => [
+        t0 + i * gap,
+        agent('failed', `r${String(i)}`),
+      ]),
+      t0 + minute,
+    );
+    const starts = new Set(
+      run.log.flatMap(({ result: { state } }) =>
+        reactionOf(state) === 'agent.failed' && state.behavior.kind === 'react' ? [state.behavior.since] : [],
+      ),
+    );
+    const moods = run.log.flatMap((entry) => effectsOf(entry.result.effects, 'PersistMood'));
+    const cap = Math.ceil(minute / globalFloorMs);
+    expect(starts.size).toBeGreaterThan(0);
+    expect(starts.size).toBeLessThanOrEqual(cap);
+    // Mood moves only with a shown reaction (M4-04), so it is capped the same way.
+    expect(moods).toHaveLength(starts.size);
   });
 
   it('global: an MCP notify cools down for every caller', () => {
@@ -306,7 +343,7 @@ describe('slots and helpers', () => {
   it('helpers are counted per slot', () => {
     const run = drive(calm(), [
       [1_000, agent('helpers-start', 'a')],
-      [5_000, agent('helpers-start', 'b')],
+      [1_000 + DEV_REACTIONS['agent.helpers-start'].globalFloorMs, agent('helpers-start', 'b')],
     ]);
     expect(reactionOf(run.log.at(-1)?.result.state ?? run.state)).toBe('agent.helpers-start');
   });

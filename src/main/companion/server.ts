@@ -28,7 +28,10 @@ export type Route = HookRoute | WebRoute;
 
 export interface LocalServer {
   readonly port: number;
-  /** Stops listening and drops open connections; resolves once the listener is closed. */
+  /**
+   * Stops listening and drops open connections; resolves once the listener is closed and every request handler that
+   * already started has settled (a route may be past its body read, e.g. an MCP tool about to touch the DB).
+   */
   close(): Promise<void>;
 }
 
@@ -196,6 +199,8 @@ export async function startLocalServer({
   const guard = createGuard({ routes, port: boundPort, token });
   const origin = `http://${LOOPBACK}:${String(boundPort)}`;
   const quiet = createLogThrottle(log, now, LOCAL_SERVER_LOG_GAP_MS);
+  /** Request handlers that started and have not settled yet. */
+  const inFlight = new Set<Promise<void>>();
 
   /** A hook exchange: the body read against the caps, `receive` (null = dropped over the rate), an empty `204`. */
   async function serveHook(
@@ -258,7 +263,7 @@ export async function startLocalServer({
     if (verdict.kind === 'drop') quiet.line(`[companion] ${route.path} 204 dropped`);
     // Inside the chain: a throw while building the request (an odd header or target) or from the route reaches the
     // same 500 as a rejection, instead of an uncaught exception in main and a hanging socket.
-    Promise.resolve()
+    const handled = Promise.resolve()
       .then(() => {
         if (route.kind === 'web') return serveWeb(req, res, route);
         return serveHook(req, res, route, verdict.kind === 'drop' ? null : route.receive);
@@ -268,16 +273,22 @@ export async function startLocalServer({
         if (res.headersSent) res.destroy();
         else reject(req, res, 500);
       });
+    // Never rejects (caught above); `close` waits for what is still in it.
+    inFlight.add(handled);
+    void handled.finally(() => inFlight.delete(handled));
   });
   return {
     port: boundPort,
-    close: () =>
-      new Promise<void>((resolve) => {
+    close: async () => {
+      await new Promise<void>((resolve) => {
         server.close(() => {
-          quiet.flush();
           resolve();
         });
         server.closeAllConnections();
-      }),
+      });
+      // The sockets are gone, so a handler still reading a body ends now; one past its read finishes its work.
+      await Promise.all(inFlight);
+      quiet.flush();
+    },
   };
 }

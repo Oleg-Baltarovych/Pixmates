@@ -83,6 +83,17 @@ describe('content/dev reactions (M4-02)', () => {
     }
   });
 
+  it('slot rows keep a global floor across slots (rotating session ids), within their own cooldown; global rows none', () => {
+    for (const [key, row] of Object.entries(DEV_REACTIONS)) {
+      if (row.scope === 'slot') {
+        expect(row.globalFloorMs, key).toBeGreaterThan(0);
+        expect(row.globalFloorMs, key).toBeLessThanOrEqual(row.cooldownMs);
+      } else {
+        expect(row.globalFloorMs, key).toBe(0);
+      }
+    }
+  });
+
   it('only rows worth it wake a user-idle sleeper (not session start / end, not CI running)', () => {
     const quiet = ['agent.session-start', 'agent.session-end', 'ci.running'];
     for (const [key, row] of Object.entries(DEV_REACTIONS)) {

@@ -69,6 +69,7 @@ export function startPerfDevCompanion({
       signal: () => undefined,
       quotes: createPendingQuotes(),
       handoffs: NO_HANDOFFS,
+      log,
     }),
   ];
   const started = startLocalServer({

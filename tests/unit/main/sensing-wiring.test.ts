@@ -2,7 +2,7 @@
 // that leaves no timer, hook or listener behind. Fake binding / powerMonitor, real core, fake timers.
 import type { BrowserWindow } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { registerLifecycle, type LifecycleApp } from '../../../src/main/app/lifecycle.ts';
+import { registerLifecycle, type LifecycleApp, type QuitEvent } from '../../../src/main/app/lifecycle.ts';
 import type { CharacterPack } from '../../../src/main/characters/registry.ts';
 import type { DesktopBinding, PxRect, WinEventHook } from '../../../src/main/sensors/desktop.ts';
 import type { PowerBinding, PowerEventName } from '../../../src/main/sensors/idle.ts';
@@ -70,16 +70,17 @@ function fakeMonitor(idleSeconds = 0) {
 }
 
 function fakeApp() {
-  const listeners = new Map<string, () => void>();
+  const listeners = new Map<string, (event: QuitEvent) => void>();
   let markReady = (): void => undefined;
   const ready = new Promise<void>((resolve) => {
     markReady = resolve;
   });
   const app: LifecycleApp = {
-    on: (event: string, listener: () => void) => listeners.set(event, listener),
+    on: (event: string, listener: (event: QuitEvent) => void) => listeners.set(event, listener),
     whenReady: () => ready,
+    quit: () => undefined,
   };
-  return { app, emit: (event: string) => listeners.get(event)?.(), markReady };
+  return { app, emit: (event: string) => listeners.get(event)?.({ preventDefault: () => undefined }), markReady };
 }
 
 const fakeWindow = (): BrowserWindow =>

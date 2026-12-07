@@ -2,7 +2,8 @@
 // `dev` event here. A signal first updates the facts it carries — the session slot (seen time, helper count; pruned
 // after `DEV_SLOT_TTL_MS`, at most `DEV_SLOTS_MAX`) and the CI memory — whatever is on stage. Then its
 // `DEV_REACTIONS` row decides whether it shows (a fact-only signal, `helpers-stop`, has none): helpers react on 0 → 1,
-// CI red once per run, each row cooled down per session slot or globally (Q2). Hidden or
+// CI red once per run, each row cooled down per session slot or globally (Q2), a slot row
+// also with a global floor across slots (`globalFloorMs`: rotating session ids, M4-10 review). Hidden or
 // away (lock / suspend) drops it, and so does user-idle sleep for a row that does not `wake`. With a chat open only
 // the row's mark shows and the body stays in the chat (Q3). Otherwise it runs at its row's priority: it preempts a
 // lower state (a sleeper wakes for it and sleeps again after; an open menu's window closes as main sees the core leave
@@ -134,19 +135,29 @@ function lastFire(dev: DevState, reacting: Reacting): number | undefined {
   return dev.slots.find((s) => s.id === slot)?.firedAt[reacting.key];
 }
 
-/** Has the row cooled down at `now`? A fire stamped after `now` (clock stepped back) counts as cooled (`runsAt`). */
+/**
+ * Has the row cooled down at `now`? In its scope (`cooldownMs`), and a slot row also across every slot
+ * (`globalFloorMs`, stamped in the global `firedAt`): a fresh session id per call cannot buy a reaction each. A fire
+ * stamped after `now` (clock stepped back) counts as cooled (`runsAt`).
+ */
 function cooled(dev: DevState, reacting: Reacting, now: number): boolean {
+  const row = rowOf(reacting);
   const last = lastFire(dev, reacting);
-  return last === undefined || !runsAt(now, last, rowOf(reacting).cooldownMs);
+  if (last !== undefined && runsAt(now, last, row.cooldownMs)) return false;
+  if (slotScope(reacting) === null) return true;
+  const anySlot = dev.firedAt[reacting.key];
+  return anySlot === undefined || !runsAt(now, anySlot, row.globalFloorMs);
 }
 
-/** Stamps the row's fire in its scope (a slot that is gone keeps nothing). */
+/** Stamps the row's fire in its scope (a slot that is gone keeps nothing); a slot row also stamps its global floor. */
 function fire(dev: DevState, reacting: Reacting, now: number): DevState {
   const { key } = reacting;
   const slot = slotScope(reacting);
-  if (slot === null) return { ...dev, firedAt: { ...dev.firedAt, [key]: now } };
+  const firedAt = { ...dev.firedAt, [key]: now };
+  if (slot === null) return { ...dev, firedAt };
   return {
     ...dev,
+    firedAt,
     slots: dev.slots.map((s) => (s.id === slot ? { ...s, firedAt: { ...s.firedAt, [key]: now } } : s)),
   };
 }

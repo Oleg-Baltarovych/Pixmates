@@ -21,7 +21,7 @@ import {
 import type { RateBucket } from '../../../src/main/companion/guard.ts';
 import { createHookRoutes } from '../../../src/main/companion/hooks-route.ts';
 import { mcpRoute } from '../../../src/main/companion/mcp-route.ts';
-import { MCP_RESULT, MCP_TOOL_NAMES } from '../../../src/main/companion/mcp-tools.ts';
+import { MCP_TOOL_NAMES } from '../../../src/main/companion/mcp-tools.ts';
 import {
   type HookBody,
   type LocalServer,
@@ -140,7 +140,7 @@ describe('/mcp round trip (M4-01)', () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name)).toEqual([...MCP_TOOL_NAMES]);
     expect(await client.callTool({ name: 'get_handoff', arguments: {} })).toMatchObject({
-      content: [{ type: 'text', text: MCP_RESULT.noHandoff }],
+      content: [{ type: 'text', text: JSON.stringify({ none: true }) }],
     });
     expect(types.length).toBeGreaterThan(0);
     expect(types.every((t) => t.startsWith('application/json'))).toBe(true);
@@ -153,7 +153,7 @@ describe('/mcp round trip (M4-01)', () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name)).toEqual([...MCP_TOOL_NAMES]);
     expect(await client.callTool({ name: 'get_handoff', arguments: {} })).toMatchObject({
-      content: [{ type: 'text', text: MCP_RESULT.noHandoff }],
+      content: [{ type: 'text', text: JSON.stringify({ none: true }) }],
     });
     expect(types.filter((t) => t.startsWith('text/event-stream')).length).toBeGreaterThanOrEqual(3);
     await client.close();
@@ -634,6 +634,41 @@ describe('listener (M4-01 review)', () => {
     expect(await raw({ port, headers: goodHeaders(port) }, INIT)).toEqual({ closed: true });
   });
 
+  it('close waits for an in-flight route handler to settle (the quit closes the DB only after it)', async () => {
+    let entered = (): void => undefined;
+    const inside = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let release = (): void => undefined;
+    let finished = false;
+    const route: WebRoute = {
+      ...probeRoute().route,
+      handle: async () => {
+        entered();
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        finished = true;
+        return new Response(null, { status: 204 });
+      },
+    };
+    const server = await startLocalServer({
+      port: 0,
+      token: () => TEST_TOKEN,
+      routes: () => [route],
+      limits: LOCAL_SERVER,
+      now: () => clock,
+      log: () => undefined,
+    });
+    void raw({ port: server.port, path: '/x', headers: goodHeaders(server.port) }, '{}');
+    await inside;
+    const closed = server.close();
+    expect(await settlesWithin(closed, 200)).toBe(false);
+    release();
+    expect(await settlesWithin(closed, 2_000)).toBe(true);
+    expect(finished).toBe(true);
+  });
+
   it('answers a route that throws synchronously with an empty 500 and keeps serving', async () => {
     let calls = 0;
     const route: WebRoute = {
@@ -699,7 +734,11 @@ describe('listener (M4-01 review)', () => {
     const port = await serve({ routes: [probe.route] });
     const headers = { ...goodHeaders(port), Authorization: 'Bearer nope' };
     const { outcome, closed } = endless({ port, path: '/x', headers }, 1024);
-    expect(await outcome).toEqual({ status: 401, body: '' });
+    // The client sees the 401, or a reset: Node destroys the socket as soon as the answer is flushed (the body can
+    // never be reused), and on Windows a socket closed with the client's unread body bytes resets the connection,
+    // which may discard the 401 before the client parsed it. The server's log line pins the 401 either way.
+    expect([{ status: 401, body: '' }, { closed: true }]).toContainEqual(await outcome);
+    expect(logs).toEqual(['[companion] /x 401']);
     // Kept alive, Node would drain the endless body until `requestTimeout`.
     expect(await settlesWithin(closed, 2_000)).toBe(true);
     expect(probe.bodies).toEqual([]);

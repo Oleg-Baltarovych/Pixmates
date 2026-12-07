@@ -1,8 +1,9 @@
 // Dev mood (plan M4 Design → Core, M4-04; SPEC §4.5, Q8, D-28): an agent done / failed and a CI green / red move the
 // character's mood by `DEV_MOOD` — the first source that lowers it. The caller (`reactions.ts`) applies it when a
 // reaction shows (entered live or from the queue, or its mark over an open chat), together with the cooldown stamp: a
-// CI red counts once per run (a green only comes after a red: `ciStep`), an agent fact at most once per its row's cooldown in its session (a
-// reaction queued twice once), and nothing moves while hidden or away or for a queued reaction that goes stale.
+// CI red counts once per run (a green only comes after a red: `ciStep`), an agent fact at most once per its row's
+// cooldown in its session and once per its `globalFloorMs` across sessions (a reaction queued twice once), and nothing
+// moves while hidden or away or for a queued reaction that goes stale.
 import { DEV_MOOD } from '../../content/dev.ts';
 import { raiseMood } from '../mood.ts';
 import type { StepResult, CoreState } from '../types.ts';

@@ -55,6 +55,8 @@ export const LOCAL_SERVER = {
  * (`(+N more)`) at most once per this gap; the listener's close flushes what is left. A flood cannot fill the log.
  */
 export const LOCAL_SERVER_LOG_GAP_MS = 30_000;
+/** The most the quit waits for the listener to close and its in-flight requests to settle before the DB closes. */
+export const LOCAL_SERVER_CLOSE_MAX_MS = 2_000;
 /** The `http.Server` limits the listener applies (`LOCAL_SERVER`'s shape; tests inject small ones). */
 export interface LocalServerLimits {
   readonly maxConnections: number;
@@ -106,6 +108,12 @@ export interface DevReaction {
    */
   readonly cooldownMs: number;
   readonly scope: 'slot' | 'global';
+  /**
+   * `scope: 'slot'` only: the least gap between two fires of the row across all slots (0 for global rows). A new
+   * session id is a new slot with no cooldown memory, so a caller rotating ids would otherwise get a reaction (and a
+   * mood move) per call; the floor caps that at one per `globalFloorMs` (M4-10 security review m2).
+   */
+  readonly globalFloorMs: number;
   readonly line: DevLineMoment | null;
   /**
    * The row's line skips the global line gap (D-51: a red CI must not be lost to an earlier line); quiet hours, hidden
@@ -133,6 +141,7 @@ export const DEV_REACTIONS = {
     holdMs: 2 * SEC,
     cooldownMs: 10 * MIN,
     scope: 'global',
+    globalFloorMs: 0,
     line: null,
     gapExempt: false,
     wakes: false,
@@ -145,6 +154,7 @@ export const DEV_REACTIONS = {
     holdMs: 3 * SEC,
     cooldownMs: 60 * SEC,
     scope: 'slot',
+    globalFloorMs: 10 * SEC,
     line: null,
     gapExempt: false,
     wakes: true,
@@ -157,6 +167,7 @@ export const DEV_REACTIONS = {
     holdMs: 2 * SEC,
     cooldownMs: 90 * SEC,
     scope: 'slot',
+    globalFloorMs: 15 * SEC,
     line: null,
     gapExempt: false,
     wakes: true,
@@ -169,6 +180,7 @@ export const DEV_REACTIONS = {
     holdMs: 2 * SEC,
     cooldownMs: 120 * SEC,
     scope: 'slot',
+    globalFloorMs: 15 * SEC,
     line: null,
     gapExempt: false,
     wakes: true,
@@ -181,6 +193,7 @@ export const DEV_REACTIONS = {
     holdMs: 2 * SEC,
     cooldownMs: 5 * MIN,
     scope: 'slot',
+    globalFloorMs: 30 * SEC,
     line: 'helpers',
     gapExempt: false,
     wakes: true,
@@ -193,6 +206,7 @@ export const DEV_REACTIONS = {
     holdMs: 2 * SEC,
     cooldownMs: 10 * MIN,
     scope: 'global',
+    globalFloorMs: 0,
     line: null,
     gapExempt: false,
     wakes: false,
@@ -205,6 +219,7 @@ export const DEV_REACTIONS = {
     holdMs: 2 * SEC,
     cooldownMs: 5 * MIN,
     scope: 'global',
+    globalFloorMs: 0,
     line: null,
     gapExempt: false,
     wakes: false,
@@ -217,6 +232,7 @@ export const DEV_REACTIONS = {
     holdMs: 3 * SEC,
     cooldownMs: 0,
     scope: 'global',
+    globalFloorMs: 0,
     line: 'ciRed',
     gapExempt: true,
     wakes: true,
@@ -229,6 +245,7 @@ export const DEV_REACTIONS = {
     holdMs: 3 * SEC,
     cooldownMs: 0,
     scope: 'global',
+    globalFloorMs: 0,
     line: 'ciGreen',
     gapExempt: false,
     wakes: true,
@@ -241,6 +258,7 @@ export const DEV_REACTIONS = {
     holdMs: 2 * SEC,
     cooldownMs: 10 * SEC,
     scope: 'global',
+    globalFloorMs: 0,
     line: 'handoffTaken',
     gapExempt: false,
     wakes: true,
@@ -253,6 +271,7 @@ export const DEV_REACTIONS = {
     holdMs: 3 * SEC,
     cooldownMs: 5 * SEC,
     scope: 'global',
+    globalFloorMs: 0,
     line: null,
     gapExempt: false,
     wakes: true,
@@ -265,6 +284,7 @@ export const DEV_REACTIONS = {
     holdMs: 3 * SEC,
     cooldownMs: 20 * SEC,
     scope: 'global',
+    globalFloorMs: 0,
     line: null,
     gapExempt: false,
     wakes: true,
@@ -277,6 +297,7 @@ export const DEV_REACTIONS = {
     holdMs: 3 * SEC,
     cooldownMs: 30 * SEC,
     scope: 'global',
+    globalFloorMs: 0,
     line: null,
     gapExempt: false,
     wakes: true,
@@ -293,6 +314,12 @@ export const DEV_PENDING_MAX_AGE_MS = 30 * SEC;
 /** Claude Code sessions tracked at once, and when an unseen slot is pruned (helper counter per slot). */
 export const DEV_SLOTS_MAX = 8;
 export const DEV_SLOT_TTL_MS = 6 * 60 * MIN;
+/**
+ * New session slots main mints (`createSessionSlots`); past it a new session id goes to the shared bare slot. The burst
+ * covers every `DEV_SLOTS_MAX` session seen at once, twice over; a caller rotating ids then gets `perMin` slots a
+ * minute (M4-10 security review m2; the core's `globalFloorMs` caps the reactions on top).
+ */
+export const DEV_SLOT_MINT_RATE = { burst: 2 * DEV_SLOTS_MAX, perMin: DEV_SLOTS_MAX } as const satisfies RateLimit;
 /** Longest slot id main may mint (the core refuses a longer one). */
 export const DEV_SLOT_ID_MAX = 64;
 /** How long a notice stays over the character unless hovered / focused. */

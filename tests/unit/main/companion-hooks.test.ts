@@ -1,16 +1,19 @@
 // Hooks → slots → stage (plan M4-10, criterion 1): the hook event → agent signal table, the session → slot map (same
 // session same slot, LRU at `DEV_SLOTS_MAX`, TTL, `__proto__`, the shared bare slot), a real loopback hook POST that
-// reaches the core through `StageController.devEvent`, and a log capture over a full hook session: no session id,
+// reaches the core through `StageController.devEvent`, the rotating-session cap (mint rate + the core's per-row
+// global floor), and a log capture over a full hook session: no session id,
 // cwd, tool name or payload text in any log line.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEV_REACTIONS,
+  DEV_SLOT_MINT_RATE,
   DEV_SLOT_TTL_MS,
   DEV_SLOTS_MAX,
   HOOK_BODY_MAX,
   LOCAL_SERVER,
 } from '../../../src/content/dev.ts';
 import type { AgentKind, DevSignal } from '../../../src/core/dev/signals.ts';
+import type { CoreEvent } from '../../../src/core/types.ts';
 import {
   agentKindOf,
   BARE_SLOT,
@@ -30,6 +33,8 @@ import {
   NOTIFICATION_TYPES,
   parseHook,
 } from '../../../src/shared/hooks.ts';
+import { makeCharacter, makeCoreState } from '../../fixtures/core-state.ts';
+import { drive } from '../../fixtures/engine.ts';
 import { ALL_ANIMS, rig, stubPack } from '../../fixtures/stage-controller.ts';
 import { goodHeaders, raw } from './companion-client.ts';
 
@@ -131,6 +136,23 @@ describe('createSessionSlots: session id → opaque slot', () => {
     expect(slots.slotOf('b', 0, false)).not.toBe(b);
   });
 
+  it(`mints at most DEV_SLOT_MINT_RATE new slots (burst ${String(DEV_SLOT_MINT_RATE.burst)}, ${String(DEV_SLOT_MINT_RATE.perMin)}/min); the rest share BARE_SLOT`, () => {
+    const slots = createSessionSlots();
+    const minute = 60_000;
+    const calls = 3 * DEV_SLOT_MINT_RATE.burst;
+    const got = Array.from({ length: calls }, (_, i) => slots.slotOf(`rot-${String(i)}`, (i * minute) / calls, false));
+    const minted = got.filter((slot) => slot !== BARE_SLOT);
+    expect(minted.length).toBeLessThanOrEqual(DEV_SLOT_MINT_RATE.burst + DEV_SLOT_MINT_RATE.perMin);
+    expect(new Set(minted).size).toBe(minted.length);
+    expect(got).toContain(BARE_SLOT);
+    // A session already known keeps its slot over the cap; the overflow is never mapped.
+    const lastMinted = got.findLastIndex((slot) => slot !== BARE_SLOT);
+    expect(slots.slotOf(`rot-${String(lastMinted)}`, minute, false)).toBe(got[lastMinted]);
+    expect(slots.size).toBeLessThanOrEqual(DEV_SLOTS_MAX);
+    // After a quiet minute, a new session gets its own slot again.
+    expect(slots.slotOf('later', 3 * minute, false)).not.toBe(BARE_SLOT);
+  });
+
   it('session end answers with the session slot, then forgets it', () => {
     const slots = createSessionSlots();
     const a = slots.slotOf('a', 0, false);
@@ -164,6 +186,30 @@ describe('createHookSink', () => {
     const slots = signals.map((s) => (s.source === 'agent' ? s.slot : null));
     expect(slots[1]).toBe(slots[0]);
     expect(slots[0]).toMatch(/^s\d+$/);
+  });
+
+  it('30 failed hooks with a fresh session id each within a minute → at most ceil(60 s / floor) reactions and mood moves', () => {
+    const { signals, onHook, at } = sink();
+    const minute = 60_000;
+    const t0 = 1_000;
+    const times = Array.from({ length: 30 }, (_, i) => t0 + (i * minute) / 30);
+    for (const [i, t] of times.entries()) {
+      at(t);
+      onHook(fields('post-tool-use-failure', { session_id: `rotating-${String(i)}`, is_interrupt: false }));
+    }
+    expect(signals).toHaveLength(times.length);
+    const script = signals.map((signal, i): readonly [number, CoreEvent] => [times[i] ?? t0, { type: 'dev', signal }]);
+    const core = makeCoreState({ wakeAt: null }, { seed: 7, character: makeCharacter([...ALL_ANIMS, 'worried']) });
+    const run = drive(core, script, t0 + minute);
+    const starts = new Set(
+      run.log.flatMap(({ result: { state } }) =>
+        state.behavior.kind === 'react' && state.behavior.reaction === 'agent.failed' ? [state.behavior.since] : [],
+      ),
+    );
+    const moods = run.effects.filter((effect) => effect.type === 'PersistMood');
+    expect(starts.size).toBeGreaterThan(0);
+    expect(starts.size).toBeLessThanOrEqual(Math.ceil(minute / DEV_REACTIONS['agent.failed'].globalFloorMs));
+    expect(moods).toHaveLength(starts.size);
   });
 
   it('a bare call goes to the shared bare slot and leaves the session slots alone', () => {

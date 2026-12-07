@@ -246,12 +246,12 @@ describe('mood (Q8, SPEC §4.5): DEV_MOOD deltas', () => {
     expect(moodsOf(step(calm(), ci('green', 4), 2_000))).toHaveLength(1);
   });
 
-  it('agent facts count once per row cooldown per session; another session counts on its own', () => {
-    const { cooldownMs } = DEV_REACTIONS['agent.failed'];
+  it('agent facts count once per row cooldown per session; another session counts on its own after the floor', () => {
+    const { cooldownMs, globalFloorMs } = DEV_REACTIONS['agent.failed'];
     const first = step(calm(), agent('failed', 'a'), 2_000);
     expect(moodsOf(step(first.state, agent('failed', 'a'), 2_000 + cooldownMs - 1))).toEqual([]);
-    const afterHold = 2_000 + DEV_REACTIONS['agent.failed'].holdMs + 1;
-    expect(moodsOf(step(first.state, agent('failed', 'b'), afterHold))).toHaveLength(1);
+    expect(moodsOf(step(first.state, agent('failed', 'b'), 2_000 + globalFloorMs - 1))).toEqual([]);
+    expect(moodsOf(step(first.state, agent('failed', 'b'), 2_000 + globalFloorMs))).toHaveLength(1);
     expect(moodsOf(step(first.state, agent('failed', 'a'), 2_000 + cooldownMs))).toHaveLength(1);
   });
 

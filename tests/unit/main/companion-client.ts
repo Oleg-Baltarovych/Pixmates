@@ -116,16 +116,20 @@ export async function settlesWithin(promise: Promise<unknown>, ms: number): Prom
   return result;
 }
 
-/** MCP tool deps that record the signals; the clock (rate) is read through `now`. */
+/** MCP tool deps that record the signals and log lines; the clock (rate) is read through `now`. */
 export function mcpDeps({
   now = () => 0,
   handoffs = NO_HANDOFFS,
 }: { readonly now?: () => number; readonly handoffs?: HandoffSource } = {}): McpToolDeps & {
   readonly signals: DevSignal[];
   readonly quotes: PendingQuotes;
+  readonly logs: string[];
 } {
   const signals: DevSignal[] = [];
+  const logs: string[] = [];
   return {
+    log: (line) => logs.push(line),
+    logs,
     now,
     wallNow: () => 0,
     signal: (signal) => signals.push(signal),
@@ -136,6 +140,9 @@ export function mcpDeps({
 }
 
 export type McpEra = 'modern' | 'legacy';
+
+/** The protocol version the `modern` era pins (and a raw request names in `MCP-Protocol-Version`). */
+export const MODERN_ERA = '2026-07-28';
 
 /**
  * The official client connected to `/mcp` on `port`: `modern` pins 2026-07-28 (plain JSON answers), `legacy` lets it
@@ -153,7 +160,7 @@ export async function connectMcp(port: number, era: McpEra): Promise<{ client: C
   });
   const client = new Client(
     { name: 'pixmates-test', version: '0' },
-    era === 'modern' ? { versionNegotiation: { mode: { pin: '2026-07-28' } } } : {},
+    era === 'modern' ? { versionNegotiation: { mode: { pin: MODERN_ERA } } } : {},
   );
   await client.connect(transport);
   return { client, types };

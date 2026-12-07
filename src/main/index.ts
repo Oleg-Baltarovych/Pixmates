@@ -19,7 +19,7 @@ import {
 } from 'electron';
 import { HOTKEY_REPEAT_QUIET_MS } from '../content/behavior.ts';
 import { BUILTIN_CHARACTERS } from '../content/characters/index.ts';
-import { LOCAL_SERVER } from '../content/dev.ts';
+import { LOCAL_SERVER, LOCAL_SERVER_CLOSE_MAX_MS } from '../content/dev.ts';
 import { bandOf } from '../core/mood.ts';
 import { APP_ID } from '../shared/app.ts';
 import { APP_ORIGIN } from '../shared/app-scheme.ts';
@@ -45,7 +45,7 @@ import { createToolHost } from './ai-host/tools.ts';
 import { argValue as argOf, perfSeedArg, userDataDirArg } from './app/argv.ts';
 import { devSurfaces } from './app/dev-build.ts';
 import { isDebugLaunch } from './app/launch-guard.ts';
-import { registerLifecycle } from './app/lifecycle.ts';
+import { registerLifecycle, settledWithin } from './app/lifecycle.ts';
 import { loadFxAtlas } from './characters/fx-atlas.ts';
 import { loadRegistry, type CharacterPack } from './characters/registry.ts';
 import { nextCharacter, parseArtLineup, selectCharacters, switchTargets } from './characters/selection.ts';
@@ -731,6 +731,7 @@ function main(): void {
           },
           quotes,
           handoffs: db.handoffs,
+          log,
         }),
         limits: LOCAL_SERVER,
         now: clock,
@@ -754,7 +755,6 @@ function main(): void {
         perfUnload?.dispose();
         perfChat?.dispose();
         void perfDev?.dispose();
-        void companion.close();
         screen.removeListener('display-metrics-changed', onDisplayChanged);
         screen.removeListener('display-added', onDisplayChanged);
         screen.removeListener('display-removed', onDisplayChanged);
@@ -765,6 +765,11 @@ function main(): void {
         stage.dispose();
         tray?.dispose();
         tray = undefined;
+        // The quit waits for the listener (and any MCP call already past its body read) before `beforeQuit` closes the
+        // DB, so a `get_handoff` in flight never meets a closed DB; bounded, so a hung close cannot hold the quit.
+        return settledWithin(companion.close(), LOCAL_SERVER_CLOSE_MAX_MS).then((result) => {
+          if (result === 'timed-out') log('[companion] close timed out');
+        });
       };
     },
     // A second launch only brings the companion back.
@@ -774,7 +779,8 @@ function main(): void {
     },
     beforeQuit: () => {
       ipc.dispose();
-      // After the ready teardown stopped the core: the last moods reach the disk, then the DB closes (WAL checkpoint).
+      // After the ready teardown stopped the core and the companion listener closed (its promise settled or timed out):
+      // the last moods reach the disk, then the DB closes (WAL checkpoint).
       moods.dispose();
       db.close();
       windows.destroyAll();

@@ -10,11 +10,14 @@
 //   `DEV_SLOTS_MAX` least-recently-seen first, an entry unseen for `DEV_SLOT_TTL_MS` (or stamped after `now`: clock
 //   stepped back) pruned, `session-end` forgets its session after the signal. A forgotten session that comes back gets
 //   a new slot (the core then knows nothing of it either). A bare call (body over `HOOK_BODY_MAX`, no session) goes to
-//   the one shared `BARE_SLOT`, so its reactions cool down together and never touch a real session's slot.
+//   the one shared `BARE_SLOT`, so its reactions cool down together and never touch a real session's slot. New slots
+//   are minted at most at `DEV_SLOT_MINT_RATE`: past it a new session id goes to `BARE_SLOT` unmapped (a caller rotating
+//   session ids gets no fresh cooldown memory per call; the core's per-row `globalFloorMs` caps reactions on top).
 // Nothing here logs; the session id is never stored beyond the map, never written to disk.
-import { DEV_SLOT_TTL_MS, DEV_SLOTS_MAX } from '../../content/dev.ts';
+import { DEV_SLOT_MINT_RATE, DEV_SLOT_TTL_MS, DEV_SLOTS_MAX } from '../../content/dev.ts';
 import type { AgentKind, DevSignal, SlotId } from '../../core/dev/signals.ts';
 import type { HookFields, NotificationType } from '../../shared/hooks.ts';
+import { rateBucket } from './guard.ts';
 import type { HookSink } from './hooks-route.ts';
 
 /** Notification types that mean Claude Code is waiting on the user (M4-00 enum); the rest are ignored. */
@@ -54,7 +57,10 @@ export function agentKindOf(fields: HookFields): AgentKind | null {
 }
 
 export interface SessionSlots {
-  /** The slot of `session` at `now` (minted on first sight); `end` forgets the session after answering. */
+  /**
+   * The slot of `session` at `now` (minted on first sight, `BARE_SLOT` unmapped past `DEV_SLOT_MINT_RATE`); `end`
+   * forgets the session after answering.
+   */
   slotOf(session: string, now: number, end: boolean): SlotId;
   /** How many sessions are mapped now (tests). */
   readonly size: number;
@@ -62,6 +68,7 @@ export interface SessionSlots {
 
 export function createSessionSlots(): SessionSlots {
   const slots = new Map<string, { readonly slot: SlotId; readonly seenAt: number }>();
+  const mints = rateBucket(DEV_SLOT_MINT_RATE);
   let minted = 0;
   const prune = (now: number): void => {
     for (const [session, entry] of slots)
@@ -71,6 +78,7 @@ export function createSessionSlots(): SessionSlots {
     slotOf(session, now, end) {
       prune(now);
       const known = slots.get(session);
+      if (known === undefined && !mints.take(now)) return BARE_SLOT;
       slots.delete(session);
       const slot = known?.slot ?? `s${String((minted += 1))}`;
       if (end) return slot;
