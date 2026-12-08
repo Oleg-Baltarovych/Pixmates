@@ -144,7 +144,11 @@ export interface StageControllerDeps {
   readonly syncChat?: () => void;
   /** After every dispatch, like `syncMenu`: the git/CI watcher reads whether the user is away (M4-14, `ciAwayOf`). */
   readonly syncDev?: () => void;
+  /** `Notice` (M4-17): the core lets a dev notice be told now; `companion/notices.ts` fills the text and shows it. */
+  readonly notice?: (notice: NoticeEffect['notice']) => void;
 }
+
+type NoticeEffect = Extract<Effect, { type: 'Notice' }>;
 
 /** Why the core ended the chat (`EndChat`). */
 export type EndChatReason = Extract<Effect, { type: 'EndChat' }>['reason'];
@@ -784,7 +788,7 @@ export class StageController {
         this.#deps.endChat?.(effect.reason);
         return;
       case 'Notice':
-        // M4-17 wires it (`companion/notices.ts`: the text from main's own record of the signal, bubble or chat line).
+        this.#deps.notice?.(effect.notice);
         return;
       case 'Rejected':
         this.#logCounted(this.#rejected, `[core] rejected ${effect.event}`, effect.reason, console.warn);

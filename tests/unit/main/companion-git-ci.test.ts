@@ -257,11 +257,16 @@ function rig(dev: Partial<Settings['dev']> = {}) {
   let clock = 1_000_000;
   const signals: DevSignal[] = [];
   const logs: string[] = [];
+  /** Runs inside the signal call (what the stage would do synchronously, e.g. the notice reading the names). */
+  const during: { fn?: (signal: DevSignal) => void } = {};
   const ci: GitCi = createGitCi({
     runner: fake.runner,
     settings,
     now: () => clock,
-    signal: (signal) => signals.push(signal),
+    signal: (signal) => {
+      signals.push(signal);
+      during.fn?.(signal);
+    },
     log: (line) => logs.push(line),
     schedule: timers.schedule,
     repoFs: repoFs.fs,
@@ -281,6 +286,9 @@ function rig(dev: Partial<Settings['dev']> = {}) {
     logs,
     settings,
     poll,
+    onSignal: (fn: (signal: DevSignal) => void) => {
+      during.fn = fn;
+    },
     advance: (ms: number) => {
       clock += ms;
     },
@@ -370,6 +378,23 @@ describe('watcher: signals (driven by ciStep)', () => {
     await r.poll();
     expect(r.signals).toHaveLength(1);
     expect(r.fake.names()).toEqual(['git-dirs', 'git-branch', 'gh-run-list', 'git-dirs', 'git-branch', 'gh-run-list']);
+  });
+
+  it('failureNames (M4-17): the red run’s names are there when its signal goes out; another run or after green: null', async () => {
+    const r = await watching();
+    const atSignal: unknown[] = [];
+    r.onSignal((signal) => {
+      if (signal.source === 'ci') atSignal.push(r.ci.failureNames(signal.runId));
+    });
+    r.fake.replies.set('gh-run-list', list(row(11, 'failure')));
+    await r.poll();
+    expect(atSignal).toEqual([{ workflow: 'CI', job: 'test', step: 'pnpm test' }]);
+    const red = r.signals[0];
+    if (red?.source !== 'ci') throw new Error('no ci signal');
+    expect(r.ci.failureNames(red.runId)).toEqual({ workflow: 'CI', job: 'test', step: 'pnpm test' });
+    r.fake.replies.set('gh-run-list', list(row(12, 'success')));
+    await r.poll();
+    expect(r.ci.failureNames(red.runId)).toBeNull();
   });
 
   it('green after red plays once and forgets the failure; green without a red is silent', async () => {

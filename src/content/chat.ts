@@ -10,3 +10,13 @@ export const CHAT_BUBBLE = {
   heightDip: 520,
   gapDip: 4,
 } as const;
+
+/**
+ * The notice bubble (M4-17, ADR 017 §1 reuse): the same window, shown without focus at this height (the notice card
+ * only, so the transparent rest of a full bubble never covers the desktop), and how many notices an open bubble keeps
+ * in its log.
+ */
+export const CHAT_NOTICE = {
+  heightDip: 200,
+  logMax: 20,
+} as const;

@@ -7,7 +7,7 @@
 // `chat:open-settings` (M2-23: open or focus the settings window); abort, new chat and close share the roomy
 // `CHAT_CONTROL_RATE` (a person never reaches it, so no abort or close is lost), and the state pull has
 // `IPC_READ_RATE` (M2-29 review: no channel without a gate). Handoff cards (M4-16): «Передати» and «Скасувати» share
-// `CHAT_ACTION_RATE`.
+// `CHAT_ACTION_RATE`. The notice bubble's hover / focus reports (M4-17) have their own `CHAT_CONTROL_RATE` budget.
 import { CHAT_ACTION_RATE, CHAT_CONTROL_RATE, CHAT_SEND_RATE, IPC_READ_RATE } from '../../content/ai.ts';
 import { CHANNEL, type RequestOf, type ResponseOf, type SettingsSection } from '../../shared/ipc.ts';
 import { rateOf, type IpcRouter } from '../ipc/handle.ts';
@@ -31,6 +31,8 @@ export interface ChatIpcHandlers {
   transferHandoff(request: RequestOf<'chat:handoff-transfer'>): ResponseOf<'chat:handoff-transfer'>;
   /** «Скасувати» on a draft card. */
   cancelHandoff(draftId: string): void;
+  /** `chat:notice-hold` (M4-17): the notice bubble hovered / focused or released. */
+  noticeHold(held: boolean): void;
 }
 
 export function registerChatIpc(ipc: IpcRouter, handlers: ChatIpcHandlers, clock: () => number): void {
@@ -77,6 +79,14 @@ export function registerChatIpc(ipc: IpcRouter, handlers: ChatIpcHandlers, clock
       handlers.cancelHandoff(draftId);
     },
     actions,
+  );
+  // Its own budget (same numbers as the controls): a page reporting hovers can never use up the close.
+  ipc.on(
+    CHANNEL.chatNoticeHold,
+    ({ held }) => {
+      handlers.noticeHold(held);
+    },
+    { rate: rateOf(CHAT_CONTROL_RATE, clock) },
   );
   ipc.on(
     CHANNEL.chatOpenSettings,

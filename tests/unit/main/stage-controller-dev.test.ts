@@ -57,3 +57,27 @@ describe('pnpm perf --walk: runCore(perfWalkStep) every PERF_WALK_CHECK_MS', () 
     expect([...dirs].sort()).toEqual(['left', 'right']);
   });
 });
+
+describe('StageController Notice effect (M4-17)', () => {
+  it('hands the core’s Notice to the notice sink (MCP say → quote, notify → its level)', () => {
+    const notices: unknown[] = [];
+    const { stage, window } = rig({ notice: (notice) => notices.push(notice) });
+    stage.attach(window.win);
+    run(0);
+    stage.devEvent({ source: 'mcp', kind: 'say' });
+    run(10);
+    stage.devEvent({ source: 'mcp', kind: 'notify', level: 'warn' });
+    expect(notices).toEqual([{ kind: 'quote' }, { kind: 'notify', level: 'warn' }]);
+  });
+
+  it('nothing while the character is hidden (the core drops it)', () => {
+    const notices: unknown[] = [];
+    const { stage, window } = rig({ notice: (notice) => notices.push(notice) });
+    stage.attach(window.win);
+    run(0);
+    stage.setShown(false);
+    run(10);
+    stage.devEvent({ source: 'mcp', kind: 'say' });
+    expect(notices).toEqual([]);
+  });
+});

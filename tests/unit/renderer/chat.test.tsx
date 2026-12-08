@@ -22,6 +22,7 @@ const makeState = (over: Partial<ChatState> = {}): ChatState => ({
   nameKey: 'character.maid.name',
   side: 'right',
   opaque: false,
+  mode: 'chat',
   history: [],
   ...over,
 });
@@ -32,6 +33,7 @@ const ok = <T,>(data: T): Promise<IpcResult<T>> => Promise.resolve({ ok: true, d
 function fakeApi(initial: ChatState | null = makeState()) {
   const stateListeners = new Set<(s: ChatState) => void>();
   const streamListeners = new Set<(s: Stream) => void>();
+  const noticeListeners = new Set<(n: PayloadOf<'chat:notice'>) => void>();
   const calls: unknown[][] = [];
   const record =
     (name: string) =>
@@ -75,10 +77,14 @@ function fakeApi(initial: ChatState | null = makeState()) {
       stateListeners.add(listener);
       return () => stateListeners.delete(listener);
     },
-    // Handoff cards and notices are M4-17/18: not used by the page yet.
+    // Handoff cards are M4-18: not used by the page yet.
     transferHandoff: () => Promise.resolve({ ok: false, code: 'forbidden' }),
     cancelHandoff: record('cancel-handoff'),
-    onNotice: () => () => undefined,
+    onNotice: (listener) => {
+      noticeListeners.add(listener);
+      return () => noticeListeners.delete(listener);
+    },
+    noticeHold: record('notice-hold'),
     onHandoff: () => () => undefined,
   };
   return {
@@ -101,7 +107,12 @@ function fakeApi(initial: ChatState | null = makeState()) {
         for (const p of payloads) for (const l of streamListeners) l(p);
       });
     },
-    listeners: () => stateListeners.size + streamListeners.size,
+    pushNotice: (...payloads: PayloadOf<'chat:notice'>[]) => {
+      act(() => {
+        for (const p of payloads) for (const l of noticeListeners) l(p);
+      });
+    },
+    listeners: () => stateListeners.size + streamListeners.size + noticeListeners.size,
   };
 }
 
@@ -711,5 +722,77 @@ describe('chat store: stream batching', () => {
     fake.pushState(makeState({ side: 'left' }));
     expect(chat.store.getState().turns[0]?.text).toBe('ab');
     off();
+  });
+});
+
+describe('chat bubble: dev notices (M4-17)', () => {
+  const QUOTE = { id: 'n1', notice: { kind: 'quote', text: 'Тести зелені, <b>можна</b> мерджити.' } } as const;
+
+  it('notice mode: the newest notice alone, an agent quote tagged «Claude Code» as plain text, no composer, no focus', async () => {
+    const h = await setup(makeState({ mode: 'notice' }));
+    h.pushNotice({ id: 'n0', notice: { kind: 'line', say: 'Стара лінія' } }, QUOTE);
+    const status = screen.getByRole('status');
+    expect(within(status).getByText('Claude Code')).toBeTruthy();
+    // Plain text: the markup is shown as typed, never parsed.
+    expect(within(status).getByText('Тести зелені, <b>можна</b> мерджити.')).toBeTruthy();
+    expect(screen.queryByText('Стара лінія')).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByRole('log')).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('notice mode: hover / leave and window focus / blur are reported to main; the close button closes', async () => {
+    // A window shown inactive has no focus until the user clicks it.
+    const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    const h = await setup(makeState({ mode: 'notice' }));
+    h.pushNotice(QUOTE);
+    const root = screen.getByRole('region', { name: 'Сповіщення' }).parentElement ?? document.body;
+    fireEvent.mouseEnter(root);
+    fireEvent.mouseLeave(root);
+    focused.mockReturnValue(true);
+    fireEvent.focus(window);
+    // Focused: leaving with the mouse still holds it.
+    fireEvent.mouseEnter(root);
+    fireEvent.mouseLeave(root);
+    focused.mockReturnValue(false);
+    fireEvent.blur(window);
+    expect(h.named('notice-hold').map((c) => c[1])).toEqual([true, false, true, true, true, false]);
+    focused.mockRestore();
+    await h.user.click(screen.getByRole('button', { name: t('chat.close') }));
+    expect(h.named('close')).toHaveLength(1);
+  });
+
+  it('open bubble: each kind lands in the log as a card (CI names, notify level, handoff title)', async () => {
+    const h = await setup();
+    h.pushNotice(
+      { id: 'a', notice: { kind: 'ci-red', say: null, workflow: 'CI', job: 'check', step: 'pnpm test' } },
+      { id: 'b', notice: { kind: 'ci-red', say: 'Червоне!', workflow: null, job: null, step: null } },
+      { id: 'c', notice: { kind: 'notify', level: 'warn', title: 'Потрібен дозвіл' } },
+      { id: 'd', notice: { kind: 'handoff-taken', say: null, title: 'Тести для notices' } },
+      { id: 'e', notice: { kind: 'line', say: 'CI знову зелений.' } },
+    );
+    const inLog = within(log());
+    expect(
+      inLog.getByText(t('chat.ci.redNamedStep', { workflow: 'CI', job: 'check', step: 'pnpm test' })),
+    ).toBeTruthy();
+    expect(inLog.getByText('Червоне!')).toBeTruthy();
+    expect(inLog.getByText(t('chat.ci.red', { workflow: t('chat.ci.unnamed') }))).toBeTruthy();
+    expect(inLog.getByText(`Claude Code · ${t('chat.notice.notify.warn')}`)).toBeTruthy();
+    expect(inLog.getByText('Потрібен дозвіл')).toBeTruthy();
+    expect(inLog.getByText(t('chat.notice.handoffTaken', { title: 'Тести для notices' }))).toBeTruthy();
+    expect(inLog.getByText('CI знову зелений.')).toBeTruthy();
+    expect(inLog.getAllByRole('group', { name: 'Сповіщення' })).toHaveLength(5);
+    // The same id twice is one card; «new chat» clears them.
+    h.pushNotice({ id: 'e', notice: { kind: 'line', say: 'CI знову зелений.' } });
+    expect(inLog.getAllByRole('group', { name: 'Сповіщення' })).toHaveLength(5);
+    await h.user.click(screen.getByRole('button', { name: t('chat.new') }));
+    expect(within(log()).queryAllByRole('group', { name: 'Сповіщення' })).toHaveLength(0);
+  });
+
+  it('a notice bubble that becomes the chat focuses the input', async () => {
+    const h = await setup(makeState({ mode: 'notice' }));
+    expect(document.activeElement).toBe(document.body);
+    h.pushState(makeState({ mode: 'chat' }));
+    expect(document.activeElement).toBe(input());
   });
 });

@@ -8,6 +8,9 @@
 //   so the user can send it again (never resent by itself).
 // - The finished turns stay on the page until a `chat:state` brings a different stored history (they are in it now,
 //   or the conversation changed); a running turn always stays.
+// - Dev notices (M4-17) are kept in arrival order, the newest `CHAT_NOTICE.logMax`; «new chat» clears them. The notice
+//   bubble (`info.mode` `notice`) shows only the newest.
+import { CHAT_NOTICE } from '../../content/chat.ts';
 import type { ChatChip, ChatState, IpcErrorCode, PayloadOf } from '../../shared/ipc.ts';
 import { CHAT_REFUSALS } from '../../shared/ipc.ts';
 
@@ -55,10 +58,15 @@ export interface Turn {
 
 export type Notice = { readonly kind: 'refused'; readonly reason: ChatRefusal | IpcErrorCode };
 
+/** A dev notice main sent (`chat:notice`). */
+export type DevNotice = PayloadOf<'chat:notice'>;
+
 export interface ChatView {
   /** The last `chat:state`; undefined until the first one arrives. */
   readonly info: ChatState | undefined;
   readonly turns: readonly Turn[];
+  /** Dev notices, oldest first (M4-17). */
+  readonly devNotices: readonly DevNotice[];
   readonly notice: Notice | undefined;
   /** The composer's text. */
   readonly draft: string;
@@ -67,13 +75,23 @@ export interface ChatView {
 export type ViewEvent =
   | { readonly type: 'state'; readonly state: ChatState }
   | { readonly type: 'stream'; readonly payload: Stream }
+  | { readonly type: 'dev-notice'; readonly notice: DevNotice }
   | { readonly type: 'sent'; readonly requestId: string; readonly prompt: Exclude<Prompt, { kind: 'adopted' }> }
   | { readonly type: 'refused'; readonly requestId: string; readonly reason: ChatRefusal | IpcErrorCode }
   | { readonly type: 'draft'; readonly text: string }
   | { readonly type: 'new-chat' }
   | { readonly type: 'undo'; readonly requestId: string; readonly traceId: number; readonly undo: UndoState };
 
-export const emptyView = (): ChatView => ({ info: undefined, turns: [], notice: undefined, draft: '' });
+export const emptyView = (): ChatView => ({
+  info: undefined,
+  turns: [],
+  devNotices: [],
+  notice: undefined,
+  draft: '',
+});
+
+/** The newest dev notice (the notice bubble's card). */
+export const latestDevNotice = (view: ChatView): DevNotice | undefined => view.devNotices.at(-1);
 
 const RUNNING: ReadonlySet<TurnStatus['kind']> = new Set(['sending', 'thinking', 'streaming']);
 
@@ -210,10 +228,13 @@ export function reduce(view: ChatView, event: ViewEvent): ChatView {
         draft: turn.prompt.kind === 'text' && view.draft.length === 0 ? turn.prompt.text : view.draft,
       };
     }
+    case 'dev-notice':
+      if (view.devNotices.some((n) => n.id === event.notice.id)) return view;
+      return { ...view, devNotices: [...view.devNotices, event.notice].slice(-CHAT_NOTICE.logMax) };
     case 'draft':
       return { ...view, draft: event.text };
     case 'new-chat':
-      return { ...view, turns: [], notice: undefined };
+      return { ...view, turns: [], devNotices: [], notice: undefined };
     case 'undo':
       return mapTurn(view, event.requestId, (t) => ({
         ...t,

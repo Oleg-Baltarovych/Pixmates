@@ -218,6 +218,9 @@ export interface CiFailure {
   readonly log: string;
 }
 
+/** The red run's names alone (the CI notice names them, M4-17). */
+export type CiFailureNames = Pick<CiFailure, 'workflow' | 'job' | 'step'>;
+
 export type RepoPickCode =
   /** Not a canonical drive-absolute folder (`repoPathSchema`). */
   | 'invalid-path'
@@ -281,6 +284,11 @@ export interface GitCi {
   hasFailure(): boolean;
   /** The held failure once its reads finished; null when none (or it was forgotten meanwhile). */
   failure(): Promise<CiFailure | null>;
+  /**
+   * The held failure's names for `runId`, at once (M4-17: the CI notice of the red signal; the jobs are read before
+   * that signal, the log after it); null when another run or none is held.
+   */
+  failureNames(runId: WatchedRunId): CiFailureNames | null;
   /** Validates the folder, finds its GitHub slug, stores `dev.repo` and syncs the watcher (`resolveRepo` + `confirmRepo`). */
   pickRepo(path: string): Promise<RepoPick>;
   /** Validates the folder and finds its GitHub slug like `pickRepo`, but only holds the pick for `confirmRepo`. */
@@ -321,6 +329,8 @@ interface HeldFailure {
   readonly runId: WatchedRunId;
   /** The branch the red run was on: a poll on another branch forgets the failure. */
   readonly branch: string;
+  /** The names, once the jobs were read (before the red signal goes out); null until then. */
+  readonly names: () => CiFailureNames | null;
   readonly done: Promise<CiFailure>;
 }
 
@@ -482,7 +492,11 @@ export function createGitCi({
     const unread: CiFailure = { runId: ci.runId, workflow, job: null, step: null, log: '' };
     // The runner resolves every failure as a result; a throw would be a bug here, kept from becoming an unhandled
     // rejection (the failure then has no names and no log).
-    held = { runId: ci.runId, branch, done: readFailure(repo, ci, workflow, epoch).catch(() => unread) };
+    let names: CiFailureNames | null = null;
+    const done = readFailure(repo, ci, workflow, epoch, (read) => {
+      names = read;
+    }).catch(() => unread);
+    held = { runId: ci.runId, branch, names: () => names, done };
   }
 
   /** Jobs → the red signal → the log; each read at most once for this run id. */
@@ -491,6 +505,7 @@ export function createGitCi({
     red: CiSignal,
     workflow: string | null,
     at: number,
+    named: (names: CiFailureNames) => void,
   ): Promise<CiFailure> {
     const jobs = await runner.run(ghRunJobs(slug, red.runId));
     const parsed = jobs.ok ? parseReply(jobsSchema, jobs.value) : null;
@@ -498,6 +513,7 @@ export function createGitCi({
     const names = parsed === null ? { job: null, step: null } : failedNames(parsed.jobs);
     // A quit or a restart while the jobs were read: the run is no longer watched, its log is not read.
     if (isClosed() || at !== epoch) return { runId: red.runId, workflow, ...names, log: '' };
+    named({ workflow, ...names });
     signal(red);
     const tail = await runner.run(ghRunLogFailed(slug, red.runId));
     return { runId: red.runId, workflow, ...names, log: tail.ok ? ciLogTail(tail.value) : '' };
@@ -641,6 +657,9 @@ export function createGitCi({
       const value = await current.done;
       // Forgotten while the reads ran (green, restart, quit): no longer the current failure.
       return held === current ? value : null;
+    },
+    failureNames(runId) {
+      return held?.runId === runId ? held.names() : null;
     },
     pickRepo,
     resolveRepo,

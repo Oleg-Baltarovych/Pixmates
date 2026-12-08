@@ -809,3 +809,61 @@ ol.list {
     outline-color: Highlight;
   }
 }
+
+/* --- dev notices (M4-17; the polished cards are M4-18) --- */
+
+.devNotice {
+  flex: none;
+  padding: var(--sp-3);
+  background: var(--accent-soft);
+  box-shadow: var(--pixel-box);
+  font-size: 15px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.devNoticeWarn {
+  background: var(--warn-soft);
+}
+
+.devNoticeLine {
+  margin: 0;
+  font-style: italic;
+}
+
+.devNoticeLine + .devNoticeText {
+  margin-top: var(--sp-2);
+}
+
+.devNoticeText {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.devNoticeSource {
+  display: inline-block;
+  margin: 0 0 var(--sp-2);
+  padding: 0 6px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  box-shadow: var(--pixel-box-2);
+}
+
+.devNoticeQuote {
+  margin: 0;
+  padding-left: var(--sp-3);
+  border-left: 3px solid var(--ink-2);
+  white-space: pre-wrap;
+}
+
+/* The notice bubble: the card under the header, the rest of the short window scrolls. */
+.noticeBody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--sp-3) var(--sp-4) var(--sp-4);
+  scrollbar-width: thin;
+}

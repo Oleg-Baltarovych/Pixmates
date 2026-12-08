@@ -38,6 +38,9 @@ const chat: ChatApi = {
     ipcRenderer.send(CHANNEL.chatHandoffCancel, { draftId });
   },
   onNotice: (listener) => subscribe(CHANNEL.chatNotice, listener),
+  noticeHold: (held) => {
+    ipcRenderer.send(CHANNEL.chatNoticeHold, { held });
+  },
   onHandoff: (listener) => subscribe(CHANNEL.chatHandoff, listener),
 };
 

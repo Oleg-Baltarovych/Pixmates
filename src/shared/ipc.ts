@@ -328,6 +328,9 @@ export const BUBBLE_CHIPS = ['slow', 'disk', 'explain-clipboard'] as const;
  */
 export const CHAT_CHIPS = [...BUBBLE_CHIPS, 'explain-ci'] as const;
 /** The chat bubble's sides: the core `ChatSide` (shared must not import core values; type test). */
+/** What the bubble window is showing (`chat:state.mode`, M4-17). */
+export const CHAT_MODES = ['chat', 'notice'] as const;
+
 export const CHAT_SIDE_VALUES = ['left', 'right'] as const satisfies readonly ChatSide[];
 /** The presets that take an API key (`storage/secrets.ts` `keySlotOf` ≠ null; test). */
 export const KEYED_PRESETS = ['haiku', 'opus', 'openai-compatible'] as const satisfies readonly PresetId[];
@@ -495,6 +498,11 @@ const chatState = z
     side: z.enum(CHAT_SIDE_VALUES),
     /** `--compat-mode` (ADR 017 §1): the window is opaque, so the bubble fills it and draws no tail. */
     opaque: z.boolean(),
+    /**
+     * `chat`: the bubble is open for chatting; `notice` (M4-17): main showed it without focus for a dev notice only
+     * (the page draws the latest `chat:notice` card, no composer).
+     */
+    mode: z.enum(CHAT_MODES),
     history: z.array(chatHistoryRow).max(HISTORY_ROWS_MAX),
   })
   .strict();
@@ -1061,6 +1069,11 @@ export const IPC = {
   },
   // --- chat, dev companion (M4-16) ---
   [CHANNEL.chatNotice]: { kind: 'event', payload: chatNotice, windows: ['chat'] },
+  /**
+   * The notice bubble is hovered or focused (`held`), or no longer (M4-17): main keeps it shown while held and hides it
+   * `NOTICE_SHOW_MS` after the release. Ignored unless main shows a notice bubble.
+   */
+  [CHANNEL.chatNoticeHold]: { kind: 'send', request: z.object({ held: z.boolean() }).strict(), windows: ['chat'] },
   [CHANNEL.chatHandoff]: { kind: 'event', payload: chatHandoff, windows: ['chat'] },
   /** «Передати»: the draft becomes a `ready` queue row Claude Code can take (`get_handoff`). */
   [CHANNEL.chatHandoffTransfer]: {
@@ -1211,6 +1224,8 @@ export type DevView = z.infer<typeof devView>;
 export type DevChange = RequestOf<'dev:set'>;
 export type DevSnippet = (typeof DEV_SNIPPETS)[number];
 export type ChatHandoffEvent = PayloadOf<'chat:handoff'>;
+export type ChatNotice = PayloadOf<'chat:notice'>['notice'];
+export type ChatMode = (typeof CHAT_MODES)[number];
 
 /** The chat bubble's slice (M2-17, ADR 017): one named function per `chat` channel. */
 export interface ChatApi {
@@ -1237,6 +1252,8 @@ export interface ChatApi {
   transferHandoff(draftId: string, title: string, body: string): Invoke<'chat:handoff-transfer'>;
   cancelHandoff(draftId: string): void;
   onNotice(listener: (payload: PayloadOf<'chat:notice'>) => void): () => void;
+  /** The notice bubble is hovered / focused (`true`) or released (`false`); sent on change only. */
+  noticeHold(held: boolean): void;
   onHandoff(listener: (payload: PayloadOf<'chat:handoff'>) => void): () => void;
 }
 

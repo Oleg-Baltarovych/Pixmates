@@ -39,6 +39,7 @@ import { createHookSink } from './companion/hook-signals.ts';
 import { createHookRoutes } from './companion/hooks-route.ts';
 import { createCompanionServer } from './companion/lifecycle.ts';
 import { mcpRoute } from './companion/mcp-route.ts';
+import { createNotices, type Notices } from './companion/notices.ts';
 import { createPendingQuotes } from './companion/pending-quotes.ts';
 import { startPerfDevCompanion } from './companion/perf-companion.ts';
 import { PERF_DEV_IGNORED, perfDevSwitch } from './companion/perf-switch.ts';
@@ -194,6 +195,8 @@ function main(): void {
   let chat: ChatController | undefined;
   /** The git/CI watcher (M4-14), built in `ready`; it reads presence after every stage dispatch. */
   let gitCi: GitCi | undefined;
+  /** Dev notices (M4-17), built in `ready`: the core's `Notice` effect → `chat:notice` (bubble log or notice bubble). */
+  let notices: Notices | undefined;
   const stage: StageController = new StageController({
     stage: () => windows.windowOf('stage'),
     display: displayForStage,
@@ -225,6 +228,9 @@ function main(): void {
     syncDev: () => {
       const core = stage.core;
       if (core !== undefined) gitCi?.presence(ciAwayOf(core));
+    },
+    notice: (notice) => {
+      notices?.notice(notice);
     },
     animCycle: lineup !== undefined || (dev && process.argv.includes('--anim-cycle')),
     ...(fxAtlas.ok ? { fx: fxAtlas.atlas } : {}),
@@ -630,6 +636,9 @@ function main(): void {
           show: () => {
             windows.showChat();
           },
+          showInactive: () => {
+            windows.showChatInactive();
+          },
           hide: () => {
             windows.hideChat();
           },
@@ -787,6 +796,18 @@ function main(): void {
       if (gitCi === undefined) log('[companion] git/CI runner unavailable');
       const ci = gitCi;
       const quotes = createPendingQuotes();
+      notices = createNotices({
+        enabled: () => settings.get().dev.notices,
+        active: () => stage.active,
+        translate: (key) => t(key),
+        ciNames: (runId) => ci?.failureNames(runId) ?? null,
+        quotes,
+        show: (id, notice) => {
+          chatController.showNotice(id, notice);
+        },
+        newId: randomUUID,
+        log,
+      });
       const companion = createCompanionServer({
         settings,
         secrets,
@@ -873,6 +894,7 @@ function main(): void {
 
       return () => {
         devSection.dispose();
+        notices = undefined;
         chatController.dispose();
         worker.dispose();
         aiTools.dispose();

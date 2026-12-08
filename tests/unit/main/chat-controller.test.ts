@@ -5,7 +5,8 @@
 // stored reply.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CHAT_KEEP_HIDDEN_MS, SAY_MAX } from '../../../src/content/ai.ts';
-import { CHAT_BUBBLE } from '../../../src/content/chat.ts';
+import { CHAT_BUBBLE, CHAT_NOTICE } from '../../../src/content/chat.ts';
+import { NOTICE_SHOW_MS } from '../../../src/content/dev.ts';
 import {
   ChatController,
   handoffEventOf,
@@ -32,6 +33,7 @@ function harness() {
     exists: () => exists,
     place: vi.fn(),
     show: vi.fn(),
+    showInactive: vi.fn(),
     hide: vi.fn(),
     destroy: vi.fn(() => {
       exists = false;
@@ -109,6 +111,7 @@ function harness() {
   };
   const states = () => sent.filter(([channel]) => channel === CHANNEL.chatState).map(([, p]) => p);
   const handoffs = () => sent.filter(([channel]) => channel === CHANNEL.chatHandoff).map(([, p]) => p);
+  const notices = () => sent.filter(([channel]) => channel === CHANNEL.chatNotice).map(([, p]) => p);
   return {
     controller,
     window,
@@ -121,6 +124,7 @@ function harness() {
     load,
     states,
     handoffs,
+    notices,
     drafts,
     hooks: () => hooks,
   };
@@ -467,5 +471,167 @@ describe('ChatController dev companion (M4-16)', () => {
     });
     expect(handoffEventOf({ kind: 'cancelled', draftId: DRAFT })).toEqual({ state: 'cancelled', draftId: DRAFT });
     expect(handoffEventOf({ kind: 'expired', draftId: DRAFT })).toEqual({ state: 'expired', draftId: DRAFT });
+  });
+});
+
+describe('ChatController dev notices (M4-17)', () => {
+  const QUOTE = { kind: 'quote', text: 'Тести зелені.' } as const;
+
+  it('bubble closed: the notice window is created at the notice height and shown without focus, holding no worker', () => {
+    const h = harness();
+    h.controller.showNotice('n1', QUOTE);
+    expect(h.window.create).toHaveBeenCalledTimes(1);
+    const bounds = h.window.create.mock.calls[0]?.[0] as { height: number };
+    expect(bounds.height).toBe(CHAT_NOTICE.heightDip);
+    h.load();
+    expect(h.window.showInactive).toHaveBeenCalledTimes(1);
+    expect(h.window.show).not.toHaveBeenCalled();
+    expect(h.holdWorker).not.toHaveBeenCalled();
+    // No chat session: the body is not put in the chat pose.
+    expect(h.events).toEqual([]);
+    expect(h.states().at(-1)).toMatchObject({ mode: 'notice' });
+    expect(h.notices()).toEqual([{ id: 'n1', notice: QUOTE }]);
+    expect(h.controller.getState().mode).toBe('notice');
+  });
+
+  it('hides after NOTICE_SHOW_MS, then the window goes after CHAT_KEEP_HIDDEN_MS', () => {
+    const h = harness();
+    h.controller.showNotice('n1', QUOTE);
+    h.load();
+    vi.advanceTimersByTime(NOTICE_SHOW_MS - 1);
+    expect(h.window.hide).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(h.window.hide).toHaveBeenCalledTimes(1);
+    expect(h.controller.getState().mode).toBe('chat');
+    vi.advanceTimersByTime(CHAT_KEEP_HIDDEN_MS);
+    expect(h.window.destroy).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('hovered / focused keeps it; the release starts a fresh NOTICE_SHOW_MS', () => {
+    const h = harness();
+    h.controller.showNotice('n1', QUOTE);
+    h.load();
+    vi.advanceTimersByTime(NOTICE_SHOW_MS - 100);
+    h.controller.noticeHold(true);
+    vi.advanceTimersByTime(NOTICE_SHOW_MS * 5);
+    expect(h.window.hide).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    h.controller.noticeHold(false);
+    vi.advanceTimersByTime(NOTICE_SHOW_MS - 1);
+    expect(h.window.hide).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(h.window.hide).toHaveBeenCalledTimes(1);
+  });
+
+  it('a second notice while shown: one window, shown once, the wait restarts (one timer)', () => {
+    const h = harness();
+    h.controller.showNotice('n1', QUOTE);
+    h.load();
+    vi.advanceTimersByTime(NOTICE_SHOW_MS - 100);
+    h.controller.showNotice('n2', { kind: 'line', say: 'CI знову зелений.' });
+    expect(h.window.create).toHaveBeenCalledTimes(1);
+    expect(h.window.showInactive).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(NOTICE_SHOW_MS - 1);
+    expect(h.window.hide).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(h.window.hide).toHaveBeenCalledTimes(1);
+    expect(h.notices()).toHaveLength(2);
+  });
+
+  it('a hidden notice window shown again: showInactive, released (an old hold does not stick)', () => {
+    const h = harness();
+    h.controller.showNotice('n1', QUOTE);
+    h.load();
+    h.controller.noticeHold(true);
+    h.controller.close();
+    expect(h.window.hide).toHaveBeenCalledTimes(1);
+    h.controller.showNotice('n2', QUOTE);
+    expect(h.window.create).toHaveBeenCalledTimes(1);
+    expect(h.window.showInactive).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(NOTICE_SHOW_MS);
+    expect(h.window.hide).toHaveBeenCalledTimes(2);
+  });
+
+  it('notices sent before the page loaded arrive on load, in order', () => {
+    const h = harness();
+    h.controller.showNotice('n1', QUOTE);
+    h.controller.showNotice('n2', { kind: 'notify', level: 'info', title: 'T' });
+    expect(h.notices()).toEqual([]);
+    h.load();
+    expect(h.notices().map((n) => (n as { id: string }).id)).toEqual(['n1', 'n2']);
+  });
+
+  it('bubble open: a log entry only — no window shown, no timer, nothing hidden', () => {
+    const h = harness();
+    h.controller.open();
+    h.load();
+    h.window.show.mockClear();
+    h.controller.showNotice('n1', QUOTE);
+    expect(h.notices()).toEqual([{ id: 'n1', notice: QUOTE }]);
+    expect(h.window.showInactive).not.toHaveBeenCalled();
+    expect(h.window.show).not.toHaveBeenCalled();
+    expect(h.window.create).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(NOTICE_SHOW_MS * 2);
+    expect(h.window.hide).not.toHaveBeenCalled();
+    expect(h.controller.getState().mode).toBe('chat');
+  });
+
+  it('an open while the notice shows turns it into the chat: full size, focused, worker held, no auto-hide', () => {
+    const h = harness();
+    h.controller.showNotice('n1', QUOTE);
+    h.load();
+    h.controller.open();
+    expect(h.window.create).toHaveBeenCalledTimes(1);
+    const placed = h.window.place.mock.calls.at(-1)?.[0] as { height: number };
+    expect(placed.height).toBe(CHAT_BUBBLE.heightDip);
+    expect(h.window.show).toHaveBeenCalledTimes(1);
+    expect(h.holdWorker).toHaveBeenCalledWith(true);
+    expect(h.states().at(-1)).toMatchObject({ mode: 'chat' });
+    vi.advanceTimersByTime(NOTICE_SHOW_MS * 2);
+    expect(h.window.hide).not.toHaveBeenCalled();
+    // The hold report of a chat bubble changes nothing.
+    h.controller.noticeHold(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('close (×, Esc, Alt+F4) in notice mode hides it without a chat close for the core', () => {
+    const h = harness();
+    h.controller.showNotice('n1', QUOTE);
+    h.load();
+    h.hooks()?.onCloseRequest();
+    expect(h.window.hide).toHaveBeenCalledTimes(1);
+    expect(h.events).toEqual([]);
+    expect(h.turns.abort).not.toHaveBeenCalled();
+  });
+
+  it('no built-in character or no frame: nothing; nothing after dispose, and dispose clears the timer', () => {
+    const h = harness();
+    h.stage.active = undefined;
+    h.controller.showNotice('n1', QUOTE);
+    h.stage.active = 'pixmates.maid';
+    h.stage.frame = undefined;
+    h.controller.showNotice('n2', QUOTE);
+    expect(h.window.create).not.toHaveBeenCalled();
+    h.stage.frame = { x: 400, y: 900, width: 136, height: 132 };
+    h.controller.showNotice('n3', QUOTE);
+    h.load();
+    h.controller.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    h.controller.showNotice('n4', QUOTE);
+    expect(h.window.showInactive).toHaveBeenCalledTimes(1);
+    expect(h.notices()).toHaveLength(1);
+  });
+
+  it('a notice window that dies releases nothing it never held; the next one is created again', () => {
+    const h = harness();
+    h.controller.showNotice('n1', QUOTE);
+    h.load();
+    h.window.destroy();
+    expect(h.holdWorker).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    h.controller.showNotice('n2', QUOTE);
+    expect(h.window.create).toHaveBeenCalledTimes(2);
   });
 });

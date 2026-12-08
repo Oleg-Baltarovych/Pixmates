@@ -163,6 +163,7 @@ const CHAT_STATE: ResponseOf<'chat:get-state'> = {
   nameKey: 'character.maid.name',
   side: 'left',
   opaque: false,
+  mode: 'chat',
   history: [],
 };
 
@@ -209,6 +210,7 @@ function rig(
       },
       transferHandoff: () => ({ ok: false, code: 'disabled' }),
       cancelHandoff: () => undefined,
+      noticeHold: () => undefined,
       ...chat,
     },
     () => ms,
@@ -735,6 +737,26 @@ describe('rate limits', () => {
       ok: false,
       code: 'rate-limited',
     });
+  });
+
+  it('chat:notice-hold (M4-17): chat window only, strict, its own CHAT_CONTROL_RATE budget (never the close)', () => {
+    const held: boolean[] = [];
+    let closed = 0;
+    const { call } = rig({}, fakeSettings(), fakeDb(), {
+      noticeHold: (value) => held.push(value),
+      close: () => {
+        closed++;
+      },
+    });
+    call(CHANNEL.chatNoticeHold, { held: true }, 'chat');
+    call(CHANNEL.chatNoticeHold, { held: true }, 'settings');
+    call(CHANNEL.chatNoticeHold, { held: 'yes' }, 'chat');
+    call(CHANNEL.chatNoticeHold, { held: false, extra: 1 }, 'chat');
+    expect(held).toEqual([true]);
+    for (let i = 0; i < CHAT_CONTROL_RATE.burst + 5; i++) call(CHANNEL.chatNoticeHold, { held: i % 2 === 0 }, 'chat');
+    expect(held).toHaveLength(CHAT_CONTROL_RATE.burst);
+    call(CHANNEL.chatClose, {}, 'chat');
+    expect(closed).toBe(1);
   });
 
   it('app:open-link: one channel for chat and settings, one rate budget, the handler gets the parsed url', () => {

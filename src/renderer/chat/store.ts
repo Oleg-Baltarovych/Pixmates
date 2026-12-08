@@ -39,6 +39,11 @@ export interface ChatActions extends MessageActions {
   close(): void;
   /** Opens (or focuses) the settings window (`chat:open-settings`, M2-23), at `section` when given; the bubble stays. */
   openSettings(section?: SettingsSection): void;
+  /**
+   * The notice bubble is hovered / focused or released (M4-17): sent on every hover / focus event (main ignores a
+   * repeat; the page keeps no copy, since a re-shown bubble starts released in main).
+   */
+  holdNotice(held: boolean): void;
 }
 
 export interface ChatStoreDeps {
@@ -78,6 +83,10 @@ export function createChat({ api, newId, schedule }: ChatStoreDeps): Chat {
     flush();
     dispatch({ type: 'state', state });
   };
+  const onNotice = (notice: PayloadOf<'chat:notice'>): void => {
+    flush();
+    dispatch({ type: 'dev-notice', notice });
+  };
 
   const start = (requestId: string, call: Promise<Awaited<ReturnType<ChatApi['sendMessage']>>>): void => {
     call.then(
@@ -95,6 +104,7 @@ export function createChat({ api, newId, schedule }: ChatStoreDeps): Chat {
     connect() {
       const offState = api.onState(onState);
       const offStream = api.onStream(onStream);
+      const offNotice = api.onNotice(onNotice);
       // The pull only fills a page that no push reached yet (a push is never older than the pull).
       api.getState().then(
         (result) => {
@@ -105,6 +115,7 @@ export function createChat({ api, newId, schedule }: ChatStoreDeps): Chat {
       return () => {
         offState();
         offStream();
+        offNotice();
       };
     },
     setDraft(text) {
@@ -167,6 +178,9 @@ export function createChat({ api, newId, schedule }: ChatStoreDeps): Chat {
     openSettings(section) {
       if (section === undefined) api.openSettings();
       else api.openSettings(section);
+    },
+    holdNotice(held) {
+      api.noticeHold(held);
     },
   };
   return { store, actions };

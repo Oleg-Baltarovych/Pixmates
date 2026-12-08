@@ -8,11 +8,15 @@
 // the disabled card's «Settings» while chat is off, and back there whenever the focused control went away or turned
 // disabled (Stop, the ack, Undo). Chips and Send are busy buttons (UI-GUIDE §4, M2-32 O-7): `aria-disabled` and a
 // guarded handler, never `disabled`, so a chip pressed by keyboard keeps its focus while the turn runs.
+// Dev notices (M4-17): in the open bubble a card at the end of the log; in notice mode (`info.mode`, main showed the
+// window without focus) the newest card alone under the header, plain text (an agent's words are a quote tagged
+// «Claude Code», never Markdown), and every hover / focus change reported to main (`holdNotice`), which keeps the
+// bubble while it is held. Nothing takes focus in notice mode.
 import { memo, useEffect, useLayoutEffect, useRef, type KeyboardEvent } from 'react';
 import { useStore } from 'zustand';
 import { USER_MESSAGE_MAX } from '../../content/ai.ts';
 import { isMessageKey, type Locale, type MessageKey, type Translate } from '../../i18n/translator.ts';
-import type { ChatChip, ChatState, PayloadOf } from '../../shared/ipc.ts';
+import type { ChatChip, ChatNotice, ChatState, PayloadOf } from '../../shared/ipc.ts';
 import { BUBBLE_CHIPS } from '../../shared/ipc.ts';
 import { BUILTIN_PREFIX } from '../../shared/pack.ts';
 import { cx } from '../shared/cx.ts';
@@ -30,6 +34,7 @@ import {
   disclosureNeeded,
   heldForDisclosure,
   isRunning,
+  latestDevNotice,
   runningTurn,
   type Notice,
   type TraceLine,
@@ -154,6 +159,66 @@ function characterLine(t: Translate, characterKey: string, moment: string | unde
   if (moment === undefined || !characterKey.startsWith(BUILTIN_PREFIX)) return undefined;
   const key = `line.${characterKey.slice(BUILTIN_PREFIX.length)}.${moment}`;
   return isMessageKey(key) ? t(key) : undefined;
+}
+
+const NOTIFY_LABEL: Record<Extract<ChatNotice, { kind: 'notify' }>['level'], MessageKey> = {
+  info: 'chat.notice.notify.info',
+  warn: 'chat.notice.notify.warn',
+  error: 'chat.notice.notify.error',
+};
+
+/** The CI facts of a red run (the names are the watcher's cleaned text, inserted as values, rendered as plain text). */
+function ciFacts(t: Translate, notice: Extract<ChatNotice, { kind: 'ci-red' }>): string {
+  const workflow = notice.workflow ?? t('chat.ci.unnamed');
+  if (notice.job === null) return t('chat.ci.red', { workflow });
+  if (notice.step === null) return t('chat.ci.redNamed', { workflow, job: notice.job });
+  return t('chat.ci.redNamedStep', { workflow, job: notice.job, step: notice.step });
+}
+
+/** «Claude Code» as the source of the agent's own words. */
+function AgentSource({ t, label }: { t: Translate; label?: string }) {
+  return (
+    <span className={styles.devNoticeSource}>
+      {label === undefined ? t('chat.notice.source.claudeCode') : `${t('chat.notice.source.claudeCode')} · ${label}`}
+    </span>
+  );
+}
+
+/** One dev notice, plain text only (M4-18 polishes the cards). */
+function DevNoticeCard({ notice, t }: { notice: ChatNotice; t: Translate }) {
+  const warn =
+    notice.kind === 'ci-red' || (notice.kind === 'notify' && notice.level !== 'info')
+      ? styles.devNoticeWarn
+      : undefined;
+  return (
+    <div className={cx(styles.devNotice, warn)} role="group" aria-label={t('chat.notice.label')}>
+      {notice.kind === 'line' ? <p className={styles.devNoticeLine}>{notice.say}</p> : null}
+      {notice.kind === 'ci-red' ? (
+        <>
+          {notice.say === null ? null : <p className={styles.devNoticeLine}>{notice.say}</p>}
+          <p className={styles.devNoticeText}>{ciFacts(t, notice)}</p>
+        </>
+      ) : null}
+      {notice.kind === 'quote' ? (
+        <>
+          <AgentSource t={t} />
+          <blockquote className={styles.devNoticeQuote}>{notice.text}</blockquote>
+        </>
+      ) : null}
+      {notice.kind === 'notify' ? (
+        <>
+          <AgentSource t={t} label={t(NOTIFY_LABEL[notice.level])} />
+          <p className={styles.devNoticeText}>{notice.title}</p>
+        </>
+      ) : null}
+      {notice.kind === 'handoff-taken' ? (
+        <>
+          {notice.say === null ? null : <p className={styles.devNoticeLine}>{notice.say}</p>}
+          <p className={styles.devNoticeText}>{t('chat.notice.handoffTaken', { title: notice.title })}</p>
+        </>
+      ) : null}
+    </div>
+  );
 }
 
 /** Copies a whole stored reply. */
@@ -359,6 +424,10 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
   const destination = useStore(store, disclosureNeeded);
   const disclosesDev = useStore(store, disclosureDev);
   const held = useStore(store, heldForDisclosure);
+  const devNotices = useStore(store, (v) => v.devNotices);
+  const latestNotice = useStore(store, latestDevNotice);
+  const mode = useStore(store, (v) => v.info?.mode);
+  const hovered = useRef(false);
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const ackRef = useRef<HTMLButtonElement>(null);
@@ -391,15 +460,29 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
   // First focus: the input (or «Settings» while chat is off), or the disclosure's ack when it is needed (then whenever
   // it appears).
   useEffect(() => {
-    if (!shown) return;
+    if (!shown || mode !== 'chat') return;
     if (needsAck) ackRef.current?.focus();
     else home();
-  }, [shown, needsAck, off]);
+  }, [shown, needsAck, off, mode]);
+
+  // Notice mode: report every hover / window focus change (main keeps the bubble while either holds).
+  useEffect(() => {
+    if (mode !== 'notice') return;
+    const report = (): void => {
+      actions.holdNotice(hovered.current || document.hasFocus());
+    };
+    window.addEventListener('focus', report);
+    window.addEventListener('blur', report);
+    return () => {
+      window.removeEventListener('focus', report);
+      window.removeEventListener('blur', report);
+    };
+  }, [actions, mode]);
 
   // Focus lost with its control (Stop and the card unmount, Undo turns disabled or goes): back home. A disabled
   // input is never a place to land. Focus the user placed elsewhere (the log, a copy button) is left alone.
   useEffect(() => {
-    if (needsAck) return;
+    if (needsAck || mode !== 'chat') return;
     const active = document.activeElement;
     const lost =
       active === null ||
@@ -407,7 +490,7 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
       !active.isConnected ||
       ((active instanceof HTMLButtonElement || active instanceof HTMLTextAreaElement) && active.disabled);
     if (lost) home();
-  }, [needsAck, running, sendable, turns, off]);
+  }, [needsAck, running, sendable, turns, off, mode]);
 
   // Keep the newest message in view, again once the web fonts have loaded (they change the line heights).
   useLayoutEffect(() => {
@@ -417,9 +500,68 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
     };
     toBottom();
     void document.fonts.ready.then(toBottom);
-  }, [turns, info?.history]);
+  }, [turns, info?.history, devNotices]);
 
   if (!info) return null;
+
+  const rootClass = cx(
+    styles.root,
+    info.opaque ? styles.opaque : info.side === 'right' ? styles.tailLeft : styles.tailRight,
+  );
+  const tail = info.opaque ? null : (
+    <svg
+      className={styles.tail}
+      data-testid="chat-tail"
+      viewBox="0 0 27 24"
+      shapeRendering="crispEdges"
+      aria-hidden="true"
+    >
+      {/* 6-px steps pointing down and out, drawn for the left side (mirrored by CSS for the right); the fill covers
+          the bubble's 3-px edge where the tail joins it. */}
+      <path className={styles.tailEdge} d="M18 0H27V24H0V18H6V12H12V6H18Z" />
+      <path className={styles.tailFill} d="M21 3H27V21H9V15H15V9H21Z" />
+    </svg>
+  );
+
+  if (info.mode === 'notice') {
+    const hold = (over: boolean): void => {
+      hovered.current = over;
+      actions.holdNotice(over || document.hasFocus());
+    };
+    return (
+      <div
+        className={rootClass}
+        onMouseEnter={() => {
+          hold(true);
+        }}
+        onMouseLeave={() => {
+          hold(false);
+        }}
+      >
+        <section className={styles.bubble} aria-label={t('chat.notice.label')}>
+          <header className={styles.head}>
+            <h1 className={styles.name}>{t(info.nameKey)}</h1>
+            <span className={styles.spacer} />
+            <button
+              type="button"
+              className={styles.headButton}
+              aria-label={t('chat.close')}
+              title={t('chat.close')}
+              onClick={() => {
+                actions.close();
+              }}
+            >
+              <Icon name="cross" />
+            </button>
+          </header>
+          <div className={styles.noticeBody} role="status">
+            {latestNotice === undefined ? null : <DevNoticeCard notice={latestNotice.notice} t={t} />}
+          </div>
+        </section>
+        {tail}
+      </div>
+    );
+  }
 
   const enabled = info.status.kind === 'enabled';
   const name = t(info.nameKey);
@@ -445,12 +587,7 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
   };
 
   return (
-    <div
-      className={cx(
-        styles.root,
-        info.opaque ? styles.opaque : info.side === 'right' ? styles.tailLeft : styles.tailRight,
-      )}
-    >
+    <div className={rootClass}>
       <section className={styles.bubble} aria-label={t('chat.label')}>
         <header className={styles.head}>
           <h1 className={styles.name}>{name}</h1>
@@ -506,6 +643,9 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
               actions={actions}
               t={t}
             />
+          ))}
+          {devNotices.map((item) => (
+            <DevNoticeCard key={item.id} notice={item.notice} t={t} />
           ))}
         </div>
 
@@ -633,20 +773,7 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
           </p>
         </form>
       </section>
-      {info.opaque ? null : (
-        <svg
-          className={styles.tail}
-          data-testid="chat-tail"
-          viewBox="0 0 27 24"
-          shapeRendering="crispEdges"
-          aria-hidden="true"
-        >
-          {/* 6-px steps pointing down and out, drawn for the left side (mirrored by CSS for the right); the fill covers
-              the bubble's 3-px edge where the tail joins it. */}
-          <path className={styles.tailEdge} d="M18 0H27V24H0V18H6V12H12V6H18Z" />
-          <path className={styles.tailFill} d="M21 3H27V21H9V15H15V9H21Z" />
-        </svg>
-      )}
+      {tail}
     </div>
   );
 }

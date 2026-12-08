@@ -296,6 +296,7 @@ describe('chat:state (main → chat)', () => {
     nameKey: 'character.maid.name',
     side: 'left',
     opaque: false,
+    mode: 'chat',
     history: [
       { id: 1, role: 'user', text: 'x'.repeat(USER_MESSAGE_MAX) },
       { id: 2, role: 'assistant', text: 'x'.repeat(SAY_MAX) },
@@ -310,6 +311,10 @@ describe('chat:state (main → chat)', () => {
     }
     expect(accepts(s, { ...state, status: { kind: 'enabled', disclosure: needed } })).toBe(true);
     expect(accepts(s, { ...state, status: { kind: 'enabled', disclosure: { ...needed, dev: true } } })).toBe(true);
+    // M4-17: the notice bubble's mode; the mode is required and closed.
+    expect(accepts(s, { ...state, mode: 'notice' })).toBe(true);
+    expect(accepts(s, { ...state, mode: 'popup' })).toBe(false);
+    expect(accepts(s, { ...state, mode: undefined })).toBe(false);
     // The dev flag is required (M4-15 ai review): the page must know which text it shows.
     const noDev = { kind: needed.kind, destination: needed.destination };
     expect(accepts(s, { ...state, status: { kind: 'enabled', disclosure: noDev } })).toBe(false);

@@ -41,6 +41,8 @@ export const CHANNEL = {
   memoryClear: 'memory:clear',
   // Chat dev companion (M4-16): notices, handoff cards.
   chatNotice: 'chat:notice',
+  /** The notice bubble is hovered / focused (M4-17). */
+  chatNoticeHold: 'chat:notice-hold',
   chatHandoff: 'chat:handoff',
   chatHandoffTransfer: 'chat:handoff-transfer',
   chatHandoffCancel: 'chat:handoff-cancel',

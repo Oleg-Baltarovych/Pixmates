@@ -16,12 +16,20 @@
 // - Handoff cards (M4-16): draft events (`companion/handoffs.ts`) and queue changes go to the page as `chat:handoff`;
 //   a (re)loaded page gets the current conversation's live drafts again. «Передати» / «Скасувати» act on the drafts;
 //   the chip `explain-ci` (the CI notice card's «Чому червоний?») starts the `explain-ci` request.
+// - Dev notices (M4-17, `companion/notices.ts` builds them): with the bubble open, a `chat:notice` for its log; else the
+//   same window in notice mode (`chat:state.mode`), shorter (`CHAT_NOTICE.heightDip`), shown with `showInactive` (never
+//   focused, so typing elsewhere goes on) and hidden after `NOTICE_SHOW_MS` unless the page reports it hovered /
+//   focused (`chat:notice-hold`; the release restarts the wait). One timer at most. A notice window holds no AI worker.
+//   An open (hotkey, tray, radial) turns a shown notice bubble into the chat.
 import { CHAT_KEEP_HIDDEN_MS } from '../../content/ai.ts';
+import { CHAT_NOTICE } from '../../content/chat.ts';
+import { NOTICE_SHOW_MS } from '../../content/dev.ts';
 import type { ChatSide, CharacterId } from '../../core/types.ts';
 import type { DraftEvent, HandoffDraft, HandoffDrafts } from '../companion/handoffs.ts';
 import {
   CHANNEL,
   type ChatHandoffEvent,
+  type ChatNotice,
   type ChatState,
   type PayloadOf,
   type RequestOf,
@@ -74,6 +82,8 @@ export interface ChatWindowPort {
   place(bounds: Rect): void;
   /** Shows, raises and focuses it. */
   show(): void;
+  /** Shows and raises it without focus (the notice bubble, M4-17). */
+  showInactive(): void;
   hide(): void;
   destroy(): void;
   contents(): RendererTarget | undefined;
@@ -139,6 +149,15 @@ export class ChatController implements ChatIpcHandlers {
   #pendingExplain = false;
   #disposed = false;
   #turnsRequested = 0;
+  /** The window is shown in notice mode (never while the chat is open). */
+  #notice = false;
+  /** The page reports the notice bubble hovered / focused: no auto-hide. */
+  #noticeHeld = false;
+  #noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Notices for a page that has not loaded yet (sent on load, in order). */
+  #pendingNotices: { readonly id: string; readonly notice: ChatNotice }[] = [];
+  /** The worker is held for this window (the chat opened in it; a notice window holds none). */
+  #holding = false;
 
   constructor(deps: ChatControllerDeps) {
     this.#deps = deps;
@@ -174,34 +193,61 @@ export class ChatController implements ChatIpcHandlers {
     // The core refused it (hidden, switching): its `EndChat` already closed the session (read through the getter: the
     // dispatch above may have changed it).
     if (!this.isOpen) return;
+    // A notice bubble shown now becomes the chat (same window, full size, focused).
+    this.#endNotice();
     if (window.exists()) {
       window.place(bounds);
       window.show();
       this.#pushState();
+    } else {
+      this.#create(bounds);
+    }
+    if (!this.#holding) {
+      this.#holding = true;
+      this.#deps.holdWorker(true);
+    }
+  }
+
+  /**
+   * A dev notice (M4-17): into the open bubble's log, or the bubble shown without focus in notice mode. Nothing
+   * without a built-in character on stage or a frame to place it by; nothing after `dispose`.
+   */
+  showNotice(id: string, notice: ChatNotice): void {
+    if (this.#disposed) return;
+    if (this.#open) {
+      this.#sendNotice(id, notice);
       return;
     }
-    this.#loaded = false;
-    window.create(bounds, {
-      onReady: () => {
-        if (this.#open) window.show();
-      },
-      onLoad: () => {
-        this.#loaded = true;
-        this.#pushState();
-        this.#pushDrafts();
-        if (this.#pendingExplain) {
-          this.#pendingExplain = false;
-          this.#startExplain();
-        }
-      },
-      onCloseRequest: () => {
-        this.close();
-      },
-      onClosed: () => {
-        this.#onWindowClosed();
-      },
-    });
-    this.#deps.holdWorker(true);
+    const { stage, window } = this.#deps;
+    if (this.#nameKey(stage.active) === undefined) return;
+    const frame = stage.chatFrame();
+    if (frame === undefined) return;
+    const { bounds, side } = bubblePlacement(frame, this.#deps.workArea(), CHAT_NOTICE.heightDip);
+    this.#clearDestroy();
+    const wasShown = this.#notice;
+    this.#notice = true;
+    this.#side = side;
+    if (window.exists()) {
+      window.place(bounds);
+      if (!wasShown) {
+        // A fresh notice bubble starts released (the page reports a hover again).
+        this.#noticeHeld = false;
+        window.showInactive();
+      }
+      this.#pushState();
+    } else {
+      this.#noticeHeld = false;
+      this.#create(bounds);
+    }
+    this.#sendNotice(id, notice);
+    this.#armNotice();
+  }
+
+  /** `chat:notice-hold`: the notice bubble hovered / focused or released (ignored unless one is shown). */
+  noticeHold(held: boolean): void {
+    if (this.#disposed || !this.#notice || held === this.#noticeHeld) return;
+    this.#noticeHeld = held;
+    this.#armNotice();
   }
 
   /** Tray «Поясни скопійоване»: open, then the explain chip (once the page can show it). */
@@ -221,6 +267,10 @@ export class ChatController implements ChatIpcHandlers {
 
   close(): void {
     if (this.#disposed) return;
+    if (this.#notice) {
+      this.#hideNotice();
+      return;
+    }
     const wasOpen = this.#open;
     this.#endSession();
     if (wasOpen) this.#deps.stage.chatEvent({ type: 'chat', op: 'close' });
@@ -253,6 +303,8 @@ export class ChatController implements ChatIpcHandlers {
   dispose(): void {
     this.#disposed = true;
     this.#clearDestroy();
+    this.#clearNoticeTimer();
+    this.#pendingNotices = [];
     this.#deps.turns.dispose();
   }
 
@@ -337,6 +389,85 @@ export class ChatController implements ChatIpcHandlers {
 
   // --- internals ---
 
+  /** Creates the window (hidden until its first paint) for the chat or a notice, whichever is wanted when it is ready. */
+  #create(bounds: Rect): void {
+    const { window } = this.#deps;
+    this.#loaded = false;
+    window.create(bounds, {
+      onReady: () => {
+        if (this.#open) window.show();
+        else if (this.#notice) window.showInactive();
+      },
+      onLoad: () => {
+        this.#loaded = true;
+        this.#pushState();
+        this.#pushDrafts();
+        const pending = this.#pendingNotices;
+        this.#pendingNotices = [];
+        for (const { id, notice } of pending) this.#sendNotice(id, notice);
+        if (this.#pendingExplain) {
+          this.#pendingExplain = false;
+          this.#startExplain();
+        }
+      },
+      onCloseRequest: () => {
+        this.close();
+      },
+      onClosed: () => {
+        this.#onWindowClosed();
+      },
+    });
+  }
+
+  /** To a loaded page now, else once it loads (at most `CHAT_NOTICE.logMax` wait). */
+  #sendNotice(id: string, notice: ChatNotice): void {
+    if (this.#loaded) {
+      sendEvent(this.#targets, 'chat', CHANNEL.chatNotice, { id, notice });
+      return;
+    }
+    this.#pendingNotices = [...this.#pendingNotices, { id, notice }].slice(-CHAT_NOTICE.logMax);
+  }
+
+  /** The one auto-hide timer: (re)armed for `NOTICE_SHOW_MS` while a notice bubble is shown and not held. */
+  #armNotice(): void {
+    this.#clearNoticeTimer();
+    if (!this.#notice || this.#noticeHeld) return;
+    this.#noticeTimer = setTimeout(() => {
+      this.#noticeTimer = undefined;
+      this.#hideNotice();
+    }, NOTICE_SHOW_MS);
+  }
+
+  #clearNoticeTimer(): void {
+    if (this.#noticeTimer !== undefined) clearTimeout(this.#noticeTimer);
+    this.#noticeTimer = undefined;
+  }
+
+  /** Leaves notice mode without touching the window (the chat takes it over). */
+  #endNotice(): void {
+    this.#notice = false;
+    this.#noticeHeld = false;
+    this.#clearNoticeTimer();
+  }
+
+  /** The notice bubble goes: hidden, then destroyed like a closed chat (`CHAT_KEEP_HIDDEN_MS`). */
+  #hideNotice(): void {
+    if (!this.#notice) return;
+    this.#endNotice();
+    this.#pendingNotices = [];
+    if (!this.#deps.window.exists()) return;
+    this.#deps.window.hide();
+    this.#armDestroy();
+  }
+
+  #armDestroy(): void {
+    this.#clearDestroy();
+    this.#destroyTimer = setTimeout(() => {
+      this.#destroyTimer = undefined;
+      if (!this.#open && !this.#notice) this.#deps.window.destroy();
+    }, CHAT_KEEP_HIDDEN_MS);
+  }
+
   readonly #targets: EventTargets = (role) => (role === 'chat' ? this.#deps.window.contents() : undefined);
 
   #startExplain(): void {
@@ -352,11 +483,7 @@ export class ChatController implements ChatIpcHandlers {
     this.#open = false;
     if (!this.#deps.window.exists()) return;
     this.#deps.window.hide();
-    this.#clearDestroy();
-    this.#destroyTimer = setTimeout(() => {
-      this.#destroyTimer = undefined;
-      if (!this.#open) this.#deps.window.destroy();
-    }, CHAT_KEEP_HIDDEN_MS);
+    this.#armDestroy();
   }
 
   #onWindowClosed(): void {
@@ -364,7 +491,12 @@ export class ChatController implements ChatIpcHandlers {
     if (this.#disposed) return;
     this.#clearDestroy();
     this.#loaded = false;
-    this.#deps.holdWorker(false);
+    this.#pendingNotices = [];
+    if (this.#notice) this.#endNotice();
+    if (this.#holding) {
+      this.#holding = false;
+      this.#deps.holdWorker(false);
+    }
     // A window that died while open (a crashed page): the session ends with it.
     if (this.#open) this.close();
   }
@@ -390,6 +522,7 @@ export class ChatController implements ChatIpcHandlers {
       nameKey,
       side: this.#side,
       opaque: this.#deps.opaque,
+      mode: this.#notice ? 'notice' : 'chat',
       history: this.#deps.turns.history(),
     };
   }

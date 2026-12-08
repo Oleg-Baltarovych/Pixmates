@@ -11,6 +11,7 @@ import { app, nativeTheme, type BrowserWindow } from 'electron';
 import type { Translate } from '../../i18n/translator.ts';
 import type { ChatState, PayloadOf } from '../../shared/ipc.ts';
 import { CHANNEL } from '../../shared/ipc-channels.ts';
+import { CHAT_BUBBLE, CHAT_NOTICE } from '../../content/chat.ts';
 import { bubblePlacement } from '../chat/placement.ts';
 import { sendEvent } from '../ipc/handle.ts';
 import type { Rect } from '../menu/placement.ts';
@@ -46,6 +47,10 @@ interface Shot {
   readonly opaque?: boolean;
   readonly state: (base: ChatState) => ChatState;
   readonly stream?: readonly Stream[];
+  /** Dev notices pushed after the state (M4-17). */
+  readonly notices?: readonly PayloadOf<'chat:notice'>[];
+  /** The notice bubble: the shorter window (`CHAT_NOTICE.heightDip`) in `notice` mode. */
+  readonly noticeMode?: boolean;
 }
 
 const HISTORY: ChatState['history'] = [
@@ -187,6 +192,37 @@ function shots(t: Translate): readonly Shot[] {
       state: (s) => ({ ...s, status: { kind: 'disabled', reason: 'no-provider' } }),
     },
     {
+      // M4-17: the notice bubble with an agent's quote (shown without focus, auto-hides).
+      name: 'notice-quote',
+      character: 'left',
+      noticeMode: true,
+      state: (s) => s,
+      notices: [
+        {
+          id: 'n1',
+          notice: { kind: 'quote', text: 'Тести зелені. Можна мерджити, коли переглянеш дифф у src/main/chat.' },
+        },
+      ],
+    },
+    {
+      name: 'notice-ci',
+      character: 'right',
+      noticeMode: true,
+      state: (s) => s,
+      notices: [{ id: 'n2', notice: { kind: 'ci-red', say: null, workflow: 'CI', job: 'check', step: 'pnpm test' } }],
+    },
+    {
+      // The open bubble: notices land in its log.
+      name: 'notice-log',
+      character: 'left',
+      state: (s) => ({ ...s, history: HISTORY.slice(0, 2) }),
+      notices: [
+        { id: 'n3', notice: { kind: 'line', say: t('chat.notice.line.ciGreen') } },
+        { id: 'n4', notice: { kind: 'notify', level: 'warn', title: 'Потрібен дозвіл на запуск pnpm install' } },
+        { id: 'n5', notice: { kind: 'handoff-taken', say: null, title: 'Дописати тести для notices.ts' } },
+      ],
+    },
+    {
       name: 'compat',
       character: 'left',
       opaque: true,
@@ -226,13 +262,18 @@ export function captureChatForDev(deps: ChatCaptureDeps, dir: string): void {
           const area = deps.workArea();
           const x = shot.character === 'left' ? area.x + 80 : area.x + area.width - 80 - FRAME.width;
           const frame = { x, y: area.y + area.height - FRAME.height, ...FRAME };
-          const placement = bubblePlacement(frame, area);
+          const placement = bubblePlacement(
+            frame,
+            area,
+            shot.noticeMode === true ? CHAT_NOTICE.heightDip : CHAT_BUBBLE.heightDip,
+          );
           const base: ChatState = {
             status: { kind: 'enabled', disclosure: { kind: 'none' } },
             characterKey: 'pixmates.maid',
             nameKey: 'character.maid.name',
             side: placement.side,
             opaque: shot.opaque === true,
+            mode: shot.noticeMode === true ? 'notice' : 'chat',
             history: [],
           };
           const win = await openWindow(deps.paths, placement.bounds, shot.opaque === true);
@@ -252,6 +293,9 @@ export function captureChatForDev(deps: ChatCaptureDeps, dir: string): void {
             for (const payload of shot.stream ?? [])
               if (!sendEvent(targets, 'chat', CHANNEL.chatStream, payload))
                 console.warn(`[dev] chat capture ${shot.name}: ${payload.kind} refused`);
+            for (const payload of shot.notices ?? [])
+              if (!sendEvent(targets, 'chat', CHANNEL.chatNotice, payload))
+                console.warn(`[dev] chat capture ${shot.name}: notice ${payload.notice.kind} refused`);
             await captureWait(SETTLE_MS);
             const image = await win.webContents.capturePage();
             for (const wallpaper of ['light', 'dark'] as const) {
