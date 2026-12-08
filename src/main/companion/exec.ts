@@ -3,7 +3,8 @@
 // - executables: `git.exe` / `gh.exe` resolved once to absolute paths from the absolute (drive-letter) `PATH` entries
 //   only; never the current folder, a relative or a UNC entry; missing → `not-installed`;
 // - argv: only from the named builders below (a command is minted here and checked by identity in `run`); their
-//   inputs are branded values validated here (`RepoDir`, `RepoSlug`, `GitBranch`) or a core `WatchedRunId`;
+//   inputs are branded values validated here (`RepoDir`, `RepoSlug`, `GitBranch`) or a core `WatchedRunId`, and each
+//   builder checks them again at runtime (a cast cannot smuggle an option in);
 // - `spawn(abs, argv, {shell: false, windowsHide: true, cwd: <app's own dir>, env: <allow-list>})`, a per-call
 //   timeout that kills the child, stdout bounded (refused over the cap, or the last N bytes for the log, or only a
 //   line count for `status`), stderr read only to classify a failure. Neither stream is ever logged.
@@ -11,8 +12,9 @@
 // core.hooksPath=NUL --no-optional-locks --attr-source=<empty tree>` (`status` also `--ignore-submodules=all`), so
 // a repo's `.git/config` fsmonitor, a `post-index-change` hook, an in-tree `.gitattributes` filter and submodule
 // configs run nothing. `--attr-source` needs git ≥ 2.42: older git is refused (`unsupported-git`), never run without
-// it. Residual (accepted): a filter named in `.git/info/attributes` + `.git/config` (written only by the user or
-// their processes, never cloned; `safe.directory` is never overridden).
+// it. A `.git` that arrived with the folder (a zip or a copy, not a clone) is checked before any git call by
+// `repo-guard.ts` (local git dirs, no `include` / `attributesFile` / UNC value in its config, no `filter=` in
+// `info/attributes`, no alternates), then `gitDirs` confirms git uses the dirs it checked (M4-13/14 security review).
 // The repo slug at pick time (ADR 019 §1 deviation): the runner's cwd is never the repo, so `gh repo view` cannot
 // infer it. `gitOriginUrl` reads `remote get-url origin` (hardened), `slugOfRemoteUrl` keeps only a github.com slug,
 // and `ghRepoView(slug)` asks GitHub for the canonical `nameWithOwner` (a renamed / transferred repo).
@@ -93,6 +95,7 @@ export function slugOfRemoteUrl(url: string): RepoSlug | null {
 export type ExecTool = 'git' | 'gh';
 export type CommandName =
   | 'git-version'
+  | 'git-dirs'
   | 'git-branch'
   | 'git-dirty'
   | 'git-origin'
@@ -155,10 +158,24 @@ export const GIT_ATTR_SOURCE_MIN = { major: 2, minor: 42 } as const;
 
 const bounded = { kind: 'bounded', max: EXEC_JSON_MAX } as const;
 
+/** A branded input again at runtime (a cast elsewhere is not proof): the builders throw rather than spawn. */
+function repoArg(repo: RepoDir): string {
+  if (repoDirOf(repo) === null) throw new TypeError('not a repo dir');
+  return repo;
+}
+function slugArg(slug: RepoSlug): string {
+  if (repoSlugOf(slug) === null) throw new TypeError('not a repo slug');
+  return slug;
+}
+function branchArg(branch: GitBranch): string {
+  if (gitBranchOf(branch) === null) throw new TypeError('not a branch');
+  return branch;
+}
+
 /** Every repo call: `-C <repo>` and the hardening of the M4-08 results. */
 const gitIn = (repo: RepoDir): readonly string[] => [
   '-C',
-  repo,
+  repoArg(repo),
   '-c',
   'core.fsmonitor=false',
   '-c',
@@ -169,6 +186,18 @@ const gitIn = (repo: RepoDir): readonly string[] => [
 
 /** `git --version`: no repo; the runner checks it once before the first repo call. */
 export const gitVersion = (): ExecCommand<'bounded'> => command('git-version', 'git', ['--version'], bounded);
+
+/**
+ * The git dir and the common dir, absolute (`--path-format=absolute`, git ≥ 2.31): runs no filter or hook. Checked
+ * against `repo-guard.ts`'s own reading of the `.git` before any other repo call.
+ */
+export const gitDirs = (repo: RepoDir): ExecCommand<'bounded'> =>
+  command(
+    'git-dirs',
+    'git',
+    [...gitIn(repo), 'rev-parse', '--path-format=absolute', '--absolute-git-dir', '--git-common-dir'],
+    bounded,
+  );
 
 /** The current branch (`HEAD` when detached). */
 export const gitBranch = (repo: RepoDir): ExecCommand<'bounded'> =>
@@ -191,19 +220,35 @@ export const gitOriginUrl = (repo: RepoDir): ExecCommand<'bounded'> =>
 export const ghAuthStatus = (): ExecCommand<'none'> =>
   command('gh-auth', 'gh', ['auth', 'status', '--hostname', 'github.com'], { kind: 'none' }, { nonZero: 'not-authed' });
 
-/** The canonical slug at repo pick: `slug` comes from `slugOfRemoteUrl` (positional; a slug never starts with `-`). */
+/**
+ * The canonical slug at repo pick: `slug` comes from `slugOfRemoteUrl`. Positional after `--` (gh's flag parser,
+ * spf13/pflag, ends flags there; `repo view` takes at most one argument), though a slug never starts with `-` anyway.
+ */
 export const ghRepoView = (slug: RepoSlug): ExecCommand<'bounded'> =>
-  command('gh-repo', 'gh', ['repo', 'view', slug, '--json', 'nameWithOwner'], bounded);
+  command('gh-repo', 'gh', ['repo', 'view', '--json', 'nameWithOwner', '--', slugArg(slug)], bounded);
 
 /** Fields of `gh run list --json` the tracker reads (M4-00 checked them on gh 2.92). */
 export const RUN_LIST_FIELDS = 'databaseId,status,conclusion,workflowName,headBranch,event,createdAt,url';
 
-/** The newest run on the branch. */
+/**
+ * The newest **push** run on the branch: `--branch` alone also matches a fork's pull request from a branch of the same
+ * name (someone else's code, M4-13/14 security review). Runs only a pull request triggers are not watched.
+ */
 export const ghRunList = (slug: RepoSlug, branch: GitBranch): ExecCommand<'bounded'> =>
   command(
     'gh-run-list',
     'gh',
-    ['run', 'list', `--repo=${slug}`, `--branch=${branch}`, '--limit', '1', '--json', RUN_LIST_FIELDS],
+    [
+      'run',
+      'list',
+      `--repo=${slugArg(slug)}`,
+      `--branch=${branchArg(branch)}`,
+      '--event=push',
+      '--limit',
+      '1',
+      '--json',
+      RUN_LIST_FIELDS,
+    ],
     bounded,
   );
 
@@ -215,14 +260,14 @@ function runIdArg(id: WatchedRunId): string {
 
 /** The red run's jobs and steps. */
 export const ghRunJobs = (slug: RepoSlug, id: WatchedRunId): ExecCommand<'bounded'> =>
-  command('gh-run-jobs', 'gh', ['run', 'view', runIdArg(id), `--repo=${slug}`, '--json', 'jobs'], bounded);
+  command('gh-run-jobs', 'gh', ['run', 'view', runIdArg(id), `--repo=${slugArg(slug)}`, '--json', 'jobs'], bounded);
 
 /** The red run's failed-step log: the last `CI_LOG_READ_MAX` bytes are kept. */
 export const ghRunLogFailed = (slug: RepoSlug, id: WatchedRunId): ExecCommand<'tail'> =>
   command(
     'gh-run-log',
     'gh',
-    ['run', 'view', runIdArg(id), `--repo=${slug}`, '--log-failed'],
+    ['run', 'view', runIdArg(id), `--repo=${slugArg(slug)}`, '--log-failed'],
     { kind: 'tail', max: CI_LOG_READ_MAX },
     { timeoutMs: CI_LOG_TIMEOUT_MS },
   );

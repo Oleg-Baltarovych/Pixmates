@@ -30,7 +30,7 @@ import { AI_WORKER_FILE, aiWorkerEnv, aiWorkerForkOptions, startPerfAiLoad } fro
 import { PERF_SWITCH_IGNORED, perfAiSwitch } from './ai-host/perf-switch.ts';
 import { createExecRunner } from './companion/exec.ts';
 import { createDevStatusReader, type LastAgentEvent } from './companion/dev-status.ts';
-import { createGitCi, type GitCi } from './companion/git-ci.ts';
+import { createGitCi, startGitCi, type GitCi } from './companion/git-ci.ts';
 import { createHandoffDrafts } from './companion/handoffs.ts';
 import { createHookSink } from './companion/hook-signals.ts';
 import { createHookRoutes } from './companion/hooks-route.ts';
@@ -755,22 +755,22 @@ function main(): void {
       // (asleep / locked / suspended pause it via `syncDev`); hook signals keep its active cadence. The runner's cwd is
       // the app's own folder (never the repo). A runner that cannot be built (a non drive-absolute install path) leaves
       // the feature off rather than failing the launch.
-      try {
-        gitCi = createGitCi({
-          runner: createExecRunner({ env: process.env, cwd: dirname(process.execPath), log }),
-          settings,
-          now: clock,
-          signal: (signal) => {
-            stage.devEvent(signal);
-          },
-          log,
-        });
-        gitCi.sync();
-        const core = stage.core;
-        if (core !== undefined) gitCi.presence(ciAwayOf(core));
-      } catch {
-        log('[companion] git/CI runner unavailable');
-      }
+      // Assigned only once `sync` / `presence` went through (`startGitCi` closes a half-started one).
+      const core = stage.core;
+      gitCi = startGitCi(
+        () =>
+          createGitCi({
+            runner: createExecRunner({ env: process.env, cwd: dirname(process.execPath), log }),
+            settings,
+            now: clock,
+            signal: (signal) => {
+              stage.devEvent(signal);
+            },
+            log,
+          }),
+        core === undefined ? null : ciAwayOf(core),
+      );
+      if (gitCi === undefined) log('[companion] git/CI runner unavailable');
       const ci = gitCi;
       const quotes = createPendingQuotes();
       const companion = createCompanionServer({

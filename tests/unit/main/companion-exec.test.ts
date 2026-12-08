@@ -31,6 +31,7 @@ import {
   ghRunLogFailed,
   gitBranch,
   gitBranchOf,
+  gitDirs,
   gitDirtyCount,
   gitOriginUrl,
   gitSupportsAttrSource,
@@ -82,13 +83,21 @@ describe('builders: exact argv (ADR 019 §2 + M4-08 hardening)', () => {
       'lines',
       EXEC_TIMEOUT_MS,
     ],
+    [
+      'git-dirs',
+      gitDirs(REPO),
+      'git',
+      [...HARDENED, 'rev-parse', '--path-format=absolute', '--absolute-git-dir', '--git-common-dir'],
+      'bounded',
+      EXEC_TIMEOUT_MS,
+    ],
     ['git-origin', gitOriginUrl(REPO), 'git', [...HARDENED, 'remote', 'get-url', 'origin'], 'bounded', EXEC_TIMEOUT_MS],
     ['gh-auth', ghAuthStatus(), 'gh', ['auth', 'status', '--hostname', 'github.com'], 'none', EXEC_TIMEOUT_MS],
     [
       'gh-repo',
       ghRepoView(SLUG),
       'gh',
-      ['repo', 'view', 'octo-org/my.repo_1', '--json', 'nameWithOwner'],
+      ['repo', 'view', '--json', 'nameWithOwner', '--', 'octo-org/my.repo_1'],
       'bounded',
       EXEC_TIMEOUT_MS,
     ],
@@ -101,6 +110,7 @@ describe('builders: exact argv (ADR 019 §2 + M4-08 hardening)', () => {
         'list',
         '--repo=octo-org/my.repo_1',
         '--branch=feat/m4',
+        '--event=push',
         '--limit',
         '1',
         '--json',
@@ -148,6 +158,24 @@ describe('builders: exact argv (ADR 019 §2 + M4-08 hardening)', () => {
     for (const bad of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN]) {
       expect(() => ghRunJobs(SLUG, runId(bad))).toThrow(RangeError);
       expect(() => ghRunLogFailed(SLUG, runId(bad))).toThrow(RangeError);
+    }
+  });
+
+  // M4-13 security review: a cast is not proof; every builder checks its branded inputs again and throws.
+  it('a builder refuses a forged repo, slug or branch at runtime', () => {
+    const repos = ['repo', '-C', '\\\\host\\share', 'C:\\a\\..\\b'].map((value) => value as RepoDir);
+    for (const repo of repos) {
+      for (const build of [gitDirs, gitBranch, gitDirtyCount, gitOriginUrl])
+        expect(() => build(repo)).toThrow(TypeError);
+    }
+    for (const slug of ['--help/x', 'a', '-R/x'].map((value) => value as RepoSlug)) {
+      expect(() => ghRepoView(slug)).toThrow(TypeError);
+      expect(() => ghRunList(slug, BRANCH)).toThrow(TypeError);
+      expect(() => ghRunJobs(slug, runId(1))).toThrow(TypeError);
+      expect(() => ghRunLogFailed(slug, runId(1))).toThrow(TypeError);
+    }
+    for (const branch of ['--event=pull_request', 'HEAD', 'a..b', 'a b'].map((value) => value as GitBranch)) {
+      expect(() => ghRunList(SLUG, branch)).toThrow(TypeError);
     }
   });
 

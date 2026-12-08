@@ -10,8 +10,14 @@
 //   §4). Kept in memory for that run only; a green, a repo / setting change or quit forgets it.
 // - Probes for the settings / `get_dev_status`: `gh auth status`, branch + dirty count. `unsupported-git` (git < 2.42,
 //   refused by the runner) is a state here, never a crash.
-// - Repo pick: folder → `repoPathSchema` → `remote get-url origin` → github.com slug → `gh repo view <slug>` → the
-//   canonical slug, stored as `dev.repo`. M4-16 calls it from the settings IPC (the folder dialog lives there).
+// - Repo pick: folder → `repoPathSchema` → the repo guard → `remote get-url origin` → github.com slug → `gh repo view
+//   <slug>` → the canonical slug, stored as `dev.repo` (only by the latest pick, and not after a `clearRepo`). M4-16
+//   calls it from the settings IPC (the folder dialog lives there).
+// - Repo guard (M4-13/14 security review): before the first git call of every pick, poll and probe (a stored repo's
+//   `.git` can change after the pick), `repo-guard.ts` `checkRepo` reads the `.git` itself, then `gitDirs` must name
+//   the same dirs; otherwise `unsupported-repo` (or `not-found` without a `.git`) and no other git call.
+// - Only `push` runs are watched (`--event=push`, and a row with another event is dropped): a fork's pull request from
+//   a branch of the same name is not the user's CI.
 // Nothing from git or gh output is logged; names and the log tail are untrusted text for M4-15's `dataBlock('ci-log')`.
 import { z } from 'zod';
 import {
@@ -19,6 +25,7 @@ import {
   CI_LOG_TAIL_MAX,
   CI_NAME_MAX,
   CI_RAW_TEXT_MAX,
+  CI_LOG_OSC_MAX,
   CI_STEPS_MAX,
   GIT_BRANCH_MAX,
 } from '../../content/dev.ts';
@@ -47,6 +54,7 @@ import {
   ghRunList,
   ghRunLogFailed,
   gitBranch,
+  gitDirs,
   gitBranchOf,
   gitDirtyCount,
   gitOriginUrl,
@@ -56,6 +64,7 @@ import {
   repoSlugOf,
   slugOfRemoteUrl,
 } from './exec.ts';
+import { checkRepo, gitDirsMatch, nodeRepoFs, type RepoFs } from './repo-guard.ts';
 import { repoSlugSchema } from './repo-rules.ts';
 
 // ---- gh JSON (strict bounds; anything else refuses the reply) ----
@@ -128,8 +137,15 @@ export function failedNames(jobs: z.infer<typeof jobsSchema>['jobs']): {
   return { job: nameOrNull(job.name), step: step === undefined ? null : nameOrNull(step.name) };
 }
 
-/** ANSI OSC (`ESC ] … BEL` / `ESC ] … ESC \`, or unterminated up to the next ESC / BEL). Linear: the body excludes ESC. */
-const ANSI_OSC = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/gu;
+/**
+ * ANSI OSC, 7-bit (`ESC ]`) or C1 (U+009D), ended by BEL, `ESC \` or C1 ST (U+009C), or unterminated up to the next
+ * ESC / BEL / ST / line break; the body is capped at `CI_LOG_OSC_MAX` so an unterminated one cannot hide the rest of
+ * the log. Linear: the body excludes every terminator and is bounded.
+ */
+const ANSI_OSC = new RegExp(
+  `(?:\u001b\\]|\u009d)[^\u0007\u001b\u009c\n]{0,${String(CI_LOG_OSC_MAX)}}(?:\u0007|\u001b\\\\|\u009c)?`,
+  'gu',
+);
 /** ANSI CSI (`ESC [` params, intermediates, final) and its one-byte C1 form. Disjoint classes: linear. */
 const ANSI_CSI = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]/gu;
 /** Any other escape (`ESC` intermediates final: charset selection, keypad modes, …). */
@@ -171,10 +187,16 @@ export type GitProbe =
   | { readonly kind: 'no-repo' }
   /** `branch` null: detached HEAD (or a name outside the ref rules). `dirty`: tracked files with changes. */
   | { readonly kind: 'ok'; readonly branch: GitBranch | null; readonly dirty: number }
-  | { readonly kind: 'error'; readonly code: ExecFailure };
+  | { readonly kind: 'error'; readonly code: RepoIssue };
+
+/**
+ * A git call on the picked repo that did not run or failed: a runner failure, or `unsupported-repo` (the repo guard
+ * refused its `.git`: a git dir off the local drives, an include / alternates / attributes filter, …).
+ */
+export type RepoIssue = ExecFailure | 'unsupported-repo';
 
 /** What the last poll ran into (null = fine or not polled yet); `unsupported-git` = git < 2.42. */
-export type WatchIssue = ExecFailure | 'no-branch' | 'invalid' | null;
+export type WatchIssue = RepoIssue | 'no-branch' | 'invalid' | null;
 
 export interface GitCiStatus {
   /** CI on, a repo picked, the service open (the tracker is on; it may be paused while away). */
@@ -201,8 +223,13 @@ export type RepoPickCode =
   | 'not-github'
   /** `gh repo view` answered outside its schema. */
   | 'invalid'
-  /** From the runner; `not-found` from `gh repo view`: GitHub does not know the repo (or the login cannot see it). */
-  | ExecFailure;
+  /** A later pick or a `clearRepo` came while this one ran: nothing stored. */
+  | 'superseded'
+  /**
+   * From the runner or the repo guard (`unsupported-repo`); `not-found` from `gh repo view`: GitHub does not know the
+   * repo (or the login cannot see it).
+   */
+  | RepoIssue;
 
 export type RepoPick =
   | { readonly ok: true; readonly repo: { readonly path: string; readonly slug: string } }
@@ -221,6 +248,8 @@ export interface GitCiOptions {
   /** Fixed text and codes only. */
   readonly log: (line: string) => void;
   readonly schedule?: CiSchedule;
+  /** The repo guard's file access (tests); Node's by default. */
+  readonly repoFs?: RepoFs;
 }
 
 export interface GitCi {
@@ -273,12 +302,22 @@ interface Watched {
 
 interface HeldFailure {
   readonly runId: WatchedRunId;
+  /** The branch the red run was on: a poll on another branch forgets the failure. */
+  readonly branch: string;
   readonly done: Promise<CiFailure>;
 }
 
 const text = (bytes: Uint8Array): string => new TextDecoder('utf-8').decode(bytes).trim();
 
-export function createGitCi({ runner, settings, now, signal, log, schedule = defaultSchedule }: GitCiOptions): GitCi {
+export function createGitCi({
+  runner,
+  settings,
+  now,
+  signal,
+  log,
+  schedule = defaultSchedule,
+  repoFs = nodeRepoFs,
+}: GitCiOptions): GitCi {
   let state: CiState = CI_OFF;
   let cancel: (() => void) | null = null;
   let watched: Watched | null = null;
@@ -289,9 +328,13 @@ export function createGitCi({ runner, settings, now, signal, log, schedule = def
   let closed = false;
   let gh: GhState = 'unknown';
   let issue: WatchIssue = null;
-  /** The newest row's run id and cleaned workflow name (for the failure of that run). */
-  let lastRun: { readonly id: number; readonly workflow: string | null } | null = null;
+  /** The newest row's run id, branch and cleaned workflow name (for the failure of that run). */
+  let lastRun: { readonly id: number; readonly branch: string; readonly workflow: string | null } | null = null;
   let held: HeldFailure | null = null;
+  /** Bumped by every `pickRepo` and `clearRepo`: only the latest pick, with no clear after it, stores its repo. */
+  let repoTicket = 0;
+  let probing: { readonly path: RepoDir; readonly done: Promise<GitProbe> } | null = null;
+  let checkingGh: Promise<GhState> | null = null;
   // Read through functions after an `await`: TS keeps the narrowing from before it, the values may have changed.
   const isClosed = (): boolean => closed;
   const isOn = (): boolean => state.kind === 'on';
@@ -323,7 +366,26 @@ export function createGitCi({ runner, settings, now, signal, log, schedule = def
     return { kind: 'error', reason: REASON_OF[code] };
   };
 
+  /** The repo guard, then git's own view of the dirs: null when git may run in `path`. Logs a fixed line on refusal. */
+  async function guardRepo(path: RepoDir): Promise<RepoIssue | null> {
+    const checked = await checkRepo(path, repoFs);
+    if (checked.kind === 'not-repo') return 'not-found';
+    if (checked.kind === 'ok') {
+      const dirs = await runner.run(gitDirs(path));
+      if (!dirs.ok) return dirs.code;
+      if (gitDirsMatch(text(dirs.value), checked)) return null;
+    }
+    log('[companion] repo unsupported');
+    return 'unsupported-repo';
+  }
+
   async function pollOnce({ path, slug }: Watched): Promise<CiInput> {
+    const refused = await guardRepo(path);
+    if (refused === 'unsupported-repo') {
+      issue = refused;
+      return { kind: 'error', reason: 'failed' };
+    }
+    if (refused !== null) return failed(refused);
     const head = await runner.run(gitBranch(path));
     if (!head.ok) return failed(head.code);
     const branch = gitBranchOf(text(head.value));
@@ -346,8 +408,9 @@ export function createGitCi({ runner, settings, now, signal, log, schedule = def
     }
     issue = null;
     const row = rows[0];
-    if (row === undefined) return { kind: 'none', branch };
-    lastRun = { id: row.databaseId, workflow: nameOrNull(row.workflowName) };
+    // `--event=push` asks for push runs only; any other row (a fork's pull request) is not the user's CI.
+    if (row?.event !== 'push') return { kind: 'none', branch };
+    lastRun = { id: row.databaseId, branch, workflow: nameOrNull(row.workflowName) };
     return {
       kind: 'run',
       branch,
@@ -375,6 +438,8 @@ export function createGitCi({ runner, settings, now, signal, log, schedule = def
       if (isOn()) step({ kind: 'enable' });
       return;
     }
+    // The red run's failure belongs to its branch: a poll that reports another one forgets it.
+    if ((input.kind === 'run' || input.kind === 'none') && held !== null && held.branch !== input.branch) held = null;
     step(input);
   }
 
@@ -386,11 +451,14 @@ export function createGitCi({ runner, settings, now, signal, log, schedule = def
     }
     const repo = watched;
     if (repo === null || held?.runId === ci.runId) return;
-    const workflow = lastRun?.id === ci.runId ? lastRun.workflow : null;
+    // A red signal comes from a polled row, which set `lastRun`; the tracker's branch otherwise.
+    const run = lastRun?.id === ci.runId ? lastRun : null;
+    const workflow = run?.workflow ?? null;
+    const branch = run?.branch ?? (state.kind === 'on' ? (state.branch?.name ?? '') : '');
     const unread: CiFailure = { runId: ci.runId, workflow, job: null, step: null, log: '' };
     // The runner resolves every failure as a result; a throw would be a bug here, kept from becoming an unhandled
     // rejection (the failure then has no names and no log).
-    held = { runId: ci.runId, done: readFailure(repo, ci, workflow, epoch).catch(() => unread) };
+    held = { runId: ci.runId, branch, done: readFailure(repo, ci, workflow, epoch).catch(() => unread) };
   }
 
   /** Jobs → the red signal → the log; each read at most once for this run id. */
@@ -404,7 +472,9 @@ export function createGitCi({ runner, settings, now, signal, log, schedule = def
     const parsed = jobs.ok ? parseReply(jobsSchema, jobs.value) : null;
     if (jobs.ok && parsed === null) log('[companion] ci jobs invalid');
     const names = parsed === null ? { job: null, step: null } : failedNames(parsed.jobs);
-    if (!closed && at === epoch) signal(red);
+    // A quit or a restart while the jobs were read: the run is no longer watched, its log is not read.
+    if (isClosed() || at !== epoch) return { runId: red.runId, workflow, ...names, log: '' };
+    signal(red);
     const tail = await runner.run(ghRunLogFailed(slug, red.runId));
     return { runId: red.runId, workflow, ...names, log: tail.ok ? ciLogTail(tail.value) : '' };
   }
@@ -431,7 +501,17 @@ export function createGitCi({ runner, settings, now, signal, log, schedule = def
     restart(next);
   }
 
-  async function checkGh(): Promise<GhState> {
+  /** One `gh auth status` at a time: a call while one runs gets its answer. */
+  function checkGh(): Promise<GhState> {
+    if (checkingGh !== null) return checkingGh;
+    const done = askGh().finally(() => {
+      checkingGh = null;
+    });
+    checkingGh = done;
+    return done;
+  }
+
+  async function askGh(): Promise<GhState> {
     if (closed) return gh;
     if (!runner.installed('gh')) {
       gh = 'not-installed';
@@ -443,10 +523,22 @@ export function createGitCi({ runner, settings, now, signal, log, schedule = def
     return gh;
   }
 
-  async function probe(): Promise<GitProbe> {
+  /** One probe of a repo at a time: a call while one runs on the same repo gets its answer. */
+  function probe(): Promise<GitProbe> {
     const { repo } = settings.get().dev;
     const path = repo === null ? null : repoDirOf(repo.path);
-    if (path === null || closed) return { kind: 'no-repo' };
+    if (path === null || closed) return Promise.resolve({ kind: 'no-repo' });
+    if (probing?.path === path) return probing.done;
+    const done = probeRepo(path).finally(() => {
+      if (probing?.done === done) probing = null;
+    });
+    probing = { path, done };
+    return done;
+  }
+
+  async function probeRepo(path: RepoDir): Promise<GitProbe> {
+    const refused = await guardRepo(path);
+    if (refused !== null) return { kind: 'error', code: refused };
     const head = await runner.run(gitBranch(path));
     if (!head.ok) return { kind: 'error', code: head.code };
     const dirty = await runner.run(gitDirtyCount(path));
@@ -455,9 +547,13 @@ export function createGitCi({ runner, settings, now, signal, log, schedule = def
   }
 
   async function pickRepo(folder: string): Promise<RepoPick> {
+    repoTicket += 1;
+    const ticket = repoTicket;
     const path = repoDirOf(folder);
     if (path === null) return { ok: false, code: 'invalid-path' };
     if (closed) return { ok: false, code: 'failed' };
+    const refused = await guardRepo(path);
+    if (refused !== null) return { ok: false, code: refused === 'not-found' ? 'no-origin' : refused };
     const origin = await runner.run(gitOriginUrl(path));
     if (!origin.ok) return { ok: false, code: origin.code === 'not-found' ? 'no-origin' : origin.code };
     // The URL may carry a credential: parsed here, never logged or stored.
@@ -473,6 +569,7 @@ export function createGitCi({ runner, settings, now, signal, log, schedule = def
     const slug = canonical === null ? null : repoSlugOf(canonical.nameWithOwner);
     if (slug === null) return { ok: false, code: 'invalid' };
     if (isClosed()) return { ok: false, code: 'failed' };
+    if (ticket !== repoTicket) return { ok: false, code: 'superseded' };
     const repo = { path, slug };
     settings.set({ dev: { ...settings.get().dev, repo } });
     sync();
@@ -503,6 +600,7 @@ export function createGitCi({ runner, settings, now, signal, log, schedule = def
     pickRepo,
     clearRepo() {
       if (closed) return;
+      repoTicket += 1;
       settings.set({ dev: { ...settings.get().dev, repo: null } });
       sync();
     },
@@ -516,4 +614,22 @@ export function createGitCi({ runner, settings, now, signal, log, schedule = def
       runner.close();
     },
   };
+}
+
+/**
+ * Builds the watcher and brings it in line with the settings and presence now. Any throw (the runner cannot be built:
+ * a non drive-absolute install path; a settings read) closes what was built and gives undefined, so main never holds a
+ * half-started watcher (M4-13/14 security review).
+ */
+export function startGitCi(make: () => GitCi, away: boolean | null): GitCi | undefined {
+  let made: GitCi | undefined;
+  try {
+    made = make();
+    made.sync();
+    if (away !== null) made.presence(away);
+    return made;
+  } catch {
+    made?.close();
+    return undefined;
+  }
 }

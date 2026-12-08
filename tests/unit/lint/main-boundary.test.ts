@@ -62,6 +62,34 @@ describe('ESLint main boundary', () => {
     expect(await boundaryTags(code, file)).toEqual(['no-child-process']);
   });
 
+  // M4-13 security review: the same module without an import declaration.
+  it.each([
+    ["export const cp = await import('node:child_process');"],
+    ["export const cp = await import('child_process');"],
+    ['export const cp = await import(`node:child_process`);'],
+    [
+      "import { createRequire } from 'node:module';",
+      "export const cp: unknown = createRequire(import.meta.url)('child_process');",
+    ],
+    [
+      "import { createRequire } from 'node:module';",
+      'const load = createRequire(import.meta.url);',
+      "export const cp: unknown = load('node:child_process');",
+    ],
+    ["export const cp = process.getBuiltinModule('node:child_process');"],
+    ['declare const require: (id: string) => unknown;', 'export const cp = require(`child_process`);'],
+  ])('%s … in src/main → boundary[no-child-process]', async (...code) => {
+    const source = `${code.join('\n')}\n`;
+    for (const file of ['src/main/ai/__lint-fixture__.ts', 'src/main/companion/exec.ts', 'src/main/storage/db.ts']) {
+      expect(await boundaryTags(source, file)).toEqual(['no-child-process']);
+    }
+  });
+
+  it('a dynamic import of another module stays allowed in main', async () => {
+    const code = "export const m = await import('node:module');\nexport { m as n };\n";
+    expect(await boundaryTags(code, 'src/main/__lint-fixture__.ts')).toEqual([]);
+  });
+
   it('companion/exec.ts may import child_process and still may not import SQLite or renderer code', async () => {
     const exec = 'src/main/companion/exec.ts';
     expect(await boundaryTags("import { spawn } from 'node:child_process';\nexport { spawn };\n", exec)).toEqual([]);

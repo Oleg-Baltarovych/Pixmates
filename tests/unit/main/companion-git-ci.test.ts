@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CI_ACTIVE_WINDOW_MS,
+  CI_LOG_OSC_MAX,
   CI_LOG_TAIL_MAX,
   CI_NAME_MAX,
   CI_POLL_ACTIVE_MS,
@@ -24,7 +25,15 @@ import {
   type OutputOf,
   RUN_LIST_FIELDS,
 } from '../../../src/main/companion/exec.ts';
-import { ciLogTail, createGitCi, failedNames, type GitCi, tailOnLine } from '../../../src/main/companion/git-ci.ts';
+import {
+  ciLogTail,
+  createGitCi,
+  failedNames,
+  type GitCi,
+  startGitCi,
+  tailOnLine,
+} from '../../../src/main/companion/git-ci.ts';
+import type { RepoFs } from '../../../src/main/companion/repo-guard.ts';
 import { DEFAULT_SETTINGS, type Settings } from '../../../src/main/storage/settings.ts';
 
 const REPO_PATH = 'C:\\work\\repo';
@@ -40,6 +49,7 @@ const HARDENED = [
   `--attr-source=${EMPTY_TREE}`,
 ];
 const ARGV = {
+  dirs: [...HARDENED, 'rev-parse', '--path-format=absolute', '--absolute-git-dir', '--git-common-dir'],
   branch: [...HARDENED, 'rev-parse', '--abbrev-ref', 'HEAD'],
   dirty: [...HARDENED, 'status', '--porcelain=v1', '--untracked-files=no', '--ignore-submodules=all'],
   origin: [...HARDENED, 'remote', 'get-url', 'origin'],
@@ -48,6 +58,7 @@ const ARGV = {
     'list',
     `--repo=${slug}`,
     `--branch=${branch}`,
+    '--event=push',
     '--limit',
     '1',
     '--json',
@@ -56,7 +67,7 @@ const ARGV = {
   jobs: (id: number) => ['run', 'view', String(id), `--repo=${SLUG}`, '--json', 'jobs'],
   log: (id: number) => ['run', 'view', String(id), `--repo=${SLUG}`, '--log-failed'],
   auth: ['auth', 'status', '--hostname', 'github.com'],
-  repoView: (slug: string) => ['repo', 'view', slug, '--json', 'nameWithOwner'],
+  repoView: (slug: string) => ['repo', 'view', '--json', 'nameWithOwner', '--', slug],
 } as const;
 
 type Reply = ExecResult<Buffer | number | null>;
@@ -124,14 +135,20 @@ function fakeRunner() {
   ]);
   const calls: Call[] = [];
   const installed: Record<ExecTool, boolean> = { git: true, gh: true };
+  /** Calls of these commands wait until the test opens the gate. */
+  const gates = new Map<CommandName, Promise<void>>();
   let closed = 0;
   const runner: ExecRunner = {
     installed: (tool) => installed[tool],
-    run<K extends OutputMode['kind']>(cmd: ExecCommand<K>): Promise<ExecResult<OutputOf<K>>> {
+    async run<K extends OutputMode['kind']>(cmd: ExecCommand<K>): Promise<ExecResult<OutputOf<K>>> {
       calls.push({ name: cmd.name, tool: cmd.tool, argv: cmd.argv, output: cmd.output.kind });
-      const reply = replies.get(cmd.name) ?? fail('failed');
+      await gates.get(cmd.name);
+      // `git-dirs` names the `.git` of the repo it was asked about (`-C <repo>`), as git prints it, unless a test set it.
+      const dirs = `${(cmd.argv[1] ?? '').replaceAll('\\', '/')}/.git\n`;
+      const fallback = cmd.name === 'git-dirs' ? ok(dirs + dirs) : fail('failed');
+      const reply = replies.get(cmd.name) ?? fallback;
       // The fake answers by command name with the value kind that command's output mode yields (set per test).
-      return Promise.resolve(reply as ExecResult<OutputOf<K>>);
+      return reply as ExecResult<OutputOf<K>>;
     },
     close: () => {
       closed += 1;
@@ -144,7 +161,45 @@ function fakeRunner() {
     installed,
     closed: () => closed,
     names: () => calls.map((call) => call.name),
+    /** Holds every later call of `name` until the returned function is called. */
+    gate(name: CommandName): () => void {
+      let open = (): void => undefined;
+      gates.set(
+        name,
+        new Promise<void>((resolve) => {
+          open = () => {
+            gates.delete(name);
+            resolve();
+          };
+        }),
+      );
+      return () => {
+        open();
+      };
+    },
   };
+}
+
+/**
+ * The repo guard's file system: a plain repo (`<repo>\.git` a folder, no `commondir`, config or attributes files)
+ * unless a test puts a file in `files` or marks an entry.
+ */
+function fakeRepoFs() {
+  const files = new Map<string, string>();
+  const entries = new Map<string, 'dir' | 'file' | 'other' | null>();
+  const reals = new Map<string, string>();
+  const fs: RepoFs = {
+    entry: (path) =>
+      Promise.resolve(entries.has(path) ? (entries.get(path) ?? null) : path.endsWith('.git') ? 'dir' : null),
+    read: (path) => {
+      const content = files.get(path);
+      return Promise.resolve(
+        content === undefined ? { kind: 'missing' } : { kind: 'ok', bytes: Buffer.from(content, 'utf8') },
+      );
+    },
+    real: (path) => Promise.resolve(reals.get(path) ?? path),
+  };
+  return { fs, files, entries, reals };
 }
 
 /** The one-timer schedule: at most one live timer (the service cancels before it arms). */
@@ -188,6 +243,7 @@ function rig(dev: Partial<Settings['dev']> = {}) {
     },
   };
   const fake = fakeRunner();
+  const repoFs = fakeRepoFs();
   const timers = fakeSchedule();
   let clock = 1_000_000;
   const signals: DevSignal[] = [];
@@ -199,6 +255,7 @@ function rig(dev: Partial<Settings['dev']> = {}) {
     signal: (signal) => signals.push(signal),
     log: (line) => logs.push(line),
     schedule: timers.schedule,
+    repoFs: repoFs.fs,
   });
   /** Moves the clock to the live timer's due time, fires it and lets the poll finish. */
   const poll = async (): Promise<void> => {
@@ -209,6 +266,7 @@ function rig(dev: Partial<Settings['dev']> = {}) {
   return {
     ci,
     fake,
+    repoFs,
     timers,
     signals,
     logs,
@@ -251,6 +309,7 @@ describe('watcher: on / off', () => {
     expect(r.timers.delay()).toBe(0);
     await r.poll();
     expect(r.fake.calls).toEqual([
+      { name: 'git-dirs', tool: 'git', argv: ARGV.dirs, output: 'bounded' },
       { name: 'git-branch', tool: 'git', argv: ARGV.branch, output: 'bounded' },
       { name: 'gh-run-list', tool: 'gh', argv: ARGV.list(), output: 'bounded' },
     ]);
@@ -276,7 +335,7 @@ describe('watcher: signals (driven by ciStep)', () => {
     r.ci.sync();
     await r.poll();
     expect(r.signals).toEqual([]);
-    expect(r.fake.names()).toEqual(['git-branch', 'gh-run-list']);
+    expect(r.fake.names()).toEqual(['git-dirs', 'git-branch', 'gh-run-list']);
     expect(r.ci.hasFailure()).toBe(false);
   });
 
@@ -285,7 +344,7 @@ describe('watcher: signals (driven by ciStep)', () => {
     r.fake.replies.set('gh-run-list', list(row(11, 'failure')));
     await r.poll();
     expect(r.signals).toEqual([{ source: 'ci', kind: 'red', runId: 11 }]);
-    expect(r.fake.calls.slice(2)).toEqual([
+    expect(r.fake.calls.slice(3)).toEqual([
       { name: 'gh-run-jobs', tool: 'gh', argv: ARGV.jobs(11), output: 'bounded' },
       { name: 'gh-run-log', tool: 'gh', argv: ARGV.log(11), output: 'tail' },
     ]);
@@ -301,7 +360,7 @@ describe('watcher: signals (driven by ciStep)', () => {
     await r.poll();
     await r.poll();
     expect(r.signals).toHaveLength(1);
-    expect(r.fake.names()).toEqual(['git-branch', 'gh-run-list', 'git-branch', 'gh-run-list']);
+    expect(r.fake.names()).toEqual(['git-dirs', 'git-branch', 'gh-run-list', 'git-dirs', 'git-branch', 'gh-run-list']);
   });
 
   it('green after red plays once and forgets the failure; green without a red is silent', async () => {
@@ -379,7 +438,7 @@ describe('watcher: cadence and presence', () => {
     r.ci.presence(false);
     expect(r.timers.delay()).toBe(0);
     await r.poll();
-    expect(r.fake.names()).toEqual(['git-branch', 'gh-run-list']);
+    expect(r.fake.names()).toEqual(['git-dirs', 'git-branch', 'gh-run-list']);
   });
 
   it('a failed poll backs off to the idle period', async () => {
@@ -398,7 +457,7 @@ describe('watcher: repo states', () => {
     r.fake.replies.set('git-branch', ok('HEAD\n'));
     r.ci.sync();
     await r.poll();
-    expect(r.fake.names()).toEqual(['git-branch']);
+    expect(r.fake.names()).toEqual(['git-dirs', 'git-branch']);
     expect(r.ci.status().issue).toBe('no-branch');
     expect(r.timers.delay()).toBe(CI_POLL_IDLE_MS);
   });
@@ -479,6 +538,7 @@ describe('probes', () => {
     const r = rig({ repo: WATCHING.repo });
     await expect(r.ci.probe()).resolves.toEqual({ kind: 'ok', branch: 'main', dirty: 2 });
     expect(r.fake.calls.map(({ name, argv }) => [name, argv])).toEqual([
+      ['git-dirs', ARGV.dirs],
       ['git-branch', ARGV.branch],
       ['git-dirty', ARGV.dirty],
     ]);
@@ -499,6 +559,7 @@ describe('repo pick', () => {
       repo: { path: REPO_PATH, slug: 'octo/new-name' },
     });
     expect(r.fake.calls.map(({ name, argv }) => [name, argv])).toEqual([
+      ['git-dirs', ARGV.dirs],
       ['git-origin', ARGV.origin],
       ['gh-repo', ARGV.repoView('Octo/Old-Name')],
     ]);
@@ -625,6 +686,248 @@ describe('log text pipeline (ADR 019 §4)', () => {
     const started = performance.now();
     // The last `ESC [` opens a CSI whose parameters run to the `d` of `done`.
     expect(ciLogTail(bytes(raw))).toBe('one');
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+});
+
+// ---- M4-13/14 security review ----
+describe('security review: only push runs are the user’s CI', () => {
+  it('a row with another event (a fork’s pull request on a same-named branch) is dropped: no red, no failure read', async () => {
+    const r = await watching();
+    r.fake.replies.set('gh-run-list', list(row(40, 'failure', { event: 'pull_request' })));
+    await r.poll();
+    expect(r.signals).toEqual([]);
+    expect(r.ci.hasFailure()).toBe(false);
+    expect(r.fake.names()).toEqual(['git-dirs', 'git-branch', 'gh-run-list']);
+    r.fake.replies.set('gh-run-list', list(row(41, 'failure')));
+    await r.poll();
+    expect(r.signals).toEqual([{ source: 'ci', kind: 'red', runId: 41 }]);
+  });
+});
+
+describe('security review: the repo guard runs before any other git call', () => {
+  const GIT_DIR = `${REPO_PATH}\\.git`;
+
+  it('pick: a filter in info/attributes refuses the repo before git runs there', async () => {
+    const r = rig({ ci: true });
+    r.repoFs.files.set(`${GIT_DIR}\\info\\attributes`, '* filter=evil\n');
+    await expect(r.ci.pickRepo(REPO_PATH)).resolves.toEqual({ ok: false, code: 'unsupported-repo' });
+    expect(r.fake.calls).toEqual([]);
+    expect(r.settings.get().dev.repo).toBeNull();
+    expect(r.logs).toEqual(['[companion] repo unsupported']);
+  });
+
+  it.each([
+    [
+      'a .git file pointing at a share',
+      (fs: ReturnType<typeof fakeRepoFs>) => {
+        fs.entries.set(GIT_DIR, 'file');
+        fs.files.set(GIT_DIR, 'gitdir: //attacker.example/share/x.git\n');
+      },
+    ],
+    [
+      'a repo on a mapped network drive',
+      (fs: ReturnType<typeof fakeRepoFs>) => {
+        fs.reals.set(REPO_PATH, '\\\\server\\share\\repo');
+      },
+    ],
+    [
+      'an include in the config',
+      (fs: ReturnType<typeof fakeRepoFs>) => {
+        fs.files.set(`${GIT_DIR}\\config`, '[include]\n\tpath = x\n');
+      },
+    ],
+    [
+      'alternates',
+      (fs: ReturnType<typeof fakeRepoFs>) => {
+        fs.files.set(`${GIT_DIR}\\objects\\info\\alternates`, 'C:/elsewhere/objects\n');
+      },
+    ],
+  ])('pick: %s → unsupported-repo, nothing spawned', async (_, plant) => {
+    const r = rig({ ci: true });
+    plant(r.repoFs);
+    await expect(r.ci.pickRepo(REPO_PATH)).resolves.toEqual({ ok: false, code: 'unsupported-repo' });
+    expect(r.fake.calls).toEqual([]);
+  });
+
+  it('pick: no .git in the folder (a subfolder, not a repo) → no-origin, nothing spawned', async () => {
+    const r = rig({ ci: true });
+    r.repoFs.entries.set(GIT_DIR, null);
+    await expect(r.ci.pickRepo(REPO_PATH)).resolves.toEqual({ ok: false, code: 'no-origin' });
+    expect(r.fake.calls).toEqual([]);
+  });
+
+  it('pick: git naming other dirs than the guard read → unsupported-repo, no origin read', async () => {
+    const r = rig({ ci: true });
+    r.fake.replies.set('git-dirs', ok('C:/work/repo/.git\nC:/elsewhere/.git\n'));
+    await expect(r.ci.pickRepo(REPO_PATH)).resolves.toEqual({ ok: false, code: 'unsupported-repo' });
+    expect(r.fake.names()).toEqual(['git-dirs']);
+  });
+
+  it('a stored repo whose .git changed after the pick: the next poll refuses it before rev-parse / gh', async () => {
+    const r = await watching();
+    r.repoFs.files.set(`${GIT_DIR}\\config`, '[core]\n\tworktree = \\\\\\\\host\\\\share\n');
+    await r.poll();
+    expect(r.fake.calls).toEqual([]);
+    expect(r.ci.status().issue).toBe('unsupported-repo');
+    expect(r.timers.delay()).toBe(CI_POLL_IDLE_MS);
+    r.repoFs.files.clear();
+    await r.poll();
+    expect(r.ci.status().issue).toBeNull();
+  });
+
+  it('a refused repo at sync: the first poll spawns nothing', async () => {
+    const r = rig(WATCHING);
+    r.repoFs.files.set(`${GIT_DIR}\\info\\attributes`, '[attr]x filter=evil\n');
+    r.ci.sync();
+    await r.poll();
+    expect(r.fake.calls).toEqual([]);
+    expect(r.ci.status()).toMatchObject({ watching: true, issue: 'unsupported-repo' });
+  });
+
+  it('probe: a refused repo is an error, without rev-parse or status', async () => {
+    const r = rig({ repo: WATCHING.repo });
+    r.repoFs.files.set(`${GIT_DIR}\\config`, '[core]\n\tattributesFile = .git/evil\n');
+    await expect(r.ci.probe()).resolves.toEqual({ kind: 'error', code: 'unsupported-repo' });
+    expect(r.fake.calls).toEqual([]);
+  });
+});
+
+describe('security review: watcher races', () => {
+  it('a failure held for one branch is forgotten when a poll reports another branch', async () => {
+    const r = await watching();
+    r.fake.replies.set('gh-run-list', list(row(50, 'failure')));
+    await r.poll();
+    expect(r.ci.hasFailure()).toBe(true);
+    r.fake.replies.set('git-branch', ok('feat/x\n'));
+    r.fake.replies.set('gh-run-list', list());
+    await r.poll();
+    expect(r.ci.hasFailure()).toBe(false);
+    await expect(r.ci.failure()).resolves.toBeNull();
+  });
+
+  it('a failure stays held while polls report its own branch', async () => {
+    const r = await watching();
+    r.fake.replies.set('gh-run-list', list(row(51, 'failure')));
+    await r.poll();
+    r.fake.replies.set('gh-run-list', list());
+    await r.poll();
+    expect(r.ci.hasFailure()).toBe(true);
+  });
+
+  it('pick race: an older pick that finishes last stores nothing; the latest pick wins', async () => {
+    const r = rig({ ci: true });
+    const open = r.fake.gate('gh-repo');
+    const first = r.ci.pickRepo('C:\\work\\first');
+    const second = r.ci.pickRepo(REPO_PATH);
+    await settle();
+    open();
+    await expect(first).resolves.toEqual({ ok: false, code: 'superseded' });
+    await expect(second).resolves.toEqual({ ok: true, repo: { path: REPO_PATH, slug: SLUG } });
+    expect(r.settings.get().dev.repo).toEqual({ path: REPO_PATH, slug: SLUG });
+  });
+
+  it('pick race: a clearRepo during a pick wins', async () => {
+    const r = rig({ ci: true });
+    const open = r.fake.gate('gh-repo');
+    const pick = r.ci.pickRepo(REPO_PATH);
+    await settle();
+    r.ci.clearRepo();
+    open();
+    await expect(pick).resolves.toEqual({ ok: false, code: 'superseded' });
+    expect(r.settings.get().dev.repo).toBeNull();
+    expect(r.timers.delay()).toBeNull();
+  });
+
+  it('a red read whose jobs answer after a restart reads no log and plays no red', async () => {
+    const r = await watching();
+    const open = r.fake.gate('gh-run-jobs');
+    r.fake.replies.set('gh-run-list', list(row(52, 'failure')));
+    await r.poll();
+    r.settings.set({ dev: { ...r.settings.get().dev, ci: false } });
+    r.ci.sync();
+    open();
+    await settle();
+    expect(r.fake.names()).not.toContain('gh-run-log');
+    expect(r.signals).toEqual([]);
+  });
+
+  it('probe and checkGh: a call while one runs shares it (one spawn each)', async () => {
+    const r = rig({ repo: WATCHING.repo });
+    const openBranch = r.fake.gate('git-branch');
+    const openAuth = r.fake.gate('gh-auth');
+    const probes = [r.ci.probe(), r.ci.probe()];
+    const checks = [r.ci.checkGh(), r.ci.checkGh()];
+    await settle();
+    openBranch();
+    openAuth();
+    await expect(Promise.all(probes)).resolves.toEqual([
+      { kind: 'ok', branch: 'main', dirty: 2 },
+      { kind: 'ok', branch: 'main', dirty: 2 },
+    ]);
+    await expect(Promise.all(checks)).resolves.toEqual(['ok', 'ok']);
+    expect(r.fake.names().filter((name) => name === 'git-branch')).toHaveLength(1);
+    expect(r.fake.names().filter((name) => name === 'gh-auth')).toHaveLength(1);
+    await r.ci.probe();
+    expect(r.fake.names().filter((name) => name === 'git-branch')).toHaveLength(2);
+  });
+});
+
+describe('security review: start', () => {
+  it('a watcher whose first sync throws is closed and not handed out', () => {
+    const fake = fakeRunner();
+    const broken = createGitCi({
+      runner: fake.runner,
+      settings: {
+        get: () => {
+          throw new Error('settings unreadable');
+        },
+        set: () => undefined,
+      },
+      now: () => 0,
+      signal: () => undefined,
+      log: () => undefined,
+    });
+    expect(startGitCi(() => broken, false)).toBeUndefined();
+    // Closed: its runner too.
+    expect(fake.closed()).toBe(1);
+    expect(
+      startGitCi(() => {
+        throw new Error('no runner');
+      }, null),
+    ).toBeUndefined();
+  });
+
+  it('a watcher that starts is returned, synced and told the presence', async () => {
+    const r = rig(WATCHING);
+    expect(startGitCi(() => r.ci, true)).toBe(r.ci);
+    expect(r.ci.status().watching).toBe(true);
+    // Away: the first poll waits for «back».
+    expect(r.timers.delay()).toBeNull();
+    r.ci.presence(false);
+    await r.poll();
+    expect(r.fake.names()).toEqual(['git-dirs', 'git-branch', 'gh-run-list']);
+  });
+});
+
+describe('security review: OSC strip', () => {
+  const bytes = (text: string): Buffer => Buffer.from(text, 'utf8');
+
+  it('an unterminated OSC hides at most CI_LOG_OSC_MAX characters of its line, never the next lines', () => {
+    // `8;;` and the first CI_LOG_OSC_MAX - 3 x's are the capped body; the rest of the line stays.
+    const body = 'x'.repeat(CI_LOG_OSC_MAX + 500);
+    expect(ciLogTail(bytes(`ok\n\u001b]8;;${body}tail`))).toBe(`ok\n${'x'.repeat(503)}tail`);
+    expect(ciLogTail(bytes('ok\n\u001b]0;title\nimportant\n'))).toBe('ok\n\nimportant');
+  });
+
+  it('a C1 OSC (U+009D) is stripped as a sequence, ended by ST, BEL or ESC \\', () => {
+    expect(ciLogTail(bytes('a\u009d0;title\u009cb \u009d8;;u\u0007c \u009d8;;v\u001b\\d'))).toBe('ab c d');
+  });
+
+  it('stays linear on endless OSC openers of both kinds', () => {
+    const raw = `${'\u009d'.repeat(100_000)}${'\u001b]'.repeat(100_000)}${'\u009dx'.repeat(50_000)}done`;
+    const started = performance.now();
+    ciLogTail(bytes(raw));
     expect(performance.now() - started).toBeLessThan(1_000);
   });
 });

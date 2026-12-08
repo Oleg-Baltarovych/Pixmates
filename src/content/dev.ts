@@ -367,6 +367,16 @@ export const CI_RAW_TEXT_MAX = 1_024;
 export const CI_JOBS_MAX = 256;
 /** Steps per job in that reply (GitHub allows 1 000 steps in a job). */
 export const CI_STEPS_MAX = 1_000;
+/**
+ * An ANSI OSC body (title, hyperlink) longer than this is not a sequence: only this much after `ESC ]` / U+009D is
+ * stripped, so an unterminated OSC cannot hide the rest of the log (M4-13/14 security review).
+ */
+export const CI_LOG_OSC_MAX = 2 * KIB;
+/**
+ * The picked repo's git metadata read before git runs in it (`companion/repo-guard.ts`: `.git` file, `commondir`,
+ * `config`, `config.worktree`, `info/attributes`, `objects/info/alternates`): a file over this refuses the repo.
+ */
+export const GIT_META_READ_MAX = 64 * KIB;
 /** Workflow / job / step name cap after `cleanName` (ADR 019 §4). */
 export const CI_NAME_MAX = 96;
 /** The attachment's own label text around the names and the tail (`workflow:`, `job:`, `step:`, line breaks). */

@@ -55,6 +55,17 @@ const NO_CHILD_PROCESS = {
   regex: '^(node:)?child_process$',
   message: 'boundary[no-child-process]: only src/main/companion/exec.ts spawns processes — use its named builders.',
 };
+// The same module reached without an import declaration (M4-13 security review): `import('child_process')`, any call
+// with it as the first argument (`require`, `createRequire(…)(…)`, `process.getBuiltinModule`), as a string or a
+// template literal, and TS `import x = require(…)`. A computed name still passes: lint is a backstop, review the rest.
+const CHILD_PROCESS_NAME = '/^(node:)?child_process$/';
+const NO_CHILD_PROCESS_SYNTAX = [
+  `ImportExpression[source.value=${CHILD_PROCESS_NAME}]`,
+  `ImportExpression[source.quasis.0.value.cooked=${CHILD_PROCESS_NAME}]`,
+  `CallExpression[arguments.0.value=${CHILD_PROCESS_NAME}]`,
+  `CallExpression[arguments.0.quasis.0.value.cooked=${CHILD_PROCESS_NAME}]`,
+  `TSExternalModuleReference[expression.value=${CHILD_PROCESS_NAME}]`,
+].map((selector) => ({ selector, message: NO_CHILD_PROCESS.message }));
 
 // M2-02 security review m4 (ADR 003 addendum): the Vercel AI gateway resolves string model ids over the network with
 // env credentials; model instances come from the provider packages only. Everywhere (the pure layers refuse `ai` whole).
@@ -176,6 +187,8 @@ export default defineConfig(
     files: ['src/main/**/*.{ts,tsx}'],
     rules: {
       'no-restricted-imports': ['error', { paths: NO_GATEWAY, patterns: [NO_RENDERER, NO_SQLITE, NO_CHILD_PROCESS] }],
+      // Also in exec.ts: its one static import is the runner; it never needs a dynamic one.
+      'no-restricted-syntax': ['error', ...NO_CHILD_PROCESS_SYNTAX],
     },
   },
   {
