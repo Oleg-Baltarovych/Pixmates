@@ -8,6 +8,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CHAT_KEEP_HIDDEN_MS,
+  CLIPBOARD_MAX,
+  CLIPBOARD_PRECUT,
   MAIN_DEADLINE_GRACE_MS,
   PROBE_TIMEOUT_MS,
   SAY_MAX,
@@ -37,6 +39,7 @@ import type { KeyRead } from '../../../src/main/storage/secrets.ts';
 import { DEFAULT_SETTINGS, type Settings } from '../../../src/main/storage/settings.ts';
 import { TOOL_DENIED_TEXT } from '../../../src/shared/tools.ts';
 import type { MainToWorker } from '../../../src/shared/ai-worker.ts';
+import { TOKEN_MASK } from '../../../src/shared/dev-config.ts';
 import type { PayloadOf } from '../../../src/shared/ipc.ts';
 import { parseMarkdown, type MdBlock, type MdInline } from '../../../src/shared/markdown.ts';
 import type { NewMessage, StoredMessage } from '../../../src/main/storage/db.ts';
@@ -85,6 +88,7 @@ function harness(
     dev?: ChatDevPort;
     devFeatures?: Partial<Settings['dev']>;
     startConversation?: () => number | undefined;
+    devTokens?: readonly string[];
   } = {},
 ) {
   let settings: Settings = {
@@ -177,6 +181,7 @@ function harness(
     log: over.log ?? (() => undefined),
     ...(over.nativeModels === undefined ? {} : { nativeModels: over.nativeModels }),
     ...(over.dev === undefined ? {} : { dev: over.dev }),
+    ...(over.devTokens === undefined ? {} : { devTokens: () => over.devTokens ?? [] }),
   };
   const turns = new ChatTurns(deps);
   const turnsPosted = (): TurnMsg[] => posted.filter((m): m is TurnMsg => m.type === 'turn');
@@ -293,6 +298,32 @@ describe('the clipboard (D-39)', () => {
     expect(turn.messages.at(-1)?.text).toMatch(/<data kind="clipboard">\nTypeError: x is undefined\n<\/data>/);
     expect(turn.taint).toEqual([{ kind: 'external' }]);
     expect(turn.tools).not.toContain('remember_fact');
+  });
+
+  it('the dev token (live and stored) is masked before the clipboard reaches the prompt (M4-18)', async () => {
+    const live = 'liveTok_' + 'a'.repeat(35);
+    const stored = 'storedTok-' + 'b'.repeat(33);
+    const copied = `curl -H "Authorization: Bearer ${live}" x
+${stored} and again ${live}`;
+    const h = harness({ clipboard: copied, devTokens: [live, stored, ''] });
+    h.turns.start('r1', { kind: 'chip', chip: 'explain-clipboard' });
+    await flush();
+    const text = h.lastTurn().messages.at(-1)?.text ?? '';
+    const sent = JSON.stringify(h.posted);
+    expect(sent).not.toContain(live);
+    expect(sent).not.toContain(stored);
+    expect(text).toContain(`Bearer ${TOKEN_MASK}" x
+${TOKEN_MASK} and again ${TOKEN_MASK}`);
+  });
+
+  it('a token cut by the clipboard pre-cap is still masked (masked before the cut)', async () => {
+    const token = 'cutTok_' + 'c'.repeat(36);
+    const cut = CLIPBOARD_MAX * CLIPBOARD_PRECUT;
+    // Zero-width spaces are stripped by the data block, so the token's head right after them would reach the prompt.
+    const h = harness({ clipboard: '​'.repeat(cut - 10) + token, devTokens: [token] });
+    h.turns.start('r1', { kind: 'chip', chip: 'explain-clipboard' });
+    await flush();
+    expect(JSON.stringify(h.posted)).not.toContain(token.slice(0, 10));
   });
 
   it('a long clipboard is cut to its block cap', async () => {

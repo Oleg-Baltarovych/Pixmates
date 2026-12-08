@@ -48,6 +48,7 @@ function harness() {
   const stage = {
     active: 'pixmates.maid' as string | undefined,
     chatting: true,
+    hidden: false,
     frame: { x: 400, y: 900, width: 136, height: 132 } as DipBox | undefined,
     chatFrame() {
       return this.frame;
@@ -622,6 +623,40 @@ describe('ChatController dev notices (M4-17)', () => {
     h.controller.showNotice('n4', QUOTE);
     expect(h.window.showInactive).toHaveBeenCalledTimes(1);
     expect(h.notices()).toHaveLength(1);
+  });
+
+  it('hiding the character closes a shown notice bubble; a hidden character gets none (M4-18)', () => {
+    const h = harness();
+    h.controller.showNotice('n1', QUOTE);
+    h.load();
+    h.stage.hidden = true;
+    h.controller.sync();
+    expect(h.window.hide).toHaveBeenCalledTimes(1);
+    expect(h.controller.getState().mode).toBe('chat');
+    expect(h.events).toEqual([]);
+    expect(vi.getTimerCount()).toBe(1); // only the destroy wait
+    h.controller.showNotice('n2', QUOTE);
+    expect(h.window.showInactive).toHaveBeenCalledTimes(1);
+    expect(h.notices()).toHaveLength(1);
+  });
+
+  it('the notice bubble follows the character while shown, at the notice height, re-siding the tail (M4-18)', () => {
+    const h = harness();
+    h.stage.chatting = false;
+    h.controller.showNotice('n1', QUOTE);
+    h.load();
+    h.window.place.mockClear();
+    h.controller.sync();
+    expect(h.window.place).not.toHaveBeenCalled();
+    h.stage.frame = { x: 1750, y: 500, width: 136, height: 132 };
+    h.controller.sync();
+    expect(h.window.place).toHaveBeenCalledOnce();
+    const placed = h.window.place.mock.calls[0]?.[0] as { height: number; x: number };
+    expect(placed.height).toBe(CHAT_NOTICE.heightDip);
+    expect(placed.x).toBeLessThan(1750);
+    expect(h.states().at(-1)).toMatchObject({ mode: 'notice', side: 'left' });
+    // No chat session: the core is not asked to face anything.
+    expect(h.events).toEqual([]);
   });
 
   it('a notice window that dies releases nothing it never held; the next one is created again', () => {

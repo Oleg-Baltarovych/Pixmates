@@ -104,6 +104,8 @@ export interface ChatStagePort {
   readonly active: CharacterId | undefined;
   /** The body is in the chat pose (not dragged / falling / landing). */
   readonly chatting: boolean;
+  /** The character is hidden (M4-18: a notice bubble belongs to it and goes with it). */
+  readonly hidden: boolean;
   /** The character's shown frame, screen DIP. */
   chatFrame(): DipBox | undefined;
   chatEvent(event: ChatCoreEvent): void;
@@ -219,7 +221,7 @@ export class ChatController implements ChatIpcHandlers {
       return;
     }
     const { stage, window } = this.#deps;
-    if (this.#nameKey(stage.active) === undefined) return;
+    if (this.#nameKey(stage.active) === undefined || stage.hidden) return;
     const frame = stage.chatFrame();
     if (frame === undefined) return;
     const { bounds, side } = bubblePlacement(frame, this.#deps.workArea(), CHAT_NOTICE.heightDip);
@@ -227,6 +229,7 @@ export class ChatController implements ChatIpcHandlers {
     const wasShown = this.#notice;
     this.#notice = true;
     this.#side = side;
+    this.#placedFor = frameKey(frame);
     if (window.exists()) {
       window.place(bounds);
       if (!wasShown) {
@@ -281,9 +284,16 @@ export class ChatController implements ChatIpcHandlers {
     this.#endSession();
   }
 
-  /** After every stage dispatch: move the bubble to a new rest spot, re-facing the body if the side flipped. */
+  /**
+   * After every stage dispatch: move the bubble to a new rest spot, re-facing the body if the side flipped. A notice
+   * bubble (M4-18) goes when the character hides and otherwise follows its frame (no chat pose to wait for).
+   */
   sync(): void {
     const { stage, window } = this.#deps;
+    if (this.#notice) {
+      this.#syncNotice();
+      return;
+    }
     if (!this.#open || !window.exists() || !stage.chatting) return;
     const frame = stage.chatFrame();
     if (frame === undefined) return;
@@ -295,6 +305,26 @@ export class ChatController implements ChatIpcHandlers {
     if (side !== this.#side) {
       this.#side = side;
       stage.chatEvent({ type: 'chat', op: 'open', side });
+      this.#pushState();
+    }
+  }
+
+  #syncNotice(): void {
+    const { stage, window } = this.#deps;
+    if (stage.hidden) {
+      this.#hideNotice();
+      return;
+    }
+    if (!window.exists()) return;
+    const frame = stage.chatFrame();
+    if (frame === undefined) return;
+    const key = frameKey(frame);
+    if (key === this.#placedFor) return;
+    this.#placedFor = key;
+    const { bounds, side } = bubblePlacement(frame, this.#deps.workArea(), CHAT_NOTICE.heightDip);
+    window.place(bounds);
+    if (side !== this.#side) {
+      this.#side = side;
       this.#pushState();
     }
   }

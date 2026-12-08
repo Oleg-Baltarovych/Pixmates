@@ -149,6 +149,8 @@ export interface SecretsStore {
   getOrCreateDevToken(): DevTokenResult;
   /** «Rotate token»: a new token replaces the stored one (saved before it is returned). */
   rotateDevToken(): DevTokenResult;
+  /** The stored dev token if it is there and readable, else null; never makes one (M4-18: the clipboard mask). */
+  storedDevToken(): string | null;
 }
 
 export interface SecretsOptions {
@@ -295,6 +297,11 @@ export function openSecrets({ dir, log, safeStorage, renameSync: rename = rename
       const state = devTokenState();
       if (state !== 'available') return { ok: false, code: state };
       return createDevToken('rotated', false);
+    },
+    storedDevToken() {
+      if (devTokenState() !== 'available') return null;
+      const stored = readDevToken();
+      return stored.kind === 'token' ? stored.token : null;
     },
     hasKey(preset, destination) {
       const slot = keySlotOf(preset);

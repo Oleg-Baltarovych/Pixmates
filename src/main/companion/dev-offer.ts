@@ -1,14 +1,11 @@
-// Which dev tools a chat turn may offer (`ChatDevPort.offer`, core `planTurn` `dev`; M4-15). Gated off as a whole by
-// `DEV_TOOLS_WIRED` until the chat can show what the tools make (M4-15 ai review): `chat:handoff` and the widened
-// trace enum are wired (M4-16); the draft card and the trace names on the page are M4-18. Until then a turn offers no
-// dev tool; `explain-ci` still attaches its failure (`ChatTurns`, not this gate).
+// Which dev tools a chat turn may offer (`ChatDevPort.offer`, core `planTurn` `dev`; M4-15). Gated as a whole by
+// `DEV_TOOLS_WIRED`, shut until the chat could show what the tools make (M4-15 ai review): `chat:handoff` and the
+// widened trace enum (M4-16), the draft card and the trace names on the page (M4-18, gate open). `explain-ci` attaches
+// its failure either way (`ChatTurns`, not this gate).
 import type { DevOffer } from '../../core/ai/turn.ts';
 
-/**
- * M4-18 flips this with the handoff card (plan M4-16 / M4-18 rows: M4-16 wired `chat:handoff` and the trace enum but
- * kept it shut, since nothing on the page shows a draft yet). Tests open the gate through `devOfferOf`'s `wired` argument.
- */
-export const DEV_TOOLS_WIRED: boolean = false;
+/** Open since M4-18 (the handoff card and the dev trace names show); tests shut it through `devOfferOf`'s `wired`. */
+export const DEV_TOOLS_WIRED: boolean = true;
 
 /** The dev features the offer reads (`settings.json` `dev`). */
 export interface DevFeatures {

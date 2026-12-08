@@ -44,6 +44,10 @@ export interface ChatActions extends MessageActions {
    * repeat; the page keeps no copy, since a re-shown bubble starts released in main).
    */
   holdNotice(held: boolean): void;
+  /** «Передати» with the card's text as the user left it (main re-checks it; a refusal keeps the draft). */
+  transferHandoff(draftId: string, title: string, body: string): void;
+  /** «Скасувати» on a draft card. */
+  cancelHandoff(draftId: string): void;
 }
 
 export interface ChatStoreDeps {
@@ -87,6 +91,10 @@ export function createChat({ api, newId, schedule }: ChatStoreDeps): Chat {
     flush();
     dispatch({ type: 'dev-notice', notice });
   };
+  const onHandoff = (event: PayloadOf<'chat:handoff'>): void => {
+    flush();
+    dispatch({ type: 'handoff', event });
+  };
 
   const start = (requestId: string, call: Promise<Awaited<ReturnType<ChatApi['sendMessage']>>>): void => {
     call.then(
@@ -105,6 +113,7 @@ export function createChat({ api, newId, schedule }: ChatStoreDeps): Chat {
       const offState = api.onState(onState);
       const offStream = api.onStream(onStream);
       const offNotice = api.onNotice(onNotice);
+      const offHandoff = api.onHandoff(onHandoff);
       // The pull only fills a page that no push reached yet (a push is never older than the pull).
       api.getState().then(
         (result) => {
@@ -116,6 +125,7 @@ export function createChat({ api, newId, schedule }: ChatStoreDeps): Chat {
         offState();
         offStream();
         offNotice();
+        offHandoff();
       };
     },
     setDraft(text) {
@@ -181,6 +191,29 @@ export function createChat({ api, newId, schedule }: ChatStoreDeps): Chat {
     },
     holdNotice(held) {
       api.noticeHold(held);
+    },
+    transferHandoff(draftId, title, body) {
+      const card = store.getState().handoffs.find((c) => c.draftId === draftId);
+      // One press at a time; a card that left the draft state has nothing to send.
+      if (card?.state.kind !== 'draft' || card.state.transfer.kind === 'pending') return;
+      dispatch({ type: 'handoff-transfer', draftId, result: { kind: 'pending' } });
+      api.transferHandoff(draftId, title, body).then(
+        (result) => {
+          if (!result.ok) dispatch({ type: 'handoff-transfer', draftId, result: { kind: 'failed', code: 'failed' } });
+          else if (result.data.ok) {
+            dispatch({ type: 'handoff-transfer', draftId, result: { kind: 'ok', handoffId: result.data.handoffId } });
+          } else dispatch({ type: 'handoff-transfer', draftId, result: { kind: 'failed', code: result.data.code } });
+        },
+        () => {
+          dispatch({ type: 'handoff-transfer', draftId, result: { kind: 'failed', code: 'failed' } });
+        },
+      );
+    },
+    cancelHandoff(draftId) {
+      const card = store.getState().handoffs.find((c) => c.draftId === draftId);
+      if (card?.state.kind !== 'draft' || card.state.transfer.kind === 'pending') return;
+      dispatch({ type: 'handoff-cancel', draftId });
+      api.cancelHandoff(draftId);
     },
   };
   return { store, actions };

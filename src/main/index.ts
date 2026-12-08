@@ -572,9 +572,13 @@ function main(): void {
         clock,
         log,
       });
+      /** The dev listener's live token (set once the companion server below exists; M4-18 clipboard mask). */
+      let liveDevToken: () => string | undefined = () => undefined;
       const turns: ChatTurns = new ChatTurns({
         settings,
         secrets,
+        // «Explain the copied text» masks the dev token (live and stored) before the clipboard reaches a prompt.
+        devTokens: () => [liveDevToken(), secrets.storedDevToken() ?? undefined].filter((t) => t !== undefined),
         db,
         tools: aiTools,
         meter: createUsageMeter(db),
@@ -601,7 +605,6 @@ function main(): void {
         },
         t,
         dev: {
-          // All off until M4-18 builds the draft card and the trace names (`DEV_TOOLS_WIRED`).
           offer: () => devOfferOf(settings.get().dev, gitCi?.hasFailure() ?? false),
           ciFailure,
           conversationEnded: (conversationId) => {
@@ -849,6 +852,7 @@ function main(): void {
         now: clock,
         log,
       });
+      liveDevToken = () => companion.config()?.token;
       void companion.sync();
       const devSection: DevSettings = createDevSettings({
         settings,

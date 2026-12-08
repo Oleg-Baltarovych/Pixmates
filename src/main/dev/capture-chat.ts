@@ -9,7 +9,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { app, nativeTheme, type BrowserWindow } from 'electron';
 import type { Translate } from '../../i18n/translator.ts';
-import type { ChatState, PayloadOf } from '../../shared/ipc.ts';
+import { BUBBLE_CHIPS, type ChatState, type PayloadOf } from '../../shared/ipc.ts';
 import { CHANNEL } from '../../shared/ipc-channels.ts';
 import { CHAT_BUBBLE, CHAT_NOTICE } from '../../content/chat.ts';
 import { bubblePlacement } from '../chat/placement.ts';
@@ -51,6 +51,52 @@ interface Shot {
   readonly notices?: readonly PayloadOf<'chat:notice'>[];
   /** The notice bubble: the shorter window (`CHAT_NOTICE.heightDip`) in `notice` mode. */
   readonly noticeMode?: boolean;
+  /** Pushed last, in this order (M4-18: turns, notices and handoff cards interleaved in time). */
+  readonly sequence?: readonly Push[];
+  /**
+   * M4-18: press the last handoff card's «Передати» by keyboard (Shift+Tab from the focused input past the chip row and
+   * «Скасувати»). The capture window is not the controller's, so main refuses the call: the card shows its error line.
+   */
+  readonly pressTransfer?: boolean;
+}
+
+type Push =
+  | { readonly kind: 'stream'; readonly payload: Stream }
+  | { readonly kind: 'notice'; readonly payload: PayloadOf<'chat:notice'> }
+  | { readonly kind: 'handoff'; readonly payload: PayloadOf<'chat:handoff'> };
+
+/** Draft ids for the handoff shots (the contract wants UUIDs). */
+const DRAFT_IDS = [
+  '0b9d6a4e-3f1c-4a52-9e7d-1c2b3a4d5e60',
+  '0b9d6a4e-3f1c-4a52-9e7d-1c2b3a4d5e61',
+  '0b9d6a4e-3f1c-4a52-9e7d-1c2b3a4d5e62',
+  '0b9d6a4e-3f1c-4a52-9e7d-1c2b3a4d5e63',
+  '0b9d6a4e-3f1c-4a52-9e7d-1c2b3a4d5e64',
+] as const;
+
+const HANDOFF_BODY = [
+  'Допиши тести для src/main/companion/notices.ts:',
+  '- кожен вид сповіщення потрапляє в бульбашку;',
+  '- цитата береться один раз;',
+  '- вимкнені сповіщення нічого не показують.',
+].join('\n');
+
+const draftPush = (index: number, title: string, tainted: boolean): Push => ({
+  kind: 'handoff',
+  payload: { state: 'draft', draftId: DRAFT_IDS[index] ?? DRAFT_IDS[0], title, body: HANDOFF_BODY, tainted },
+});
+
+/** Shift+Tab presses from the input to the last card's «Передати»: the chip row (`BUBBLE_CHIPS`), «Скасувати». */
+const TO_TRANSFER = BUBBLE_CHIPS.length + 2;
+
+function pressTransfer(win: BrowserWindow): void {
+  for (let i = 0; i < TO_TRANSFER; i++) {
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab', modifiers: ['shift'] });
+    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab', modifiers: ['shift'] });
+  }
+  win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
+  win.webContents.sendInputEvent({ type: 'char', keyCode: 'Enter' });
+  win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
 }
 
 const HISTORY: ChatState['history'] = [
@@ -223,6 +269,100 @@ function shots(t: Translate): readonly Shot[] {
       ],
     },
     {
+      // M4-18: a CI card (with «Чому червоний?»), a turn, a quote that came mid-turn, a notify after it: time order.
+      name: 'notice-order',
+      character: 'right',
+      state: (s) => s,
+      sequence: [
+        {
+          kind: 'notice',
+          payload: {
+            id: 'o1',
+            notice: { kind: 'ci-red', say: null, workflow: 'CI', job: 'check', step: 'pnpm test' },
+          },
+        },
+        { kind: 'stream', payload: start },
+        { kind: 'stream', payload: trace(0, 'get_ci_failure', { state: 'ok', ms: 640 }) },
+        {
+          kind: 'notice',
+          payload: { id: 'o2', notice: { kind: 'quote', text: 'Дивлюся тест notices.ts, зараз виправлю.' } },
+        },
+        {
+          kind: 'stream',
+          payload: {
+            requestId: 'cap',
+            kind: 'done',
+            messageId: 41,
+            say: 'Упав `pnpm test`: тест чекає два сповіщення, а приходить одне.',
+            emotion: 'think',
+            action: null,
+          },
+        },
+        {
+          kind: 'notice',
+          payload: { id: 'o3', notice: { kind: 'notify', level: 'info', title: 'Тести знову зелені' } },
+        },
+      ],
+    },
+    {
+      // M4-18: the draft card after a `draft_handoff` turn (editable title and task).
+      name: 'handoff-draft',
+      character: 'left',
+      state: (s) => s,
+      sequence: [
+        { kind: 'stream', payload: start },
+        { kind: 'stream', payload: trace(0, 'get_dev_status', { state: 'ok', ms: 35 }) },
+        { kind: 'stream', payload: trace(1, 'draft_handoff', { state: 'ok', ms: 12 }) },
+        {
+          kind: 'stream',
+          payload: {
+            requestId: 'cap',
+            kind: 'done',
+            messageId: 51,
+            say: 'Склала чернетку для Claude Code. Перевір і передай.',
+            emotion: 'happy',
+            action: null,
+          },
+        },
+        draftPush(0, 'Дописати тести для notices.ts', false),
+      ],
+    },
+    {
+      // M4-18: a tainted draft as it comes (its top in view: the badge and the hint).
+      name: 'handoff-tainted',
+      character: 'left',
+      state: (s) => ({ ...s, history: HISTORY.slice(0, 2) }),
+      sequence: [draftPush(0, 'Полагодити CI після червоного запуску', true)],
+    },
+    {
+      // M4-18: a tainted draft and a refused «Передати» (the error line; main refuses the capture window).
+      name: 'handoff-tainted-error',
+      character: 'right',
+      state: (s) => s,
+      sequence: [draftPush(0, 'Полагодити CI після червоного запуску', true)],
+      pressTransfer: true,
+    },
+    {
+      // M4-18: what became of handoffs: ready, withdrawn, expired, cancelled, taken (tainted: the badge stays).
+      name: 'handoff-states',
+      character: 'left',
+      state: (s) => s,
+      sequence: [
+        draftPush(0, 'Передано й чекає', false),
+        draftPush(1, 'Відкликано', false),
+        draftPush(2, 'Застаріла', false),
+        draftPush(3, 'Скасована', false),
+        draftPush(4, 'Узяв Claude Code', true),
+        { kind: 'handoff', payload: { state: 'ready', draftId: DRAFT_IDS[0], handoffId: 1 } },
+        { kind: 'handoff', payload: { state: 'ready', draftId: DRAFT_IDS[1], handoffId: 2 } },
+        { kind: 'handoff', payload: { state: 'withdrawn', handoffId: 2 } },
+        { kind: 'handoff', payload: { state: 'expired', draftId: DRAFT_IDS[2] } },
+        { kind: 'handoff', payload: { state: 'cancelled', draftId: DRAFT_IDS[3] } },
+        { kind: 'handoff', payload: { state: 'ready', draftId: DRAFT_IDS[4], handoffId: 3 } },
+        { kind: 'handoff', payload: { state: 'taken', handoffId: 3 } },
+      ],
+    },
+    {
       name: 'compat',
       character: 'left',
       opaque: true,
@@ -296,6 +436,19 @@ export function captureChatForDev(deps: ChatCaptureDeps, dir: string): void {
             for (const payload of shot.notices ?? [])
               if (!sendEvent(targets, 'chat', CHANNEL.chatNotice, payload))
                 console.warn(`[dev] chat capture ${shot.name}: notice ${payload.notice.kind} refused`);
+            for (const push of shot.sequence ?? []) {
+              const sent =
+                push.kind === 'stream'
+                  ? sendEvent(targets, 'chat', CHANNEL.chatStream, push.payload)
+                  : push.kind === 'notice'
+                    ? sendEvent(targets, 'chat', CHANNEL.chatNotice, push.payload)
+                    : sendEvent(targets, 'chat', CHANNEL.chatHandoff, push.payload);
+              if (!sent) console.warn(`[dev] chat capture ${shot.name}: ${push.kind} refused`);
+            }
+            if (shot.pressTransfer === true) {
+              await captureWait(SETTLE_MS);
+              pressTransfer(win);
+            }
             await captureWait(SETTLE_MS);
             const image = await win.webContents.capturePage();
             for (const wallpaper of ['light', 'dark'] as const) {

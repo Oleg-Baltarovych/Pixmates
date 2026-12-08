@@ -479,6 +479,18 @@ describe('the dev token (plan M4-08, ADR 018 §5)', () => {
     expectNoToken(log, [token]);
   });
 
+  it('storedDevToken reads the token without making one (M4-18 clipboard mask), null when none or unusable', () => {
+    const { secrets, log } = open();
+    expect(secrets.storedDevToken()).toBeNull();
+    expect(() => readFileSync(file())).toThrow();
+    const token = tokenOf(secrets.getOrCreateDevToken());
+    expect(secrets.storedDevToken()).toBe(token);
+    expect(open().secrets.storedDevToken()).toBe(token);
+    safe.available = false;
+    expect(open().secrets.storedDevToken()).toBeNull();
+    expectNoToken(log, [token]);
+  });
+
   it('two installs get different tokens', () => {
     const first = tokenOf(open().secrets.getOrCreateDevToken());
     rmSync(file());

@@ -1,5 +1,5 @@
 // M4-15 ai review: the dev tools stay unoffered until their chat surfaces exist (the draft card `chat:handoff` and the
-// trace enum, M4-16 / M4-18). The mapping behind the gate is tested with the gate open.
+// trace enum, M4-16 / M4-18). M4-18 opened the shipped gate; a shut gate still offers nothing.
 import { describe, expect, it } from 'vitest';
 import { DEV_TOOLS_WIRED, devOfferOf } from '../../../src/main/companion/dev-offer.ts';
 
@@ -7,9 +7,13 @@ const ALL_ON = { hooks: true, mcp: true, ci: true } as const;
 const ALL_OFF = { hooks: false, mcp: false, ci: false } as const;
 
 describe('devOfferOf', () => {
-  it('offers no dev tool while the chat surfaces are not wired (the shipped gate)', () => {
-    expect(DEV_TOOLS_WIRED).toBe(false);
-    expect(devOfferOf(ALL_ON, true)).toEqual({ ciFailure: false, handoff: false, status: false });
+  it('the shipped gate is open (M4-18: the handoff card and the dev trace names show)', () => {
+    expect(DEV_TOOLS_WIRED).toBe(true);
+    expect(devOfferOf(ALL_ON, true)).toEqual({ ciFailure: true, handoff: true, status: true });
+  });
+
+  it('a shut gate offers no dev tool', () => {
+    expect(devOfferOf(ALL_ON, true, false)).toEqual({ ciFailure: false, handoff: false, status: false });
   });
 
   it.each([

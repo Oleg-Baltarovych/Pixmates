@@ -83,6 +83,7 @@ import {
   type ResponseOf,
 } from '../../shared/ipc.ts';
 import type { TokenUsage } from '../../shared/cost.ts';
+import { maskTokens } from '../../shared/dev-config.ts';
 import { escapeMarkdown } from '../../shared/markdown.ts';
 import { cutText } from '../../shared/text.ts';
 import type { Locale, MessageKey, MessageValues } from '../../i18n/translator.ts';
@@ -174,6 +175,11 @@ export interface ChatTurnsDeps {
   readonly t: (key: MessageKey, values?: MessageValues) => string;
   /** The dev companion; absent = every dev feature off (no dev tool, `explain-ci` answers `ciNone`). */
   readonly dev?: ChatDevPort;
+  /**
+   * The dev tokens to mask in a clipboard read (M4-18): the listener's live token and the stored one, read per
+   * «explain»; absent = none. Masked before the pre-cut, so a token cut at the edge never leaves its head behind.
+   */
+  readonly devTokens?: () => readonly string[];
   /** The app's current locale: the prompt's language (read per turn). */
   readonly locale: () => Locale;
   /** Wall clock (ms) and the local offset: the prompt's time, the budget day, row stamps. */
@@ -699,7 +705,10 @@ export class ChatTurns {
     const { clipboard } = this.#deps;
     try {
       const copied = await clipboard.readText();
-      if (copied.length > 0) return { content: 'text', text: copied.slice(0, CLIPBOARD_MAX * CLIPBOARD_PRECUT) };
+      if (copied.length > 0) {
+        const masked = maskTokens(copied, this.#deps.devTokens?.() ?? []);
+        return { content: 'text', text: masked.slice(0, CLIPBOARD_MAX * CLIPBOARD_PRECUT) };
+      }
       return { content: (await clipboard.hasData()) ? 'not-text' : 'empty' };
     } catch (error: unknown) {
       this.#deps.log(`[chat] clipboard not read: ${error instanceof Error ? error.name : 'unknown'}`);

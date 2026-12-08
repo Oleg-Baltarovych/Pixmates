@@ -400,6 +400,11 @@ export class StageController {
     return this.#core?.behavior.kind === 'chat';
   }
 
+  /** The character is hidden (the notice bubble goes with it, M4-18). */
+  get hidden(): boolean {
+    return this.#core?.behavior.kind === 'hidden';
+  }
+
   /** A chat event from the chat controller (open / close, a turn phase): the core runs the body (M2-07). */
   chatEvent(event: ChatCoreEvent): void {
     this.#dispatch(event);

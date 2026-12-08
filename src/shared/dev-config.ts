@@ -16,6 +16,14 @@ export const MCP_SERVER_NAME = 'pixmates';
 /** What the settings page shows instead of the token (no character of the token in it). */
 export const TOKEN_MASK = '••••••••';
 
+/**
+ * `text` with every occurrence of each non-empty token replaced by `TOKEN_MASK` (M4-18: «explain the copied text» must
+ * not carry the dev token into a prompt). Exact matches only; empty strings are skipped (they would match everywhere).
+ */
+export function maskTokens(text: string, tokens: readonly string[]): string {
+  return tokens.reduce((masked, token) => (token.length === 0 ? masked : masked.replaceAll(token, TOKEN_MASK)), text);
+}
+
 /** The listener's port and the dev token (base64url, `secrets.json` `devToken`) or `TOKEN_MASK`. */
 export interface SnippetInput {
   readonly port: number;
