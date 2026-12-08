@@ -13,10 +13,15 @@
 //   (a drag, a landing), the window moves and, if the side flipped, the core re-faces.
 // - «Explain the copied text» from the tray opens the bubble and starts the chip once the page has loaded (the page
 //   must exist to show the stream); the clipboard is read only then, inside the turn (D-39).
+// - Handoff cards (M4-16): draft events (`companion/handoffs.ts`) and queue changes go to the page as `chat:handoff`;
+//   a (re)loaded page gets the current conversation's live drafts again. «Передати» / «Скасувати» act on the drafts;
+//   the chip `explain-ci` (the CI notice card's «Чому червоний?») starts the `explain-ci` request.
 import { CHAT_KEEP_HIDDEN_MS } from '../../content/ai.ts';
 import type { ChatSide, CharacterId } from '../../core/types.ts';
+import type { DraftEvent, HandoffDraft, HandoffDrafts } from '../companion/handoffs.ts';
 import {
   CHANNEL,
+  type ChatHandoffEvent,
   type ChatState,
   type PayloadOf,
   type RequestOf,
@@ -36,8 +41,30 @@ import type { ChatTurns } from './turns.ts';
 /** What the controller asks of the turns. */
 export type ChatTurnsPort = Pick<
   ChatTurns,
-  'start' | 'abort' | 'newChat' | 'ackPrivacy' | 'status' | 'history' | 'replyText' | 'dispose'
+  'start' | 'abort' | 'newChat' | 'ackPrivacy' | 'status' | 'history' | 'replyText' | 'dispose' | 'currentConversation'
 >;
+
+/** A draft card as `chat:handoff` shows it. */
+const draftCard = (draft: HandoffDraft): ChatHandoffEvent => ({
+  state: 'draft',
+  draftId: draft.draftId,
+  title: draft.title,
+  body: draft.body,
+  tainted: draft.tainted,
+});
+
+/** `companion/handoffs.ts` `DraftEvent` → `chat:handoff`. */
+export function handoffEventOf(event: DraftEvent): ChatHandoffEvent {
+  switch (event.kind) {
+    case 'draft':
+      return draftCard(event.draft);
+    case 'ready':
+      return { state: 'ready', draftId: event.draftId, handoffId: event.handoffId };
+    case 'cancelled':
+    case 'expired':
+      return { state: event.kind, draftId: event.draftId };
+  }
+}
 
 /** What the window manager does for the bubble (`windows/manager.ts`). */
 export interface ChatWindowPort {
@@ -90,6 +117,8 @@ export interface ChatControllerDeps {
   readonly newId: () => string;
   /** `chat:open-settings` (M2-23): opens or focuses the settings window (`WindowManager.showSettings`). */
   readonly openSettings: (section?: SettingsSection) => void;
+  /** The handoff drafts (M4-15); absent = no dev companion (a transfer answers `disabled`). */
+  readonly drafts?: Pick<HandoffDrafts, 'transfer' | 'cancel' | 'list'>;
   readonly log: (line: string) => void;
 }
 
@@ -159,6 +188,7 @@ export class ChatController implements ChatIpcHandlers {
       onLoad: () => {
         this.#loaded = true;
         this.#pushState();
+        this.#pushDrafts();
         if (this.#pendingExplain) {
           this.#pendingExplain = false;
           this.#startExplain();
@@ -234,10 +264,24 @@ export class ChatController implements ChatIpcHandlers {
     return this.#deps.turns.start(request.requestId, { kind: 'message', text: request.text });
   }
 
-  chip(request: RequestOf<'chat:chip'>): ResponseOf<'chat:chip'> {
+  chip({ requestId, chip }: RequestOf<'chat:chip'>): ResponseOf<'chat:chip'> {
     this.#turnsRequested++;
     if (!this.#open) return { accepted: false, reason: 'disabled' };
-    return this.#deps.turns.start(request.requestId, { kind: 'chip', chip: request.chip });
+    return this.#deps.turns.start(requestId, chip === 'explain-ci' ? { kind: 'explain-ci' } : { kind: 'chip', chip });
+  }
+
+  transferHandoff({ draftId, title, body }: RequestOf<'chat:handoff-transfer'>): ResponseOf<'chat:handoff-transfer'> {
+    const drafts = this.#deps.drafts;
+    return drafts === undefined ? { ok: false, code: 'disabled' } : drafts.transfer(draftId, { title, body });
+  }
+
+  cancelHandoff(draftId: string): void {
+    this.#deps.drafts?.cancel(draftId);
+  }
+
+  /** A `chat:handoff` for a loaded page (dropped when there is none: a reload gets the live drafts again). */
+  handoff(event: ChatHandoffEvent): void {
+    if (this.#loaded) sendEvent(this.#targets, 'chat', CHANNEL.chatHandoff, event);
   }
 
   abort(requestId: string): void {
@@ -348,6 +392,13 @@ export class ChatController implements ChatIpcHandlers {
       opaque: this.#deps.opaque,
       history: this.#deps.turns.history(),
     };
+  }
+
+  /** The current conversation's live draft cards (a page that loaded after they were drafted). */
+  #pushDrafts(): void {
+    const conversation = this.#deps.turns.currentConversation();
+    if (conversation === undefined || this.#deps.drafts === undefined) return;
+    for (const draft of this.#deps.drafts.list(conversation)) this.handoff(draftCard(draft));
   }
 
   #pushState(): void {

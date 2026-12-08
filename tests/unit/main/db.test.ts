@@ -1370,6 +1370,7 @@ describe('handoffs (migration 003, M4-12)', () => {
     fromFixture(3);
     const { db, log } = open();
     expect(db.handoffs.takeOldest(NOW + 1)).toEqual({
+      id: 2,
       title: 'Fix the flaky date test',
       body: 'The date test fails near midnight UTC; pin the clock in the test.',
       createdAt: 1764457200000,
@@ -1395,6 +1396,7 @@ describe('handoffs (migration 003, M4-12)', () => {
     expect(db.handoffs.listForSettings(NOW)).toEqual([]);
     expect(db.handoffs.insertReady(handoff('first'), NOW)).toEqual({ ok: true, id: 1 });
     expect(db.handoffs.takeOldest(NOW)).toEqual({
+      id: 1,
       title: 'first',
       body: 'Body of first.',
       createdAt: NOW,
@@ -1468,7 +1470,7 @@ describe('handoffs (migration 003, M4-12)', () => {
     first.handoffs.insertReady(handoff('only one'), NOW);
     const takes = [second.handoffs.takeOldest(NOW), first.handoffs.takeOldest(NOW)];
     expect(takes.filter((take) => take !== null)).toEqual([
-      { title: 'only one', body: 'Body of only one.', createdAt: NOW, tainted: false },
+      { id: 1, title: 'only one', body: 'Body of only one.', createdAt: NOW, tainted: false },
     ]);
   });
 

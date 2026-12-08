@@ -647,6 +647,14 @@ describe('the disclosure (M2-10/11 review)', () => {
     expect(h.turnsPosted()).toHaveLength(1);
   });
 
+  it('the page’s `dev` flag is not trusted: `dev: true` while every dev feature is off stores v2 (M4-16)', () => {
+    const h = harness({ ai: { disclosureAck: null, disclosureSet: null } });
+    h.turns.start('r1', { kind: 'message', text: 'a' });
+    h.turns.ackPrivacy('https://api.anthropic.com', true);
+    expect(h.settings().ai).toMatchObject({ disclosureAck: 'https://api.anthropic.com', disclosureSet: 'v2' });
+    expect(h.turnsPosted()).toHaveLength(1);
+  });
+
   it('a stale plain ack never downgrades a stored dev ack', () => {
     const h = harness({ ai: { disclosureSet: 'v2-dev' } });
     const set = vi.spyOn(h.deps.settings, 'set');
@@ -818,7 +826,7 @@ describe('tools and taint (D-43, M2-13 review)', () => {
     expect(h.messages.map((m) => m.taint)).toEqual([external, external]);
   });
 
-  it('a dev tool call (not wired until M4-15) gets the generic denial and no trace line', async () => {
+  it('a dev tool call the turn did not offer gets the generic denial and a traced `denied` line (M4-16)', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'Що з CI?' });
     h.reply({ type: 'tool-call', callId: 'c1', step: 0, name: 'get_ci_failure', args: {} });
@@ -826,7 +834,11 @@ describe('tools and taint (D-43, M2-13 review)', () => {
     expect(h.posted.filter((m) => m.type === 'tool-result')).toEqual([
       { type: 'tool-result', id: 'turn-1', callId: 'c1', ok: false, text: TOOL_DENIED_TEXT },
     ]);
-    expect(h.of('trace')).toEqual([]);
+    // The trace contract lists every `TURN_TOOLS` id now, so the dev tool's call leaves a visible line.
+    expect(h.of('trace').map((tr) => [tr.tool, tr.state])).toEqual([
+      ['get_ci_failure', 'running'],
+      ['get_ci_failure', 'denied'],
+    ]);
   });
 
   it('the next turn’s history taint is the stored taint: remember_fact is not offered; a new chat clears it', async () => {

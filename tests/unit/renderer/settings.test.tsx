@@ -86,6 +86,7 @@ function fakeApi(initial: { view?: AiView; usage?: Usage; facts?: Fact[] } = {})
       });
     });
   };
+  const notYet = (): Promise<{ ok: false; code: 'forbidden' }> => Promise.resolve({ ok: false, code: 'forbidden' });
   const api: SettingsApi = {
     getAi: () => {
       calls.push(['getAi']);
@@ -151,6 +152,18 @@ function fakeApi(initial: { view?: AiView; usage?: Usage; facts?: Fact[] } = {})
       sectionListeners.add(listener);
       return () => sectionListeners.delete(listener);
     },
+    // The «Dev companion» section is M4-19: these channels are not used by the page yet.
+    getDev: notYet,
+    setDev: notYet,
+    copySnippet: notYet,
+    rotateToken: notYet,
+    newPort: notYet,
+    pickRepo: notYet,
+    confirmRepo: notYet,
+    clearRepo: notYet,
+    checkGh: notYet,
+    withdrawHandoff: notYet,
+    onDevStatus: () => () => undefined,
   };
   return {
     api,

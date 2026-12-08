@@ -402,5 +402,16 @@ export const DRAFT_HANDOFF_PER_TURN = 1;
  */
 export const HANDOFF_DRAFTS_MAX = 5;
 
+// ---- Settings IPC (M4-16) ----
+/**
+ * A resolved repo pick waits this long for the user's confirmation of the slug shown (`dev:confirm-repo`); later the
+ * pick is dropped and must be made again.
+ */
+export const DEV_REPO_CONFIRM_TTL_MS = 10 * MIN;
+/** `dev:pick-repo` / `dev:check-gh` (each runs git / gh): one budget. */
+export const DEV_PROBE_RATE = { burst: 3, perMinute: 12 } as const;
+/** `dev:status` pushes at most once per this gap (a burst of hook events coalesces into one trailing push). */
+export const DEV_STATUS_PUSH_GAP_MS = 1 * SEC;
+
 /** `--perf-dev-companion`: when the one self MCP call runs after the listener is up, ms (room for a «listening only» window). */
 export const PERF_DEV_MCP_CALL_MS = 90 * SEC;

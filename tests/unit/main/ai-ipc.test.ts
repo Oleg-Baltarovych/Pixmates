@@ -207,6 +207,8 @@ function rig(
       openSettings: (section) => {
         settingsOpened.push(section);
       },
+      transferHandoff: () => ({ ok: false, code: 'disabled' }),
+      cancelHandoff: () => undefined,
       ...chat,
     },
     () => ms,
@@ -235,6 +237,7 @@ const SETTINGS_SAMPLES: Record<string, unknown> = {
   [CHANNEL.aiResetKeys]: {},
 };
 
+const DRAFT = '0b6f3c1e-2a4d-4c8e-9f10-7d2b5a6c8e91';
 const CHAT_SAMPLES: Record<string, unknown> = {
   [CHANNEL.chatSend]: { requestId: 'r1', text: 'hi' },
   [CHANNEL.chatChip]: { requestId: 'r1', chip: 'slow' },
@@ -247,6 +250,8 @@ const CHAT_SAMPLES: Record<string, unknown> = {
   [CHANNEL.chatGetState]: {},
   [CHANNEL.chatOpenSettings]: {},
   [CHANNEL.openLink]: { url: 'https://ollama.com/' },
+  [CHANNEL.chatHandoffTransfer]: { draftId: DRAFT, title: 'Fix the date test', body: 'Pin the clock.' },
+  [CHANNEL.chatHandoffCancel]: { draftId: DRAFT },
 };
 
 describe('registration', () => {
@@ -257,7 +262,8 @@ describe('registration', () => {
         ([, def]) => def.kind !== 'event' && def.windows.some((w: WindowRole) => w === 'chat' || w === 'settings'),
       )
       .map(([name]) => name)
-      .filter((name) => name !== CHANNEL.ping);
+      // The settings' dev companion channels have their own module (`companion-settings-ipc.test.ts`, M4-16).
+      .filter((name) => name !== CHANNEL.ping && !name.startsWith('dev:') && !name.startsWith('handoff:'));
     expect([...handlers.keys()].sort()).toEqual(expected.sort());
   });
 });
@@ -699,6 +705,36 @@ describe('rate limits', () => {
     }
     expect(acks).toHaveLength(CHAT_ACTION_RATE.burst);
     expect(acks[0]).toEqual(['https://api.anthropic.com', true]);
+  });
+
+  it('chat:handoff-transfer / -cancel (M4-16): the parsed draft reaches the handler; one CHAT_ACTION_RATE budget', async () => {
+    const seen: unknown[] = [];
+    const { call } = rig({}, fakeSettings(), fakeDb(), {
+      transferHandoff: (request) => {
+        seen.push(request);
+        return { ok: true, handoffId: 3 };
+      },
+      cancelHandoff: (draftId) => seen.push(draftId),
+    });
+    expect(await call(CHANNEL.chatHandoffTransfer, { draftId: DRAFT, title: 'T', body: 'B' }, 'chat')).toEqual({
+      ok: true,
+      data: { ok: true, handoffId: 3 },
+    });
+    call(CHANNEL.chatHandoffCancel, { draftId: DRAFT }, 'chat');
+    expect(seen).toEqual([{ draftId: DRAFT, title: 'T', body: 'B' }, DRAFT]);
+    // Malformed: not a uuid, an extra field, an oversize body (raw cap = 2 × HANDOFF_BODY_MAX).
+    for (const bad of [
+      { draftId: 'd1', title: 'T', body: 'B' },
+      { draftId: DRAFT, title: 'T', body: 'B', tainted: false },
+      { draftId: DRAFT, title: 'T', body: 'x'.repeat(8_001) },
+    ]) {
+      expect(await call(CHANNEL.chatHandoffTransfer, bad, 'chat')).toEqual({ ok: false, code: 'invalid' });
+    }
+    for (let i = 0; i < CHAT_ACTION_RATE.burst; i++) call(CHANNEL.chatHandoffCancel, { draftId: DRAFT }, 'chat');
+    expect(await call(CHANNEL.chatHandoffTransfer, { draftId: DRAFT, title: 'T', body: 'B' }, 'chat')).toEqual({
+      ok: false,
+      code: 'rate-limited',
+    });
   });
 
   it('app:open-link: one channel for chat and settings, one rate budget, the handler gets the parsed url', () => {

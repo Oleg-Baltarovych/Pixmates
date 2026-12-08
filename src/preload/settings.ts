@@ -1,6 +1,7 @@
 // Settings preload (sandboxed, CommonJS bundle; plan M2-17): one named function per `settings` channel in `IPC`,
 // never ipcRenderer (rules/ipc.md; shape tested in tests/unit/preload/preload-api.test.ts). The key is write-only:
-// `setKey` sends it once and gets back a result code, nothing here can read a key.
+// `setKey` sends it once and gets back a result code, nothing here can read a key. The dev token likewise (M4-16):
+// snippets come masked, `copySnippet` makes main write the real one to the clipboard.
 import { contextBridge, ipcRenderer } from 'electron';
 import type { SettingsApi, SettingsWindowApi } from '../shared/ipc.ts';
 import { CHANNEL } from '../shared/ipc-channels.ts';
@@ -22,6 +23,17 @@ const settings: SettingsApi = {
     ipcRenderer.send(CHANNEL.openLink, { url });
   },
   onShowSection: (listener) => subscribe(CHANNEL.settingsShowSection, listener),
+  getDev: () => ipcRenderer.invoke(CHANNEL.devGet, {}),
+  setDev: (change) => ipcRenderer.invoke(CHANNEL.devSet, change),
+  copySnippet: (snippet) => ipcRenderer.invoke(CHANNEL.devCopy, { snippet }),
+  rotateToken: () => ipcRenderer.invoke(CHANNEL.devRotateToken, {}),
+  newPort: () => ipcRenderer.invoke(CHANNEL.devNewPort, {}),
+  pickRepo: () => ipcRenderer.invoke(CHANNEL.devPickRepo, {}),
+  confirmRepo: () => ipcRenderer.invoke(CHANNEL.devConfirmRepo, {}),
+  clearRepo: () => ipcRenderer.invoke(CHANNEL.devClearRepo, {}),
+  checkGh: () => ipcRenderer.invoke(CHANNEL.devCheckGh, {}),
+  withdrawHandoff: (id) => ipcRenderer.invoke(CHANNEL.handoffWithdraw, { id }),
+  onDevStatus: (listener) => subscribe(CHANNEL.devStatus, listener),
 };
 
 const api: SettingsWindowApi = {

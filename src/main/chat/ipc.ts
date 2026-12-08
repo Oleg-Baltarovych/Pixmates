@@ -6,7 +6,8 @@
 // disclosure ack share `CHAT_ACTION_RATE` (the controller also writes the ack only when it changes), and so does
 // `chat:open-settings` (M2-23: open or focus the settings window); abort, new chat and close share the roomy
 // `CHAT_CONTROL_RATE` (a person never reaches it, so no abort or close is lost), and the state pull has
-// `IPC_READ_RATE` (M2-29 review: no channel without a gate).
+// `IPC_READ_RATE` (M2-29 review: no channel without a gate). Handoff cards (M4-16): «Передати» and «Скасувати» share
+// `CHAT_ACTION_RATE`.
 import { CHAT_ACTION_RATE, CHAT_CONTROL_RATE, CHAT_SEND_RATE, IPC_READ_RATE } from '../../content/ai.ts';
 import { CHANNEL, type RequestOf, type ResponseOf, type SettingsSection } from '../../shared/ipc.ts';
 import { rateOf, type IpcRouter } from '../ipc/handle.ts';
@@ -26,6 +27,10 @@ export interface ChatIpcHandlers {
   getState(): ResponseOf<'chat:get-state'>;
   /** Opens (or focuses) the settings window, at `section` when given; the bubble stays as it is. */
   openSettings(section?: SettingsSection): void;
+  /** «Передати» on a draft card (`companion/handoffs.ts` `transfer`). */
+  transferHandoff(request: RequestOf<'chat:handoff-transfer'>): ResponseOf<'chat:handoff-transfer'>;
+  /** «Скасувати» on a draft card. */
+  cancelHandoff(draftId: string): void;
 }
 
 export function registerChatIpc(ipc: IpcRouter, handlers: ChatIpcHandlers, clock: () => number): void {
@@ -65,6 +70,14 @@ export function registerChatIpc(ipc: IpcRouter, handlers: ChatIpcHandlers, clock
     controls,
   );
   ipc.handle(CHANNEL.chatGetState, () => handlers.getState(), { rate: rateOf(IPC_READ_RATE, clock) });
+  ipc.handle(CHANNEL.chatHandoffTransfer, (request) => handlers.transferHandoff(request), actions);
+  ipc.on(
+    CHANNEL.chatHandoffCancel,
+    ({ draftId }) => {
+      handlers.cancelHandoff(draftId);
+    },
+    actions,
+  );
   ipc.on(
     CHANNEL.chatOpenSettings,
     ({ section }) => {

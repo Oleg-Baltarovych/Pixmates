@@ -35,6 +35,16 @@ export interface CompanionServer {
   rotateToken(): RotateResult;
   /** Quit: closes the listener and its connections; later calls do nothing. */
   close(): Promise<void>;
+  /**
+   * The live config while listening (the port and the token the listener checks), for main's clipboard writer only
+   * (`dev:copy`, M4-16): never for IPC. Null otherwise.
+   */
+  config(): { readonly port: number; readonly token: string } | null;
+  /**
+   * Grows whenever copied configs went stale: the stored token was replaced (unreadable), rotated, or «new port» ran.
+   * `dev:get.copyAgain` compares it with the value at the last copy.
+   */
+  configEpoch(): number;
 }
 
 export interface CompanionOptions {
@@ -66,6 +76,7 @@ export function createCompanionServer({
   let token: string | null = null;
   let routes: readonly (HookRoute | WebRoute)[] = [];
   let closed = false;
+  let epoch = 0;
   let queue: Promise<unknown> = Promise.resolve();
 
   const serial = <T>(run: () => Promise<T>): Promise<T> => {
@@ -101,7 +112,10 @@ export function createCompanionServer({
       status = { kind: 'no-secrets' };
       return status;
     }
-    if (read.replaced) log('[companion] token replaced: copy the configs again');
+    if (read.replaced) {
+      log('[companion] token replaced: copy the configs again');
+      epoch += 1;
+    }
     token = read.token;
     try {
       server = await startLocalServer({
@@ -138,12 +152,14 @@ export function createCompanionServer({
           status = dev.hooks || dev.mcp ? { kind: 'no-secrets' } : { kind: 'off' };
           return status;
         }
+        epoch += 1;
         // `apply` reads the rotated token back from the store.
         return apply();
       }),
     rotateToken() {
       const rotated = secrets.rotateDevToken();
       if (!rotated.ok) return { ok: false, code: rotated.code };
+      epoch += 1;
       // Held only while a listener is up or starting; otherwise the next start reads the stored one.
       if (token !== null) token = rotated.token;
       return { ok: true };
@@ -154,5 +170,7 @@ export function createCompanionServer({
         await stop();
         status = { kind: 'off' };
       }),
+    config: () => (status.kind === 'listening' && token !== null ? { port: status.port, token } : null),
+    configEpoch: () => epoch,
   };
 }

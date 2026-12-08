@@ -39,4 +39,21 @@ export const CHANNEL = {
   memoryUpdate: 'memory:update',
   memoryDelete: 'memory:delete',
   memoryClear: 'memory:clear',
+  // Chat dev companion (M4-16): notices, handoff cards.
+  chatNotice: 'chat:notice',
+  chatHandoff: 'chat:handoff',
+  chatHandoffTransfer: 'chat:handoff-transfer',
+  chatHandoffCancel: 'chat:handoff-cancel',
+  // Settings, dev companion section (M4-16).
+  devGet: 'dev:get',
+  devSet: 'dev:set',
+  devCopy: 'dev:copy',
+  devRotateToken: 'dev:rotate-token',
+  devNewPort: 'dev:new-port',
+  devPickRepo: 'dev:pick-repo',
+  devConfirmRepo: 'dev:confirm-repo',
+  devClearRepo: 'dev:clear-repo',
+  devCheckGh: 'dev:check-gh',
+  devStatus: 'dev:status',
+  handoffWithdraw: 'handoff:withdraw',
 } as const;

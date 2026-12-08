@@ -5,19 +5,31 @@
 import { z } from 'zod';
 import { AI_ACTION_IDS, CHAT_EMOTIONS } from '../content/ai-actions.ts';
 import {
-  BUILTIN_TOOLS,
+  CLEAN_RAW_FACTOR,
   DAILY_BUDGET_MIN,
   HISTORY_ROWS_MAX,
   MEMORY_FACTS,
   SAY_MAX,
   TURN_FAILURES,
+  TURN_TOOLS,
   USER_MESSAGE_MAX,
 } from '../content/ai.ts';
+import {
+  CI_NAME_MAX,
+  GIT_BRANCH_MAX,
+  HANDOFF_BODY_MAX,
+  HANDOFF_QUEUE_MAX,
+  HANDOFF_TITLE_MAX,
+  MCP_SAY_MAX,
+  NOTIFY_TITLE_MAX,
+} from '../content/dev.ts';
 import { PRESET_IDS, type PresetId } from '../content/providers.ts';
+import type { NotifyLevel } from '../core/dev/signals.ts';
 import type { ChatSide, FxMark } from '../core/types.ts';
 import { CHARACTER_NAME_KEYS } from '../i18n/keys.ts';
 import { TURN_END_CODES, apiKeySchema, baseUrlSchema, destinationSchema } from './ai-worker.ts';
 import { APP_SCHEME, CHARACTERS_HOST, FX_ATLAS_URL } from './app-scheme.ts';
+import { TOKEN_MASK } from './dev-config.ts';
 import { CHANNEL } from './ipc-channels.ts';
 import { AI_WORKER_LIMITS, CODE_BLOCKS_MAX, COORD_MAX_DIP, MOTION_LIMITS, SCALE_MAX, capFling } from './limits.ts';
 import type { Motion, PathSegment } from './motion.ts';
@@ -83,6 +95,14 @@ export const LIMITS = {
   tracesMax: 64,
   /** A provider's `retry-after` the bubble shows (`busy`), whole seconds: the worker port's bound. */
   retryAfterMaxS: AI_WORKER_LIMITS.retryAfterMaxS,
+} as const;
+
+/** Dev companion bounds (M4-16): `repo-rules.ts` `REPO_PATH_MAX` / `REPO_SLUG_MAX` (Node-free here; test). */
+export const LIMITS_DEV = {
+  repoPathMax: 1_024,
+  repoSlugMax: 140,
+  /** A masked snippet: the hooks block for 9 events is ≈ 2.5 KB. */
+  snippetMax: 8_192,
 } as const;
 
 /** Built-in atlases only come from the `app://characters` host under a real pack id (plan M-ART MA-10). */
@@ -300,8 +320,13 @@ const menuAction = z.discriminatedUnion('kind', [
 // What the renderers may learn about keys (M2-10/11 review): the secrets `state()` and whether a key is saved
 // (`hasKey`, for the current destination) — never the key, which no response or event schema has a field for.
 
-/** The bubble's chips (UI-GUIDE §3): two canned questions and «explain the copied text» (the only clipboard read). */
-export const CHAT_CHIPS = ['slow', 'disk', 'explain-clipboard'] as const;
+/** The bubble's chip row (UI-GUIDE §3): two canned questions and «explain the copied text» (the only clipboard read). */
+export const BUBBLE_CHIPS = ['slow', 'disk', 'explain-clipboard'] as const;
+/**
+ * Every chip `chat:chip` accepts: the row's, plus «Чому червоний?» (`explain-ci`, M4-16) that only the CI notice card
+ * shows (M4-18); main reads the watcher's held failure for it, never anything the page sends.
+ */
+export const CHAT_CHIPS = [...BUBBLE_CHIPS, 'explain-ci'] as const;
 /** The chat bubble's sides: the core `ChatSide` (shared must not import core values; type test). */
 export const CHAT_SIDE_VALUES = ['left', 'right'] as const satisfies readonly ChatSide[];
 /** The presets that take an API key (`storage/secrets.ts` `keySlotOf` ≠ null; test). */
@@ -392,7 +417,8 @@ const chatTrace = z
       .int()
       .min(0)
       .max(LIMITS.tracesMax - 1),
-    tool: z.enum(BUILTIN_TOOLS),
+    /** Every tool a turn may offer (M4-16: the dev tools too; their trace names are i18n keys, UI M4-18). */
+    tool: z.enum(TURN_TOOLS),
     source: z.literal('builtin'),
     state: z.enum(['running', ...TOOL_TRACE_STATUSES]),
     ms: z.int().min(0).max(AI_WORKER_LIMITS.msMax).nullable(),
@@ -531,6 +557,204 @@ const memoryFact = z
     updatedAt: stamp,
   })
   .strict();
+
+// --- Dev companion: chat notices + handoff cards, settings «Dev companion» (M4-16; plan M4 Design → Shared) ---
+// The dev token never crosses IPC (ADR 018 §5, rules/dev.md): the snippets the page shows carry `TOKEN_MASK` (the
+// contract refuses anything else after `Bearer `), and «Copy» makes main write the real snippet to the clipboard.
+
+/** `core/dev/signals.ts` `NOTIFY_LEVELS` (shared must not import core values; type test). */
+export const NOTIFY_LEVEL_VALUES = ['info', 'warn', 'error'] as const satisfies readonly NotifyLevel[];
+/** `companion/handoffs.ts` `TRANSFER_CODES` (type test). */
+export const HANDOFF_TRANSFER_CODES = [
+  'unknown-draft',
+  'queue-full',
+  'secret',
+  'invalid',
+  'not-stored',
+  'disabled',
+] as const;
+/** `gh` as the settings show it (`companion/git-ci.ts` `GhState`, type test). */
+export const GH_STATES = ['not-installed', 'not-authed', 'ok', 'unknown'] as const;
+/** Whether a dev token can be made or read (`storage/secrets.ts` `DevTokenState`, type test). */
+export const DEV_TOKEN_STATES = ['available', 'no-secrets', 'locked'] as const;
+/** `exec.ts` `ExecFailure` + the repo guard's `unsupported-repo` (`git-ci.ts` `RepoIssue`, type test). */
+export const DEV_REPO_ISSUES = [
+  'not-installed',
+  'unsupported-git',
+  'not-authed',
+  'not-found',
+  'rate-limited',
+  'failed',
+  'timeout',
+  'too-large',
+  'unsupported-repo',
+] as const;
+/** What the watcher or the last probe ran into (`git-ci.ts` `WatchIssue` without null, type test). */
+export const DEV_WATCH_ISSUES = [...DEV_REPO_ISSUES, 'no-branch', 'invalid'] as const;
+/**
+ * `dev:pick-repo` refusals: `git-ci.ts` `RepoPickCode` (type test), plus main's own: the dialog was cancelled, or a
+ * dialog is already open.
+ */
+export const DEV_PICK_CODES = [
+  ...DEV_REPO_ISSUES,
+  'invalid-path',
+  'not-repo',
+  'no-origin',
+  'not-github',
+  'invalid',
+  'superseded',
+  'cancelled',
+  'busy',
+] as const;
+/** `dev:confirm-repo` refusals: no pick waits (none, expired, cleared, or a later pick replaced it). */
+export const DEV_CONFIRM_CODES = ['no-pending', 'superseded'] as const;
+/** `dev:copy` refusals: nothing listens (both features off, port busy, no token), so there is no live config. */
+export const DEV_COPY_CODES = ['not-listening'] as const;
+/** «Rotate token» refusals (`companion/lifecycle.ts` `RotateResult`, type test). */
+export const DEV_ROTATE_CODES = ['no-secrets', 'locked', 'write-failed'] as const;
+/** The two snippets the page shows and «Copy» writes. */
+export const DEV_SNIPPETS = ['hooks', 'mcp-add'] as const;
+
+const port = z.int().min(1).max(0xffff);
+/** A masked snippet: names `Bearer ` + `TOKEN_MASK` and nothing else after any `Bearer ` (no token character). */
+const maskedSnippet = z
+  .string()
+  .min(1)
+  .max(LIMITS_DEV.snippetMax)
+  .refine(
+    (text) =>
+      text
+        .split('Bearer ')
+        .slice(1)
+        .every((rest) => rest.startsWith(TOKEN_MASK)) && text.includes(TOKEN_MASK),
+    'snippet not masked',
+  );
+const ciName = z.string().min(1).max(CI_NAME_MAX).nullable();
+const draftId = z.uuid();
+const handoffTitle = z.string().min(1).max(HANDOFF_TITLE_MAX);
+
+/**
+ * main → chat (M4-17 fills it): a dev notice. `line` / `ci-red` / `handoff-taken` carry the character's line main
+ * rendered (`say`, null when the line was not allowed); `ci-red` names the failed workflow / job / step (the watcher's
+ * cleaned, capped text: shown as plain text); `quote` = an MCP `say` (the agent's words, never the character's);
+ * `notify` = an MCP `notify`; `handoff-taken` = Claude Code took the handoff titled `title`.
+ */
+const chatNotice = z
+  .object({
+    id: requestId,
+    notice: z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('line'), say }).strict(),
+      z
+        .object({ kind: z.literal('ci-red'), say: say.nullable(), workflow: ciName, job: ciName, step: ciName })
+        .strict(),
+      z.object({ kind: z.literal('quote'), text: z.string().min(1).max(MCP_SAY_MAX) }).strict(),
+      z
+        .object({
+          kind: z.literal('notify'),
+          level: z.enum(NOTIFY_LEVEL_VALUES),
+          title: z.string().min(1).max(NOTIFY_TITLE_MAX),
+        })
+        .strict(),
+      z.object({ kind: z.literal('handoff-taken'), say: say.nullable(), title: handoffTitle }).strict(),
+    ]),
+  })
+  .strict();
+
+/**
+ * main → chat: a handoff card changed. Drafts (main's memory, `companion/handoffs.ts`) by `draftId`: `draft` (show the
+ * editable card; `tainted` = drafted after outside data), `ready` (transferred: now the queue row `handoffId`),
+ * `cancelled`, `expired`. Queue rows by `handoffId`: `taken` (Claude Code took it), `withdrawn` (from settings).
+ */
+const chatHandoff = z.discriminatedUnion('state', [
+  z
+    .object({
+      state: z.literal('draft'),
+      draftId,
+      title: handoffTitle,
+      body: z.string().min(1).max(HANDOFF_BODY_MAX),
+      tainted: z.boolean(),
+    })
+    .strict(),
+  z.object({ state: z.literal('ready'), draftId, handoffId: rowId }).strict(),
+  z.object({ state: z.literal('cancelled'), draftId }).strict(),
+  z.object({ state: z.literal('expired'), draftId }).strict(),
+  z.object({ state: z.literal('taken'), handoffId: rowId }).strict(),
+  z.object({ state: z.literal('withdrawn'), handoffId: rowId }).strict(),
+]);
+
+/**
+ * chat → main: «Передати» with the card's text as the user left it. Raw caps only (`CLEAN_RAW_FACTOR` × the cleaned
+ * max): main re-checks it with the tool's own schema and the secret check (`invalid` / `secret` codes).
+ */
+const chatHandoffTransfer = z
+  .object({
+    draftId,
+    title: z.string().max(HANDOFF_TITLE_MAX * CLEAN_RAW_FACTOR),
+    body: z.string().max(HANDOFF_BODY_MAX * CLEAN_RAW_FACTOR),
+  })
+  .strict();
+
+/** A picked repo as the settings show it (the folder the user chose and its GitHub slug). */
+const devRepo = z
+  .object({
+    path: z.string().min(3).max(LIMITS_DEV.repoPathMax),
+    slug: z
+      .string()
+      .max(LIMITS_DEV.repoSlugMax)
+      .regex(/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.][A-Za-z0-9_.-]*$/u),
+  })
+  .strict();
+
+/**
+ * settings ← main: the «Dev companion» section (`dev:get`, `dev:status`, and every write's answer). `server` = the
+ * listener; `token` = whether a token can be made or read (enabling is pointless without it); `repo.branch` = the last
+ * probe's branch (absent: not probed, detached or CI off); `issue` = what the watcher or the probe ran into;
+ * `lastEventAt` = the last hook / MCP event (wall ms); `snippets` masked (`no-token` while nothing listens);
+ * `copyAgain` = the token was replaced or the port changed since the configs were copied; `handoffs` = the ready queue.
+ */
+const devView = z
+  .object({
+    hooks: z.boolean(),
+    mcp: z.boolean(),
+    ci: z.boolean(),
+    notices: z.boolean(),
+    /** `companion/lifecycle.ts` `CompanionStatus` (type test). */
+    server: z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('off') }).strict(),
+      z.object({ kind: z.literal('listening'), port }).strict(),
+      z.object({ kind: z.literal('port-busy') }).strict(),
+      z.object({ kind: z.literal('no-secrets') }).strict(),
+    ]),
+    token: z.enum(DEV_TOKEN_STATES),
+    gh: z.enum(GH_STATES),
+    watching: z.boolean(),
+    repo: devRepo
+      .extend({ branch: z.string().min(1).max(GIT_BRANCH_MAX).optional() })
+      .strict()
+      .nullable(),
+    issue: z.enum(DEV_WATCH_ISSUES).nullable(),
+    lastEventAt: stamp.nullable(),
+    snippets: z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('no-token') }).strict(),
+      z.object({ kind: z.literal('ready'), hooks: maskedSnippet, mcpAdd: maskedSnippet }).strict(),
+    ]),
+    copyAgain: z.boolean(),
+    handoffs: z
+      .array(z.object({ id: rowId, title: handoffTitle, createdAt: stamp, tainted: z.boolean() }).strict())
+      .max(HANDOFF_QUEUE_MAX),
+  })
+  .strict();
+
+/** settings → main: a partial change of the dev features (at least one). Port, repo and token have their own calls. */
+const devSet = z
+  .object({
+    hooks: z.boolean().optional(),
+    mcp: z.boolean().optional(),
+    ci: z.boolean().optional(),
+    notices: z.boolean().optional(),
+  })
+  .strict()
+  .refine((change) => Object.keys(change).length > 0, 'empty change');
 
 interface InvokeChannel<Req extends z.ZodType, Res extends z.ZodType> {
   readonly kind: 'invoke';
@@ -835,6 +1059,83 @@ export const IPC = {
     ]),
     windows: ['settings'],
   },
+  // --- chat, dev companion (M4-16) ---
+  [CHANNEL.chatNotice]: { kind: 'event', payload: chatNotice, windows: ['chat'] },
+  [CHANNEL.chatHandoff]: { kind: 'event', payload: chatHandoff, windows: ['chat'] },
+  /** «Передати»: the draft becomes a `ready` queue row Claude Code can take (`get_handoff`). */
+  [CHANNEL.chatHandoffTransfer]: {
+    kind: 'invoke',
+    request: chatHandoffTransfer,
+    response: z.discriminatedUnion('ok', [
+      z.object({ ok: z.literal(true), handoffId: rowId }).strict(),
+      z.object({ ok: z.literal(false), code: z.enum(HANDOFF_TRANSFER_CODES) }).strict(),
+    ]),
+    windows: ['chat'],
+  },
+  /** «Скасувати» on a draft card (main announces `cancelled`). */
+  [CHANNEL.chatHandoffCancel]: { kind: 'send', request: z.object({ draftId }).strict(), windows: ['chat'] },
+  // --- settings, dev companion section (M4-16; the page is M4-19) ---
+  [CHANNEL.devGet]: { kind: 'invoke', request: empty, response: devView, windows: ['settings'] },
+  /** Writes the features, then starts / stops the listener and the CI watcher to match; answers the new view. */
+  [CHANNEL.devSet]: { kind: 'invoke', request: devSet, response: devView, windows: ['settings'] },
+  /** Main writes the real snippet (token included) to the clipboard; nothing of it comes back. */
+  [CHANNEL.devCopy]: {
+    kind: 'invoke',
+    request: z.object({ snippet: z.enum(DEV_SNIPPETS) }).strict(),
+    response: z.discriminatedUnion('ok', [
+      z.object({ ok: z.literal(true) }).strict(),
+      z.object({ ok: z.literal(false), code: z.enum(DEV_COPY_CODES) }).strict(),
+    ]),
+    windows: ['settings'],
+  },
+  /** «Rotate token» (the page confirms first): the configs must be copied again (`copyAgain`). */
+  [CHANNEL.devRotateToken]: {
+    kind: 'invoke',
+    request: empty,
+    response: z.discriminatedUnion('ok', [
+      z.object({ ok: z.literal(true), view: devView }).strict(),
+      z.object({ ok: z.literal(false), code: z.enum(DEV_ROTATE_CODES) }).strict(),
+    ]),
+    windows: ['settings'],
+  },
+  /** «New port»: a fresh port and a fresh token (ADR 018: the old token may have reached whoever held the port). */
+  [CHANNEL.devNewPort]: { kind: 'invoke', request: empty, response: devView, windows: ['settings'] },
+  /**
+   * «Pick repo»: main opens the folder dialog (parented to the settings window) and resolves the folder's GitHub slug.
+   * Nothing is stored: the answer is shown to the user, and only `dev:confirm-repo` stores that pick (main holds it;
+   * the page never sends a path or a slug).
+   */
+  [CHANNEL.devPickRepo]: {
+    kind: 'invoke',
+    request: empty,
+    response: z.discriminatedUnion('ok', [
+      z.object({ ok: z.literal(true), repo: devRepo }).strict(),
+      z.object({ ok: z.literal(false), code: z.enum(DEV_PICK_CODES) }).strict(),
+    ]),
+    windows: ['settings'],
+  },
+  /** The user confirmed the slug shown: main stores the pick it holds and syncs the watcher. */
+  [CHANNEL.devConfirmRepo]: {
+    kind: 'invoke',
+    request: empty,
+    response: z.discriminatedUnion('ok', [
+      z.object({ ok: z.literal(true), view: devView }).strict(),
+      z.object({ ok: z.literal(false), code: z.enum(DEV_CONFIRM_CODES) }).strict(),
+    ]),
+    windows: ['settings'],
+  },
+  [CHANNEL.devClearRepo]: { kind: 'invoke', request: empty, response: devView, windows: ['settings'] },
+  /** `gh auth status` now (the page's «Check again»). */
+  [CHANNEL.devCheckGh]: { kind: 'invoke', request: empty, response: devView, windows: ['settings'] },
+  /** main → settings: the section changed (listener, watcher, last event, queue); coalesced, only on a change. */
+  [CHANNEL.devStatus]: { kind: 'event', payload: devView, windows: ['settings'] },
+  /** Withdraws a ready handoff before Claude Code takes it. */
+  [CHANNEL.handoffWithdraw]: {
+    kind: 'invoke',
+    request: z.object({ id: rowId }).strict(),
+    response: z.object({ withdrawn: z.boolean() }).strict(),
+    windows: ['settings'],
+  },
 } as const satisfies Record<
   string,
   InvokeChannel<z.ZodType, z.ZodType> | SendChannel<z.ZodType> | EventChannel<z.ZodType>
@@ -905,6 +1206,11 @@ export type AiSettingsChange = RequestOf<'ai:set'>;
 export type AiSetKeyRequest = z.input<typeof aiSetKey>;
 export type ChatState = z.infer<typeof chatState>;
 export type UsageTally = z.infer<typeof usageTally>;
+export type BubbleChip = (typeof BUBBLE_CHIPS)[number];
+export type DevView = z.infer<typeof devView>;
+export type DevChange = RequestOf<'dev:set'>;
+export type DevSnippet = (typeof DEV_SNIPPETS)[number];
+export type ChatHandoffEvent = PayloadOf<'chat:handoff'>;
 
 /** The chat bubble's slice (M2-17, ADR 017): one named function per `chat` channel. */
 export interface ChatApi {
@@ -927,6 +1233,11 @@ export interface ChatApi {
   openSettings(section?: SettingsSection): void;
   onStream(listener: (payload: PayloadOf<'chat:stream'>) => void): () => void;
   onState(listener: (payload: PayloadOf<'chat:state'>) => void): () => void;
+  /** «Передати» with the card's text (main re-checks it). */
+  transferHandoff(draftId: string, title: string, body: string): Invoke<'chat:handoff-transfer'>;
+  cancelHandoff(draftId: string): void;
+  onNotice(listener: (payload: PayloadOf<'chat:notice'>) => void): () => void;
+  onHandoff(listener: (payload: PayloadOf<'chat:handoff'>) => void): () => void;
 }
 
 /** The settings window's slice (M2-17; the AI section and the memory editor, M2-23). */
@@ -948,6 +1259,18 @@ export interface SettingsApi {
   openLink(url: string): void;
   /** `settings:show-section`: main asks to bring a section into view (a link from the chat). */
   onShowSection(listener: (payload: PayloadOf<'settings:show-section'>) => void): () => void;
+  // Dev companion (M4-16): the token never comes back; «Copy» makes main write the clipboard.
+  getDev(): Invoke<'dev:get'>;
+  setDev(change: DevChange): Invoke<'dev:set'>;
+  copySnippet(snippet: DevSnippet): Invoke<'dev:copy'>;
+  rotateToken(): Invoke<'dev:rotate-token'>;
+  newPort(): Invoke<'dev:new-port'>;
+  pickRepo(): Invoke<'dev:pick-repo'>;
+  confirmRepo(): Invoke<'dev:confirm-repo'>;
+  clearRepo(): Invoke<'dev:clear-repo'>;
+  checkGh(): Invoke<'dev:check-gh'>;
+  withdrawHandoff(id: number): Invoke<'handoff:withdraw'>;
+  onDevStatus(listener: (payload: PayloadOf<'dev:status'>) => void): () => void;
 }
 
 /**

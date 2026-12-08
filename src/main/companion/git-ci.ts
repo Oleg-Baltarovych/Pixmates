@@ -11,8 +11,10 @@
 // - Probes for the settings / `get_dev_status`: `gh auth status`, branch + dirty count. `unsupported-git` (git < 2.42,
 //   refused by the runner) is a state here, never a crash.
 // - Repo pick: folder → `repoPathSchema` → the repo guard → `remote get-url origin` → github.com slug → `gh repo view
-//   <slug>` → the canonical slug, stored as `dev.repo` (only by the latest pick, and not after a `clearRepo`). M4-16
-//   calls it from the settings IPC (the folder dialog lives there).
+//   <slug>` → the canonical slug, stored as `dev.repo` (only by the latest pick, and not after a `clearRepo`). The
+//   settings IPC (M4-16, the folder dialog lives there) splits it: `resolveRepo` finds the slug and holds the pick,
+//   the user sees the slug, and `confirmRepo` stores the held pick (M4-13/14 security review: never a slug the user
+//   was not shown). A held pick lasts `DEV_REPO_CONFIRM_TTL_MS`; a later pick or a clear drops it.
 // - Repo guard (M4-13/14 security review): before the first git call of every pick, poll and probe (a stored repo's
 //   `.git` can change after the pick), `repo-guard.ts` `checkRepo` reads the `.git` itself, then `gitDirs` must name
 //   the same dirs; otherwise `unsupported-repo` (or no `.git` in the folder: `not-repo` for a pick, `not-found` for a
@@ -28,6 +30,7 @@ import {
   CI_RAW_TEXT_MAX,
   CI_LOG_OSC_MAX,
   CI_STEPS_MAX,
+  DEV_REPO_CONFIRM_TTL_MS,
   GIT_BRANCH_MAX,
 } from '../../content/dev.ts';
 import {
@@ -238,6 +241,11 @@ export type RepoPick =
   | { readonly ok: true; readonly repo: { readonly path: string; readonly slug: string } }
   | { readonly ok: false; readonly code: RepoPickCode };
 
+/** `confirmRepo` refusals: no held pick (none, expired, or dropped by a later pick or a clear), or a quit. */
+export type RepoConfirm =
+  | { readonly ok: true; readonly repo: { readonly path: string; readonly slug: string } }
+  | { readonly ok: false; readonly code: 'no-pending' | 'superseded' };
+
 /** One timer: `run` after `ms`; the returned function cancels it. */
 export type CiSchedule = (run: () => void, ms: number) => () => void;
 
@@ -253,6 +261,8 @@ export interface GitCiOptions {
   readonly schedule?: CiSchedule;
   /** The repo guard's file access (tests); Node's by default. */
   readonly repoFs?: RepoFs;
+  /** After a poll or a `gh` check settled: `status()` may have changed (the settings' `dev:status`, M4-16). */
+  readonly onChange?: () => void;
 }
 
 export interface GitCi {
@@ -271,8 +281,12 @@ export interface GitCi {
   hasFailure(): boolean;
   /** The held failure once its reads finished; null when none (or it was forgotten meanwhile). */
   failure(): Promise<CiFailure | null>;
-  /** Validates the folder, finds its GitHub slug, stores `dev.repo` and syncs the watcher. */
+  /** Validates the folder, finds its GitHub slug, stores `dev.repo` and syncs the watcher (`resolveRepo` + `confirmRepo`). */
   pickRepo(path: string): Promise<RepoPick>;
+  /** Validates the folder and finds its GitHub slug like `pickRepo`, but only holds the pick for `confirmRepo`. */
+  resolveRepo(path: string): Promise<RepoPick>;
+  /** Stores the held pick (the latest resolve, within `DEV_REPO_CONFIRM_TTL_MS`, no pick or clear since) and syncs. */
+  confirmRepo(): RepoConfirm;
   /** Forgets `dev.repo` and stops the watcher. */
   clearRepo(): void;
   /** Quit: the timer cleared, the runner closed (children killed); later calls do nothing. */
@@ -320,6 +334,7 @@ export function createGitCi({
   log,
   schedule = defaultSchedule,
   repoFs = nodeRepoFs,
+  onChange = () => undefined,
 }: GitCiOptions): GitCi {
   let state: CiState = CI_OFF;
   let cancel: (() => void) | null = null;
@@ -336,6 +351,8 @@ export function createGitCi({
   let held: HeldFailure | null = null;
   /** Bumped by every `pickRepo` and `clearRepo`: only the latest pick, with no clear after it, stores its repo. */
   let repoTicket = 0;
+  /** The resolved pick waiting for the user's confirmation (its ticket must still be the latest). */
+  let pending: { readonly ticket: number; readonly at: number; readonly repo: Watched } | null = null;
   let probing: { readonly path: RepoDir; readonly done: Promise<GitProbe> } | null = null;
   let checkingGh: Promise<GhState> | null = null;
   // Read through functions after an `await`: TS keeps the narrowing from before it, the values may have changed.
@@ -447,6 +464,7 @@ export function createGitCi({
     // The red run's failure belongs to its branch: a poll that reports another one forgets it.
     if ((input.kind === 'run' || input.kind === 'none') && held !== null && held.branch !== input.branch) held = null;
     step(input);
+    onChange();
   }
 
   function onSignal(ci: CiSignal): void {
@@ -512,6 +530,7 @@ export function createGitCi({
     if (checkingGh !== null) return checkingGh;
     const done = askGh().finally(() => {
       checkingGh = null;
+      if (!closed) onChange();
     });
     checkingGh = done;
     return done;
@@ -552,8 +571,9 @@ export function createGitCi({
     return { kind: 'ok', branch: gitBranchOf(text(head.value)), dirty: dirty.value };
   }
 
-  async function pickRepo(folder: string): Promise<RepoPick> {
+  async function resolveRepo(folder: string): Promise<RepoPick> {
     repoTicket += 1;
+    pending = null;
     const ticket = repoTicket;
     const path = repoDirOf(folder);
     if (path === null) return { ok: false, code: 'invalid-path' };
@@ -577,9 +597,28 @@ export function createGitCi({
     if (isClosed()) return { ok: false, code: 'failed' };
     if (ticket !== repoTicket) return { ok: false, code: 'superseded' };
     const repo = { path, slug };
-    settings.set({ dev: { ...settings.get().dev, repo } });
-    sync();
+    pending = { ticket, at: now(), repo };
     return { ok: true, repo };
+  }
+
+  function confirmRepo(): RepoConfirm {
+    const held = pending;
+    pending = null;
+    if (closed) return { ok: false, code: 'superseded' };
+    if (held === null) return { ok: false, code: 'no-pending' };
+    const age = now() - held.at;
+    if (held.ticket !== repoTicket || age < 0 || age > DEV_REPO_CONFIRM_TTL_MS)
+      return { ok: false, code: 'no-pending' };
+    settings.set({ dev: { ...settings.get().dev, repo: held.repo } });
+    sync();
+    return { ok: true, repo: held.repo };
+  }
+
+  async function pickRepo(folder: string): Promise<RepoPick> {
+    const resolved = await resolveRepo(folder);
+    if (!resolved.ok) return resolved;
+    const confirmed = confirmRepo();
+    return confirmed.ok ? confirmed : { ok: false, code: 'superseded' };
   }
 
   return {
@@ -604,9 +643,12 @@ export function createGitCi({
       return held === current ? value : null;
     },
     pickRepo,
+    resolveRepo,
+    confirmRepo,
     clearRepo() {
       if (closed) return;
       repoTicket += 1;
+      pending = null;
       settings.set({ dev: { ...settings.get().dev, repo: null } });
       sync();
     },

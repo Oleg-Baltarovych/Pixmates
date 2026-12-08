@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import {
   app,
   clipboard,
+  dialog,
   globalShortcut,
   ipcMain,
   Menu,
@@ -33,6 +34,7 @@ import { createDevStatusReader, type LastAgentEvent } from './companion/dev-stat
 import { devOfferOf } from './companion/dev-offer.ts';
 import { createGitCi, startGitCi, type GitCi } from './companion/git-ci.ts';
 import { createHandoffDrafts } from './companion/handoffs.ts';
+import { createDevSettings, type DevSettings } from './companion/settings-ipc.ts';
 import { createHookSink } from './companion/hook-signals.ts';
 import { createHookRoutes } from './companion/hooks-route.ts';
 import { createCompanionServer } from './companion/lifecycle.ts';
@@ -58,11 +60,12 @@ import { nextCharacter, parseArtLineup, selectCharacters, switchTargets } from '
 import { ChatController } from './chat/controller.ts';
 import { type PerfChatOpen, startPerfChatOpen } from './chat/perf-open.ts';
 import { registerChatIpc } from './chat/ipc.ts';
+import { handoffEventOf } from './chat/controller.ts';
 import { ChatTurns } from './chat/turns.ts';
 import { createTranslator, type Locale } from './i18n.ts';
 import { MenuService } from './menu/service.ts';
 import { menuState } from './menu/state.ts';
-import { IpcRouter } from './ipc/handle.ts';
+import { IpcRouter, sendEvent } from './ipc/handle.ts';
 import { HOTKEYS, HotkeyService, onePerHold } from './services/hotkeys.ts';
 import { createWin32Binding } from './sensors/desktop.win32.ts';
 import { createSystemReader } from './sensors/system.ts';
@@ -506,14 +509,22 @@ function main(): void {
       // only inside a tool call. The chat turns hand it the worker's tool calls; the teardown disposes it (a pending
       // process sample ends as unavailable).
       // Dev tools (M4-15): the CI watcher is created below (read through `gitCi` at call time); the handoff drafts live
-      // in memory here (`companion/handoffs.ts`); their card events reach the bubble from M4-16 (`chat:handoff`).
+      // in memory here (`companion/handoffs.ts`); their card events reach the bubble as `chat:handoff` (M4-16).
+      // The settings' «Dev companion» channels (M4-16) are created with the listener below (`devSettings`).
       let lastAgent: LastAgentEvent | null = null;
+      /** The last hook / MCP event (wall ms) the settings show. */
+      let lastEventAt: number | null = null;
+      // Assigned once the listener and the watcher exist (below); events before that have no section to tell.
+      let devSettings: DevSettings | undefined = undefined;
       const drafts = createHandoffDrafts({
         store: db.handoffs,
         enabled: () => settings.get().dev.mcp,
         now: () => Date.now(),
         newId: randomUUID,
-        onEvent: () => undefined,
+        onEvent: (event) => {
+          chat?.handoff(handoffEventOf(event));
+          if (event.kind === 'ready') devSettings?.changed();
+        },
         log,
       });
       const devStatus = createDevStatusReader({
@@ -584,7 +595,7 @@ function main(): void {
         },
         t,
         dev: {
-          // All off until M4-16 / M4-18 wire the draft card and the traces (`DEV_TOOLS_WIRED`).
+          // All off until M4-18 builds the draft card and the trace names (`DEV_TOOLS_WIRED`).
           offer: () => devOfferOf(settings.get().dev, gitCi?.hasFailure() ?? false),
           ciFailure,
           conversationEnded: (conversationId) => {
@@ -644,6 +655,7 @@ function main(): void {
         openSettings: (section) => {
           windows.showSettings(section);
         },
+        drafts,
         log,
       });
       const chatController = chat;
@@ -766,6 +778,9 @@ function main(): void {
               stage.devEvent(signal);
             },
             log,
+            onChange: () => {
+              devSettings?.changed();
+            },
           }),
         core === undefined ? null : ciAwayOf(core),
       );
@@ -782,6 +797,8 @@ function main(): void {
               stage.devEvent(signal);
               ci?.agent();
               if (signal.source === 'agent') lastAgent = { kind: signal.kind, at: Date.now() };
+              lastEventAt = Date.now();
+              devSettings?.changed();
             },
           }),
         ),
@@ -790,9 +807,21 @@ function main(): void {
           wallNow: Date.now,
           signal: (signal) => {
             stage.devEvent(signal);
+            lastEventAt = Date.now();
+            devSettings?.changed();
           },
           quotes,
-          handoffs: db.handoffs,
+          handoffs: {
+            // The card of a taken handoff (by its row id) and the settings' queue follow the take.
+            takeOldest: (now) => {
+              const taken = db.handoffs.takeOldest(now);
+              if (taken !== null) {
+                chat?.handoff({ state: 'taken', handoffId: taken.id });
+                devSettings?.changed();
+              }
+              return taken;
+            },
+          },
           log,
         }),
         limits: LOCAL_SERVER,
@@ -800,6 +829,39 @@ function main(): void {
         log,
       });
       void companion.sync();
+      const devSection: DevSettings = createDevSettings({
+        settings,
+        secrets,
+        companion,
+        gitCi: () => ci,
+        handoffs: db.handoffs,
+        pickFolder: async () => {
+          const parent = windows.windowOf('settings');
+          if (parent === undefined) return null;
+          const picked = await dialog.showOpenDialog(parent, { properties: ['openDirectory', 'dontAddToRecent'] });
+          return picked.canceled ? null : (picked.filePaths[0] ?? null);
+        },
+        writeClipboard: (text) => {
+          clipboard.writeText(text).catch((error: unknown) => {
+            log(`[companion] copy failed: ${error instanceof Error ? error.name : 'unknown'}`);
+          });
+        },
+        lastEventAt: () => lastEventAt,
+        devChanged: () => {
+          turns.settingsChanged();
+        },
+        withdrawn: (handoffId) => {
+          chat?.handoff({ state: 'withdrawn', handoffId });
+        },
+        push: (view) => {
+          sendEvent((role) => windows.windowOf(role)?.webContents, 'settings', CHANNEL.devStatus, view);
+        },
+        hasWindow: () => windows.windowOf('settings') !== undefined,
+        now: () => Date.now(),
+        clock,
+      });
+      devSettings = devSection;
+      if (!settingsCaptured) devSection.register(ipc);
 
       // `pnpm perf --walk` (M1-34): keep the character crossing its surface so a walk can be measured; the core runs it.
       // Created last, right before the teardown that clears it, so no earlier throw can leave it unregistered.
@@ -810,6 +872,7 @@ function main(): void {
         : undefined;
 
       return () => {
+        devSection.dispose();
         chatController.dispose();
         worker.dispose();
         aiTools.dispose();

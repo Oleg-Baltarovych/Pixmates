@@ -6,7 +6,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CHAT_KEEP_HIDDEN_MS, SAY_MAX } from '../../../src/content/ai.ts';
 import { CHAT_BUBBLE } from '../../../src/content/chat.ts';
-import { ChatController, type ChatTurnsPort, type ChatWindowHooks } from '../../../src/main/chat/controller.ts';
+import {
+  ChatController,
+  handoffEventOf,
+  type ChatTurnsPort,
+  type ChatWindowHooks,
+} from '../../../src/main/chat/controller.ts';
+import type { HandoffDraft, TransferResult } from '../../../src/main/companion/handoffs.ts';
 import type { ChatCoreEvent, DipBox } from '../../../src/main/stage/controller.ts';
 import { CHANNEL } from '../../../src/shared/ipc.ts';
 
@@ -72,7 +78,14 @@ function harness() {
             : undefined,
     ),
     dispose: vi.fn(),
+    currentConversation: vi.fn((): number | null | undefined => undefined),
   } satisfies ChatTurnsPort;
+  const drafts = {
+    live: [] as HandoffDraft[],
+    transfer: vi.fn((): TransferResult => ({ ok: true, handoffId: 9 })),
+    cancel: vi.fn(() => true),
+    list: vi.fn((conversation: number | null) => drafts.live.filter((d) => d.conversationId === conversation)),
+  };
   const holdWorker = vi.fn();
   const writeClipboard = vi.fn();
   const openSettings = vi.fn();
@@ -87,6 +100,7 @@ function harness() {
     writeClipboard,
     newId: () => 'tray-1',
     openSettings,
+    drafts,
     log: () => undefined,
   });
   const load = (): void => {
@@ -94,6 +108,7 @@ function harness() {
     hooks?.onLoad();
   };
   const states = () => sent.filter(([channel]) => channel === CHANNEL.chatState).map(([, p]) => p);
+  const handoffs = () => sent.filter(([channel]) => channel === CHANNEL.chatHandoff).map(([, p]) => p);
   return {
     controller,
     window,
@@ -105,6 +120,8 @@ function harness() {
     openSettings,
     load,
     states,
+    handoffs,
+    drafts,
     hooks: () => hooks,
   };
 }
@@ -382,5 +399,73 @@ describe('ChatController requests', () => {
     h.controller.close();
     expect(h.controller.copy({ messageId: 2 })).toEqual({ copied: false });
     expect(h.writeClipboard).not.toHaveBeenCalled();
+  });
+});
+
+describe('ChatController dev companion (M4-16)', () => {
+  const DRAFT = '0b6f3c1e-2a4d-4c8e-9f10-7d2b5a6c8e91';
+  const draft = (conversationId: number | null): HandoffDraft => ({
+    draftId: DRAFT,
+    conversationId,
+    title: 'Fix the date test',
+    body: 'Pin the clock.',
+    tainted: true,
+    createdAt: 1,
+  });
+
+  it('the explain-ci chip starts the explain-ci request (main reads the held failure); other chips stay chips', () => {
+    const h = harness();
+    h.controller.open();
+    h.controller.chip({ requestId: 'r1', chip: 'explain-ci' });
+    h.controller.chip({ requestId: 'r2', chip: 'disk' });
+    expect(h.turns.start.mock.calls).toEqual([
+      ['r1', { kind: 'explain-ci' }],
+      ['r2', { kind: 'chip', chip: 'disk' }],
+    ]);
+  });
+
+  it('transfer and cancel act on the drafts; their answers pass through', () => {
+    const h = harness();
+    expect(h.controller.transferHandoff({ draftId: DRAFT, title: 'T', body: 'B' })).toEqual({ ok: true, handoffId: 9 });
+    expect(h.drafts.transfer).toHaveBeenCalledWith(DRAFT, { title: 'T', body: 'B' });
+    h.drafts.transfer.mockReturnValueOnce({ ok: false, code: 'queue-full' });
+    expect(h.controller.transferHandoff({ draftId: DRAFT, title: 'T', body: 'B' })).toEqual({
+      ok: false,
+      code: 'queue-full',
+    });
+    h.controller.cancelHandoff(DRAFT);
+    expect(h.drafts.cancel).toHaveBeenCalledWith(DRAFT);
+  });
+
+  it('handoff events reach a loaded page only; a (re)load gets the current conversation’s live drafts again', () => {
+    const h = harness();
+    h.controller.handoff({ state: 'taken', handoffId: 3 });
+    expect(h.handoffs()).toEqual([]);
+    h.drafts.live = [draft(7), { ...draft(8), draftId: '1b6f3c1e-2a4d-4c8e-9f10-7d2b5a6c8e91' }];
+    h.turns.currentConversation.mockReturnValue(7);
+    h.controller.open();
+    h.load();
+    expect(h.handoffs()).toEqual([
+      { state: 'draft', draftId: DRAFT, title: 'Fix the date test', body: 'Pin the clock.', tainted: true },
+    ]);
+    h.controller.handoff({ state: 'taken', handoffId: 3 });
+    expect(h.handoffs()).toHaveLength(2);
+  });
+
+  it('maps every draft event to its chat:handoff state', () => {
+    expect(handoffEventOf({ kind: 'draft', draft: draft(null) })).toEqual({
+      state: 'draft',
+      draftId: DRAFT,
+      title: 'Fix the date test',
+      body: 'Pin the clock.',
+      tainted: true,
+    });
+    expect(handoffEventOf({ kind: 'ready', draftId: DRAFT, handoffId: 4 })).toEqual({
+      state: 'ready',
+      draftId: DRAFT,
+      handoffId: 4,
+    });
+    expect(handoffEventOf({ kind: 'cancelled', draftId: DRAFT })).toEqual({ state: 'cancelled', draftId: DRAFT });
+    expect(handoffEventOf({ kind: 'expired', draftId: DRAFT })).toEqual({ state: 'expired', draftId: DRAFT });
   });
 });

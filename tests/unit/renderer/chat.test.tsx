@@ -75,6 +75,11 @@ function fakeApi(initial: ChatState | null = makeState()) {
       stateListeners.add(listener);
       return () => stateListeners.delete(listener);
     },
+    // Handoff cards and notices are M4-17/18: not used by the page yet.
+    transferHandoff: () => Promise.resolve({ ok: false, code: 'forbidden' }),
+    cancelHandoff: record('cancel-handoff'),
+    onNotice: () => () => undefined,
+    onHandoff: () => () => undefined,
   };
   return {
     api,

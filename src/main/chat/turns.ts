@@ -28,7 +28,6 @@
 // - Body: one core `turn` event per phase (thinking → talking with the emotion → done with the action).
 // - `ai:test` probes go through the same worker (`probe` / `probe-result`), each with its own deadline.
 import {
-  BUILTIN_TOOLS,
   CLIPBOARD_MAX,
   CLIPBOARD_PRECUT,
   HISTORY_ROWS_MAX,
@@ -38,9 +37,7 @@ import {
   STREAM_COALESCE_HZ,
   TURN_FAILURES,
   TURN_TIMEOUT_MS,
-  type BuiltinToolId,
   type TurnFailure,
-  type TurnToolId,
 } from '../../content/ai.ts';
 import { NEUTRAL, type AiActionId } from '../../content/ai-actions.ts';
 import { lineCharacterOf, aiLineKey, type AiLineMoment } from '../../content/lines.ts';
@@ -79,6 +76,7 @@ import { AI_WORKER_LIMITS } from '../../shared/limits.ts';
 import {
   CHAT_END_CODES,
   LIMITS,
+  type BubbleChip,
   type ChatChip,
   type ChatState,
   type PayloadOf,
@@ -105,7 +103,7 @@ import type { Settings, SettingsStore } from '../storage/settings.ts';
  */
 export type ChatTrigger =
   | { readonly kind: 'message'; readonly text: string }
-  | { readonly kind: 'chip'; readonly chip: ChatChip }
+  | { readonly kind: 'chip'; readonly chip: BubbleChip }
   | { readonly kind: 'explain-ci' };
 
 /** One core `turn` event (`core/types.ts`): one per phase, never per chunk. */
@@ -211,11 +209,6 @@ type LlmPlan = Extract<TurnPlan, { kind: 'llm' }>;
 /** Without a dev port: every dev feature off. */
 const DEV_OFF: DevOffer = { ciFailure: false, handoff: false, status: false };
 
-/**
- * The tools a `chat:stream` trace line may name today (its contract lists the M2 built-ins); a dev tool's call runs
- * untraced until M4-16 widens the trace contract and M4-18 names them (`chat.trace.tool.*`).
- */
-const hasTraceLine = (tool: TurnToolId): tool is BuiltinToolId => BUILTIN_TOOLS.some((t) => t === tool);
 type Prompt = ReturnType<typeof assemblePrompt>;
 
 /** A model turn in flight. */
@@ -261,14 +254,15 @@ interface Held {
 }
 
 /** The user text a chip sends (also the eval's, `tools/lib/eval-run.ts`). */
+/** The user text of the `explain-ci` chip (stored as the turn's user row, like a chip's). */
+export const EXPLAIN_CI_TEXT: MessageKey = 'chat.chip.explainCi';
+
 export const CHIP_TEXT: Record<ChatChip, MessageKey> = {
   slow: 'chat.chip.slow',
   disk: 'chat.chip.disk',
   'explain-clipboard': 'chat.chip.explain',
+  'explain-ci': EXPLAIN_CI_TEXT,
 };
-
-/** The user text of the `explain-ci` chip (stored as the turn's user row, like a chip's). */
-export const EXPLAIN_CI_TEXT: MessageKey = 'chat.chip.explainCi';
 
 /**
  * The CI facts of a `ciRed` template (ADR 019 §4: plain UI text naming the job and step; the names are the watcher's
@@ -377,6 +371,16 @@ export class ChatTurns {
     return row?.role === 'assistant' ? row.text : undefined;
   }
 
+  /**
+   * The current conversation of the character on stage (its drafts are the bubble's cards): its id, null when the chat
+   * stored none, undefined when there is none (no turn yet, «new chat», another character).
+   */
+  currentConversation(): number | null | undefined {
+    const conversation = this.#conversation;
+    const character = this.#deps.character()?.id;
+    return conversation !== undefined && conversation.character === character ? conversation.id : undefined;
+  }
+
   /** `chat:state.history`: the current conversation as the bubble shows it (text only). */
   history(): ChatState['history'] {
     const id = this.#conversationFor(this.#deps.character()?.id);
@@ -447,13 +451,15 @@ export class ChatTurns {
    * data set of the text the user was shown (`dev` = the dev line was on it), and written only when it changes; a
    * request held for it is then planned afresh (fresh clipboard read and budget verdict). An ack of the plain text while
    * a dev feature is now on still leaves the disclosure needed: the held request is held again and the dev line shown.
+   * The page's `dev` flag is not trusted on its own (M4-15/16 security review): it counts only while a dev feature is on
+   * (main showed the dev line only then), so `dev: true` with every dev feature off stores `v2`, never `v2-dev`.
    */
   ackPrivacy(destination: string, dev: boolean): void {
     const { settings } = this.#deps;
     const { ai } = settings.get();
     const target = targetOf(ai);
     if (target.kind === 'none' || target.destination !== destination || isLoopbackDestination(destination)) return;
-    const disclosureSet = disclosureSetOf(dev);
+    const disclosureSet = disclosureSetOf(dev && devDataOn(settings.get()));
     if (ai.disclosureAck !== destination || !disclosureCovers(ai.disclosureSet, disclosureSet)) {
       try {
         settings.set({ ai: { ...ai, disclosureAck: destination, disclosureSet } });
@@ -945,15 +951,15 @@ export class ChatTurns {
   #toolCall(turn: LiveTurn, call: ToolCallMessage): void {
     const deps = this.#deps;
     turn.startedSteps.add(call.step);
-    // Only the tools the `chat:stream` trace contract lists get a trace line (`hasTraceLine`).
-    const tool = hasTraceLine(call.name) ? call.name : undefined;
-    const traceId = tool !== undefined && turn.traces < LIMITS.tracesMax ? turn.traces++ : undefined;
+    // Every tool a turn may offer has a trace line (M4-16 widened the `chat:stream` trace to `TURN_TOOLS`).
+    const tool = call.name;
+    const traceId = turn.traces < LIMITS.tracesMax ? turn.traces++ : undefined;
     const trace = (
       state: Extract<Stream, { kind: 'trace' }>['state'],
       ms: number | null,
       factId: number | null,
     ): void => {
-      if (traceId === undefined || tool === undefined || this.#current !== turn) return;
+      if (traceId === undefined || this.#current !== turn) return;
       deps.push({
         requestId: turn.requestId,
         kind: 'trace',

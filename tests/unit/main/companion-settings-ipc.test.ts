@@ -1,0 +1,487 @@
+// M4-16 [security]: the settings' «Dev companion» channels in main (`companion/settings-ipc.ts`), driven through the
+// real `IpcRouter` with a fake `ipcMain`: wrong senders and malformed payloads never reach a handler; the rate gates
+// answer `rate-limited`; the token never crosses IPC (masked snippets in every answer, the real snippet only on the
+// clipboard); the repo is stored only by `dev:confirm-repo` after main's own dialog + resolve; `dev:status` is pushed
+// only on a change, only to a live settings window, coalesced.
+import { describe, expect, it, vi } from 'vitest';
+import { IPC_READ_RATE, SETTINGS_WRITE_RATE } from '../../../src/content/ai.ts';
+import { DEV_PROBE_RATE, DEV_STATUS_PUSH_GAP_MS } from '../../../src/content/dev.ts';
+import type { GitCiStatus, GitProbe, RepoConfirm, RepoPick } from '../../../src/main/companion/git-ci.ts';
+import { gitBranchOf } from '../../../src/main/companion/exec.ts';
+import type { CompanionStatus, RotateResult } from '../../../src/main/companion/lifecycle.ts';
+import { createDevSettings, type DevGitCi, type DevSettingsDeps } from '../../../src/main/companion/settings-ipc.ts';
+import { IpcRouter, type IpcMainLike, type SenderRegistry } from '../../../src/main/ipc/handle.ts';
+import type { HandoffListItem } from '../../../src/main/storage/db.ts';
+import { DEFAULT_SETTINGS, type Settings } from '../../../src/main/storage/settings.ts';
+import { TOKEN_MASK } from '../../../src/shared/dev-config.ts';
+import { CHANNEL, IPC, type DevView } from '../../../src/shared/ipc.ts';
+import { WINDOW_ROLES, type WindowRole } from '../../../src/shared/windows.ts';
+
+/** A token-shaped value (entropy 0, as in the other dev tests). */
+const TOKEN = 'a'.repeat(43);
+const PORT = 43_117;
+const REPO_PATH = 'C:\\src\\pixmates';
+const SLUG = 'octo/pixmates';
+
+const URL_OF = (role: WindowRole): string => `app://renderer/${role}/index.html`;
+const ID_OF: Record<WindowRole, number> = { stage: 1, chat: 2, settings: 3, menu: 4 };
+const registry: SenderRegistry = {
+  roleOf: (id) => WINDOW_ROLES.find((role) => ID_OF[role] === id),
+  expectedUrl: URL_OF,
+};
+
+type Listener = (event: unknown, payload: unknown) => unknown;
+
+function fakeIpcMain() {
+  const handlers = new Map<string, Listener>();
+  const ipcMain = {
+    handle: (channel: string, listener: Listener) => handlers.set(channel, listener),
+    on: (channel: string, listener: Listener) => handlers.set(channel, listener),
+    removeHandler: (channel: string) => handlers.delete(channel),
+    removeAllListeners: (channel: string) => handlers.delete(channel),
+  };
+  const call = (channel: string, payload: unknown, role: WindowRole = 'settings', frameUrl = URL_OF(role)) => {
+    const listener = handlers.get(channel);
+    if (!listener) throw new Error(`${channel} is not registered`);
+    return listener({ sender: { id: ID_OF[role] }, senderFrame: { url: frameUrl, parent: null } }, payload);
+  };
+  // The fake implements only what IpcRouter calls; Electron's IpcMain overloads and event types are much wider.
+  return { ipcMain: ipcMain as unknown as IpcMainLike, handlers, call };
+}
+
+/** A watcher fake: resolve holds the pick, confirm stores only that held pick (the real rules: git-ci tests). */
+function fakeGitCi(settings: { get(): Settings; set(change: Partial<Settings>): void }) {
+  let pending: { path: string; slug: string } | null = null;
+  const status: { value: GitCiStatus } = { value: { watching: false, gh: 'unknown', issue: null } };
+  const probe: { value: GitProbe } = { value: { kind: 'ok', branch: null, dirty: 0 } };
+  const resolveAnswer: { value: RepoPick | null } = { value: null };
+  const ci = {
+    sync: vi.fn(),
+    status: () => status.value,
+    checkGh: vi.fn(() => {
+      status.value = { ...status.value, gh: 'ok' };
+      return Promise.resolve(status.value.gh);
+    }),
+    probe: vi.fn(() => Promise.resolve(probe.value)),
+    resolveRepo: vi.fn((path: string): Promise<RepoPick> => {
+      const answer = resolveAnswer.value ?? { ok: true, repo: { path, slug: SLUG } };
+      pending = answer.ok ? answer.repo : null;
+      return Promise.resolve(answer);
+    }),
+    confirmRepo: vi.fn((): RepoConfirm => {
+      const held = pending;
+      pending = null;
+      if (held === null) return { ok: false, code: 'no-pending' };
+      settings.set({ dev: { ...settings.get().dev, repo: held } });
+      return { ok: true, repo: held };
+    }),
+    clearRepo: vi.fn(() => {
+      pending = null;
+      settings.set({ dev: { ...settings.get().dev, repo: null } });
+    }),
+  } satisfies DevGitCi;
+  return { ci, status, probe, resolveAnswer };
+}
+
+function rig(dev: Partial<Settings['dev']> = {}, over: Partial<DevSettingsDeps> = {}) {
+  let stored: Settings = { ...DEFAULT_SETTINGS, dev: { ...DEFAULT_SETTINGS.dev, ...dev } };
+  const settings = {
+    get: () => stored,
+    set: (change: Partial<Settings>) => {
+      stored = { ...stored, ...change };
+    },
+  };
+  let server: CompanionStatus = { kind: 'listening', port: PORT };
+  let epoch = 0;
+  let token = TOKEN;
+  const companion = {
+    status: () => server,
+    sync: vi.fn(() => {
+      const { hooks, mcp } = stored.dev;
+      server = hooks || mcp ? { kind: 'listening', port: PORT } : { kind: 'off' };
+      return Promise.resolve(server);
+    }),
+    newPort: vi.fn(() => {
+      epoch += 1;
+      token = 'b'.repeat(43);
+      return Promise.resolve(server);
+    }),
+    rotateToken: vi.fn((): RotateResult => {
+      epoch += 1;
+      token = 'c'.repeat(43);
+      return { ok: true };
+    }),
+    config: () => (server.kind === 'listening' ? { port: server.port, token } : null),
+    configEpoch: () => epoch,
+  };
+  const git = fakeGitCi(settings);
+  const queue: HandoffListItem[] = [
+    { id: 1, title: 'Fix the date test', createdAt: 1_000, tainted: true, status: 'ready' },
+    { id: 2, title: 'Old one', createdAt: 900, tainted: false, status: 'taken' },
+  ];
+  const handoffs = {
+    listForSettings: () => queue,
+    withdraw: vi.fn((id: number) => {
+      const row = queue.find((item) => item.id === id && item.status === 'ready');
+      if (row === undefined) return false;
+      queue.splice(queue.indexOf(row), 1, { ...row, status: 'withdrawn' });
+      return true;
+    }),
+  };
+  const clipboard: string[] = [];
+  const pushed: DevView[] = [];
+  const withdrawn: number[] = [];
+  const devChanged = vi.fn();
+  const timers: { run: () => void; ms: number; cancelled: boolean }[] = [];
+  let ms = 0;
+  let lastEventAt: number | null = null;
+  let hasWindow = true;
+  let folder: string | null = REPO_PATH;
+  const deps: DevSettingsDeps = {
+    settings,
+    secrets: { devTokenState: () => 'available' },
+    companion,
+    gitCi: () => git.ci,
+    handoffs,
+    pickFolder: () => Promise.resolve(folder),
+    writeClipboard: (text) => clipboard.push(text),
+    lastEventAt: () => lastEventAt,
+    devChanged,
+    withdrawn: (id) => withdrawn.push(id),
+    push: (view) => pushed.push(view),
+    hasWindow: () => hasWindow,
+    now: () => 2_000,
+    clock: () => ms,
+    schedule: (run, delay) => {
+      const timer = { run, ms: delay, cancelled: false };
+      timers.push(timer);
+      return () => {
+        timer.cancelled = true;
+      };
+    },
+    ...over,
+  };
+  const section = createDevSettings(deps);
+  const fake = fakeIpcMain();
+  section.register(new IpcRouter(fake.ipcMain, registry));
+  const data = async (channel: string, payload: unknown = {}): Promise<unknown> => {
+    const answer = (await fake.call(channel, payload)) as { ok: boolean; data?: unknown; code?: string };
+    if (!answer.ok) throw new Error(`${channel}: ${String(answer.code)}`);
+    return answer.data;
+  };
+  return {
+    ...fake,
+    data,
+    section,
+    settings,
+    companion,
+    git,
+    handoffs,
+    clipboard,
+    pushed,
+    withdrawn,
+    devChanged,
+    timers,
+    advance: (by: number) => {
+      ms += by;
+    },
+    setEvent: (at: number) => {
+      lastEventAt = at;
+    },
+    setWindow: (value: boolean) => {
+      hasWindow = value;
+    },
+    setFolder: (value: string | null) => {
+      folder = value;
+    },
+    setServer: (value: CompanionStatus) => {
+      server = value;
+    },
+  };
+}
+
+const DEV_CHANNELS = Object.keys(IPC).filter((name) => name.startsWith('dev:') || name.startsWith('handoff:'));
+const SAMPLES: Record<string, unknown> = {
+  [CHANNEL.devGet]: {},
+  [CHANNEL.devSet]: { hooks: true },
+  [CHANNEL.devCopy]: { snippet: 'hooks' },
+  [CHANNEL.devRotateToken]: {},
+  [CHANNEL.devNewPort]: {},
+  [CHANNEL.devPickRepo]: {},
+  [CHANNEL.devConfirmRepo]: {},
+  [CHANNEL.devClearRepo]: {},
+  [CHANNEL.devCheckGh]: {},
+  [CHANNEL.handoffWithdraw]: { id: 1 },
+};
+
+describe('registration and senders [security]', () => {
+  it('registers every renderer → main dev channel, nothing else', () => {
+    const { handlers } = rig();
+    const expected = DEV_CHANNELS.filter((name) => IPC[name as keyof typeof IPC].kind !== 'event');
+    expect([...handlers.keys()].sort()).toEqual(expected.sort());
+    expect(Object.keys(SAMPLES).sort()).toEqual(expected.sort());
+  });
+
+  it.each(Object.entries(SAMPLES))(
+    '%s: refused from the chat, stage and menu windows and a foreign page; nothing acts',
+    async (channel, payload) => {
+      const r = rig({ hooks: true, mcp: true });
+      for (const role of ['chat', 'stage', 'menu'] as const) {
+        expect(await r.call(channel, payload, role), role).toEqual({ ok: false, code: 'forbidden' });
+      }
+      expect(await r.call(channel, payload, 'settings', 'https://evil.example/')).toEqual({
+        ok: false,
+        code: 'forbidden',
+      });
+      expect(r.clipboard).toEqual([]);
+      expect(r.companion.sync).not.toHaveBeenCalled();
+      expect(r.companion.rotateToken).not.toHaveBeenCalled();
+      expect(r.git.ci.resolveRepo).not.toHaveBeenCalled();
+      expect(r.handoffs.withdraw).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('the token never crosses IPC [security]', () => {
+  it('dev:get shows masked snippets; no answer of any channel holds the token', async () => {
+    const r = rig({ hooks: true, mcp: true });
+    const view = (await r.data(CHANNEL.devGet)) as DevView;
+    expect(view.snippets.kind).toBe('ready');
+    if (view.snippets.kind !== 'ready') return;
+    expect(view.snippets.hooks).toContain(`Bearer ${TOKEN_MASK}`);
+    expect(view.snippets.mcpAdd).toContain(`Bearer ${TOKEN_MASK}`);
+    const answers: unknown[] = [];
+    for (const [channel, payload] of Object.entries(SAMPLES)) answers.push(await r.call(channel, payload));
+    const text = JSON.stringify(answers);
+    for (const token of ['a', 'b', 'c'].map((c) => c.repeat(43))) expect(text).not.toContain(token);
+  });
+
+  it('dev:copy writes the real snippet to the clipboard and answers only ok', async () => {
+    const r = rig({ hooks: true, mcp: true });
+    expect(await r.data(CHANNEL.devCopy, { snippet: 'mcp-add' })).toEqual({ ok: true });
+    expect(await r.data(CHANNEL.devCopy, { snippet: 'hooks' })).toEqual({ ok: true });
+    expect(r.clipboard).toHaveLength(2);
+    expect(r.clipboard[0]).toBe(
+      `claude mcp add --transport http pixmates http://127.0.0.1:${String(PORT)}/mcp --scope user ` +
+        `--header "Authorization: Bearer ${TOKEN}"`,
+    );
+    expect(r.clipboard[1]).toContain(`"Authorization": "Bearer ${TOKEN}"`);
+    expect(r.clipboard[1]).toContain(`http://127.0.0.1:${String(PORT)}/hook/stop`);
+  });
+
+  it('dev:copy while nothing listens copies nothing', async () => {
+    const r = rig();
+    r.setServer({ kind: 'port-busy' });
+    expect(await r.data(CHANNEL.devCopy, { snippet: 'hooks' })).toEqual({ ok: false, code: 'not-listening' });
+    expect(r.clipboard).toEqual([]);
+    expect(((await r.data(CHANNEL.devGet)) as DevView).snippets).toEqual({ kind: 'no-token' });
+  });
+});
+
+describe('copy the configs again', () => {
+  it('copyAgain after a rotation or a new port until each enabled feature’s snippet is copied', async () => {
+    const r = rig({ hooks: true, mcp: true });
+    expect(((await r.data(CHANNEL.devGet)) as DevView).copyAgain).toBe(false);
+    expect(await r.data(CHANNEL.devRotateToken)).toMatchObject({ ok: true, view: { copyAgain: true } });
+    await r.data(CHANNEL.devCopy, { snippet: 'hooks' });
+    expect(((await r.data(CHANNEL.devGet)) as DevView).copyAgain).toBe(true);
+    await r.data(CHANNEL.devCopy, { snippet: 'mcp-add' });
+    expect(((await r.data(CHANNEL.devGet)) as DevView).copyAgain).toBe(false);
+    expect(await r.data(CHANNEL.devNewPort)).toMatchObject({ copyAgain: true });
+    // MCP off: only the hooks snippet matters.
+    await r.data(CHANNEL.devSet, { mcp: false });
+    await r.data(CHANNEL.devCopy, { snippet: 'hooks' });
+    expect(((await r.data(CHANNEL.devGet)) as DevView).copyAgain).toBe(false);
+  });
+});
+
+describe('features', () => {
+  it('dev:set stores the change, syncs the listener and the watcher, tells the chat and answers the view', async () => {
+    const r = rig();
+    const view = (await r.data(CHANNEL.devSet, { mcp: true, ci: true })) as DevView;
+    expect(r.settings.get().dev).toMatchObject({ hooks: false, mcp: true, ci: true, notices: false });
+    expect(r.companion.sync).toHaveBeenCalledOnce();
+    expect(r.git.ci.sync).toHaveBeenCalledOnce();
+    expect(r.devChanged).toHaveBeenCalledOnce();
+    expect(view).toMatchObject({ mcp: true, ci: true, server: { kind: 'listening', port: PORT } });
+    await r.data(CHANNEL.devSet, { mcp: false });
+    expect(r.companion.status()).toEqual({ kind: 'off' });
+  });
+
+  it('dev:set refuses an empty change and a port / repo field before acting', async () => {
+    const r = rig();
+    for (const bad of [{}, { port: 1 }, { repo: null }, { hooks: 1 }]) {
+      expect(await r.call(CHANNEL.devSet, bad)).toEqual({ ok: false, code: 'invalid' });
+    }
+    expect(r.companion.sync).not.toHaveBeenCalled();
+  });
+
+  it('dev:get probes the repo only while CI is on and shows its branch or issue', async () => {
+    const r = rig({ repo: { path: REPO_PATH, slug: SLUG } });
+    expect(((await r.data(CHANNEL.devGet)) as DevView).repo).toEqual({ path: REPO_PATH, slug: SLUG });
+    expect(r.git.ci.probe).not.toHaveBeenCalled();
+    await r.data(CHANNEL.devSet, { ci: true });
+    r.git.probe.value = { kind: 'ok', branch: gitBranchOf('feat/m4'), dirty: 3 };
+    expect(((await r.data(CHANNEL.devGet)) as DevView).repo).toEqual({
+      path: REPO_PATH,
+      slug: SLUG,
+      branch: 'feat/m4',
+    });
+    r.git.probe.value = { kind: 'error', code: 'unsupported-repo' };
+    expect(await r.data(CHANNEL.devGet)).toMatchObject({ issue: 'unsupported-repo', repo: { path: REPO_PATH } });
+  });
+
+  it('dev:check-gh runs gh auth status and answers the view', async () => {
+    const r = rig();
+    expect(await r.data(CHANNEL.devCheckGh)).toMatchObject({ gh: 'ok' });
+    expect(r.git.ci.checkGh).toHaveBeenCalledOnce();
+  });
+
+  it('rotate refusals pass the code on; no view', async () => {
+    const r = rig({ hooks: true });
+    r.companion.rotateToken.mockReturnValueOnce({ ok: false, code: 'locked' });
+    expect(await r.data(CHANNEL.devRotateToken)).toEqual({ ok: false, code: 'locked' });
+  });
+
+  it('only ready handoffs are listed, without bodies', async () => {
+    const r = rig();
+    expect(((await r.data(CHANNEL.devGet)) as DevView).handoffs).toEqual([
+      { id: 1, title: 'Fix the date test', createdAt: 1_000, tainted: true },
+    ]);
+  });
+});
+
+describe('repo pick: main’s dialog, resolve, then the user’s confirmation [security]', () => {
+  it('pick resolves the folder main’s dialog gave and stores nothing; confirm stores that pick', async () => {
+    const r = rig({ ci: true });
+    expect(await r.data(CHANNEL.devPickRepo)).toEqual({ ok: true, repo: { path: REPO_PATH, slug: SLUG } });
+    expect(r.git.ci.resolveRepo).toHaveBeenCalledWith(REPO_PATH);
+    expect(r.settings.get().dev.repo).toBeNull();
+    expect(await r.data(CHANNEL.devConfirmRepo)).toMatchObject({
+      ok: true,
+      view: { repo: { path: REPO_PATH, slug: SLUG } },
+    });
+    expect(r.settings.get().dev.repo).toEqual({ path: REPO_PATH, slug: SLUG });
+  });
+
+  it('the page cannot name a folder or a slug, and cannot confirm without a pick', async () => {
+    const r = rig({ ci: true });
+    expect(await r.call(CHANNEL.devPickRepo, { path: 'C:\\evil' })).toEqual({ ok: false, code: 'invalid' });
+    expect(await r.call(CHANNEL.devConfirmRepo, { path: 'C:\\evil', slug: 'evil/repo' })).toEqual({
+      ok: false,
+      code: 'invalid',
+    });
+    expect(await r.data(CHANNEL.devConfirmRepo)).toEqual({ ok: false, code: 'no-pending' });
+    expect(r.git.ci.resolveRepo).not.toHaveBeenCalled();
+    expect(r.settings.get().dev.repo).toBeNull();
+  });
+
+  it('a cancelled dialog resolves nothing; a refused folder passes its code on and leaves nothing to confirm', async () => {
+    const r = rig({ ci: true });
+    r.setFolder(null);
+    expect(await r.data(CHANNEL.devPickRepo)).toEqual({ ok: false, code: 'cancelled' });
+    expect(r.git.ci.resolveRepo).not.toHaveBeenCalled();
+    r.setFolder(REPO_PATH);
+    r.git.resolveAnswer.value = { ok: false, code: 'not-repo' };
+    expect(await r.data(CHANNEL.devPickRepo)).toEqual({ ok: false, code: 'not-repo' });
+    expect(await r.data(CHANNEL.devConfirmRepo)).toEqual({ ok: false, code: 'no-pending' });
+  });
+
+  it('a second pick while the dialog is open answers busy', async () => {
+    let open: (path: string | null) => void = () => undefined;
+    const r = rig({ ci: true }, { pickFolder: () => new Promise((resolve) => (open = resolve)) });
+    const first = r.call(CHANNEL.devPickRepo, {});
+    await Promise.resolve();
+    expect(await r.call(CHANNEL.devPickRepo, {})).toEqual({ ok: true, data: { ok: false, code: 'busy' } });
+    open(REPO_PATH);
+    expect(await first).toEqual({ ok: true, data: { ok: true, repo: { path: REPO_PATH, slug: SLUG } } });
+  });
+
+  it('dev:clear-repo forgets the repo', async () => {
+    const r = rig({ ci: true, repo: { path: REPO_PATH, slug: SLUG } });
+    expect(await r.data(CHANNEL.devClearRepo)).toMatchObject({ repo: null });
+    expect(r.git.ci.clearRepo).toHaveBeenCalledOnce();
+  });
+});
+
+describe('handoff:withdraw', () => {
+  it('withdraws a ready row and tells the chat; a row that is not ready changes nothing', async () => {
+    const r = rig();
+    expect(await r.data(CHANNEL.handoffWithdraw, { id: 1 })).toEqual({ withdrawn: true });
+    expect(r.withdrawn).toEqual([1]);
+    expect(await r.data(CHANNEL.handoffWithdraw, { id: 2 })).toEqual({ withdrawn: false });
+    expect(r.withdrawn).toEqual([1]);
+    expect(((await r.data(CHANNEL.devGet)) as DevView).handoffs).toEqual([]);
+  });
+});
+
+describe('rate gates', () => {
+  it.each([
+    [CHANNEL.devGet, {}, IPC_READ_RATE.burst],
+    [CHANNEL.devSet, { notices: true }, SETTINGS_WRITE_RATE.burst],
+    [CHANNEL.devCheckGh, {}, DEV_PROBE_RATE.burst],
+  ] as const)('%s: past its burst → rate-limited', async (channel, payload, burst) => {
+    const r = rig();
+    for (let i = 0; i < burst; i++) expect(await r.call(channel, payload)).toMatchObject({ ok: true });
+    expect(await r.call(channel, payload)).toEqual({ ok: false, code: 'rate-limited' });
+  });
+
+  it('pick and check-gh share one budget (each runs git / gh)', async () => {
+    const r = rig({ ci: true });
+    for (let i = 0; i < DEV_PROBE_RATE.burst; i++) await r.call(CHANNEL.devPickRepo, {});
+    expect(await r.call(CHANNEL.devCheckGh, {})).toEqual({ ok: false, code: 'rate-limited' });
+  });
+});
+
+describe('dev:status pushes', () => {
+  it('nothing without a settings window; then one push per change, none when nothing changed', () => {
+    const r = rig({ hooks: true });
+    r.setWindow(false);
+    r.section.changed();
+    expect(r.pushed).toEqual([]);
+    r.setWindow(true);
+    r.section.changed();
+    expect(r.pushed).toHaveLength(1);
+    expect(IPC[CHANNEL.devStatus].payload.safeParse(r.pushed[0]).success).toBe(true);
+    r.advance(DEV_STATUS_PUSH_GAP_MS);
+    r.section.changed();
+    expect(r.pushed).toHaveLength(1);
+    expect(r.timers).toEqual([]);
+  });
+
+  it('a burst within the gap arms one trailing push with the latest view', () => {
+    const r = rig({ hooks: true });
+    r.setEvent(10);
+    r.section.changed();
+    r.setEvent(20);
+    r.section.changed();
+    r.setEvent(30);
+    r.section.changed();
+    expect(r.pushed.map((v) => v.lastEventAt)).toEqual([10]);
+    expect(r.timers).toHaveLength(1);
+    expect(r.timers[0]?.ms).toBe(DEV_STATUS_PUSH_GAP_MS);
+    r.advance(DEV_STATUS_PUSH_GAP_MS);
+    r.timers[0]?.run();
+    expect(r.pushed.map((v) => v.lastEventAt)).toEqual([10, 30]);
+  });
+
+  it('an answer counts as sent: a change after it pushes only what differs', async () => {
+    const r = rig({ hooks: true });
+    await r.data(CHANNEL.devGet);
+    r.section.changed();
+    expect(r.pushed).toEqual([]);
+  });
+
+  it('dispose cancels the trailing push; later changes push nothing', () => {
+    const r = rig({ hooks: true });
+    r.setEvent(1);
+    r.section.changed();
+    r.setEvent(2);
+    r.section.changed();
+    r.section.dispose();
+    expect(r.timers[0]?.cancelled).toBe(true);
+    r.advance(DEV_STATUS_PUSH_GAP_MS);
+    r.section.changed();
+    expect(r.pushed).toHaveLength(1);
+  });
+});

@@ -302,8 +302,9 @@ export interface NewHandoff {
 export type InsertHandoffResult =
   { readonly ok: true; readonly id: number } | { readonly ok: false; readonly code: 'queue-full' | 'not-stored' };
 
-/** What `get_handoff` hands over (companion `HandoffTake`). */
+/** What `get_handoff` hands over (companion `HandoffTake`) and its row id (the chat's card, `chat:handoff taken`). */
 export interface TakenHandoff {
+  readonly id: number;
   readonly title: string;
   readonly body: string;
   /** Epoch ms. */
@@ -416,7 +417,13 @@ const handoffBody = z.string().min(1).max(HANDOFF_BODY_MAX);
 const newHandoffSchema = z.object({ title: handoffTitle, body: handoffBody, tainted: z.boolean() }).strict();
 /** `tainted` as stored: INTEGER 0 / 1 (CHECK). */
 const storedFlag = z.union([z.literal(0), z.literal(1)]).transform((flag) => flag === 1);
-const takenRowSchema = z.object({ title: handoffTitle, body: handoffBody, createdAt: stamp, tainted: storedFlag });
+const takenRowSchema = z.object({
+  id: rowId,
+  title: handoffTitle,
+  body: handoffBody,
+  createdAt: stamp,
+  tainted: storedFlag,
+});
 const handoffListRowSchema = z.object({
   id: rowId,
   title: handoffTitle,
@@ -861,7 +868,7 @@ export function openDb({ dir, log, now }: DbOptions): Db {
                  SELECT id FROM handoffs WHERE status = 'ready' AND created_at > ?
                  ORDER BY created_at, id LIMIT 1
                )
-               RETURNING title, body, created_at AS createdAt, tainted`,
+               RETURNING id, title, body, created_at AS createdAt, tainted`,
             )
             .get(at.data, at.data - HANDOFF_TTL_MS);
         });

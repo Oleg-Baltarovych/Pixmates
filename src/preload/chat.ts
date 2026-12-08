@@ -33,6 +33,12 @@ const chat: ChatApi = {
   },
   onStream: (listener) => subscribe(CHANNEL.chatStream, listener),
   onState: (listener) => subscribe(CHANNEL.chatState, listener),
+  transferHandoff: (draftId, title, body) => ipcRenderer.invoke(CHANNEL.chatHandoffTransfer, { draftId, title, body }),
+  cancelHandoff: (draftId) => {
+    ipcRenderer.send(CHANNEL.chatHandoffCancel, { draftId });
+  },
+  onNotice: (listener) => subscribe(CHANNEL.chatNotice, listener),
+  onHandoff: (listener) => subscribe(CHANNEL.chatHandoff, listener),
 };
 
 const api: ChatWindowApi = {

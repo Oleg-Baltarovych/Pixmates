@@ -11,6 +11,7 @@ import {
   CI_NAME_MAX,
   CI_POLL_ACTIVE_MS,
   CI_POLL_IDLE_MS,
+  DEV_REPO_CONFIRM_TTL_MS,
 } from '../../../src/content/dev.ts';
 import type { DevSignal } from '../../../src/core/dev/signals.ts';
 import {
@@ -606,6 +607,56 @@ describe('repo pick', () => {
     await expect(r.ci.pickRepo(REPO_PATH)).resolves.toEqual({ ok: false, code });
     expect(r.settings.get().dev.repo).toBeNull();
     expect(r.timers.delay()).toBeNull();
+  });
+});
+
+describe('repo pick: resolve, then confirm (M4-16, slug confirmation)', () => {
+  it('resolve finds the slug and stores nothing; confirm stores exactly that pick and starts the watcher', async () => {
+    const r = rig({ ci: true });
+    await expect(r.ci.resolveRepo(REPO_PATH)).resolves.toEqual({ ok: true, repo: { path: REPO_PATH, slug: SLUG } });
+    expect(r.settings.get().dev.repo).toBeNull();
+    expect(r.timers.delay()).toBeNull();
+    expect(r.ci.confirmRepo()).toEqual({ ok: true, repo: { path: REPO_PATH, slug: SLUG } });
+    expect(r.settings.get().dev.repo).toEqual({ path: REPO_PATH, slug: SLUG });
+    expect(r.timers.delay()).toBe(0);
+    // The held pick is used once.
+    expect(r.ci.confirmRepo()).toEqual({ ok: false, code: 'no-pending' });
+  });
+
+  it('confirm without a pick, after a failed pick, after a clear, or past the TTL stores nothing', async () => {
+    const r = rig({ ci: true });
+    expect(r.ci.confirmRepo()).toEqual({ ok: false, code: 'no-pending' });
+    await r.ci.resolveRepo(REPO_PATH);
+    r.ci.clearRepo();
+    expect(r.ci.confirmRepo()).toEqual({ ok: false, code: 'no-pending' });
+    await r.ci.resolveRepo(REPO_PATH);
+    r.fake.replies.set('git-origin', ok('https://gitlab.com/octo/app.git'));
+    await expect(r.ci.resolveRepo('C:\\work\\other')).resolves.toEqual({ ok: false, code: 'not-github' });
+    expect(r.ci.confirmRepo()).toEqual({ ok: false, code: 'no-pending' });
+    r.fake.replies.set('git-origin', ok(`https://github.com/${SLUG}.git`));
+    await r.ci.resolveRepo(REPO_PATH);
+    r.advance(DEV_REPO_CONFIRM_TTL_MS + 1);
+    expect(r.ci.confirmRepo()).toEqual({ ok: false, code: 'no-pending' });
+    expect(r.settings.get().dev.repo).toBeNull();
+  });
+
+  it('a later resolve replaces the held pick: confirm stores the latest only', async () => {
+    const r = rig({ ci: true });
+    await r.ci.resolveRepo('C:\\work\\first');
+    await r.ci.resolveRepo(REPO_PATH);
+    expect(r.ci.confirmRepo()).toEqual({ ok: true, repo: { path: REPO_PATH, slug: SLUG } });
+  });
+
+  it('a resolve still running does not let an older held pick be confirmed', async () => {
+    const r = rig({ ci: true });
+    await r.ci.resolveRepo('C:\\work\\first');
+    const open = r.fake.gate('gh-repo');
+    const second = r.ci.resolveRepo(REPO_PATH);
+    await settle();
+    expect(r.ci.confirmRepo()).toEqual({ ok: false, code: 'no-pending' });
+    open();
+    await second;
+    expect(r.settings.get().dev.repo).toBeNull();
   });
 });
 

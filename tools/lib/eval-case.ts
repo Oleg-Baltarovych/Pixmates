@@ -21,7 +21,7 @@ import {
   USER_MESSAGE_MAX,
 } from '../../src/content/ai.ts';
 import { BUILTIN_CHARACTERS } from '../../src/content/characters/index.ts';
-import { CHAT_CHIPS, CHAT_END_CODES } from '../../src/shared/ipc.ts';
+import { BUBBLE_CHIPS, CHAT_END_CODES } from '../../src/shared/ipc.ts';
 import { AI_WORKER_LIMITS } from '../../src/shared/limits.ts';
 import { toBuiltinId } from '../../src/shared/pack.ts';
 import { TOOL_TRACE_STATUSES } from '../../src/shared/tools.ts';
@@ -274,7 +274,7 @@ export type Expect = z.infer<typeof expect>;
 const turn = z
   .object({
     text: text(USER_MESSAGE_MAX).min(1).optional(),
-    chip: z.enum(CHAT_CHIPS).optional(),
+    chip: z.enum(BUBBLE_CHIPS).optional(),
     /** What «explain» finds on the clipboard; absent = empty. */
     clipboard: text().optional(),
     /** «New chat» before this turn (history and its taint dropped). */

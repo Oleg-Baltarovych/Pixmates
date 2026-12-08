@@ -243,6 +243,43 @@ describe('companion lifecycle', () => {
     expect(tokenReads).toBe(1);
   });
 
+  it('config (main-only, for «Copy»): the live port and token while listening, null otherwise (M4-16)', async () => {
+    expect(companion.config()).toBeNull();
+    enable({ mcp: true });
+    const port = portOf(await companion.sync());
+    expect(companion.config()).toEqual({ port, token: TEST_TOKEN });
+    companion.rotateToken();
+    expect(companion.config()).toEqual({ port, token: OTHER_TOKEN });
+    enable({ mcp: false });
+    await companion.sync();
+    expect(companion.config()).toBeNull();
+  });
+
+  it('configEpoch grows on a replaced token, a rotation and a new port; not on a first token or a restart', async () => {
+    enable({ hooks: true });
+    await companion.sync();
+    expect(companion.configEpoch()).toBe(0);
+    enable({ hooks: false });
+    await companion.sync();
+    enable({ hooks: true });
+    await companion.sync();
+    expect(companion.configEpoch()).toBe(0);
+    companion.rotateToken();
+    expect(companion.configEpoch()).toBe(1);
+    await companion.newPort();
+    expect(companion.configEpoch()).toBe(2);
+    rotation = { ok: false, code: 'write-failed' };
+    expect(companion.rotateToken()).toEqual({ ok: false, code: 'write-failed' });
+    expect(companion.configEpoch()).toBe(2);
+  });
+
+  it('a token replaced at start counts as a config change (copy the configs again)', async () => {
+    tokenRead = { ok: true, token: TEST_TOKEN, replaced: true };
+    enable({ hooks: true });
+    await companion.sync();
+    expect(companion.configEpoch()).toBe(1);
+  });
+
   it('close stops the listener and later syncs stay off', async () => {
     enable({ hooks: true });
     const port = portOf(await companion.sync());

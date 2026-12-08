@@ -13,7 +13,7 @@ import { useStore } from 'zustand';
 import { USER_MESSAGE_MAX } from '../../content/ai.ts';
 import { isMessageKey, type Locale, type MessageKey, type Translate } from '../../i18n/translator.ts';
 import type { ChatChip, ChatState, PayloadOf } from '../../shared/ipc.ts';
-import { CHAT_CHIPS } from '../../shared/ipc.ts';
+import { BUBBLE_CHIPS } from '../../shared/ipc.ts';
 import { BUILTIN_PREFIX } from '../../shared/pack.ts';
 import { cx } from '../shared/cx.ts';
 import { Icon } from '../shared/icons.tsx';
@@ -44,6 +44,7 @@ const CHIP_LABEL: Record<ChatChip, MessageKey> = {
   slow: 'chat.chip.slow',
   disk: 'chat.chip.disk',
   'explain-clipboard': 'chat.chip.explain',
+  'explain-ci': 'chat.chip.explainCi',
 };
 
 const END_LABEL: Record<EndCode, MessageKey> = {
@@ -96,13 +97,16 @@ const END_SETTINGS: Record<EndCode, boolean> = {
   budget: true,
 };
 
-/** A readable name per built-in tool; the raw id stays in the tooltip. */
+/** A readable name per tool a turn may offer (the dev tools too, M4-16); the raw id stays in the tooltip. */
 const TOOL_LABEL: Record<TraceLine['tool'], MessageKey> = {
   get_system_summary: 'chat.tool.get_system_summary',
   get_top_processes: 'chat.tool.get_top_processes',
   get_disk_usage: 'chat.tool.get_disk_usage',
   get_network_status: 'chat.tool.get_network_status',
   remember_fact: 'chat.tool.remember_fact',
+  get_dev_status: 'chat.tool.get_dev_status',
+  get_ci_failure: 'chat.tool.get_ci_failure',
+  draft_handoff: 'chat.tool.draft_handoff',
 };
 
 const DISABLED_LABEL: Record<DisabledReason, MessageKey> = {
@@ -559,7 +563,7 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
         </p>
 
         <div role="group" aria-label={t('chat.chips')} className={styles.chips}>
-          {CHAT_CHIPS.map((chip) => (
+          {BUBBLE_CHIPS.map((chip) => (
             <button
               key={chip}
               type="button"
