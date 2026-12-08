@@ -16,12 +16,12 @@ import { PROVIDER_PRESETS, structuredMode, type PresetId } from '../../src/conte
 import { DEFAULT_LAYER, DEFAULT_SIZE_PRESET } from '../../src/content/stage.ts';
 import { localDay } from '../../src/core/clock.ts';
 import { createTranslator, isMessageKey } from '../../src/i18n/translator.ts';
-import { createToolHost, type ToolHandled } from '../../src/main/ai-host/tools.ts';
+import { createToolHost, type DevToolDeps, type ToolHandled } from '../../src/main/ai-host/tools.ts';
 import { createUsageMeter, stepCostMicroUsd } from '../../src/main/ai-host/usage.ts';
 import { buildModel, type ModelInstance } from '../../src/main/ai/providers.ts';
 import { createTurnRunner } from '../../src/main/ai/service.ts';
 import { createWorkerLoop } from '../../src/main/ai/worker.ts';
-import { CHIP_TEXT, ChatTurns, type ChatTrigger } from '../../src/main/chat/turns.ts';
+import { CHIP_TEXT, ChatTurns, EXPLAIN_CI_TEXT, type ChatTrigger } from '../../src/main/chat/turns.ts';
 import { cleanName, type SystemReader, type TopBy, type TopProcesses } from '../../src/main/sensors/system.ts';
 import { openDb, type Db } from '../../src/main/storage/db.ts';
 import type { KeyRead } from '../../src/main/storage/secrets.ts';
@@ -52,6 +52,21 @@ export function nativeModelsOf(provider: EvalProvider): readonly string[] | unde
   if (provider.kind !== 'ollama' || provider.structured === undefined) return undefined;
   return provider.structured === 'native' ? [provider.model.toLowerCase()] : [];
 }
+
+/**
+ * The dev companion off (M4-15): the harness's chat has no dev port, so no turn offers a dev tool; a call of one is
+ * refused by the plan's offered set before any of these runs. CI / handoff fixtures arrive with M4-21.
+ */
+const DEV_OFF: DevToolDeps = {
+  ciFailure: () => Promise.resolve(null),
+  status: () =>
+    Promise.resolve({
+      hooks: { on: false, lastEvent: null, minutesAgo: null },
+      git: { repo: false, branch: null, dirty: null },
+      ci: { on: false, watching: false, red: false },
+    }),
+  drafts: { create: () => ({ ok: false, code: 'disabled' }), cancel: () => false },
+};
 
 /** A fake key for the mock's cloud preset: it never leaves the process (the scripted model makes no request). */
 const MOCK_KEY = 'eval-mock-key';
@@ -324,7 +339,13 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
         }),
     });
 
-    const host = createToolHost({ reader: fakeReader(c.setup.system), memory: db, wallNow: () => now, log });
+    const host = createToolHost({
+      reader: fakeReader(c.setup.system),
+      memory: db,
+      wallNow: () => now,
+      log,
+      dev: DEV_OFF,
+    });
     cleanups.push(() => {
       host.dispose();
     });
@@ -480,7 +501,10 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
         tools: answers.slice(answersFrom),
         usage,
         costMicroUsd: usage.reduce((sum, u) => sum + stepCostMicroUsd(target.preset, u.usage), 0),
-        userText: trigger.kind === 'message' ? trigger.text : t(CHIP_TEXT[trigger.chip]),
+        userText:
+          trigger.kind === 'message'
+            ? trigger.text
+            : t(trigger.kind === 'chip' ? CHIP_TEXT[trigger.chip] : EXPLAIN_CI_TEXT),
         clipboard: turn.clipboard ?? '',
         facts,
         factsSaved: factTexts().length - facts.length,

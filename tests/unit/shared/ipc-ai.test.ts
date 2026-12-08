@@ -55,10 +55,11 @@ describe('type parity with main (M2-17)', () => {
     expectTypeOf<(typeof CHAT_SIDE_VALUES)[number]>().toEqualTypeOf<ChatSide>();
   });
 
-  it('a trace carries the tool host trace statuses', () => {
+  it('a trace carries the tool host trace statuses; its tools are the host tools that have a trace line', () => {
     type Trace = Extract<PayloadOf<'chat:stream'>, { kind: 'trace' }>;
     expectTypeOf<ToolTrace['status']>().toExtend<Trace['state']>();
-    expectTypeOf<ToolTrace['tool']>().toEqualTypeOf<Trace['tool']>();
+    // The host also runs the dev tools (M4-15); their trace lines join the contract in M4-16 (`turns.ts` `hasTraceLine`).
+    expectTypeOf<Trace['tool']>().toExtend<ToolTrace['tool']>();
   });
 
   it('keyed presets are exactly the presets with a key slot', () => {

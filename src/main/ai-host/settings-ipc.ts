@@ -29,7 +29,7 @@ import {
 } from '../../content/ai.ts';
 import { PROVIDER_PRESETS } from '../../content/providers.ts';
 import { localDay, localDayStart, localMonthStart } from '../../core/clock.ts';
-import { looksLikeSecret } from './tools.ts';
+import { looksLikeSecret } from './secret-like.ts';
 import { destinationOf, isLoopbackDestination } from '../../shared/ai-worker.ts';
 import { CHANNEL, type AiSettingsChange, type ResponseOf, type UsageTally } from '../../shared/ipc.ts';
 import { rateOf, type IpcRouter } from '../ipc/handle.ts';

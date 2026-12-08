@@ -20,6 +20,11 @@
 //   text) and the reply are stored with the FINAL taint (`toolHost.endTurn`), and every step that started
 //   (`step-start{step}` / `tool-call{step}`) without its `usage` is charged its estimated input (`chargeUnfinished`,
 //   core `turnEstimate().stepInput`); nothing started, nothing charged.
+// - «Чому червоний?» (`explain-ci`, M4-15): the CI watcher's held failure is read (async, `reading` like the clipboard)
+//   and attached as one `ci-log` block; without a failure, a provider, or budget, `planTurn` answers a `ci-template`
+//   rendered here with plain UI text (`chat.ci.*`: workflow / job / step, then the reason's character line) — no model
+//   call. This works while the chat is otherwise disabled (no provider): the template needs none.
+// - Dev tools (M4-15): the turn offers them per `dev.offer()` (`planTurn` `dev`); their calls run in the tool host.
 // - Body: one core `turn` event per phase (thinking → talking with the emotion → done with the action).
 // - `ai:test` probes go through the same worker (`probe` / `probe-result`), each with its own deadline.
 import {
@@ -37,15 +42,17 @@ import {
   type TurnFailure,
   type TurnToolId,
 } from '../../content/ai.ts';
-import type { AiActionId } from '../../content/ai-actions.ts';
+import { NEUTRAL, type AiActionId } from '../../content/ai-actions.ts';
 import { lineCharacterOf, aiLineKey, type AiLineMoment } from '../../content/lines.ts';
 import { PROVIDER_PRESETS, structuredMode, type PresetId } from '../../content/providers.ts';
 import {
   budgetVerdict,
+  type BudgetVerdict,
   failureMoment,
   planTurn,
   stepCap,
   turnEstimate,
+  type CiTemplate,
   type ClipboardContent,
   type DevOffer,
   type PlanMoment,
@@ -76,20 +83,26 @@ import {
 } from '../../shared/ipc.ts';
 import type { TokenUsage } from '../../shared/cost.ts';
 import { cutText } from '../../shared/text.ts';
-import type { Locale, MessageKey } from '../../i18n/translator.ts';
+import type { Locale, MessageKey, MessageValues } from '../../i18n/translator.ts';
 import { isMessageKey } from '../../i18n/translator.ts';
 import { selectMemoryFacts } from '../ai-host/memory.ts';
 import type { ToolCallMessage, ToolHost } from '../ai-host/tools.ts';
 import type { UsageMeter } from '../ai-host/usage.ts';
 import type { AiWorker, WorkerHold } from '../ai-host/worker-lifecycle.ts';
+import type { CiFailureText } from '../ai/ci-log.ts';
 import { assemblePrompt, type BuiltinCharacter } from '../ai/prompt.ts';
 import type { Db } from '../storage/db.ts';
 import type { KeyRead, SecretsStore } from '../storage/secrets.ts';
 import type { Settings, SettingsStore } from '../storage/settings.ts';
 
-/** What starts a request: typed text, or a chip (`explain-clipboard` is the only clipboard read, D-39). */
+/**
+ * What starts a request: typed text, a chip (`explain-clipboard` is the only clipboard read, D-39), or the CI notice's
+ * «Чому червоний?» chip (`explain-ci`, M4-15; `chat:chip` carries it from M4-16).
+ */
 export type ChatTrigger =
-  { readonly kind: 'message'; readonly text: string } | { readonly kind: 'chip'; readonly chip: ChatChip };
+  | { readonly kind: 'message'; readonly text: string }
+  | { readonly kind: 'chip'; readonly chip: ChatChip }
+  | { readonly kind: 'explain-ci' };
 
 /** One core `turn` event (`core/types.ts`): one per phase, never per chunk. */
 export type TurnBodyEvent =
@@ -124,6 +137,21 @@ interface ClipboardRead {
   readonly text?: string;
 }
 
+/** What a request attaches, read before the plan: the clipboard («explain»), or the CI failure (`explain-ci`). */
+type Attachment =
+  | { readonly kind: 'clipboard'; readonly read: ClipboardRead }
+  | { readonly kind: 'ci'; readonly failure: CiFailureText | null };
+
+/** The dev companion as the chat sees it (M4-15; `index.ts` wires the settings, the CI watcher and the drafts). */
+export interface ChatDevPort {
+  /** Which dev tools a turn may offer now (`planTurn` `dev`): read per plan. */
+  offer(): DevOffer;
+  /** The CI watcher's held failure once read, or null (`explain-ci`). */
+  ciFailure(): Promise<CiFailureText | null>;
+  /** «New chat»: the conversation's handoff drafts are cancelled (`companion/handoffs.ts`). */
+  conversationEnded(conversationId: number | null): void;
+}
+
 export interface ChatTurnsDeps {
   readonly settings: Pick<SettingsStore, 'get' | 'set'>;
   /** `getKey` only here, per turn / probe; the key goes into that one port message and is dropped. */
@@ -141,7 +169,9 @@ export interface ChatTurnsDeps {
   readonly push: (payload: Stream) => void;
   /** `chat:state` changed (status, disclosure, history): the controller pushes it again. */
   readonly stateChanged: () => void;
-  readonly t: (key: MessageKey) => string;
+  readonly t: (key: MessageKey, values?: MessageValues) => string;
+  /** The dev companion; absent = every dev feature off (no dev tool, `explain-ci` answers `ciNone`). */
+  readonly dev?: ChatDevPort;
   /** The app's current locale: the prompt's language (read per turn). */
   readonly locale: () => Locale;
   /** Wall clock (ms) and the local offset: the prompt's time, the budget day, row stamps. */
@@ -174,14 +204,14 @@ type Target =
 type ReadyTarget = Extract<Target, { kind: 'ready' }>;
 type LlmPlan = Extract<TurnPlan, { kind: 'llm' }>;
 
-/**
- * Not available until M4-15: the dev tools have args and port variants (M4-07) but no runner or description yet, so
- * main plans with every dev feature off (no plan offers one, and no `explain-ci` trigger is built).
- */
+/** Without a dev port: every dev feature off. */
 const DEV_OFF: DevOffer = { ciFailure: false, handoff: false, status: false };
 
-/** The tools the tool host runs today (M2 built-ins); a dev tool is unreachable until M4-15 (`DEV_OFF`). */
-const isRunnable = (tool: TurnToolId): tool is BuiltinToolId => BUILTIN_TOOLS.some((t) => t === tool);
+/**
+ * The tools a `chat:stream` trace line may name today (its contract lists the M2 built-ins); a dev tool's call runs
+ * untraced until M4-16 widens the trace contract and M4-18 names them (`chat.trace.tool.*`).
+ */
+const hasTraceLine = (tool: TurnToolId): tool is BuiltinToolId => BUILTIN_TOOLS.some((t) => t === tool);
 type Prompt = ReturnType<typeof assemblePrompt>;
 
 /** A model turn in flight. */
@@ -232,6 +262,25 @@ export const CHIP_TEXT: Record<ChatChip, MessageKey> = {
   disk: 'chat.chip.disk',
   'explain-clipboard': 'chat.chip.explain',
 };
+
+/** The user text of the `explain-ci` chip (stored as the turn's user row, like a chip's). */
+export const EXPLAIN_CI_TEXT: MessageKey = 'chat.chip.explainCi';
+
+/**
+ * The CI facts of a `ciRed` template (ADR 019 §4: plain UI text naming the job and step; the names are the watcher's
+ * cleaned, capped text, and i18next inserts them as values, never as keys or markup): `chat.ci.red` without a job,
+ * `chat.ci.redNamed` with one, `chat.ci.redNamedStep` with a job and a step. An unread workflow name reads
+ * `chat.ci.unnamed`.
+ */
+export function ciRedFacts(
+  t: (key: MessageKey, values?: MessageValues) => string,
+  failure: Pick<CiFailureText, 'workflow' | 'job' | 'step'>,
+): string {
+  const workflow = failure.workflow ?? t('chat.ci.unnamed');
+  if (failure.job === null) return t('chat.ci.red', { workflow });
+  if (failure.step === null) return t('chat.ci.redNamed', { workflow, job: failure.job });
+  return t('chat.ci.redNamedStep', { workflow, job: failure.job, step: failure.step });
+}
 
 const PLAN_CODE: Record<PlanMoment, EndCode> = {
   noProvider: 'no-provider',
@@ -326,7 +375,10 @@ export class ChatTurns {
   start(requestId: string, trigger: ChatTrigger): TurnAck {
     if (this.#current !== undefined) return { accepted: false, reason: 'turn-running' };
     const character = this.#deps.character();
-    if (character === undefined || this.status().kind === 'disabled') return { accepted: false, reason: 'disabled' };
+    // `explain-ci` answers its template without a provider, so it is not refused for a disabled chat.
+    if (character === undefined || (trigger.kind !== 'explain-ci' && this.status().kind === 'disabled')) {
+      return { accepted: false, reason: 'disabled' };
+    }
     this.#deps.push({ requestId, kind: 'start' });
     this.#begin(requestId, trigger, character);
     return { accepted: true };
@@ -367,6 +419,7 @@ export class ChatTurns {
   /** `chat:new`: ends any request and starts from an empty history (its taint with it). */
   newChat(): void {
     this.abort();
+    if (this.#conversation !== undefined) this.#deps.dev?.conversationEnded(this.#conversation.id);
     this.#conversation = undefined;
     this.#deps.stateChanged();
   }
@@ -514,6 +567,10 @@ export class ChatTurns {
    * other. Planning runs guarded on both paths.
    */
   #begin(requestId: string, trigger: ChatTrigger, character: ChatCharacter): void {
+    if (trigger.kind === 'explain-ci') {
+      this.#beginCi(requestId, trigger, character);
+      return;
+    }
     const { ai } = this.#deps.settings.get();
     const target = targetOf(ai);
     if (target.kind === 'ready' && needsAck(ai, target.destination)) {
@@ -530,8 +587,57 @@ export class ChatTurns {
     void this.#readClipboard().then((clipboard) => {
       if (this.#current !== reading) return;
       this.#current = undefined;
-      this.#guarded(requestId, trigger, character, clipboard);
+      this.#guarded(requestId, trigger, character, { kind: 'clipboard', read: clipboard });
     });
+  }
+
+  /**
+   * `explain-ci`: the watcher's failure is read first (`reading`, async), so the disclosure is asked only when a model
+   * call can follow (a failure is held and the provider is ready); a template answer needs no ack. The ack plans it
+   * afresh, with a fresh read.
+   */
+  #beginCi(requestId: string, trigger: ChatTrigger, character: ChatCharacter): void {
+    const reading: Reading = { kind: 'reading', requestId };
+    this.#current = reading;
+    void this.#readCiFailure().then((failure) => {
+      if (this.#current !== reading) return;
+      this.#current = undefined;
+      const { ai } = this.#deps.settings.get();
+      const target = targetOf(ai);
+      if (
+        failure !== null &&
+        target.kind === 'ready' &&
+        this.#providerState(target) === 'ready' &&
+        needsAck(ai, target.destination)
+      ) {
+        this.#current = { kind: 'disclosure', requestId, trigger, destination: target.destination };
+        this.#deps.stateChanged();
+        return;
+      }
+      this.#guarded(requestId, trigger, character, { kind: 'ci', failure });
+    });
+  }
+
+  async #readCiFailure(): Promise<CiFailureText | null> {
+    const dev = this.#deps.dev;
+    if (dev === undefined) return null;
+    try {
+      return await dev.ciFailure();
+    } catch (error: unknown) {
+      this.#deps.log(`[chat] CI failure not read: ${error instanceof Error ? error.name : 'unknown'}`);
+      return null;
+    }
+  }
+
+  /** `dev.offer()` (all off without a port or when it throws); `explain-ci` uses its own read for `ciFailure`. */
+  #devOffer(attachment: Attachment | undefined): DevOffer {
+    let offer = DEV_OFF;
+    try {
+      offer = this.#deps.dev?.offer() ?? DEV_OFF;
+    } catch (error: unknown) {
+      this.#deps.log(`[chat] dev offer not read: ${error instanceof Error ? error.name : 'unknown'}`);
+    }
+    return attachment?.kind === 'ci' ? { ...offer, ciFailure: attachment.failure !== null } : offer;
   }
 
   /** `#plan`, with any throw ending the request as `provider` (the `error` line): a bug never wedges the bubble. */
@@ -539,10 +645,10 @@ export class ChatTurns {
     requestId: string,
     trigger: ChatTrigger,
     character: ChatCharacter,
-    clipboard: ClipboardRead | undefined,
+    attachment: Attachment | undefined,
   ): void {
     try {
-      this.#plan(requestId, trigger, character, clipboard);
+      this.#plan(requestId, trigger, character, attachment);
     } catch (error: unknown) {
       this.#deps.log(`[chat] turn not planned: ${error instanceof Error ? error.name : 'unknown'}`);
       try {
@@ -583,9 +689,11 @@ export class ChatTurns {
     target: ReadyTarget,
     character: ChatCharacter,
     text: string,
-    clipboard: ClipboardRead | undefined,
+    attachment: Attachment | undefined,
     at: { readonly now: number; readonly tzOffsetMin: number },
   ): Prompt {
+    const clipboard = attachment?.kind === 'clipboard' ? attachment.read.text : undefined;
+    const ciFailure = attachment?.kind === 'ci' ? attachment.failure : null;
     const deps = this.#deps;
     const conversationId = this.#conversationFor(character.id);
     return assemblePrompt({
@@ -594,17 +702,33 @@ export class ChatTurns {
       replyMode: structuredMode(target.preset, target.modelId, deps.nativeModels),
       history: conversationId === null ? [] : deps.db.loadMessages(conversationId, HISTORY_ROWS_MAX),
       text,
-      ...(clipboard?.text === undefined ? {} : { clipboard: clipboard.text }),
+      ...(clipboard === undefined ? {} : { clipboard }),
+      ...(ciFailure === null ? {} : { ciFailure }),
       facts: selectMemoryFacts(deps.db),
       state: { moodBand: character.moodBand, now: at.now, tzOffsetMin: at.tzOffsetMin },
     });
   }
 
-  #plan(requestId: string, trigger: ChatTrigger, character: ChatCharacter, clipboard: ClipboardRead | undefined): void {
+  #plan(requestId: string, trigger: ChatTrigger, character: ChatCharacter, attachment: Attachment | undefined): void {
     const deps = this.#deps;
     const { ai } = deps.settings.get();
     const target = targetOf(ai);
     if (target.kind === 'none') {
+      if (attachment?.kind === 'ci') {
+        // No provider: core answers `explain-ci` with its template (nothing else in the input matters for it).
+        const plan = planTurn({
+          trigger: { kind: 'explain-ci' },
+          provider: 'none',
+          disclosure: 'acked',
+          budget: { kind: 'invalid' },
+          historyTaint: [],
+          mcp: 'none',
+          dev: this.#devOffer(attachment),
+        });
+        if (plan.kind !== 'ci-template') throw new Error('explain-ci without a provider planned a model call');
+        this.#endCiTemplate(requestId, plan, attachment.failure, character.id);
+        return;
+      }
       this.#endTemplate(requestId, 'no-provider', 'noProvider', character.id);
       return;
     }
@@ -612,45 +736,48 @@ export class ChatTurns {
     const tzOffsetMin = deps.tzOffsetMin();
     // The day is captured once for the whole turn: the budget, the meter and the charge all count under it.
     const day = localDay(now, tzOffsetMin);
-    const text = trigger.kind === 'message' ? trigger.text : deps.t(CHIP_TEXT[trigger.chip]);
-    const prompt = this.#prompt(target, character, text, clipboard, { now, tzOffsetMin });
+    const text =
+      trigger.kind === 'message'
+        ? trigger.text
+        : deps.t(trigger.kind === 'chip' ? CHIP_TEXT[trigger.chip] : EXPLAIN_CI_TEXT);
+    const prompt = this.#prompt(target, character, text, attachment, { now, tzOffsetMin });
     const estimate = turnEstimate({ maxSteps: stepCap('none'), ...prompt.estimate });
     const usage = deps.meter.dailyUsage(day);
-    if (usage === 'unavailable' && !isLoopbackDestination(target.destination)) {
+    const blocked = usage === 'unavailable' && !isLoopbackDestination(target.destination);
+    if (blocked && attachment?.kind !== 'ci') {
       // Fail closed (M2-16 review): the day's spend cannot be read, so no call that may cost is made (a custom
       // endpoint may be paid too); only a loopback model runs.
       deps.log('[chat] usage unreadable: non-loopback turn blocked');
       this.#endTemplate(requestId, 'budget', 'budget', character.id);
       return;
     }
-    const verdict = budgetVerdict({
-      usage: usage === 'unavailable' ? null : usage,
-      limit: ai.dailyTokenBudget,
-      estimate: estimate.total,
-      now,
-      tzOffsetMin,
-    });
-    if (verdict.kind === 'invalid') deps.log('[chat] budget verdict invalid');
+    // `explain-ci` blocked the same way still answers its CI template (the `invalid` verdict is the budget reason).
+    const verdict: BudgetVerdict = blocked
+      ? { kind: 'invalid' }
+      : budgetVerdict({
+          usage: usage === 'unavailable' ? null : usage,
+          limit: ai.dailyTokenBudget,
+          estimate: estimate.total,
+          now,
+          tzOffsetMin,
+        });
+    if (blocked) deps.log('[chat] usage unreadable: CI template only');
+    else if (verdict.kind === 'invalid') deps.log('[chat] budget verdict invalid');
     const plan = planTurn({
-      trigger:
-        clipboard === undefined
-          ? { kind: 'message' }
-          : ({ kind: 'explain-clipboard', clipboard: clipboard.content } satisfies TurnTrigger),
+      trigger: triggerOf(attachment),
       provider: this.#providerState(target),
       disclosure: needsAck(ai, target.destination) ? 'needed' : 'acked',
       budget: verdict,
       historyTaint: prompt.historyTaint,
       mcp: 'none',
-      dev: DEV_OFF,
+      dev: this.#devOffer(attachment),
     });
     switch (plan.kind) {
       case 'template':
         this.#endTemplate(requestId, PLAN_CODE[plan.moment], plan.moment, character.id);
         return;
       case 'ci-template':
-        // Not available until M4-15: no `explain-ci` trigger is planned yet.
-        deps.log('[chat] ci template before M4-15');
-        this.#endTemplate(requestId, 'provider', 'error', character.id);
+        this.#endCiTemplate(requestId, plan, attachment?.kind === 'ci' ? attachment.failure : null, character.id);
         return;
       case 'disclose':
         // A backstop: `#begin` holds an unacked request before planning.
@@ -737,8 +864,7 @@ export class ChatTurns {
     this.#current = turn;
     deps.tools.beginTurn({
       id,
-      // The port parse above refuses a dev tool; the filter only narrows the type until M4-15.
-      tools: plan.tools.filter(isRunnable),
+      tools: [...plan.tools],
       taint: plan.taint,
       maxSteps: plan.maxSteps,
       conversationId: turn.conversationId,
@@ -778,9 +904,8 @@ export class ChatTurns {
   #toolCall(turn: LiveTurn, call: ToolCallMessage): void {
     const deps = this.#deps;
     turn.startedSteps.add(call.step);
-    // Only the tools the host runs get a trace line (the `chat:stream` trace lists built-ins); a dev tool before M4-15
-    // is refused by the host with the generic denial.
-    const tool = isRunnable(call.name) ? call.name : undefined;
+    // Only the tools the `chat:stream` trace contract lists get a trace line (`hasTraceLine`).
+    const tool = hasTraceLine(call.name) ? call.name : undefined;
     const traceId = tool !== undefined && turn.traces < LIMITS.tracesMax ? turn.traces++ : undefined;
     const trace = (
       state: Extract<Stream, { kind: 'trace' }>['state'],
@@ -806,7 +931,6 @@ export class ChatTurns {
       .then((handled) => {
         if (handled.kind === 'ignored' || this.#current !== turn) return;
         deps.worker.post(handled.reply);
-        if (handled.kind === 'refused') return;
         const ms = Math.min(Math.max(0, Math.round(deps.clock() - startedAt)), AI_WORKER_LIMITS.msMax);
         trace(handled.trace.status, ms, handled.trace.factId ?? null);
       })
@@ -935,6 +1059,31 @@ export class ChatTurns {
     this.#deps.body({ phase: 'done', action: null });
   }
 
+  /**
+   * An `explain-ci` template (no model call). `ciNone` (or a failure that vanished meanwhile): a plain `done` answer
+   * (`chat.ci.none`; nothing is stored, like any template). `ciRed`: the CI facts (`ciRedFacts`), then the character's
+   * line for the reason (no provider / unreadable keys / budget), ended with that reason's code.
+   */
+  #endCiTemplate(
+    requestId: string,
+    template: CiTemplate,
+    failure: CiFailureText | null,
+    character: BuiltinCharacter,
+  ): void {
+    const deps = this.#deps;
+    if (template.moment === 'ciNone' || failure === null) {
+      const say = cutText(deps.t('chat.ci.none'), SAY_MAX);
+      deps.push({ requestId, kind: 'done', messageId: null, say, emotion: NEUTRAL, action: null });
+    } else {
+      const reason = this.#line(character, template.reason);
+      const facts = ciRedFacts(deps.t, failure);
+      const say = cutText(reason === null ? facts : `${facts}\n\n${reason}`, SAY_MAX);
+      deps.push({ requestId, kind: 'error', code: PLAN_CODE[template.reason], say, retryAfterS: null });
+    }
+    deps.body({ phase: 'talking', emotion: null });
+    deps.body({ phase: 'done', action: null });
+  }
+
   #pushEnd(
     requestId: string,
     code: TurnEndCode | EndCode,
@@ -952,6 +1101,14 @@ export class ChatTurns {
     const text = this.#deps.t(key);
     return text.length > 0 ? cutText(text, SAY_MAX) : null;
   }
+}
+
+/** The core trigger of a request with this attachment. */
+function triggerOf(attachment: Attachment | undefined): TurnTrigger {
+  if (attachment === undefined) return { kind: 'message' };
+  return attachment.kind === 'ci'
+    ? { kind: 'explain-ci' }
+    : { kind: 'explain-clipboard', clipboard: attachment.read.content };
 }
 
 const END_MOMENT: Partial<Record<EndCode, AiLineMoment>> = {

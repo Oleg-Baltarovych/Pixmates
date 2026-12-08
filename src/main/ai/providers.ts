@@ -26,8 +26,8 @@ import {
   PROBE_TAGS_MAX_BYTES,
   PROBE_TIMEOUT_MS,
   STEP_OUTPUT_TOKENS_MAX,
-  type BuiltinToolId,
   type TurnFailure,
+  type TurnToolId,
 } from '../../content/ai.ts';
 import {
   PROVIDER_PRESETS,
@@ -52,8 +52,8 @@ export interface ProviderRequest {
   readonly preset: PresetId;
   readonly modelId: string;
   readonly baseUrl?: string | undefined;
-  /** The built-in tools offered this turn; a call may carry only these (fewer after `prepareStep`). */
-  readonly tools: readonly BuiltinToolId[];
+  /** The tools offered this turn (built-ins + dev tools); a call may carry only these (fewer after `prepareStep`). */
+  readonly tools: readonly TurnToolId[];
 }
 
 export type BuiltModel =

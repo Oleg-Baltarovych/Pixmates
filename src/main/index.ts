@@ -29,7 +29,9 @@ import { WINDOW_ROLES } from '../shared/windows.ts';
 import { AI_WORKER_FILE, aiWorkerEnv, aiWorkerForkOptions, startPerfAiLoad } from './ai-host/worker-process.ts';
 import { PERF_SWITCH_IGNORED, perfAiSwitch } from './ai-host/perf-switch.ts';
 import { createExecRunner } from './companion/exec.ts';
+import { createDevStatusReader, type LastAgentEvent } from './companion/dev-status.ts';
 import { createGitCi, type GitCi } from './companion/git-ci.ts';
+import { createHandoffDrafts } from './companion/handoffs.ts';
 import { createHookSink } from './companion/hook-signals.ts';
 import { createHookRoutes } from './companion/hooks-route.ts';
 import { createCompanionServer } from './companion/lifecycle.ts';
@@ -502,11 +504,30 @@ function main(): void {
       // Built-in AI tools (M2-13): nothing runs at idle — the system reader loads its native binding and starts a timer
       // only inside a tool call. The chat turns hand it the worker's tool calls; the teardown disposes it (a pending
       // process sample ends as unavailable).
+      // Dev tools (M4-15): the CI watcher is created below (read through `gitCi` at call time); the handoff drafts live
+      // in memory here (`companion/handoffs.ts`); their card events reach the bubble from M4-16 (`chat:handoff`).
+      let lastAgent: LastAgentEvent | null = null;
+      const drafts = createHandoffDrafts({
+        store: db.handoffs,
+        enabled: () => settings.get().dev.mcp,
+        now: () => Date.now(),
+        newId: randomUUID,
+        onEvent: () => undefined,
+        log,
+      });
+      const devStatus = createDevStatusReader({
+        settings,
+        gitCi: () => gitCi,
+        lastAgent: () => lastAgent,
+        now: () => Date.now(),
+      });
+      const ciFailure = async () => (await gitCi?.failure()) ?? null;
       const aiTools = createToolHost({
         reader: createSystemReader({ loadBinding: createWin32SystemBinding, isOnline: () => net.isOnline() }),
         memory: db,
         wallNow: () => Date.now(),
         log,
+        dev: { ciFailure, status: devStatus, drafts },
       });
 
       // Chat + settings AI channels (M2-17) and the chat itself (M2-18, ADR 017). Keys: `safeStorage` works only after
@@ -561,6 +582,16 @@ function main(): void {
           chat?.stateChanged();
         },
         t,
+        dev: {
+          offer: () => {
+            const { dev } = settings.get();
+            return { ciFailure: gitCi?.hasFailure() ?? false, handoff: dev.mcp, status: dev.hooks || dev.ci };
+          },
+          ciFailure,
+          conversationEnded: (conversationId) => {
+            drafts.dropConversation(conversationId);
+          },
+        },
         locale: () => appLocale,
         now: () => Date.now(),
         tzOffsetMin,
@@ -751,6 +782,7 @@ function main(): void {
             onSignal: (signal) => {
               stage.devEvent(signal);
               ci?.agent();
+              if (signal.source === 'agent') lastAgent = { kind: signal.kind, at: Date.now() };
             },
           }),
         ),
@@ -782,6 +814,7 @@ function main(): void {
         chatController.dispose();
         worker.dispose();
         aiTools.dispose();
+        drafts.clear();
         perfAi?.dispose();
         perfUnload?.dispose();
         perfChat?.dispose();

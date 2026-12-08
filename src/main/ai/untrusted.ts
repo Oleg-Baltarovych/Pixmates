@@ -106,3 +106,12 @@ export function dataBlockOf(kind: DataKind, text: string): { block: string; trun
   const truncated = scanned.length < text.length || body.length < cleaned.length;
   return { block: `<data kind="${kind}"${truncated ? ' truncated="true"' : ''}>\n${body}\n</data>`, truncated };
 }
+
+/**
+ * The body length `text` would have in a block before the cap (normalized, stripped and escaped): for a caller that
+ * fits its own text by dropping whole parts (`ci-log.ts`), never by the block's cut. Linear; callers pass bounded text.
+ */
+export const escapedLength = (text: string): number => clean(text).length;
+
+/** The body cap of `kind` (characters, after escaping). */
+export const dataBlockCap = (kind: DataKind): number => CAP[kind];

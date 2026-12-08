@@ -9,7 +9,7 @@
 //   assistant reply whose turn was tainted (D-43) is replayed only as a `history` data block: it may echo outside text.
 //   In tag mode every replayed reply starts with its stored `[emotion]`, outside any block (the format the model writes).
 //   → the latest user message: app context (local time, day part, the character's mood), the memory facts block, the
-//   clipboard block, then the typed text. Everything that changes per turn lives here, after the cached prefix.
+//   clipboard or CI failure block, then the typed text. Everything that changes per turn lives here, after the cached prefix.
 // Untrusted text (clipboard, memory facts, tainted replies) enters only through `dataBlock` (`untrusted.ts`), with its
 // per-kind cap. The base prompt is model-facing English; it owns the reply format, the emotion and action values
 // (derived from `CHAT_EMOTIONS` / `AI_ACTION_IDS`, never hand-written) and the fact rules. Personas are voice only.
@@ -29,6 +29,7 @@ import type { TaintSource } from '../../core/tools/policy.ts';
 import type { MoodBand } from '../../core/types.ts';
 import type { Locale } from '../../i18n/translator.ts';
 import { cutText } from '../../shared/text.ts';
+import { ciLogBlock, type CiFailureText } from './ci-log.ts';
 import { dataBlock, dataBlockOf } from './untrusted.ts';
 
 export type BuiltinCharacter = (typeof BUILTIN_CHARACTERS)[number];
@@ -77,6 +78,8 @@ export interface UserMessageInput {
   readonly text: string;
   /** The clipboard attachment of an «explain this» turn (D-39); untrusted. */
   readonly clipboard?: string;
+  /** The CI failure attachment of an `explain-ci` turn (M4-15, one `ci-log` block); untrusted. */
+  readonly ciFailure?: CiFailureText;
   /** Memory facts, newest first (`ai-host/memory.ts` `selectMemoryFacts`); untrusted. */
   readonly facts: readonly string[];
   readonly state: StateSummary;
@@ -90,9 +93,9 @@ export interface PromptInput extends InstructionsInput, UserMessageInput {
 /** The inputs core `turnEstimate` needs from the prompt. */
 export interface PromptEstimate {
   readonly historyTokens: number;
-  /** The latest message's chars outside the clipboard block: typed text, facts, state summary, labels. */
+  /** The latest message's chars outside the attachment block: typed text, facts, state summary, labels. */
   readonly messageChars: number;
-  /** The clipboard block's chars (0 without one). */
+  /** The attachment block's chars (the clipboard or the CI failure; 0 without one). */
   readonly attachmentChars: number;
 }
 
@@ -288,7 +291,7 @@ function memoryBlock(facts: readonly string[]): string | undefined {
   return block;
 }
 
-/** The latest user message and its chars for the budget estimate (the clipboard block counted apart). */
+/** The latest user message and its chars for the budget estimate (the attachment block counted apart). */
 export function buildUserMessage(input: UserMessageInput): {
   text: string;
   messageChars: number;
@@ -296,14 +299,16 @@ export function buildUserMessage(input: UserMessageInput): {
 } {
   const memory = memoryBlock(input.facts);
   const clipboard = input.clipboard === undefined ? undefined : dataBlock('clipboard', input.clipboard);
+  const ci = input.ciFailure === undefined ? undefined : ciLogBlock(input.ciFailure);
   const sections = [
     stateLines(input.state),
     ...(memory === undefined ? [] : [`[Memory: notes about the user saved earlier]\n${memory}`]),
     ...(clipboard === undefined ? [] : [`[Copied text the user asks about]\n${clipboard}`]),
+    ...(ci === undefined ? [] : [`[The failed CI run the user asks about]\n${ci}`]),
     `${USER_MESSAGE_HEADER}\n${cutText(input.text, USER_MESSAGE_MAX)}`,
   ];
   const text = sections.join('\n\n');
-  const attachmentChars = clipboard?.length ?? 0;
+  const attachmentChars = (clipboard?.length ?? 0) + (ci?.length ?? 0);
   return { text, messageChars: text.length - attachmentChars, attachmentChars };
 }
 

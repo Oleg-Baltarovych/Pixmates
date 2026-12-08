@@ -380,6 +380,11 @@ export const HANDOFF_TTL_MS = 24 * 60 * MIN;
 export const HANDOFF_KEEP_DAYS = 7;
 /** `draft_handoff` calls per chat turn. */
 export const DRAFT_HANDOFF_PER_TURN = 1;
+/**
+ * Draft cards main holds in memory (M4-15, `companion/handoffs.ts`), all conversations together: past it the oldest
+ * draft expires. A draft also expires `HANDOFF_TTL_MS` after it was drafted (a card left for a day is stale).
+ */
+export const HANDOFF_DRAFTS_MAX = 5;
 
 /** `--perf-dev-companion`: when the one self MCP call runs after the listener is up, ms (room for a «listening only» window). */
 export const PERF_DEV_MCP_CALL_MS = 90 * SEC;

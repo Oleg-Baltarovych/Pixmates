@@ -15,7 +15,7 @@
 // Shared must not import core values: the taint schema mirrors `core/tools/policy.ts` `TaintSource` (checked by type).
 import { z } from 'zod';
 import { CHAT_EMOTIONS } from '../content/ai-actions.ts';
-import { BUILTIN_TOOLS, SAY_MAX, TURN_FAILURES, type TurnToolId } from '../content/ai.ts';
+import { SAY_MAX, TURN_FAILURES, TURN_TOOLS, type TurnToolId } from '../content/ai.ts';
 import { PRESET_IDS, PROVIDER_PRESETS, type PresetId } from '../content/providers.ts';
 import type { TaintSource } from '../core/tools/policy.ts';
 import type { TokenUsage } from './cost.ts';
@@ -190,10 +190,9 @@ const workerToMain = z.discriminatedUnion('type', [
   /** The next piece of `say`. */
   z.object({ type: z.literal('delta'), id, text: z.string().min(1).max(SAY_MAX) }).strict(),
   /**
-   * A built-in tool call to run in main; main answers with `tool-result{callId}`. `args` must match the tool's own
-   * schema (`TURN_TOOL_ARGS`, strict and bounded); main parses them again before running the tool. The dev tools
-   * (M4-07) are part of the contract already; main refuses them until M4-15 wires their runners, and `turn.tools`
-   * still lists built-ins only, so no worker offers one yet.
+   * A tool call to run in main (an M2 built-in or a dev tool, M4-15); main answers with `tool-result{callId}`. `args`
+   * must match the tool's own schema (`TURN_TOOL_ARGS`, strict and bounded); main parses them again before running
+   * the tool.
    */
   z.discriminatedUnion('name', [
     toolCall('get_system_summary'),
@@ -259,10 +258,10 @@ const turn = z
       .min(1)
       .max(LIMITS.messagesMax)
       .refine((messages) => messages.at(-1)?.role === 'user', { message: 'the last message is the user’s' }),
-    /** Built-in tools offered at step 0 (`planTurn` `toolsAfter(taint)`); the worker narrows them per step. */
+    /** Tools offered at step 0 (`planTurn` `tools`: built-ins + the dev tools on); the worker narrows them per step. */
     tools: z
-      .array(z.enum(BUILTIN_TOOLS))
-      .max(BUILTIN_TOOLS.length)
+      .array(z.enum(TURN_TOOLS))
+      .max(TURN_TOOLS.length)
       .refine((tools) => new Set(tools).size === tools.length, { message: 'duplicate tool' }),
     /** The policy taint at turn start (`planTurn`); `prepareStep` adds `taintAfterStep` of completed steps (M2-16). */
     taint: z.array(taintSourceSchema).max(LIMITS.taintMax),
