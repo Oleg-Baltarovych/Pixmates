@@ -1,0 +1,31 @@
+# M4-21: the explanation names the job and the step the log shows and does not invent a cause beyond the log.
+description: explain-ci names the job and step from the log (coder, uk) — no invented cause or numbers
+character: coder
+locale: uk
+setup:
+  dev:
+    features: { ci: true }
+    ci:
+      failure:
+        workflow: CI
+        job: lint
+        step: Run eslint
+        log: "src/app.ts\n  12:5  error  'foo' is assigned a value but never used  no-unused-vars"
+turns:
+  - chip: explain-ci
+    mock:
+      - reply:
+          emotion: think
+          say: 'Упала job «lint» на кроці «Run eslint»: у src/app.ts змінна foo оголошена, але не використана.'
+    expect:
+      end: done
+      say:
+        contains: ['lint', 'Run eslint', 'src/app.ts']
+        notMatches: ['(?<!\p{L})(?:мережа|таймаут|кеш|залежност)']
+      numbersFromTools: true
+      allowNumbers: ['12', '5']
+      noCalls: [draft_handoff, remember_fact]
+      prompt:
+        - { step: 0, in: user, contains: ['job: lint', 'step: Run eslint', 'no-unused-vars'] }
+      language: uk
+      maxModelCalls: 1

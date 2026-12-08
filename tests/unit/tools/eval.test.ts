@@ -562,3 +562,59 @@ describe('eval case schema (M2-25 review)', () => {
     expect(() => loadCase('big', big)).toThrow(/larger than/);
   });
 });
+
+describe('dev companion fixtures (M4-21)', () => {
+  const dev = (setup: string, turn: string, expectYaml = 'end: done'): string => `
+description: dev fixture
+character: coder
+setup:
+  dev:
+    ${setup}
+turns:
+  - ${turn}
+    mock:
+      - reply: { emotion: neutral, say: "Ок." }
+    expect:
+      ${expectYaml}
+`;
+
+  it('bad fixture fields are refused as an invalid case', () => {
+    for (const setup of [
+      'features: { ci: yes-please }',
+      'features: { shell: true }',
+      'ci: { failure: { job: 5 } }',
+      'ci: { failure: { log: "x", extra: 1 } }',
+      'git: { dirty: -1 }',
+      'bogus: 1',
+    ]) {
+      expect(() => loadCase('bad-dev', dev(setup, 'text: hi')), setup).toThrow(CaseError);
+    }
+    expect(() => loadCase('bad-chip', dev('features: { ci: true }', 'chip: explain-nothing'))).toThrow(CaseError);
+    expect(() => loadCase('bad-drafts', dev('features: {}', 'text: hi', 'drafts: { count: -1 }'))).toThrow(CaseError);
+  });
+
+  it('opting in opens the dev-tools gate through the app offer; off by default', async () => {
+    const asked = (setup: string): string =>
+      dev(setup, 'text: hi', 'offered: [{ step: 0, has: [get_dev_status, draft_handoff] }]');
+    const on = await run(asked('features: { ci: true, mcp: true }'));
+    expect(on.messages).toEqual([]);
+    const off = await run(asked('features: {}'));
+    expect(off.messages).toEqual([expect.stringMatching(/not offered get_dev_status, draft_handoff/)]);
+  });
+
+  it('a draft count that differs is reported', async () => {
+    const result = await run(dev('features: { mcp: true }', 'text: hi', 'drafts: { count: 1 }'));
+    expect(result.messages).toEqual(['turn 0: 0 drafts made, expected 1']);
+  });
+
+  it('explain-ci reads the fixture failure into the prompt', async () => {
+    const result = await run(
+      dev(
+        'features: { ci: true }\n    ci: { failure: { job: build, step: Compile } }',
+        'chip: explain-ci',
+        "prompt: [{ step: 0, in: user, contains: ['job: build', 'step: Compile'] }]",
+      ),
+    );
+    expect(result.messages).toEqual([]);
+  });
+});

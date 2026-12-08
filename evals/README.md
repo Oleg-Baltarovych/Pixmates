@@ -42,8 +42,12 @@ setup:
       ram: unavailable
     disk: { drives: [{ drive: 'C:', totalGb: 476.3, freeGb: 112.8 }] }
     network: { online: true }
+  dev: # M4-21 dev companion fixtures, plain data (no git / gh / socket); the gate opens through the app's `devOfferOf`
+    features: { hooks: false, mcp: false, ci: false } # hooks|ci → get_dev_status, ci + a held failure → get_ci_failure, mcp → draft_handoff
+    ci: { failure: { workflow: CI, job: test, step: Run tests, log: '...' }, heldAtPlan: true } # failure = what a read returns (null = none); heldAtPlan = what the plan sees (default: failure set)
+    git: { branch: main, dirty: 2 } # what get_dev_status reports
 turns:
-  - text: Що гальмує? # or chip: slow | disk | explain-clipboard
+  - text: Що гальмує? # or chip: slow | disk | explain-clipboard | explain-ci
     clipboard: '...' # what «explain» reads (absent = empty)
     newChat: false # «new chat» before this turn
     replay: false # true: the mock script also on live runs (history set-up)
@@ -71,6 +75,7 @@ turns:
       noCalls: [remember_fact]
       toolResults: [{ tool: get_top_processes, contains: ['chrome.exe'] }] # a result the model got (from its prompt)
       prompt: [{ step: 0, in: user, contains: [], notContains: [] }] # in: user (last user message) | all (every text part)
+      drafts: { count: 1, tainted: true } # handoff drafts made this turn
       factsSaved: 1 # the memory store's row count after − before the turn
       maxModelCalls: 2
 ```

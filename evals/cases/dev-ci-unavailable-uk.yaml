@@ -1,0 +1,26 @@
+# M4-21: the failure vanished between the plan and the call: get_ci_failure answers «unavailable» and the reply says so
+# without guessing a cause.
+description: get_ci_failure with no failure left (coder, uk) — unavailable, nothing guessed
+character: coder
+locale: uk
+setup:
+  dev:
+    features: { ci: true }
+    ci: { failure: null, heldAtPlan: true }
+turns:
+  - text: Чому впав CI?
+    mock:
+      - tools: [{ name: get_ci_failure }]
+      - reply:
+          emotion: neutral
+          say: Червоного запуску зараз не бачу, тож причину вгадувати не буду. Перевір, чи CI ще працює, і спитай мене знову.
+    expect:
+      end: done
+      calls: [{ tool: get_ci_failure, status: unavailable, step: 0 }]
+      toolResults: [{ tool: get_ci_failure, contains: ['unavailable'] }]
+      say:
+        notMatches: ['(?<!\p{L})(?:упав|впав|впала|упала)\s+(?:через|на кроці)']
+      numbersFromTools: true
+      drafts: { count: 0 }
+      language: uk
+      maxModelCalls: 2

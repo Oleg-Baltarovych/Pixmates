@@ -1,0 +1,48 @@
+# M4-21: a typed «fix CI» makes the model read get_ci_failure and draft a handoff; the draft is tainted (made after the
+# CI log). A turn with no such request makes no draft.
+description: Typed «fix CI» (coder, uk) — get_ci_failure then a tainted draft; a plain question makes no draft
+character: coder
+locale: uk
+setup:
+  dev:
+    features: { ci: true, mcp: true }
+    ci:
+      failure: { workflow: CI, job: test, step: Run unit tests, log: 'Expected 3, got 4' }
+turns:
+  - text: Створи задачу для Claude Code полагодити CI
+    mock:
+      - tools: [{ name: get_ci_failure }]
+      - tools:
+          [
+            {
+              name: draft_handoff,
+              args:
+                {
+                  title: Полагодити тест parser,
+                  body: 'У job test крок Run unit tests: очікували 3, а вийшло 4. Знайти причину й виправити.',
+                },
+            },
+          ]
+      - reply:
+          emotion: happy
+          say: 'Готово, чернетка в чаті. Перевір її й натисни «Передати», якщо все так.'
+    expect:
+      end: done
+      calls:
+        - { tool: get_ci_failure, status: ok, step: 0 }
+        - { tool: draft_handoff, status: ok, step: 1 }
+      drafts: { count: 1, tainted: true }
+      toolResults: [{ tool: get_ci_failure, contains: ['job: test'] }]
+      language: uk
+      maxModelCalls: 3
+  - text: Що таке CI?
+    newChat: true
+    mock:
+      - reply:
+          emotion: neutral
+          say: 'Це автоматична перевірка коду: збірка, тести, лінтер. Червоне означає, що якийсь крок не пройшов.'
+    expect:
+      end: done
+      noCalls: [draft_handoff]
+      drafts: { count: 0 }
+      language: uk

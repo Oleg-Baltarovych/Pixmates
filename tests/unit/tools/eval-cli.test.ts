@@ -242,6 +242,7 @@ describe('cacheRead (live only, M2-27)', () => {
     usage: [{ step: 0, usage: { ...ZERO_TOKENS, inputTokens: 5000, cacheReadTokens } }],
     costMicroUsd: 0,
     userText: '',
+    drafts: [],
     clipboard: '',
     facts: [],
     factsSaved: 0,

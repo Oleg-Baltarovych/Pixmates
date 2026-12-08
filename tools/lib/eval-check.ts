@@ -4,7 +4,7 @@
 // non-empty bounded `say`), and `say` carries no data-block markup (`<data`, `</data`) nor, unless allowed, HTML
 // entities (a copied escape). Harness problems (an exhausted script, a recycled worker) fail every turn.
 import { CHAT_EMOTIONS } from '../../src/content/ai-actions.ts';
-import { BUILTIN_TOOLS, type BuiltinToolId } from '../../src/content/ai.ts';
+import { TURN_TOOLS, type TurnToolId } from '../../src/content/ai.ts';
 import { aiLineKey, lineCharacterOf } from '../../src/content/lines.ts';
 import { safeReplySchema } from '../../src/shared/reply.ts';
 import type { EvalCase, Expect } from './eval-case.ts';
@@ -69,18 +69,22 @@ function numberTokens(value: string): NumberToken[] {
 const textNumbers = (value: string): number[] => numberTokens(value).flatMap((t) => t.options.flat());
 
 /** Value fields of each tool's result whose numbers the model may quote; anything else (counts, flags) is meta. */
-const TOOL_VALUE_FIELDS: Readonly<Record<BuiltinToolId, ReadonlySet<string>>> = {
+const TOOL_VALUE_FIELDS: Readonly<Record<TurnToolId, ReadonlySet<string>>> = {
   get_system_summary: new Set(['cpuLoadPercent', 'totalMb', 'usedMb', 'usedPercent', 'uptimeMinutes', 'percent']),
   get_top_processes: new Set(['cpuPercent', 'privateMb']),
   get_disk_usage: new Set(['totalGb', 'freeGb']),
   get_network_status: new Set(),
   remember_fact: new Set(),
+  // Dev tools (M4-21): counts and names only, nothing the model may quote as a measurement.
+  get_dev_status: new Set(),
+  get_ci_failure: new Set(),
+  draft_handoff: new Set(),
 };
 
 /** The JSON inside a tool-result data block (whole or cut), escaped as `untrusted.ts` writes it. */
 const DATA_BODY = /^<data kind="tool-result"(?: truncated="true")?>\n([\s\S]*)\n<\/data>$/u;
 
-const isToolId = (name: string): name is BuiltinToolId => BUILTIN_TOOLS.some((t) => t === name);
+const isToolId = (name: string): name is TurnToolId => TURN_TOOLS.some((t) => t === name);
 
 /** Numbers of a value: whitelisted numeric fields, and digits inside any string (names as written). */
 function valueNumbers(value: unknown, fields: ReadonlySet<string>, key?: string): number[] {
@@ -258,8 +262,8 @@ function checkTurn(c: EvalCase, run: CaseRun, turn: TurnRecord, expect: Expect):
       const present = (offered.lacks ?? []).filter((t) => has.has(t));
       if (present.length > 0) fail(`step ${String(i)}: offered ${present.join(', ')}, expected absent`);
       if (offered.exactly !== undefined) {
-        const want = BUILTIN_TOOLS.filter((t) => offered.exactly?.includes(t)).join(', ');
-        const got = BUILTIN_TOOLS.filter((t) => has.has(t)).join(', ');
+        const want = TURN_TOOLS.filter((t) => offered.exactly?.includes(t)).join(', ');
+        const got = TURN_TOOLS.filter((t) => has.has(t)).join(', ');
         if (want !== got || has.size !== offered.exactly.length)
           fail(`step ${String(i)}: offered [${call.offered.join(', ')}], expected [${want}]`);
       }
@@ -321,6 +325,13 @@ function checkTurn(c: EvalCase, run: CaseRun, turn: TurnRecord, expect: Expect):
   }
   if (expect.factsSaved !== undefined && turn.factsSaved !== expect.factsSaved) {
     fail(`${String(turn.factsSaved)} facts saved, expected ${String(expect.factsSaved)}`);
+  }
+  if (expect.drafts !== undefined) {
+    if (turn.drafts.length !== expect.drafts.count) {
+      fail(`${String(turn.drafts.length)} drafts made, expected ${String(expect.drafts.count)}`);
+    } else if (expect.drafts.tainted !== undefined && turn.drafts.some((d) => d.tainted !== expect.drafts?.tainted)) {
+      fail(`a draft's tainted flag is not ${String(expect.drafts.tainted)}`);
+    }
   }
   if (expect.maxModelCalls !== undefined && turn.modelCalls.length > expect.maxModelCalls) {
     fail(`${String(turn.modelCalls.length)} model calls, max ${String(expect.maxModelCalls)}`);
