@@ -648,12 +648,159 @@
   gap: var(--sp-4);
 }
 
+/* --- dev companion (M4-19) --- */
+
+.switchLine {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+}
+
+/* UI-GUIDE §3 «Switch»: a 48 × 24 track in a pixel box, an 18-px knob; on = herb track, knob moved 24 px in 3 steps. */
+.switch {
+  position: relative;
+  flex: none;
+  width: 48px;
+  height: 24px;
+  margin: var(--b);
+  padding: 0;
+  border: 0;
+  background: var(--surface-3);
+  box-shadow: var(--pixel-box);
+  cursor: pointer;
+}
+
+.switchKnob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  background: var(--ink-2);
+  transition: transform 150ms steps(3);
+}
+
+.switch[aria-checked='true'] {
+  background: var(--herb);
+}
+
+.switch[aria-checked='true'] .switchKnob {
+  background: var(--surface);
+  transform: translateX(24px);
+}
+
+.switch[aria-disabled='true'] {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.switch:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 5px;
+}
+
+.switchState {
+  font-family: var(--font-head);
+  font-size: 16px;
+  line-height: 20px;
+  font-synthesis: none;
+  color: var(--ink-2);
+}
+
+.statusLine {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.statusLine:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+
+.statusOk {
+  color: var(--ok);
+}
+
+.snippet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.snippetLabel {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ink-2);
+}
+
+/* A config as text: mono 13 on the code colours in a pixel box, scrolling inside itself (never wrapped: it is pasted). */
+.code {
+  margin: var(--b);
+  padding: var(--sp-3);
+  max-height: 96px;
+  overflow: auto;
+  background: var(--code-bg);
+  color: var(--code-ink);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre;
+  box-shadow: var(--pixel-box);
+  scrollbar-width: thin;
+}
+
+.codeTall {
+  max-height: 200px;
+}
+
+.code:focus-visible {
+  outline: 3px solid var(--focus-on-code);
+  outline-offset: 3px;
+}
+
+.copyLine {
+  align-items: center;
+}
+
+.repoSlug {
+  margin: 0 0 var(--sp-1);
+  font-family: var(--font-mono);
+  font-size: 18px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.facts2 {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--sp-1) var(--sp-4);
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.facts2 dt {
+  color: var(--ink-2);
+}
+
+.facts2 dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .button:active:not(:disabled, [aria-disabled='true']),
   .danger:active,
   .small:active,
   .link:active {
     transform: none;
+  }
+
+  .switchKnob {
+    transition: none;
   }
 }
 
@@ -668,8 +815,18 @@
   .box,
   .dialog,
   .tag,
+  .switch,
+  .code,
   .navItem[aria-current='true'] {
     outline: 3px solid CanvasText;
+  }
+
+  .switchKnob {
+    background: CanvasText;
+  }
+
+  .switch[aria-checked='true'] .switchKnob {
+    background: Highlight;
   }
 
   /* Checked: a second CanvasText frame inside the box outline (M2-32 O-8), so it never reads as focus (Highlight) and
@@ -709,7 +866,10 @@
   .button:focus-visible,
   .danger:focus-visible,
   .small:focus-visible,
-  .link:focus-visible {
+  .link:focus-visible,
+  .switch:focus-visible,
+  .statusLine:focus-visible,
+  .code:focus-visible {
     outline-color: Highlight;
   }
 }

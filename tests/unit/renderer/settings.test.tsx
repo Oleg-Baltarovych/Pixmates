@@ -152,8 +152,24 @@ function fakeApi(initial: { view?: AiView; usage?: Usage; facts?: Fact[] } = {})
       sectionListeners.add(listener);
       return () => sectionListeners.delete(listener);
     },
-    // The «Dev companion» section is M4-19: these channels are not used by the page yet.
-    getDev: notYet,
+    // The «Dev companion» section (M4-19) is tested in settings-dev.test.tsx: here it reads all off.
+    getDev: () =>
+      ok({
+        hooks: false,
+        mcp: false,
+        ci: false,
+        notices: false,
+        server: { kind: 'off' },
+        token: 'available',
+        gh: 'unknown',
+        watching: false,
+        repo: null,
+        issue: null,
+        lastEventAt: null,
+        snippets: { kind: 'no-token' },
+        copyAgain: false,
+        handoffs: [],
+      }),
     setDev: notYet,
     copySnippet: notYet,
     rotateToken: notYet,

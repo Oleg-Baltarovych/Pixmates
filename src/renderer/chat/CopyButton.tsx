@@ -5,12 +5,10 @@
 // whose polite live region announces that text once (M2-29 review: no nested live region, no double announcement).
 import { useEffect, useState } from 'react';
 import type { MessageKey, Translate } from '../../i18n/translator.ts';
+import { COPY_FEEDBACK_MS } from '../shared/feedback.ts';
 import { Icon } from '../shared/icons.tsx';
 import shared from '../shared/shared.module.css';
 import styles from './Chat.module.css';
-
-/** How long the copy result shows beside the button's icon. */
-const COPY_FEEDBACK_MS = 1500;
 
 export function CopyButton({
   label,

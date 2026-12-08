@@ -1,0 +1,519 @@
+// @vitest-environment jsdom
+// The settings «Dev companion» section (plan M4-19, SPEC §7 / §9, ADR 018 / 019): the four switches send `dev:set` and
+// show main's answer; the server status and its «New port»; the configs shown masked with «Copy» (main writes the
+// clipboard: no token character ever reaches the page); «Change token» behind a confirmation; the repo pick shows the
+// resolved slug and stores nothing until «Yes, watch»; every pick / confirm / watcher code has its message; `gh` hints;
+// the handoff queue with «Withdraw» (confirmed); `dev:status` pushes update the section.
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { StrictMode } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createTranslator, type MessageKey } from '../../../src/i18n/translator.ts';
+import { COPY_FEEDBACK_MS } from '../../../src/renderer/shared/feedback.ts';
+import { SettingsApp } from '../../../src/renderer/settings/SettingsApp.tsx';
+import { createSettings } from '../../../src/renderer/settings/store.ts';
+import { devSnippets, TOKEN_MASK } from '../../../src/shared/dev-config.ts';
+import {
+  DEV_PICK_CODES,
+  DEV_WATCH_ISSUES,
+  type DevSnippet,
+  type IpcResult,
+  type ResponseOf,
+  type SettingsApi,
+} from '../../../src/shared/ipc.ts';
+
+const t = createTranslator('uk');
+/** A fake dev token (base64url): only main's clipboard writer may ever hold it. */
+const FAKE_TOKEN = 'FAKEdevTOKEN_settings-ui_0123456789abcdef';
+const PORT = 47_321;
+
+type DevView = ResponseOf<'dev:get'>;
+
+const masked = devSnippets(PORT, TOKEN_MASK);
+const real = devSnippets(PORT, FAKE_TOKEN);
+if (masked.kind !== 'ready' || real.kind !== 'ready') throw new Error('snippets');
+const realText: Record<DevSnippet, string> = { hooks: real.hooks, 'mcp-add': real.mcpAdd };
+
+const makeDev = (over: Partial<DevView> = {}): DevView => ({
+  hooks: false,
+  mcp: false,
+  ci: false,
+  notices: false,
+  server: { kind: 'off' },
+  token: 'available',
+  gh: 'unknown',
+  watching: false,
+  repo: null,
+  issue: null,
+  lastEventAt: null,
+  snippets: { kind: 'no-token' },
+  copyAgain: false,
+  handoffs: [],
+  ...over,
+});
+
+const listening = (over: Partial<DevView> = {}): DevView =>
+  makeDev({
+    hooks: true,
+    mcp: true,
+    server: { kind: 'listening', port: PORT },
+    snippets: { kind: 'ready', hooks: masked.hooks, mcpAdd: masked.mcpAdd },
+    ...over,
+  });
+
+const ok = <T,>(data: T): Promise<IpcResult<T>> => Promise.resolve({ ok: true, data });
+
+const REPO = { path: 'C:\\Users\\dev\\code\\pixmates', slug: 'octo-dev/pixmates' } as const;
+
+/** A preload stand-in: the AI slice answers a plain view; the dev slice records calls and answers from `state`. */
+function fakeApi(initial: DevView) {
+  const state = {
+    dev: initial,
+    devFails: false,
+    copyAnswer: { ok: true } as ResponseOf<'dev:copy'>,
+    rotateAnswer: undefined as ResponseOf<'dev:rotate-token'> | undefined,
+    pickAnswer: { ok: true, repo: REPO } as ResponseOf<'dev:pick-repo'>,
+    confirmAnswer: undefined as ResponseOf<'dev:confirm-repo'> | undefined,
+    withdrawAnswer: undefined as boolean | undefined,
+    /** What main's clipboard writer received (the page never sees it). */
+    clipboard: [] as string[],
+  };
+  const calls: unknown[][] = [];
+  const devListeners = new Set<(view: DevView) => void>();
+  const api: SettingsApi = {
+    getAi: () =>
+      ok({
+        preset: null,
+        model: null,
+        baseUrl: null,
+        dailyTokenBudget: 500_000,
+        secrets: 'available',
+        keysLocked: false,
+        keyDestination: null,
+        keySaved: { haiku: false, opus: false, 'openai-compatible': false },
+      }),
+    setAi: () => Promise.resolve({ ok: false, code: 'internal' }),
+    setKey: () => Promise.resolve({ ok: false, code: 'internal' }),
+    clearKey: () => Promise.resolve({ ok: false, code: 'internal' }),
+    resetKeys: () => Promise.resolve({ ok: false, code: 'internal' }),
+    testProvider: () => Promise.resolve({ ok: false, code: 'internal' }),
+    usage: () => ok({ kind: 'unavailable' }),
+    listMemory: () => ok({ facts: [] }),
+    updateMemory: () => Promise.resolve({ ok: false, code: 'internal' }),
+    deleteMemory: () => Promise.resolve({ ok: false, code: 'internal' }),
+    clearMemory: () => Promise.resolve({ ok: false, code: 'internal' }),
+    openLink: () => undefined,
+    onShowSection: () => () => undefined,
+    getDev: () => {
+      calls.push(['getDev']);
+      return state.devFails ? Promise.resolve({ ok: false, code: 'internal' }) : ok(state.dev);
+    },
+    setDev: (change) => {
+      calls.push(['setDev', change]);
+      const { dev } = state;
+      state.dev = {
+        ...dev,
+        hooks: change.hooks ?? dev.hooks,
+        mcp: change.mcp ?? dev.mcp,
+        ci: change.ci ?? dev.ci,
+        notices: change.notices ?? dev.notices,
+      };
+      return ok(state.dev);
+    },
+    copySnippet: (snippet: DevSnippet) => {
+      calls.push(['copySnippet', snippet]);
+      if (state.copyAnswer.ok) state.clipboard.push(realText[snippet]);
+      return ok(state.copyAnswer);
+    },
+    rotateToken: () => {
+      calls.push(['rotateToken']);
+      state.dev = { ...state.dev, copyAgain: true };
+      return ok(state.rotateAnswer ?? { ok: true, view: state.dev });
+    },
+    newPort: () => {
+      calls.push(['newPort']);
+      state.dev = listening({ copyAgain: true });
+      return ok(state.dev);
+    },
+    pickRepo: () => {
+      calls.push(['pickRepo']);
+      return ok(state.pickAnswer);
+    },
+    confirmRepo: () => {
+      calls.push(['confirmRepo']);
+      if (state.confirmAnswer) return ok(state.confirmAnswer);
+      state.dev = { ...state.dev, repo: { ...REPO, branch: 'main' } };
+      return ok({ ok: true, view: state.dev });
+    },
+    clearRepo: () => {
+      calls.push(['clearRepo']);
+      state.dev = { ...state.dev, repo: null };
+      return ok(state.dev);
+    },
+    checkGh: () => {
+      calls.push(['checkGh']);
+      state.dev = { ...state.dev, gh: 'ok' };
+      return ok(state.dev);
+    },
+    withdrawHandoff: (id) => {
+      calls.push(['withdrawHandoff', id]);
+      const withdrawn = state.withdrawAnswer ?? state.dev.handoffs.some((h) => h.id === id);
+      state.dev = { ...state.dev, handoffs: state.dev.handoffs.filter((h) => h.id !== id) };
+      return ok({ withdrawn });
+    },
+    onDevStatus: (listener) => {
+      devListeners.add(listener);
+      return () => devListeners.delete(listener);
+    },
+  };
+  return {
+    api,
+    state,
+    named: (name: string) => calls.filter((c) => c[0] === name),
+    push: (view: DevView) => {
+      state.dev = view;
+      for (const listener of devListeners) listener(view);
+    },
+  };
+}
+
+async function setup(initial: DevView = makeDev(), options: Parameters<typeof userEvent.setup>[0] = {}) {
+  const fake = fakeApi(initial);
+  const settings = createSettings(fake.api);
+  render(
+    <StrictMode>
+      <SettingsApp settings={settings} t={t} locale="uk" />
+    </StrictMode>,
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+  return { ...fake, user: userEvent.setup(options) };
+}
+
+const section = (): HTMLElement => screen.getByRole('region', { name: t('settings.dev.title') });
+const inDev = () => within(section());
+const toggle = (title: MessageKey): HTMLElement => inDev().getByRole('switch', { name: t(title) });
+const button = (name: MessageKey): HTMLElement => inDev().getByRole('button', { name: t(name) });
+const statuses = (): string[] =>
+  inDev()
+    .queryAllByRole('status')
+    .map((el) => el.textContent);
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+describe('settings dev: switches and status', () => {
+  it('all off by default: four switches unchecked, server off, no configs, no repo, gh unchecked, no events', async () => {
+    await setup();
+    for (const key of [
+      'settings.dev.hooks.title',
+      'settings.dev.mcp.title',
+      'settings.dev.ci.title',
+      'settings.dev.notices.title',
+    ] as const) {
+      const sw = toggle(key);
+      expect(sw.getAttribute('aria-checked')).toBe('false');
+      expect(sw.getAttribute('aria-describedby')).not.toBeNull();
+    }
+    expect(statuses()).toContain(t('settings.dev.server.off'));
+    expect(inDev().queryByText(t('settings.dev.config.title'))).toBeNull();
+    expect(inDev().getByText(t('settings.dev.repo.none'))).toBeTruthy();
+    expect(inDev().getByText(t('settings.dev.gh.unknown'))).toBeTruthy();
+    expect(inDev().getByText(t('settings.dev.lastEvent.none'))).toBeTruthy();
+    expect(inDev().getByText(t('settings.dev.handoffs.empty'))).toBeTruthy();
+  });
+
+  it('a switch sends only its feature and shows main’s answer; focus stays on it', async () => {
+    const h = await setup();
+    const sw = toggle('settings.dev.mcp.title');
+    await h.user.click(sw);
+    expect(h.named('setDev')).toEqual([['setDev', { mcp: true }]]);
+    expect(toggle('settings.dev.mcp.title').getAttribute('aria-checked')).toBe('true');
+    expect(document.activeElement).toBe(toggle('settings.dev.mcp.title'));
+    await h.user.keyboard(' ');
+    expect(h.named('setDev')).toEqual([
+      ['setDev', { mcp: true }],
+      ['setDev', { mcp: false }],
+    ]);
+  });
+
+  it('the nav «Dev companion» focuses the section heading and marks itself current', async () => {
+    const h = await setup();
+    const nav = screen.getByRole('button', { name: t('settings.nav.dev') });
+    await h.user.click(nav);
+    expect(document.activeElement?.textContent).toBe(t('settings.dev.title'));
+    expect(nav.getAttribute('aria-current')).toBe('true');
+  });
+
+  it('dev:status pushes update the section live (the server line is a status region)', async () => {
+    const h = await setup();
+    act(() => {
+      h.push(listening());
+    });
+    expect(statuses()).toContain(t('settings.dev.server.listening', { port: PORT }));
+    expect(toggle('settings.dev.hooks.title').getAttribute('aria-checked')).toBe('true');
+    act(() => {
+      h.push(makeDev({ hooks: true, server: { kind: 'no-secrets' }, token: 'locked' }));
+    });
+    expect(statuses()).toContain(t('settings.dev.server.no-secrets'));
+    expect(inDev().getByText(t('settings.dev.token.locked'))).toBeTruthy();
+    expect(inDev().getByText(t('settings.dev.config.notListening'))).toBeTruthy();
+  });
+
+  it('a port taken: «New port» asks main, the new status shows and takes focus', async () => {
+    const h = await setup(makeDev({ hooks: true, server: { kind: 'port-busy' } }));
+    expect(statuses()).toContain(t('settings.dev.server.port-busy'));
+    await h.user.click(button('settings.dev.newPort'));
+    expect(h.named('newPort')).toHaveLength(1);
+    expect(inDev().queryByRole('button', { name: t('settings.dev.newPort') })).toBeNull();
+    expect(document.activeElement?.textContent).toBe(t('settings.dev.server.listening', { port: PORT }));
+    expect(inDev().getByText(t('settings.dev.copyAgain.title'))).toBeTruthy();
+  });
+
+  it('the section cannot be read → an alert, the rest of the page stays', async () => {
+    const fake = fakeApi(makeDev());
+    fake.state.devFails = true;
+    render(<SettingsApp settings={createSettings(fake.api)} t={t} locale="uk" />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(inDev().getByRole('alert').textContent).toBe(t('settings.dev.loadFailed'));
+    expect(screen.getByRole('heading', { name: t('settings.ai.title') })).toBeTruthy();
+  });
+
+  it('the last Claude Code event shows its time', async () => {
+    const at = new Date(2026, 11, 8, 9, 5).getTime();
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 8, 12, 0) });
+    await setup(makeDev({ lastEventAt: at }));
+    expect(inDev().getByText(/^О 09:05\.$/u)).toBeTruthy();
+  });
+});
+
+describe('settings dev: configs and token', () => {
+  it('shows each enabled feature’s config masked; «Copy» asks main and shows «Copied» for a moment', async () => {
+    const h = await setup(listening());
+    expect(inDev().getByLabelText(t('settings.dev.snippet.hooks')).textContent).toBe(masked.hooks);
+    expect(inDev().getByLabelText(t('settings.dev.snippet.mcp')).textContent).toBe(masked.mcpAdd);
+    const copies = inDev().getAllByRole('button', { name: t('settings.dev.copy') });
+    expect(copies).toHaveLength(2);
+    vi.useFakeTimers();
+    await act(async () => {
+      fireEvent.click(copies[1] as HTMLElement);
+      await Promise.resolve();
+    });
+    expect(h.named('copySnippet')).toEqual([['copySnippet', 'mcp-add']]);
+    expect(statuses()).toContain(`✓ ${t('settings.dev.copied')}`);
+    act(() => {
+      vi.advanceTimersByTime(COPY_FEEDBACK_MS);
+    });
+    expect(statuses()).not.toContain(`✓ ${t('settings.dev.copied')}`);
+  });
+
+  it('only the enabled features’ configs show', async () => {
+    await setup(listening({ mcp: false }));
+    expect(inDev().queryByLabelText(t('settings.dev.snippet.hooks'))).not.toBeNull();
+    expect(inDev().queryByLabelText(t('settings.dev.snippet.mcp'))).toBeNull();
+  });
+
+  it('never renders a token character: after copying both, the DOM holds the mask only', async () => {
+    const h = await setup(listening({ copyAgain: true }));
+    for (const copy of inDev().getAllByRole('button', { name: t('settings.dev.copy') })) await h.user.click(copy);
+    // Main got the real text; the page never did.
+    expect(h.state.clipboard.join('\n')).toContain(FAKE_TOKEN);
+    const html = document.documentElement.outerHTML;
+    expect(html).not.toContain(FAKE_TOKEN);
+    const after = html.split('Bearer ').slice(1);
+    expect(after.length).toBeGreaterThan(0);
+    for (const rest of after) expect(rest.startsWith(TOKEN_MASK)).toBe(true);
+  });
+
+  it('a refused copy says why', async () => {
+    const h = await setup(listening());
+    h.state.copyAnswer = { ok: false, code: 'not-listening' };
+    await h.user.click(inDev().getAllByRole('button', { name: t('settings.dev.copy') })[0] as HTMLElement);
+    expect(statuses()).toContain(`✗ ${t('settings.dev.copy.not-listening')}`);
+  });
+
+  it('«Copy the configs again» shows while main says so', async () => {
+    const h = await setup(listening({ copyAgain: true }));
+    expect(inDev().getByRole('group', { name: t('settings.dev.copyAgain.title') })).toBeTruthy();
+    act(() => {
+      h.push(listening());
+    });
+    expect(inDev().queryByRole('group', { name: t('settings.dev.copyAgain.title') })).toBeNull();
+  });
+
+  it('«Change token» asks first: cancel sends nothing, confirm rotates once and says copy again', async () => {
+    const h = await setup(listening());
+    const rotate = button('settings.dev.rotate');
+    await h.user.click(rotate);
+    const dialog = screen.getByRole('alertdialog', { name: t('settings.dev.rotate.confirm.title') });
+    await h.user.click(within(dialog).getByRole('button', { name: t('settings.cancel') }));
+    expect(h.named('rotateToken')).toHaveLength(0);
+    expect(document.activeElement).toBe(rotate);
+    await h.user.click(rotate);
+    await h.user.click(screen.getByRole('button', { name: t('settings.dev.rotate.confirm.confirm') }));
+    expect(h.named('rotateToken')).toHaveLength(1);
+    expect(statuses()).toContain(`✓ ${t('settings.dev.rotate.done')}`);
+    expect(inDev().getByText(t('settings.dev.copyAgain.title'))).toBeTruthy();
+  });
+
+  it.each(['no-secrets', 'locked', 'write-failed'] as const)('a refused rotation (%s) says why', async (code) => {
+    const h = await setup(listening());
+    h.state.rotateAnswer = { ok: false, code };
+    await h.user.click(button('settings.dev.rotate'));
+    await h.user.click(screen.getByRole('button', { name: t('settings.dev.rotate.confirm.confirm') }));
+    expect(statuses()).toContain(`✗ ${t(`settings.dev.rotate.${code}`)}`);
+  });
+});
+
+describe('settings dev: repository', () => {
+  it('pick → the resolved slug and folder are shown for confirmation; nothing stored until «Yes, watch»', async () => {
+    const h = await setup(makeDev({ ci: true }));
+    expect(inDev().getByText(t('settings.dev.repo.desc'))).toBeTruthy();
+    await h.user.click(button('settings.dev.repo.pick'));
+    expect(h.named('pickRepo')).toHaveLength(1);
+    const box = inDev().getByRole('group', { name: t('settings.dev.repo.confirm.title') });
+    expect(within(box).getByText(REPO.slug)).toBeTruthy();
+    expect(within(box).getByText(REPO.path)).toBeTruthy();
+    expect(document.activeElement?.textContent).toBe(t('settings.dev.repo.confirm.title'));
+    expect(h.named('confirmRepo')).toHaveLength(0);
+    await h.user.click(within(box).getByRole('button', { name: t('settings.dev.repo.confirm.yes') }));
+    expect(h.named('confirmRepo')).toHaveLength(1);
+    expect(inDev().queryByRole('group', { name: t('settings.dev.repo.confirm.title') })).toBeNull();
+    expect(inDev().getByText('main')).toBeTruthy();
+    expect(statuses()).toContain(`✓ ${t('settings.dev.repo.watching', { slug: REPO.slug })}`);
+    expect(document.activeElement).toBe(button('settings.dev.repo.pick'));
+  });
+
+  it('«Cancel» on the confirmation stores nothing and returns focus to the pick button', async () => {
+    const h = await setup();
+    await h.user.click(button('settings.dev.repo.pick'));
+    const box = inDev().getByRole('group', { name: t('settings.dev.repo.confirm.title') });
+    await h.user.click(within(box).getByRole('button', { name: t('settings.cancel') }));
+    expect(h.named('confirmRepo')).toHaveLength(0);
+    expect(inDev().getByText(t('settings.dev.repo.none'))).toBeTruthy();
+    expect(document.activeElement).toBe(button('settings.dev.repo.pick'));
+  });
+
+  const pickCodes = DEV_PICK_CODES.filter((code) => code !== 'cancelled');
+  it.each(pickCodes)('a pick refused with %s shows its own message', async (code) => {
+    const h = await setup();
+    h.state.pickAnswer = { ok: false, code };
+    await h.user.click(button('settings.dev.repo.pick'));
+    expect(statuses()).toContain(`✗ ${t(`settings.dev.code.${code}`)}`);
+    expect(inDev().queryByRole('group', { name: t('settings.dev.repo.confirm.title') })).toBeNull();
+  });
+
+  it('every code has distinct text; unsupported-repo explains the safety refusal', () => {
+    const texts = [...new Set([...pickCodes, ...DEV_WATCH_ISSUES, 'no-pending' as const])].map((code) =>
+      t(`settings.dev.code.${code}`),
+    );
+    expect(new Set(texts).size).toBe(texts.length);
+    for (const locale of ['uk', 'en'] as const) {
+      const text = createTranslator(locale)('settings.dev.code.unsupported-repo');
+      expect(text).toMatch(/network|мереж/iu);
+      expect(text).toMatch(/symlink/u);
+      expect(text).toContain('.git');
+    }
+  });
+
+  it('a cancelled dialog says nothing', async () => {
+    const h = await setup();
+    h.state.pickAnswer = { ok: false, code: 'cancelled' };
+    await h.user.click(button('settings.dev.repo.pick'));
+    expect(statuses().filter((text) => text !== '' && text !== t('settings.dev.server.off'))).toEqual([]);
+  });
+
+  it.each(['no-pending', 'superseded'] as const)('a confirmation refused with %s says why', async (code) => {
+    const h = await setup();
+    h.state.confirmAnswer = { ok: false, code };
+    await h.user.click(button('settings.dev.repo.pick'));
+    await h.user.click(button('settings.dev.repo.confirm.yes'));
+    expect(statuses()).toContain(`✗ ${t(`settings.dev.code.${code}`)}`);
+    expect(inDev().getByText(t('settings.dev.repo.none'))).toBeTruthy();
+  });
+
+  it('a stored repo shows slug, folder, branch and the watcher’s issue; «Remove» clears it', async () => {
+    const h = await setup(
+      makeDev({ ci: true, watching: true, repo: { ...REPO, branch: 'feat/m4' }, issue: 'unsupported-repo' }),
+    );
+    expect(inDev().getByText(REPO.slug)).toBeTruthy();
+    expect(inDev().getByText(REPO.path)).toBeTruthy();
+    expect(inDev().getByText('feat/m4')).toBeTruthy();
+    expect(inDev().getByText(t('settings.dev.repo.state.watching'))).toBeTruthy();
+    expect(statuses()).toContain(`✗ ${t('settings.dev.code.unsupported-repo')}`);
+    await h.user.click(button('settings.dev.repo.clear'));
+    expect(h.named('clearRepo')).toHaveLength(1);
+    expect(inDev().getByText(t('settings.dev.repo.none'))).toBeTruthy();
+    expect(document.activeElement).toBe(button('settings.dev.repo.pick'));
+  });
+
+  it.each(DEV_WATCH_ISSUES)('the watcher issue %s shows its message', async (issue) => {
+    await setup(makeDev({ ci: true, repo: REPO, issue }));
+    expect(statuses()).toContain(`✗ ${t(`settings.dev.code.${issue}`)}`);
+  });
+});
+
+describe('settings dev: gh and handoffs', () => {
+  it('gh not signed in: the hint names gh auth login and the GH_TOKEN limit; «Check gh» asks main', async () => {
+    const h = await setup(makeDev({ gh: 'not-authed' }));
+    expect(inDev().getByText(t('settings.dev.gh.not-authed'))).toBeTruthy();
+    const hint = inDev().getByText('gh auth login').parentElement;
+    expect(hint?.textContent).toContain('GH_TOKEN');
+    await h.user.click(button('settings.dev.gh.check'));
+    expect(h.named('checkGh')).toHaveLength(1);
+    expect(inDev().getByText(t('settings.dev.gh.ok'))).toBeTruthy();
+  });
+
+  it('gh not installed: the install hint', async () => {
+    await setup(makeDev({ gh: 'not-installed' }));
+    expect(inDev().getByText('cli.github.com').parentElement?.textContent).toContain('GitHub CLI');
+  });
+
+  const handoffs = [
+    { id: 7, title: 'Полагодити тест', createdAt: Date.now() - 60_000, tainted: false },
+    { id: 9, title: 'Виправити CI', createdAt: Date.now() - 30_000, tainted: true },
+  ];
+
+  it('lists the waiting handoffs with a plural count and the tainted badge', async () => {
+    await setup(makeDev({ handoffs }));
+    expect(inDev().getByText(t('settings.dev.handoffs.count', { count: 2 }))).toBeTruthy();
+    const list = inDev().getByRole('list', { name: t('settings.dev.handoffs.title') });
+    const rows = within(list).getAllByRole('listitem');
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0] as HTMLElement).queryByText(t('chat.handoff.tainted'))).toBeNull();
+    expect(within(rows[1] as HTMLElement).getByText(t('chat.handoff.tainted'))).toBeTruthy();
+    expect(t('settings.dev.handoffs.count', { count: 5 })).toBe('5 передач чекають');
+    expect(t('settings.dev.handoffs.count', { count: 1 })).toBe('1 передача чекає');
+  });
+
+  it('«Withdraw» asks first, withdraws that row, focus goes to the next row’s «Withdraw»', async () => {
+    const h = await setup(makeDev({ handoffs }));
+    const withdraws = inDev().getAllByRole('button', { name: t('settings.dev.handoffs.withdraw') });
+    await h.user.click(withdraws[0] as HTMLElement);
+    const dialog = screen.getByRole('alertdialog', { name: t('settings.dev.handoffs.confirm.title') });
+    expect(dialog.textContent).toContain('Полагодити тест');
+    await h.user.click(within(dialog).getByRole('button', { name: t('settings.dev.handoffs.confirm.confirm') }));
+    expect(h.named('withdrawHandoff')).toEqual([['withdrawHandoff', 7]]);
+    expect(inDev().queryByText('Полагодити тест')).toBeNull();
+    expect(statuses()).toContain(`✓ ${t('settings.dev.handoffs.withdrawn')}`);
+    const left = inDev().getByRole('button', { name: t('settings.dev.handoffs.withdraw') });
+    expect(document.activeElement).toBe(left);
+  });
+
+  it('a handoff taken meanwhile: says so and reads the queue again', async () => {
+    const h = await setup(makeDev({ handoffs }));
+    h.state.withdrawAnswer = false;
+    const reads = h.named('getDev').length;
+    await h.user.click(inDev().getAllByRole('button', { name: t('settings.dev.handoffs.withdraw') })[1] as HTMLElement);
+    const dialog = screen.getByRole('alertdialog', { name: t('settings.dev.handoffs.confirm.title') });
+    await h.user.click(within(dialog).getByRole('button', { name: t('settings.dev.handoffs.confirm.confirm') }));
+    expect(statuses()).toContain(`✗ ${t('settings.dev.handoffs.gone')}`);
+    expect(h.named('getDev')).toHaveLength(reads + 1);
+    expect(inDev().queryByText('Виправити CI')).toBeNull();
+  });
+});
