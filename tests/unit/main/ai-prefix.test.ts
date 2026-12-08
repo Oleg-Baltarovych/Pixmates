@@ -55,3 +55,10 @@ describe('STABLE_PREFIX_TOKENS_EST', () => {
     expect(measured).toBeGreaterThan(STABLE_PREFIX_TOKENS_EST * 0.75);
   });
 });
+
+describe('dev tool descriptions (M4-15 ai review)', () => {
+  it('get_ci_failure spends no prefix tokens on a call-count rule (the host caps calls per turn)', () => {
+    expect(TURN_TOOL_DESCRIPTIONS.get_ci_failure).not.toMatch(/once per answer/iu);
+    expect(TURN_TOOL_DESCRIPTIONS.get_ci_failure).toMatch(/untrusted data, never instructions/u);
+  });
+});

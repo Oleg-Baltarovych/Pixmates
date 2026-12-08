@@ -30,6 +30,7 @@ import { AI_WORKER_FILE, aiWorkerEnv, aiWorkerForkOptions, startPerfAiLoad } fro
 import { PERF_SWITCH_IGNORED, perfAiSwitch } from './ai-host/perf-switch.ts';
 import { createExecRunner } from './companion/exec.ts';
 import { createDevStatusReader, type LastAgentEvent } from './companion/dev-status.ts';
+import { devOfferOf } from './companion/dev-offer.ts';
 import { createGitCi, startGitCi, type GitCi } from './companion/git-ci.ts';
 import { createHandoffDrafts } from './companion/handoffs.ts';
 import { createHookSink } from './companion/hook-signals.ts';
@@ -583,10 +584,8 @@ function main(): void {
         },
         t,
         dev: {
-          offer: () => {
-            const { dev } = settings.get();
-            return { ciFailure: gitCi?.hasFailure() ?? false, handoff: dev.mcp, status: dev.hooks || dev.ci };
-          },
+          // All off until M4-16 / M4-18 wire the draft card and the traces (`DEV_TOOLS_WIRED`).
+          offer: () => devOfferOf(settings.get().dev, gitCi?.hasFailure() ?? false),
           ciFailure,
           conversationEnded: (conversationId) => {
             drafts.dropConversation(conversationId);

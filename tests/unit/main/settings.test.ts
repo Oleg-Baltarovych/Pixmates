@@ -60,6 +60,7 @@ describe('settings defaults', () => {
         baseUrl: null,
         dailyTokenBudget: DAILY_TOKEN_BUDGET,
         disclosureAck: null,
+        disclosureSet: null,
       },
       dev: { hooks: false, mcp: false, ci: false, notices: false, port: null, repo: null },
     });
@@ -330,6 +331,7 @@ describe('settings v2: the AI section (plan M2-11)', () => {
     baseUrl: 'https://llm.example.test/v1',
     dailyTokenBudget: 250_000,
     disclosureAck: 'https://llm.example.test',
+    disclosureSet: 'v2-dev',
   } as const;
 
   it('v1 → v3: the v1 fields are kept, ai and dev get their defaults, no log, no backup; the next write is v3', () => {
@@ -377,13 +379,13 @@ describe('settings v2: the AI section (plan M2-11)', () => {
     ['a fractional budget', { dailyTokenBudget: 1.5 }, 'ai.dailyTokenBudget'],
     ['an empty model', { model: '' }, 'ai.model'],
     ['a zero budget (there is no "off")', { dailyTokenBudget: 0 }, 'ai.dailyTokenBudget'],
-    ['a budget just below one worst-case turn', { dailyTokenBudget: DAILY_BUDGET_MIN - 1 }, 'ai.dailyTokenBudget'],
     ['an ack with a path', { disclosureAck: 'https://llm.example.test/x' }, 'ai.disclosureAck'],
     ['a bare host ack (the v2 draft field shape)', { disclosureAck: 'llm.example.test' }, 'ai.disclosureAck'],
     ['an uppercase ack (not a parsed origin)', { disclosureAck: 'https://LLM.example.test' }, 'ai.disclosureAck'],
     ['a Unicode IDN ack (the origin is punycode)', { disclosureAck: 'https://bücher.example' }, 'ai.disclosureAck'],
     ['an ack with the default port spelled out', { disclosureAck: 'https://llm.example.test:443' }, 'ai.disclosureAck'],
     ['a plain-http remote ack', { disclosureAck: 'http://llm.example.test' }, 'ai.disclosureAck'],
+    ['a data set of an older disclosure text', { disclosureSet: 'v1' }, 'ai.disclosureSet'],
   ])('%s → only that ai field falls back, named in the log', (_, bad, name) => {
     writeRaw(JSON.stringify({ version: SETTINGS_VERSION, layer: 'desktop', ai: { ...ai, ...bad } }));
     const { settings, log } = open();
@@ -396,6 +398,19 @@ describe('settings v2: the AI section (plan M2-11)', () => {
     expect(log).toHaveBeenCalledOnce();
     expect(log.mock.calls[0]?.[0]).toContain(`(${name})`);
     expectClean(log);
+  });
+
+  it.each([
+    ['the M4-15 floor before the prefix re-measure (D-52)', 47_000],
+    ['one token', 1],
+    ['just below the floor', DAILY_BUDGET_MIN - 1],
+  ])('a stored budget below the floor (%s) reads as the floor, never the default (D-52)', (_, stored) => {
+    writeRaw(JSON.stringify({ version: SETTINGS_VERSION, ai: { ...ai, dailyTokenBudget: stored } }));
+    const { settings, log } = open();
+    expect(settings.get().ai).toEqual({ ...ai, dailyTokenBudget: DAILY_BUDGET_MIN });
+    expect(log).toHaveBeenCalledOnce();
+    expect(log.mock.calls[0]?.[0]).toContain('ai.dailyTokenBudget');
+    expect(log.mock.calls[0]?.[0]).not.toContain(String(stored));
   });
 
   it('the budget floor itself is accepted', () => {

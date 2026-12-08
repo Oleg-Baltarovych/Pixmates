@@ -116,7 +116,7 @@ export const HISTORY_MAX_TOKENS = 3_000;
  * Estimated tokens of the stable prompt prefix (base rules + persona + speech, tool declarations, reply schema),
  * re-sent on every step. Measured offline at M4-15 (`tests/unit/main/ai-prefix.test.ts`, chars / `CHARS_PER_TOKEN_EST`
  * over the longest character × locale × reply mode): instructions 3 750 + reply schema 291 + tool declarations 2 887
- * (M2 tools) / 4 915 (+ the three dev tools) = 6 928 / 8 956 chars ≈ 2 310 / 2 986 tokens (≈ 1 730 / 2 240 at 4 chars a
+ * (M2 tools) / 4 893 (+ the three dev tools) = 6 928 / 8 934 chars ≈ 2 310 / 2 978 tokens (≈ 1 730 / 2 234 at 4 chars a
  * token). Was 1 500 (an M2 guess, already below the M2 tools). M2-27 / M4-27 replace it with the live cached-prefix
  * number (`main/ai/service.ts`).
  */
@@ -212,8 +212,9 @@ export const DAILY_TOKEN_BUDGET = 500_000;
  * budget never silently means "no model calls". Basis: core `turnEstimate` with `STEP_CAP.builtin` 4 steps ×
  * (`STABLE_PREFIX_TOKENS_EST` 3 000 + `HISTORY_MAX_TOKENS` 3 000 + ⌈latest message / 3⌉ 2 256 + ⌈clipboard block / 3⌉
  * 1 419 + `STEP_TOOL_RESULTS_TOKENS_EST` 2 000 + `STEP_OUTPUT_TOKENS_MAX` 1 500) = 52 700, rounded up to the thousand
- * (M4-15: was 47 000 with the 1 500 prefix guess; M2-29 review: 45 000 with a 1 000 output cap). A stored budget below
- * it fails the settings schema and reads as the default (`storage/settings.ts`).
+ * (M4-15: was 47 000 with the 1 500 prefix guess; M2-29 review: 45 000 with a 1 000 output cap). A stored budget ≥ 1
+ * below it reads as this floor, not the default (`storage/settings.ts` `LOAD_FLOORS`, D-52); the D-44 default admits
+ * 9 worst-case turns (≈ 18 typical). The real cached prefix replaces the estimate at M4-27.
  * Latest message = `USER_MESSAGE_MAX` 2 000 + the memory block (`UNTRUSTED_BLOCK_MAX` 4 000 + `DATA_BLOCK_RESERVE` 256)
  * + `PROMPT_FRAME_RESERVE` 512; clipboard block = `CLIPBOARD_MAX` 4 000 + 256 (escaping can fill each block to its cap,
  * so 7 × 200 raw fact chars was not the bound; M2-15 review: was 40 000). A content test checks the bounds against the

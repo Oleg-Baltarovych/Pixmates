@@ -301,6 +301,8 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
         baseUrl: target.baseUrl,
         dailyTokenBudget: c.setup.budget.limit ?? DAILY_TOKEN_BUDGET,
         disclosureAck: PROVIDER_PRESETS[target.preset].kind === 'cloud' ? PROVIDER_PRESETS.haiku.destination : null,
+        // Acked with the dev line: covers the plain text too (the eval's dev features are off).
+        disclosureSet: 'v2-dev',
       },
       // The settings v3 defaults (dev companion off); the eval runs no listener.
       dev: { hooks: false, mcp: false, ci: false, notices: false, port: null, repo: null },

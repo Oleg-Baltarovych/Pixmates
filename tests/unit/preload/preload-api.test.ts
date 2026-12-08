@@ -92,7 +92,7 @@ const SAMPLE_ARGS: Record<string, unknown[]> = {
   newChat: [],
   copy: [12, 0],
   undoFact: [7],
-  ackPrivacy: ['https://api.anthropic.com'],
+  ackPrivacy: ['https://api.anthropic.com', true],
   openLink: ['https://platform.claude.com/settings/billing'],
   close: [],
   getState: [],

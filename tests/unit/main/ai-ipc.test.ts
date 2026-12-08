@@ -692,12 +692,13 @@ describe('rate limits', () => {
   });
 
   it('chat:privacy-ack is gated by CHAT_ACTION_RATE (shared with copy / undo)', () => {
-    const acks: string[] = [];
-    const { call } = rig({}, fakeSettings(), fakeDb(), { ackPrivacy: (d) => acks.push(d) });
+    const acks: [string, boolean][] = [];
+    const { call } = rig({}, fakeSettings(), fakeDb(), { ackPrivacy: (d, dev) => acks.push([d, dev]) });
     for (let i = 0; i <= CHAT_ACTION_RATE.burst; i++) {
-      call(CHANNEL.chatPrivacyAck, { destination: 'https://api.anthropic.com' }, 'chat');
+      call(CHANNEL.chatPrivacyAck, { destination: 'https://api.anthropic.com', dev: true }, 'chat');
     }
     expect(acks).toHaveLength(CHAT_ACTION_RATE.burst);
+    expect(acks[0]).toEqual(['https://api.anthropic.com', true]);
   });
 
   it('app:open-link: one channel for chat and settings, one rate budget, the handler gets the parsed url', () => {

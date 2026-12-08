@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { SAY_MAX } from '../../../src/content/ai.ts';
 import {
   codeBlocks,
+  escapeMarkdown,
   headingOf,
   MD_DEPTH_MAX,
   MD_INPUT_MAX,
@@ -374,5 +375,29 @@ describe('linear heading and URL-end scans (M4-08 security review: no super-line
     ).toBeLessThan(50);
     expect(trimmed).toBe(url);
     expect(trimUrlEnd(`https://a${'.'.repeat(LONG)}`)).toBe('https://a');
+  });
+});
+
+describe('escapeMarkdown (M4-15 ai review: CI names in a template reply)', () => {
+  it('every ASCII punctuation character reads back literally, on one line, as one text node', () => {
+    const punct = Array.from({ length: 0x7f - 0x21 }, (_, i) => String.fromCharCode(0x21 + i))
+      .filter((ch) => /[^\p{L}\p{N}]/u.test(ch))
+      .join('');
+    for (const raw of [
+      punct,
+      '**b** _i_ `c` [l](https://x.example) https://y.example ![i](s)',
+      'a\n# h\r\n- l\u2028b',
+    ]) {
+      const blocks = parseMarkdown(`job «${escapeMarkdown(raw)}» failed`);
+      expect(blocks).toHaveLength(1);
+      const inlines = blocks[0]?.kind === 'paragraph' ? blocks[0].inlines : [];
+      expect(inlines).toEqual([{ kind: 'text', text: `job «${raw.replace(/[\n\r\u2028\u2029]+/gu, ' ')}» failed` }]);
+    }
+  });
+
+  it('is linear on a long run', () => {
+    const start = performance.now();
+    escapeMarkdown('*'.repeat(100_000));
+    expect(performance.now() - start).toBeLessThan(50);
   });
 });

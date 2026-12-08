@@ -267,6 +267,21 @@ function parseList(
 // --- inline ---
 
 const PUNCT = /[!-/:-@[-`{-~]/;
+/** Line terminators (and a run of them) inside a value that must stay on its line. */
+const LINE_BREAKS = /[\n\r\u2028\u2029]+/gu;
+/** `PUNCT`, every match. */
+const PUNCT_ALL = /[!-/:-@[-`{-~]/gu;
+
+/**
+ * `text` as literal inline text of this subset: every ASCII punctuation character backslash-escaped (the parser drops
+ * the backslash, so the text reads the same) and line breaks folded to a space (no heading, list or fence can start).
+ * For names someone else chose inserted into a reply main writes (CI job / step names, M4-15 ai review): no emphasis,
+ * code span, link or bare URL can form. Linear.
+ */
+export function escapeMarkdown(text: string): string {
+  return text.replace(LINE_BREAKS, ' ').replace(PUNCT_ALL, '\\$&');
+}
+
 /** What a bare URL may follow: a line start, whitespace or an opening parenthesis (not `src="https…`). */
 const AUTOLINK_AFTER = /[\s(]/;
 /** A bare `https://` URL; trailing sentence punctuation is not part of it. */

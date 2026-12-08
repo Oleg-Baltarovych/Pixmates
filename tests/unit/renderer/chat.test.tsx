@@ -563,7 +563,7 @@ describe('chat bubble: disabled and disclosure', () => {
 
   it('disclosure: focus starts on the ack, nothing can be sent until it; the ack names the destination shown', async () => {
     const needed = makeState({
-      status: { kind: 'enabled', disclosure: { kind: 'needed', destination: DESTINATION } },
+      status: { kind: 'enabled', disclosure: { kind: 'needed', destination: DESTINATION, dev: false } },
     });
     const h = await setup(needed);
     const card = screen.getByRole('group', { name: t('chat.disclosure.title') });
@@ -576,7 +576,8 @@ describe('chat bubble: disabled and disclosure', () => {
     for (const chip of within(screen.getByRole('group', { name: 'Швидкі питання' })).getAllByRole('button'))
       expect(chip.getAttribute('aria-disabled')).toBe('true');
     await h.user.click(ack);
-    expect(h.named('ack')).toEqual([['ack', DESTINATION]]);
+    expect(h.named('ack')).toEqual([['ack', DESTINATION, false]]);
+    expect(within(card).queryByText(t('chat.disclosure.dev'))).toBeNull();
     h.pushState(makeState());
     expect(screen.queryByRole('group', { name: t('chat.disclosure.title') })).toBeNull();
     // The card (and its focused button) is gone: focus returns to the input, where the text still waits.
@@ -584,9 +585,20 @@ describe('chat bubble: disabled and disclosure', () => {
     expect((input() as HTMLTextAreaElement).value).toBe('hi');
   });
 
+  it('disclosure with a dev feature on: the card names the dev data and the ack says it was shown (M4-15)', async () => {
+    const h = await setup(
+      makeState({ status: { kind: 'enabled', disclosure: { kind: 'needed', destination: DESTINATION, dev: true } } }),
+    );
+    const card = screen.getByRole('group', { name: t('chat.disclosure.title') });
+    expect(within(card).getByText(t('chat.disclosure.body'))).toBeTruthy();
+    expect(within(card).getByText(t('chat.disclosure.dev'))).toBeTruthy();
+    await h.user.click(within(card).getByRole('button', { name: t('chat.disclosure.ack') }));
+    expect(h.named('ack')).toEqual([['ack', DESTINATION, true]]);
+  });
+
   it('disclosure: a request main started (tray «explain») is held until the ack, then streams', async () => {
     const h = await setup(
-      makeState({ status: { kind: 'enabled', disclosure: { kind: 'needed', destination: DESTINATION } } }),
+      makeState({ status: { kind: 'enabled', disclosure: { kind: 'needed', destination: DESTINATION, dev: false } } }),
     );
     h.pushStream({ requestId: 'tray-2', kind: 'start' });
     expect(within(log()).getByText(t('chat.disclosure.held'))).toBeTruthy();

@@ -26,6 +26,7 @@ import { MessageText, PlainText } from './MessageText.tsx';
 import type { Chat, ChatActions } from './store.ts';
 import {
   canSend,
+  disclosureDev,
   disclosureNeeded,
   heldForDisclosure,
   isRunning,
@@ -352,6 +353,7 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
   const sendable = useStore(store, canSend);
   const running = useStore(store, runningTurn);
   const destination = useStore(store, disclosureNeeded);
+  const disclosesDev = useStore(store, disclosureDev);
   const held = useStore(store, heldForDisclosure);
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -513,6 +515,7 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
             <p className={styles.destination}>
               <code>{destination}</code>
             </p>
+            {disclosesDev ? <p className={styles.cardBody}>{t('chat.disclosure.dev')}</p> : null}
             <button
               ref={ackRef}
               type="button"

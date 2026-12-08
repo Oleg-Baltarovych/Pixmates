@@ -55,6 +55,14 @@ describe('get_dev_status value', () => {
     expect(status.hooks).toEqual({ on: false, lastEvent: null, minutesAgo: null });
   });
 
+  it('the CI watcher off → no git probe even with a repo picked (M4-15 ai review)', async () => {
+    const { read, probe } = setup({ dev: { ci: false } });
+    const status = await read();
+    expect(probe).not.toHaveBeenCalled();
+    expect(status.git).toEqual({ repo: true, branch: null, dirty: null });
+    expect(status.ci.on).toBe(false);
+  });
+
   it('a probe error, a rejected probe or a detached HEAD leave the fields unknown', async () => {
     for (const probe of [
       { kind: 'error', code: 'timeout' } as const,

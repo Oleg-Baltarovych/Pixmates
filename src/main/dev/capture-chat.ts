@@ -161,7 +161,23 @@ function shots(t: Translate): readonly Shot[] {
       character: 'left',
       state: (s) => ({
         ...s,
-        status: { kind: 'enabled', disclosure: { kind: 'needed', destination: 'https://api.anthropic.com' } },
+        status: {
+          kind: 'enabled',
+          disclosure: { kind: 'needed', destination: 'https://api.anthropic.com', dev: false },
+        },
+      }),
+      stream: [start],
+    },
+    {
+      // M4-15 ai review: a dev feature is on, so the card names the dev data too.
+      name: 'disclosure-dev',
+      character: 'right',
+      state: (s) => ({
+        ...s,
+        status: {
+          kind: 'enabled',
+          disclosure: { kind: 'needed', destination: 'https://api.anthropic.com', dev: true },
+        },
       }),
       stream: [start],
     },

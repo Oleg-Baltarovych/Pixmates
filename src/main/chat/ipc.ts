@@ -21,7 +21,7 @@ export interface ChatIpcHandlers {
   newChat(): void;
   copy(request: RequestOf<'chat:copy'>): Answer<ResponseOf<'chat:copy'>>;
   undoFact(factId: number): boolean;
-  ackPrivacy(destination: string): void;
+  ackPrivacy(destination: string, dev: boolean): void;
   close(): void;
   getState(): ResponseOf<'chat:get-state'>;
   /** Opens (or focuses) the settings window, at `section` when given; the bubble stays as it is. */
@@ -52,8 +52,8 @@ export function registerChatIpc(ipc: IpcRouter, handlers: ChatIpcHandlers, clock
   ipc.handle(CHANNEL.chatUndoFact, ({ factId }) => ({ undone: handlers.undoFact(factId) }), actions);
   ipc.on(
     CHANNEL.chatPrivacyAck,
-    ({ destination }) => {
-      handlers.ackPrivacy(destination);
+    ({ destination, dev }) => {
+      handlers.ackPrivacy(destination, dev);
     },
     actions,
   );

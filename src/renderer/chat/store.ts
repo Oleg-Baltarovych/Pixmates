@@ -5,7 +5,16 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { ChatApi, ChatChip, ChatState, PayloadOf, SettingsSection } from '../../shared/ipc.ts';
 import type { MessageActions } from './MessageText.tsx';
-import { canSend, disclosureNeeded, emptyView, reduce, runningTurn, type ChatView, type ViewEvent } from './view.ts';
+import {
+  canSend,
+  disclosureDev,
+  disclosureNeeded,
+  emptyView,
+  reduce,
+  runningTurn,
+  type ChatView,
+  type ViewEvent,
+} from './view.ts';
 
 type Stream = PayloadOf<'chat:stream'>;
 
@@ -128,8 +137,9 @@ export function createChat({ api, newId, schedule }: ChatStoreDeps): Chat {
       dispatch({ type: 'new-chat' });
     },
     ackPrivacy() {
-      const destination = disclosureNeeded(store.getState());
-      if (destination !== undefined) api.ackPrivacy(destination);
+      const view = store.getState();
+      const destination = disclosureNeeded(view);
+      if (destination !== undefined) api.ackPrivacy(destination, disclosureDev(view));
     },
     undoFact(requestId, traceId, factId) {
       dispatch({ type: 'undo', requestId, traceId, undo: 'pending' });

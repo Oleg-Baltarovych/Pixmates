@@ -53,6 +53,7 @@ import {
   stepCap,
   turnEstimate,
   type CiTemplate,
+  type CiTemplateReason,
   type ClipboardContent,
   type DevOffer,
   type PlanMoment,
@@ -66,6 +67,8 @@ import type { MoodBand } from '../../core/types.ts';
 import type { TaintSource } from '../../core/tools/policy.ts';
 import {
   destinationOf,
+  disclosureCovers,
+  disclosureSetOf,
   isLoopbackDestination,
   parseMainToWorker,
   type MainToWorker,
@@ -82,6 +85,7 @@ import {
   type ResponseOf,
 } from '../../shared/ipc.ts';
 import type { TokenUsage } from '../../shared/cost.ts';
+import { escapeMarkdown } from '../../shared/markdown.ts';
 import { cutText } from '../../shared/text.ts';
 import type { Locale, MessageKey, MessageValues } from '../../i18n/translator.ts';
 import { isMessageKey } from '../../i18n/translator.ts';
@@ -268,7 +272,8 @@ export const EXPLAIN_CI_TEXT: MessageKey = 'chat.chip.explainCi';
 
 /**
  * The CI facts of a `ciRed` template (ADR 019 §4: plain UI text naming the job and step; the names are the watcher's
- * cleaned, capped text, and i18next inserts them as values, never as keys or markup): `chat.ci.red` without a job,
+ * cleaned, capped text, and i18next inserts them as values, never as keys; the bubble renders the say as Markdown, so
+ * each name is `escapeMarkdown`-ed: literal and still readable, M4-15 ai review): `chat.ci.red` without a job,
  * `chat.ci.redNamed` with one, `chat.ci.redNamedStep` with a job and a step. An unread workflow name reads
  * `chat.ci.unnamed`.
  */
@@ -276,10 +281,11 @@ export function ciRedFacts(
   t: (key: MessageKey, values?: MessageValues) => string,
   failure: Pick<CiFailureText, 'workflow' | 'job' | 'step'>,
 ): string {
-  const workflow = failure.workflow ?? t('chat.ci.unnamed');
+  const workflow = failure.workflow === null ? t('chat.ci.unnamed') : escapeMarkdown(failure.workflow);
   if (failure.job === null) return t('chat.ci.red', { workflow });
-  if (failure.step === null) return t('chat.ci.redNamed', { workflow, job: failure.job });
-  return t('chat.ci.redNamedStep', { workflow, job: failure.job, step: failure.step });
+  const job = escapeMarkdown(failure.job);
+  if (failure.step === null) return t('chat.ci.redNamed', { workflow, job });
+  return t('chat.ci.redNamedStep', { workflow, job, step: escapeMarkdown(failure.step) });
 }
 
 const PLAN_CODE: Record<PlanMoment, EndCode> = {
@@ -310,8 +316,17 @@ function targetOf(ai: Settings['ai']): Target {
   return { kind: 'ready', preset: ai.preset, cloud: false, modelId: ai.model, baseUrl: ai.baseUrl, destination };
 }
 
-const needsAck = (ai: Settings['ai'], destination: string): boolean =>
-  !isLoopbackDestination(destination) && ai.disclosureAck !== destination;
+/** Any dev feature that can put dev data into a turn is on: the disclosure names the dev data too (`v2-dev`). */
+const devDataOn = ({ dev }: Settings): boolean => dev.hooks || dev.mcp || dev.ci;
+
+/**
+ * The disclosure is needed: a non-loopback destination whose ack is missing, for another destination (`===`), or for
+ * a text that did not name the data that may go now (`disclosureCovers`, M4-15 ai review).
+ */
+const needsAck = (settings: Settings, destination: string): boolean =>
+  !isLoopbackDestination(destination) &&
+  (settings.ai.disclosureAck !== destination ||
+    !disclosureCovers(settings.ai.disclosureSet, disclosureSetOf(devDataOn(settings))));
 
 export class ChatTurns {
   readonly #deps: ChatTurnsDeps;
@@ -335,15 +350,18 @@ export class ChatTurns {
    */
   status(): ChatStatus {
     const { secrets } = this.#deps;
-    const { ai } = this.#deps.settings.get();
-    const target = targetOf(ai);
+    const settings = this.#deps.settings.get();
+    const target = targetOf(settings.ai);
     if (target.kind === 'none') return { kind: 'disabled', reason: 'no-provider' };
     if (target.cloud) {
       if (secrets.state() === 'no-secrets') return { kind: 'disabled', reason: 'no-secrets' };
       if (!secrets.hasKey(target.preset)) return { kind: 'disabled', reason: 'no-key' };
     }
-    return needsAck(ai, target.destination)
-      ? { kind: 'enabled', disclosure: { kind: 'needed', destination: target.destination } }
+    return needsAck(settings, target.destination)
+      ? {
+          kind: 'enabled',
+          disclosure: { kind: 'needed', destination: target.destination, dev: devDataOn(settings) },
+        }
       : { kind: 'enabled', disclosure: { kind: 'none' } };
   }
 
@@ -419,23 +437,26 @@ export class ChatTurns {
   /** `chat:new`: ends any request and starts from an empty history (its taint with it). */
   newChat(): void {
     this.abort();
-    if (this.#conversation !== undefined) this.#deps.dev?.conversationEnded(this.#conversation.id);
+    this.#endConversation();
     this.#conversation = undefined;
     this.#deps.stateChanged();
   }
 
   /**
-   * `chat:privacy-ack{destination}`: stored only when it is the current destination (and not loopback), and written
-   * only when it changes; a request held for it is then planned afresh (fresh clipboard read and budget verdict).
+   * `chat:privacy-ack{destination, dev}`: stored only when it is the current destination (and not loopback), with the
+   * data set of the text the user was shown (`dev` = the dev line was on it), and written only when it changes; a
+   * request held for it is then planned afresh (fresh clipboard read and budget verdict). An ack of the plain text while
+   * a dev feature is now on still leaves the disclosure needed: the held request is held again and the dev line shown.
    */
-  ackPrivacy(destination: string): void {
+  ackPrivacy(destination: string, dev: boolean): void {
     const { settings } = this.#deps;
     const { ai } = settings.get();
     const target = targetOf(ai);
     if (target.kind === 'none' || target.destination !== destination || isLoopbackDestination(destination)) return;
-    if (ai.disclosureAck !== destination) {
+    const disclosureSet = disclosureSetOf(dev);
+    if (ai.disclosureAck !== destination || !disclosureCovers(ai.disclosureSet, disclosureSet)) {
       try {
-        settings.set({ ai: { ...ai, disclosureAck: destination } });
+        settings.set({ ai: { ...ai, disclosureAck: destination, disclosureSet } });
       } catch (error: unknown) {
         this.#deps.log(`[chat] disclosure ack not saved: ${error instanceof Error ? error.name : 'unknown'}`);
         return;
@@ -555,6 +576,20 @@ export class ChatTurns {
     return this.#deps.secrets.getKey(target.preset, target.cloud ? undefined : target.destination);
   }
 
+  /**
+   * The current conversation is over («new chat», or a turn as another character replaces it): the dev port drops its
+   * handoff drafts (`conversationEnded`; a conversation the DB stored none for is `null`). A throw is logged by name.
+   */
+  #endConversation(): void {
+    const ended = this.#conversation;
+    if (ended === undefined) return;
+    try {
+      this.#deps.dev?.conversationEnded(ended.id);
+    } catch (error: unknown) {
+      this.#deps.log(`[chat] drafts not dropped: ${error instanceof Error ? error.name : 'unknown'}`);
+    }
+  }
+
   /** The conversation id for `character` (null: none yet, the DB stored none, or another character's). */
   #conversationFor(character: BuiltinCharacter | undefined): number | null {
     const conversation = this.#conversation;
@@ -571,9 +606,9 @@ export class ChatTurns {
       this.#beginCi(requestId, trigger, character);
       return;
     }
-    const { ai } = this.#deps.settings.get();
-    const target = targetOf(ai);
-    if (target.kind === 'ready' && needsAck(ai, target.destination)) {
+    const settings = this.#deps.settings.get();
+    const target = targetOf(settings.ai);
+    if (target.kind === 'ready' && needsAck(settings, target.destination)) {
       this.#current = { kind: 'disclosure', requestId, trigger, destination: target.destination };
       this.#deps.stateChanged();
       return;
@@ -592,9 +627,10 @@ export class ChatTurns {
   }
 
   /**
-   * `explain-ci`: the watcher's failure is read first (`reading`, async), so the disclosure is asked only when a model
-   * call can follow (a failure is held and the provider is ready); a template answer needs no ack. The ack plans it
-   * afresh, with a fresh read.
+   * `explain-ci`: the watcher's failure is read first (`reading`, async), then planned like any request: the
+   * disclosure is asked only when `planTurn` says so (`disclose`), i.e. after the failure, the provider and the budget
+   * verdict allow a model call; a template answer needs no ack (M4-15 ai review). The ack plans it afresh, with a
+   * fresh read.
    */
   #beginCi(requestId: string, trigger: ChatTrigger, character: ChatCharacter): void {
     const reading: Reading = { kind: 'reading', requestId };
@@ -602,18 +638,6 @@ export class ChatTurns {
     void this.#readCiFailure().then((failure) => {
       if (this.#current !== reading) return;
       this.#current = undefined;
-      const { ai } = this.#deps.settings.get();
-      const target = targetOf(ai);
-      if (
-        failure !== null &&
-        target.kind === 'ready' &&
-        this.#providerState(target) === 'ready' &&
-        needsAck(ai, target.destination)
-      ) {
-        this.#current = { kind: 'disclosure', requestId, trigger, destination: target.destination };
-        this.#deps.stateChanged();
-        return;
-      }
       this.#guarded(requestId, trigger, character, { kind: 'ci', failure });
     });
   }
@@ -711,7 +735,8 @@ export class ChatTurns {
 
   #plan(requestId: string, trigger: ChatTrigger, character: ChatCharacter, attachment: Attachment | undefined): void {
     const deps = this.#deps;
-    const { ai } = deps.settings.get();
+    const settings = deps.settings.get();
+    const { ai } = settings;
     const target = targetOf(ai);
     if (target.kind === 'none') {
       if (attachment?.kind === 'ci') {
@@ -766,7 +791,7 @@ export class ChatTurns {
     const plan = planTurn({
       trigger: triggerOf(attachment),
       provider: this.#providerState(target),
-      disclosure: needsAck(ai, target.destination) ? 'needed' : 'acked',
+      disclosure: needsAck(settings, target.destination) ? 'needed' : 'acked',
       budget: verdict,
       historyTaint: prompt.historyTaint,
       mcp: 'none',
@@ -780,12 +805,24 @@ export class ChatTurns {
         this.#endCiTemplate(requestId, plan, attachment?.kind === 'ci' ? attachment.failure : null, character.id);
         return;
       case 'disclose':
-        // A backstop: `#begin` holds an unacked request before planning.
+        // `explain-ci` is held here (after its template checks); `#begin` holds any other unacked request before
+        // planning, so for those this is a backstop.
         this.#current = { kind: 'disclosure', requestId, trigger, destination: target.destination };
         deps.stateChanged();
         return;
       case 'llm':
-        this.#send({ requestId, character: character.id, target, plan, prompt, text, day, now, estimate });
+        this.#send({
+          requestId,
+          character: character.id,
+          target,
+          plan,
+          prompt,
+          text,
+          day,
+          now,
+          estimate,
+          ciFailure: attachment?.kind === 'ci' ? attachment.failure : null,
+        });
         return;
     }
   }
@@ -801,16 +838,18 @@ export class ChatTurns {
     readonly day: number;
     readonly now: number;
     readonly estimate: TurnEstimate;
+    /** The `explain-ci` failure attached to this turn (null otherwise): a key read failure still names its job / step. */
+    readonly ciFailure: CiFailureText | null;
   }): void {
     const deps = this.#deps;
-    const { requestId, character, target, plan, prompt } = request;
+    const { requestId, character, target, plan, prompt, ciFailure } = request;
     const secret = this.#readKey(target);
-    if (secret.kind === 'no-secrets') {
-      this.#endTemplate(requestId, 'no-secrets', 'noSecrets', character);
-      return;
-    }
-    if (secret.kind === 'none' && target.cloud) {
-      this.#endTemplate(requestId, 'no-provider', 'noProvider', character);
+    const unreadable: CiTemplateReason | null =
+      secret.kind === 'no-secrets' ? 'noSecrets' : secret.kind === 'none' && target.cloud ? 'noProvider' : null;
+    if (unreadable !== null) {
+      if (ciFailure !== null)
+        this.#endCiTemplate(requestId, { moment: 'ciRed', reason: unreadable }, ciFailure, character);
+      else this.#endTemplate(requestId, PLAN_CODE[unreadable], unreadable, character);
       return;
     }
     const id = deps.newId();
@@ -833,6 +872,8 @@ export class ChatTurns {
       return;
     }
     if (this.#conversation === undefined || this.#conversation.character !== character) {
+      // Another character's conversation is replaced: its drafts go with it (M4-15 ai review), null id included.
+      this.#endConversation();
       this.#conversation = { id: deps.db.startConversation(character, request.now) ?? null, character };
     }
     const turn: LiveTurn = {

@@ -6,10 +6,13 @@
 // from a newer app version is read for the fields this version knows and never overwritten. No secrets here: API keys
 // live in `secrets.ts` (safeStorage); an unknown field (a pasted `apiKey`) is dropped on load and on the next write.
 // v2 (plan M2-11) adds `ai`: preset (none pre-selected, D-36), model, endpoint, daily token budget (floor
-// `DAILY_BUDGET_MIN`, one worst-case turn: there is no "off"; a smaller hand-edited value falls back to the default)
-// and the destination whose data disclosure the user acknowledged: an origin exactly as `destinationOf` gives it,
-// compared with `===` only (M2-10/11 review; a loopback destination needs none and main stores null for it, so any
-// change of destination asks again). A v1 file migrates by adding the `ai` defaults; each `ai` field falls back alone.
+// `DAILY_BUDGET_MIN`, one worst-case turn: there is no "off"; a stored integer ≥ 1 below the floor reads as the floor,
+// logged — a floor raised by an estimate change never resets a user's budget to the default, D-52; 0, a negative or a
+// fractional value falls back to the default) and the destination whose data disclosure the user acknowledged: an
+// origin exactly as `destinationOf` gives it, compared with `===` only (M2-10/11 review; a loopback destination needs
+// none and main stores null for it, so any change of destination asks again), with the data set its text named
+// (`disclosureSet`, M4-15 ai review: a new field with a null default, so no version bump; an ack without it asks
+// again). A v1 file migrates by adding the `ai` defaults; each `ai` field falls back alone.
 // v3 (plan M4-08, ADR 018 / 019) adds `dev`: the dev companion's toggles (all off), the listener's port (chosen once
 // by binding port 0 at the first enable, M4-09; null until then) and the repo the user picked (drive-letter absolute
 // path in canonical form + the `owner/name` slug `gh repo view` gave; null until picked). A v1 or v2 file migrates by
@@ -30,7 +33,7 @@ import {
 import type { SizePreset } from '../../content/stage.ts';
 import { DAILY_BUDGET_MIN, DAILY_TOKEN_BUDGET } from '../../content/ai.ts';
 import { PRESET_IDS } from '../../content/providers.ts';
-import { baseUrlSchema, destinationSchema } from '../../shared/ai-worker.ts';
+import { baseUrlSchema, destinationSchema, DISCLOSURE_SETS } from '../../shared/ai-worker.ts';
 import { AI_WORKER_LIMITS } from '../../shared/limits.ts';
 import { PACK_ID } from '../../shared/pack.ts';
 import { repoPathSchema, repoSlugSchema } from '../companion/repo-rules.ts';
@@ -71,13 +74,22 @@ const aiSchema = z.object({
   model: z.string().min(1).max(AI_WORKER_LIMITS.modelIdMax).nullable().default(null),
   /** The endpoint of a local or custom preset (`https:`, or `http:` to loopback); null = the preset's default. */
   baseUrl: baseUrlSchema.nullable().default(null),
-  /** Tokens per local day, at least one worst-case turn (`DAILY_BUDGET_MIN`; `ai:set` and the UI enforce it, M2-23). */
+  /**
+   * Tokens per local day, at least one worst-case turn (`DAILY_BUDGET_MIN`; `ai:set` and the UI enforce it, M2-23). A
+   * stored value below the floor is raised to it on load (`LOAD_FLOORS`), never on `set` (a caller bug there).
+   */
   dailyTokenBudget: z.int().min(DAILY_BUDGET_MIN).max(AI_WORKER_LIMITS.tokensMax).default(DAILY_TOKEN_BUDGET),
   /**
    * The destination (`destinationOf`) whose disclosure the user acknowledged; any other destination asks again, a
    * loopback one needs none and main writes null when it is selected (M2-18/M2-19).
    */
   disclosureAck: destinationSchema.nullable().default(null),
+  /**
+   * What the acknowledged disclosure text named (`DISCLOSURE_SETS`, M4-15 ai review): an ack counts only with a set that
+   * covers the one needed now, so a v1 ack (no field: null) or a plain ack after a dev feature is on asks again. An id
+   * from an older text fails the schema and reads as null. No settings migration: the field defaults to null.
+   */
+  disclosureSet: z.enum(DISCLOSURE_SETS).nullable().default(null),
 });
 
 /** Highest TCP port. */
@@ -274,8 +286,12 @@ function load(read: FileRead, report: Report): Loaded {
   if (!version.success) return unusable('has no valid version', report);
   const v = version.data.version;
   if (v < OLDEST_VERSION) return unusable(`version ${String(v)} has no migration`, report);
-  const { settings, invalid } = readFields(migrateFrom(v, raw));
-  const defaulted = invalid.length > 0 ? `invalid fields (${invalid.join(', ')}) use the defaults` : undefined;
+  const { settings, invalid, raised } = readFields(migrateFrom(v, raw));
+  const notes = [
+    ...(invalid.length > 0 ? [`invalid fields (${invalid.join(', ')}) use the defaults`] : []),
+    ...(raised.length > 0 ? [`fields below their floor (${raised.join(', ')}) use the floor`] : []),
+  ];
+  const defaulted = notes.length > 0 ? notes.join(', ') : undefined;
   if (v > SETTINGS_VERSION) {
     const why = `is from a newer version (${String(v)} > ${String(SETTINGS_VERSION)}): kept unchanged, known fields read`;
     report(defaulted === undefined ? why : `${why}, ${defaulted}`);
@@ -308,25 +324,54 @@ const SECTIONS = { ai: aiSchema.shape, dev: devSchema.shape } as const satisfies
 >;
 
 /**
- * Each field on its own, one object level deep (`ai.*`, `dev.*`): one that fails its schema gets its default. Only
- * schema keys are named, never values; unknown keys are dropped.
+ * Integer fields whose floor may rise between versions (an estimate re-measured, D-52): a stored integer ≥ 1 below the
+ * floor reads as the floor, so the user's choice of «as little as allowed» survives instead of becoming the default.
  */
-function readFields(raw: Record<string, unknown>): { settings: Settings; invalid: string[] } {
+const LOAD_FLOORS: Readonly<Partial<Record<keyof typeof SECTIONS, Readonly<Record<string, number>>>>> = {
+  ai: { dailyTokenBudget: DAILY_BUDGET_MIN },
+};
+
+/** `section` with its `LOAD_FLOORS` applied, and the raised fields' names (with `prefix`). */
+function raiseToFloors(
+  name: keyof typeof SECTIONS,
+  section: Record<string, unknown>,
+  prefix: string,
+): { value: Record<string, unknown>; raised: string[] } {
+  const floors = LOAD_FLOORS[name] ?? {};
+  const raised = Object.entries(floors)
+    .filter(([key, floor]) => {
+      const stored = section[key];
+      return typeof stored === 'number' && Number.isInteger(stored) && stored >= 1 && stored < floor;
+    })
+    .map(([key]) => key);
+  const value = { ...section, ...Object.fromEntries(raised.map((key) => [key, floors[key]])) };
+  return { value, raised: raised.map((key) => `${prefix}${key}`) };
+}
+
+/**
+ * Each field on its own, one object level deep (`ai.*`, `dev.*`): one that fails its schema gets its default, one
+ * below its load floor gets the floor (`LOAD_FLOORS`). Only schema keys are named, never values; unknown keys are
+ * dropped.
+ */
+function readFields(raw: Record<string, unknown>): { settings: Settings; invalid: string[]; raised: string[] } {
   // A section object is read field by field; anything else in its place is one invalid field.
-  const nested = Object.entries(SECTIONS).flatMap(([name, shape]) => {
+  const nested = (Object.keys(SECTIONS) as (keyof typeof SECTIONS)[]).flatMap((name) => {
     const value = raw[name];
-    return isRecord(value) ? [{ name, ...validFields(shape, value, `${name}.`) }] : [];
+    if (!isRecord(value)) return [];
+    const floored = raiseToFloors(name, value, `${name}.`);
+    return [{ name, raised: floored.raised, ...validFields(SECTIONS[name], floored.value, `${name}.`) }];
   });
-  const sectionNames = new Set(nested.map(({ name }) => name));
+  const sectionNames = new Set<string>(nested.map(({ name }) => name));
   const top = validFields(
     settingsSchema.shape,
     Object.fromEntries(Object.entries(raw).filter(([key]) => !sectionNames.has(key))),
     '',
   );
   const invalid = [...top.invalid, ...nested.flatMap((section) => section.invalid)];
+  const raised = nested.flatMap((section) => section.raised);
   const valid = { ...top.valid, ...Object.fromEntries(nested.map(({ name, valid: fields }) => [name, fields])) };
   // Every field left passed its own schema, and the objects add no cross-field rule, so this cannot throw.
-  return { settings: settingsSchema.parse(valid), invalid };
+  return { settings: settingsSchema.parse(valid), invalid, raised };
 }
 
 /** The fields of `raw` that pass their own schema in `shape`, and the names (with `prefix`) of those that do not. */

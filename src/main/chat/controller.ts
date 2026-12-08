@@ -267,8 +267,8 @@ export class ChatController implements ChatIpcHandlers {
     return this.#deps.undoFact(factId);
   }
 
-  ackPrivacy(destination: string): void {
-    this.#deps.turns.ackPrivacy(destination);
+  ackPrivacy(destination: string, dev: boolean): void {
+    this.#deps.turns.ackPrivacy(destination, dev);
   }
 
   /**

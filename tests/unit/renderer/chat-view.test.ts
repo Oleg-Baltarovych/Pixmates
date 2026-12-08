@@ -163,7 +163,7 @@ describe('chat view: requests main started', () => {
 describe('chat view: disclosure', () => {
   it('a started turn is held while the disclosure is needed; the ack (main re-plans) releases it', () => {
     const needed = state({
-      status: { kind: 'enabled', disclosure: { kind: 'needed', destination: 'https://api.anthropic.com' } },
+      status: { kind: 'enabled', disclosure: { kind: 'needed', destination: 'https://api.anthropic.com', dev: false } },
     });
     const view = run([{ type: 'state', state: needed }, sent('r1'), stream({ requestId: 'r1', kind: 'start' })]);
     expect(heldForDisclosure(view)).toBe(true);

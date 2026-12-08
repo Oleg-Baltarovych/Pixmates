@@ -163,14 +163,17 @@ describe('the other chat → main messages', () => {
 
   it('privacy-ack names the destination the user was shown (an origin as destinationOf gives it)', () => {
     const s = IPC[CHANNEL.chatPrivacyAck].request;
-    expect(accepts(s, { destination: 'https://api.anthropic.com' })).toBe(true);
+    expect(accepts(s, { destination: 'https://api.anthropic.com', dev: false })).toBe(true);
+    expect(accepts(s, { destination: 'https://api.anthropic.com', dev: true })).toBe(true);
     for (const bad of [
       {},
-      { destination: 'https://api.anthropic.com/' },
-      { destination: 'https://API.anthropic.com' },
-      { destination: 'https://api.anthropic.com/v1' },
-      { destination: 'http://example.com' },
-      { destination: 'https://u:p@example.com' },
+      { destination: 'https://api.anthropic.com' },
+      { destination: 'https://api.anthropic.com', dev: 1 },
+      { destination: 'https://api.anthropic.com/', dev: false },
+      { destination: 'https://API.anthropic.com', dev: false },
+      { destination: 'https://api.anthropic.com/v1', dev: false },
+      { destination: 'http://example.com', dev: false },
+      { destination: 'https://u:p@example.com', dev: false },
     ]) {
       expect(accepts(s, bad), JSON.stringify(bad)).toBe(false);
     }
@@ -299,7 +302,7 @@ describe('chat:state (main → chat)', () => {
       { id: 2, role: 'assistant', text: 'x'.repeat(SAY_MAX) },
     ],
   };
-  const needed = { kind: 'needed', destination: 'https://api.anthropic.com' };
+  const needed = { kind: 'needed', destination: 'https://api.anthropic.com', dev: false };
 
   it('accepts enabled (with its disclosure) / disabled with a reason code, and history', () => {
     expect(accepts(s, state)).toBe(true);
@@ -307,6 +310,11 @@ describe('chat:state (main → chat)', () => {
       expect(accepts(s, { ...state, status: { kind: 'disabled', reason } }), reason).toBe(true);
     }
     expect(accepts(s, { ...state, status: { kind: 'enabled', disclosure: needed } })).toBe(true);
+    expect(accepts(s, { ...state, status: { kind: 'enabled', disclosure: { ...needed, dev: true } } })).toBe(true);
+    // The dev flag is required (M4-15 ai review): the page must know which text it shows.
+    const noDev = { kind: needed.kind, destination: needed.destination };
+    expect(accepts(s, { ...state, status: { kind: 'enabled', disclosure: noDev } })).toBe(false);
+    expect(accepts(s, { ...state, status: { kind: 'enabled', disclosure: { ...needed, dev: 'yes' } } })).toBe(false);
   });
 
   it('one «cannot chat» rule: a disabled chat has no disclosure, an enabled one always has one (M2-17 review)', () => {

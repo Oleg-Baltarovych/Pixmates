@@ -457,7 +457,8 @@ const chatState = z
           kind: z.literal('enabled'),
           disclosure: z.discriminatedUnion('kind', [
             z.object({ kind: z.literal('none') }).strict(),
-            z.object({ kind: z.literal('needed'), destination: destinationSchema }).strict(),
+            /** `dev`: a dev feature is on, so the text names the dev data too (`chat.disclosure.dev`, `v2-dev`). */
+            z.object({ kind: z.literal('needed'), destination: destinationSchema, dev: z.boolean() }).strict(),
           ]),
         })
         .strict(),
@@ -688,10 +689,13 @@ export const IPC = {
     response: z.object({ undone: z.boolean() }).strict(),
     windows: ['chat'],
   },
-  /** The user acknowledged the disclosure for the destination shown (main stores it only if it is still current). */
+  /**
+   * The user acknowledged the disclosure shown: its destination and whether it carried the dev line (main stores it
+   * only if the destination is still current; a plain ack while a dev feature is on leaves the dev text to ask).
+   */
   [CHANNEL.chatPrivacyAck]: {
     kind: 'send',
-    request: z.object({ destination: destinationSchema }).strict(),
+    request: z.object({ destination: destinationSchema, dev: z.boolean() }).strict(),
     windows: ['chat'],
   },
   /** The bubble's close button / Esc: main hides the window and ends the chat session. */
@@ -912,8 +916,8 @@ export interface ChatApi {
   /** Copies a stored reply, or its code block `block`, to the clipboard (main writes it). */
   copy(messageId: number, block?: number): Invoke<'chat:copy'>;
   undoFact(factId: number): Invoke<'chat:undo-fact'>;
-  /** Acknowledges the disclosure shown for `destination`. */
-  ackPrivacy(destination: string): void;
+  /** Acknowledges the disclosure shown for `destination` (`dev`: it carried the dev line). */
+  ackPrivacy(destination: string, dev: boolean): void;
   /** `app:open-link` (shared with settings). */
   openLink(url: string): void;
   close(): void;

@@ -333,3 +333,21 @@ export function parseWorkerToMain(raw: unknown): WorkerToMain | undefined {
 export function parseMainToWorker(raw: unknown): MainToWorker | undefined {
   return parseOrUndefined(mainToWorker, raw);
 }
+
+/**
+ * What the disclosure text the user acknowledged named (M4-15 ai review), stored beside the destination
+ * (`settings.json` `ai.disclosureSet`): `v2` = messages, history, memory facts and the copied text
+ * (`chat.disclosure.body`); `v2-dev` = that plus the dev companion's data (`chat.disclosure.dev`: CI log tail,
+ * workflow / job / step names, branch, dirty count, the last Claude Code event kind), shown while any dev feature
+ * (hooks, MCP, CI) is on. A change of either text adds new ids here and drops the old ones: an older ack then fails the
+ * settings schema, reads as null and the disclosure is asked again.
+ */
+export const DISCLOSURE_SETS = ['v2', 'v2-dev'] as const;
+export type DisclosureSet = (typeof DISCLOSURE_SETS)[number];
+
+/** The set a disclosure names now: with the dev line while any dev feature is on. */
+export const disclosureSetOf = (devOn: boolean): DisclosureSet => (devOn ? 'v2-dev' : 'v2');
+
+/** Does an acknowledged set cover the one needed now (the dev set covers the plain one)? */
+export const disclosureCovers = (acked: DisclosureSet | null, needed: DisclosureSet): boolean =>
+  acked === needed || acked === 'v2-dev';

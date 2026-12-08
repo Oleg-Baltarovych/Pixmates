@@ -94,6 +94,12 @@ export const disclosureNeeded = (view: ChatView): string | undefined =>
     ? view.info.status.disclosure.destination
     : undefined;
 
+/** The disclosure shown carries the dev line (a dev feature is on: `chat.disclosure.dev`). */
+export const disclosureDev = (view: ChatView): boolean =>
+  view.info?.status.kind === 'enabled' &&
+  view.info.status.disclosure.kind === 'needed' &&
+  view.info.status.disclosure.dev;
+
 /** A started request is held by main until the user acknowledges the disclosure. */
 export const heldForDisclosure = (view: ChatView): boolean =>
   disclosureNeeded(view) !== undefined && runningTurn(view)?.status.kind === 'thinking';
