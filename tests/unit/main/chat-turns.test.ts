@@ -1096,7 +1096,7 @@ describe('«Чому червоний?» (explain-ci, M4-15) and the dev tools',
     expect(h.posted).toEqual([]);
     expect(h.stateChanged).not.toHaveBeenCalled();
     expect(h.of('done')).toEqual([
-      { requestId: 'r1', kind: 'done', messageId: null, say: t('chat.ci.none'), emotion: 'neutral', action: null },
+      { requestId: 'r1', kind: 'done', messageId: null, say: t('line.maid.ciNone'), emotion: 'neutral', action: null },
     ]);
     expect(h.body).toEqual([
       { phase: 'talking', emotion: null },
@@ -1109,7 +1109,7 @@ describe('«Чому червоний?» (explain-ci, M4-15) and the dev tools',
     const h = harness();
     h.turns.start('r1', { kind: 'explain-ci' });
     await flush();
-    expect(h.of('done')[0]?.say).toBe(t('chat.ci.none'));
+    expect(h.of('done')[0]?.say).toBe(t('line.maid.ciNone'));
   });
 
   it('no provider → ciRed naming the workflow, job and step, then the noProvider line (the chat is disabled)', async () => {
@@ -1124,7 +1124,7 @@ describe('«Чому червоний?» (explain-ci, M4-15) and the dev tools',
         requestId: 'r1',
         kind: 'error',
         code: 'no-provider',
-        say: `${facts}\n\n${t('line.maid.noProvider')}`,
+        say: `${facts}\n\n${t('line.maid.ciRedNamed', { job: 'lint' })}\n\n${t('line.maid.noProvider')}`,
         retryAfterS: null,
       },
     ]);
@@ -1139,6 +1139,8 @@ describe('«Чому червоний?» (explain-ci, M4-15) and the dev tools',
     await flush();
     const say = h.of('error')[0]?.say ?? '';
     expect(say.startsWith(t(key, { workflow: t('chat.ci.unnamed'), job: 'lint' }))).toBe(true);
+    // The character's own line follows the facts: with a job it names it, without one it does not.
+    expect(say).toContain('job' in names ? t('line.maid.ciRed') : t('line.maid.ciRedNamed', { job: 'lint' }));
   });
 
   it('over budget → ciRed with the budget line; unreadable usage too (fail closed, still the template)', async () => {
@@ -1192,9 +1194,7 @@ describe('«Чому червоний?» (explain-ci, M4-15) and the dev tools',
         requestId: 'r1',
         kind: 'error',
         code: 'no-secrets',
-        say: `${facts}
-
-${t('line.maid.noSecrets')}`,
+        say: `${facts}\n\n${t('line.maid.ciRedNamed', { job: 'lint' })}\n\n${t('line.maid.noSecrets')}`,
         retryAfterS: null,
       },
     ]);
@@ -1209,7 +1209,11 @@ ${t('line.maid.noSecrets')}`,
     const blocks = parseMarkdown(h.of('error')[0]?.say ?? '');
     const kinds = (inlines: readonly MdInline[]): string[] => inlines.map((inline) => inline.kind);
     const inlinesOf = (block: MdBlock): readonly MdInline[] => (block.kind === 'paragraph' ? block.inlines : []);
-    expect(blocks.map((b) => b.kind)).toEqual(['paragraph', 'paragraph']);
+    // Facts, the character's own `ciRedNamed` line (job escaped the same way), then the reason's line.
+    expect(blocks.map((b) => b.kind)).toEqual(['paragraph', 'paragraph', 'paragraph']);
+    const own = blocks[1] === undefined ? [] : inlinesOf(blocks[1]);
+    expect(kinds(own)).toEqual(['text']);
+    expect(own[0]?.kind === 'text' ? own[0].text : '').toContain(job);
     const first = blocks[0] === undefined ? [] : inlinesOf(blocks[0]);
     expect(kinds(first)).toEqual(['text']);
     const text = first[0]?.kind === 'text' ? first[0].text : '';
@@ -1255,7 +1259,7 @@ ${t('line.maid.noSecrets')}`,
     const h = harness({ dev, log });
     h.turns.start('r1', { kind: 'explain-ci' });
     await flush();
-    expect(h.of('done')[0]?.say).toBe(t('chat.ci.none'));
+    expect(h.of('done')[0]?.say).toBe(t('line.maid.ciNone'));
     expect(log).toHaveBeenCalledWith('[chat] CI failure not read: TypeError');
   });
 

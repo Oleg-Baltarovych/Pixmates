@@ -802,7 +802,7 @@ function main(): void {
       notices = createNotices({
         enabled: () => settings.get().dev.notices,
         active: () => stage.active,
-        translate: (key) => t(key),
+        translate: (key, values) => t(key, values),
         ciNames: (runId) => ci?.failureNames(runId) ?? null,
         quotes,
         show: (id, notice) => {

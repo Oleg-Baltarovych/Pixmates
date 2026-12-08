@@ -40,7 +40,13 @@ import {
   type TurnFailure,
 } from '../../content/ai.ts';
 import { NEUTRAL, type AiActionId } from '../../content/ai-actions.ts';
-import { lineCharacterOf, aiLineKey, type AiLineMoment } from '../../content/lines.ts';
+import {
+  lineCharacterOf,
+  aiLineKey,
+  devLineKey,
+  type AiLineMoment,
+  type DevLineKeyMoment,
+} from '../../content/lines.ts';
 import { PROVIDER_PRESETS, structuredMode, type PresetId } from '../../content/providers.ts';
 import {
   budgetVerdict,
@@ -1117,8 +1123,9 @@ export class ChatTurns {
 
   /**
    * An `explain-ci` template (no model call). `ciNone` (or a failure that vanished meanwhile): a plain `done` answer
-   * (`chat.ci.none`; nothing is stored, like any template). `ciRed`: the CI facts (`ciRedFacts`), then the character's
-   * line for the reason (no provider / unreadable keys / budget), ended with that reason's code.
+   * (the character's `ciNone` line, else `chat.ci.none`; nothing is stored, like any template). `ciRed`: the CI facts
+   * (`ciRedFacts`), the character's `ciRedNamed` (with a job) / `ciRed` line, then the line for the reason (no
+   * provider / unreadable keys / budget), ended with that reason's code.
    */
   #endCiTemplate(
     requestId: string,
@@ -1128,12 +1135,16 @@ export class ChatTurns {
   ): void {
     const deps = this.#deps;
     if (template.moment === 'ciNone' || failure === null) {
-      const say = cutText(deps.t('chat.ci.none'), SAY_MAX);
+      const say = this.#devLine(character, 'ciNone') ?? cutText(deps.t('chat.ci.none'), SAY_MAX);
       deps.push({ requestId, kind: 'done', messageId: null, say, emotion: NEUTRAL, action: null });
     } else {
       const reason = this.#line(character, template.reason);
       const facts = ciRedFacts(deps.t, failure);
-      const say = cutText(reason === null ? facts : `${facts}\n\n${reason}`, SAY_MAX);
+      const own =
+        failure.job === null
+          ? this.#devLine(character, 'ciRed')
+          : this.#devLine(character, 'ciRedNamed', { job: escapeMarkdown(failure.job) });
+      const say = cutText([facts, own, reason].filter((part) => part !== null).join('\n\n'), SAY_MAX);
       deps.push({ requestId, kind: 'error', code: PLAN_CODE[template.reason], say, retryAfterS: null });
     }
     deps.body({ phase: 'talking', emotion: null });
@@ -1149,6 +1160,14 @@ export class ChatTurns {
     const say = character === undefined ? null : this.#line(character, failureMomentOf(code));
     this.#deps.push({ requestId, kind: 'error', code, say, retryAfterS });
     return say;
+  }
+
+  /** The character's dev line (`line.<id>.<moment>`, M4-20); null when the locales lack it or it is empty. */
+  #devLine(character: BuiltinCharacter, moment: DevLineKeyMoment, values?: { readonly job: string }): string | null {
+    const key = devLineKey(lineCharacterOf(character), moment);
+    if (!isMessageKey(key)) return null;
+    const text = this.#deps.t(key, values);
+    return text.length > 0 ? cutText(text, SAY_MAX) : null;
   }
 
   #line(character: BuiltinCharacter, moment: AiLineMoment): string | null {

@@ -1,11 +1,10 @@
-// M4-17: `companion/notices.ts` fills the core's `Notice` with text — the character's line (or the plain fallback until
-// the per-character dev lines exist), the CI run's names from the watcher, the agent's held words taken once — and
+// M4-17: `companion/notices.ts` fills the core's `Notice` with text — the character's line (plain fallback only with no character), the CI run's names from the watcher, the agent's held words taken once — and
 // shows nothing while `dev.notices` is off (the held text is still taken so it never lingers).
 import { describe, expect, it, vi } from 'vitest';
 import type { RunId } from '../../../src/core/dev/signals.ts';
 import { createNotices, type NoticesDeps } from '../../../src/main/companion/notices.ts';
 import { createPendingQuotes } from '../../../src/main/companion/pending-quotes.ts';
-import { createTranslator, isMessageKey, type MessageKey } from '../../../src/i18n/translator.ts';
+import { createTranslator, type MessageKey, type MessageValues } from '../../../src/i18n/translator.ts';
 
 const t = createTranslator('uk');
 // Test stand-ins for run ids the CI tracker would mint (the brand only marks where a real id comes from).
@@ -21,7 +20,7 @@ function rig(over: Partial<NoticesDeps> = {}, withCi = true) {
   const notices = createNotices({
     enabled: () => enabled,
     active: () => 'pixmates.maid',
-    translate: (key: MessageKey) => t(key),
+    translate: (key: MessageKey, values?: MessageValues) => t(key, values),
     ...(withCi
       ? { ciNames: (runId: RunId) => (runId === RUN ? { workflow: 'CI', job: 'check', step: 'pnpm test' } : null) }
       : {}),
@@ -43,38 +42,51 @@ function rig(over: Partial<NoticesDeps> = {}, withCi = true) {
 }
 
 describe('notices: each kind’s payload', () => {
-  it('line: the plain fallback line while the character has none of its own', () => {
+  it('line: the character’s own `line.<id>.<moment>`', () => {
     const r = rig();
     r.notices.notice({ kind: 'line', moment: 'ciGreen' });
     r.notices.notice({ kind: 'line', moment: 'helpers' });
-    expect(r.shown).toEqual([
-      { id: 'n1', notice: { kind: 'line', say: t('chat.notice.line.ciGreen') } },
-      { id: 'n2', notice: { kind: 'line', say: t('chat.notice.line.helpers') } },
+    expect(r.shown.map((s) => s.notice)).toEqual([
+      { kind: 'line', say: t('line.maid.ciGreen') },
+      { kind: 'line', say: t('line.maid.helpers') },
     ]);
   });
 
-  it('line: the character’s own `line.<id>.<moment>` when the locales carry it (M4-20 adds them), else the fallback', () => {
-    const r = rig();
-    r.notices.notice({ kind: 'line', moment: 'ciGreen' });
-    const own = 'line.maid.ciGreen';
-    const expected = isMessageKey(own) ? t(own) : t('chat.notice.line.ciGreen');
-    expect(r.shown[0]?.notice).toEqual({ kind: 'line', say: expected });
-  });
-
-  it('ci-red: the watcher’s names for that run; another run is unnamed', () => {
+  it('ci-red: the line names the job when the watcher holds the run, else the unnamed line', () => {
     const r = rig();
     r.notices.notice({ kind: 'ci-red', runId: RUN });
     r.notices.notice({ kind: 'ci-red', runId: OTHER_RUN });
     expect(r.shown.map((s) => s.notice)).toEqual([
-      { kind: 'ci-red', say: null, workflow: 'CI', job: 'check', step: 'pnpm test' },
-      { kind: 'ci-red', say: null, workflow: null, job: null, step: null },
+      {
+        kind: 'ci-red',
+        say: t('line.maid.ciRedNamed', { job: 'check' }),
+        workflow: 'CI',
+        job: 'check',
+        step: 'pnpm test',
+      },
+      { kind: 'ci-red', say: t('line.maid.ciRed'), workflow: null, job: null, step: null },
     ]);
+    expect(t('line.maid.ciRedNamed', { job: 'check' })).toContain('check');
+  });
+
+  it('ci-red: a hostile job name stays inside the line as plain text (no placeholder re-expansion)', () => {
+    const hostile = '{{job}} $t(chat.ci.none) <b>';
+    const r = rig({ ciNames: () => ({ workflow: 'CI', job: hostile, step: null }) });
+    r.notices.notice({ kind: 'ci-red', runId: RUN });
+    expect(r.shown[0]?.notice).toMatchObject({ say: t('line.maid.ciRedNamed', { job: hostile }) });
+    expect(JSON.stringify(r.shown[0]?.notice)).toContain(hostile);
   });
 
   it('ci-red without a watcher: unnamed', () => {
     const r = rig({}, false);
     r.notices.notice({ kind: 'ci-red', runId: RUN });
-    expect(r.shown[0]?.notice).toEqual({ kind: 'ci-red', say: null, workflow: null, job: null, step: null });
+    expect(r.shown[0]?.notice).toEqual({
+      kind: 'ci-red',
+      say: t('line.maid.ciRed'),
+      workflow: null,
+      job: null,
+      step: null,
+    });
   });
 
   it('quote / notify / handoff-taken: the held text, each taken once', () => {
@@ -88,7 +100,7 @@ describe('notices: each kind’s payload', () => {
     expect(r.shown.map((s) => s.notice)).toEqual([
       { kind: 'quote', text: 'Тести зелені.' },
       { kind: 'notify', level: 'error', title: 'Потрібен дозвіл' },
-      { kind: 'handoff-taken', say: null, title: 'Дописати тести' },
+      { kind: 'handoff-taken', say: t('line.maid.handoffTaken'), title: 'Дописати тести' },
     ]);
     // Taken: a second notice of the same kinds has no text, so nothing is shown (logged without the text).
     r.notices.notice({ kind: 'quote' });
@@ -114,13 +126,16 @@ describe('notices: dev.notices off', () => {
 });
 
 describe('notices: no built-in character', () => {
-  it('a line still has its fallback text; ci-red has no say', () => {
+  it('a line still has its fallback text; ci-red and handoff-taken have no say', () => {
     const r = rig({ active: () => undefined });
     r.notices.notice({ kind: 'line', moment: 'helpers' });
     r.notices.notice({ kind: 'ci-red', runId: RUN });
+    r.quotes.hold('handoff-taken', 'Дописати тести');
+    r.notices.notice({ kind: 'handoff-taken' });
     expect(r.shown.map((s) => s.notice)).toEqual([
       { kind: 'line', say: t('chat.notice.line.helpers') },
       { kind: 'ci-red', say: null, workflow: 'CI', job: 'check', step: 'pnpm test' },
+      { kind: 'handoff-taken', say: null, title: 'Дописати тести' },
     ]);
   });
 });

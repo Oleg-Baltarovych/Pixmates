@@ -1,17 +1,17 @@
 // Dev notices in main (plan M4 Design → Main, M4-17; ADR 017 §1 reuse, ADR 018 §6): the core's `Notice` effect says
 // that something may be told now (it already applied quiet hours, the line gap, hidden / away); this fills the text and
 // hands the `chat:notice` payload to the chat controller (the open bubble's log, or the notice bubble).
-// - `line{moment}`: the character's line `line.<id>.<moment>` when the locales carry it, else the plain UI line
-//   `chat.notice.line.<moment>` (per-character dev lines are M4-20);
+// - `line{moment}`: the character's line `line.<id>.<moment>` (M4-20), else the plain UI line
+//   `chat.notice.line.<moment>` (no built-in character on stage);
 // - `ci-red{runId}`: the run's names from the git/CI watcher (`failureNames`, read before the red signal), null names
-//   when that run is not held; `say` = the character's `ciRed` line when there is one;
+//   when that run is not held; `say` = the character's `ciRedNamed` line (with the job) or `ciRed` (no job name);
 // - `quote` / `notify` / `handoff-taken`: the agent's words held in `pending-quotes.ts`, taken once; nothing is shown
 //   without them. The text is shown as the agent's (attributed, plain), never stored, logged or sent to a model.
 // `dev.notices` off → nothing is shown (the held text is still taken, so it never lingers); the reaction on stage is
 // the core's and plays anyway.
 import type { Notice, RunId } from '../../core/dev/signals.ts';
 import type { CharacterId } from '../../core/types.ts';
-import { isMessageKey, type MessageKey } from '../../i18n/translator.ts';
+import { isMessageKey, type MessageKey, type MessageValues } from '../../i18n/translator.ts';
 import type { ChatNotice } from '../../shared/ipc.ts';
 import { BUILTIN_PREFIX } from '../../shared/pack.ts';
 import type { CiFailureNames } from './git-ci.ts';
@@ -32,7 +32,7 @@ export interface NoticesDeps {
   readonly enabled: () => boolean;
   /** The character on stage (its lines); undefined = none. */
   readonly active: () => CharacterId | undefined;
-  readonly translate: (key: MessageKey) => string;
+  readonly translate: (key: MessageKey, values?: MessageValues) => string;
   /** The held CI failure's names for this run (`GitCi.failureNames`); absent = no watcher. */
   readonly ciNames?: (runId: RunId) => CiFailureNames | null;
   readonly quotes: Pick<PendingQuotes, 'take'>;
@@ -49,11 +49,11 @@ export interface Notices {
 
 export function createNotices(deps: NoticesDeps): Notices {
   /** The character's own line `line.<id>.<moment>`, when the locales carry it. */
-  const characterLine = (moment: string): string | null => {
+  const characterLine = (moment: string, values?: MessageValues): string | null => {
     const id = deps.active();
     if (id === undefined || !id.startsWith(BUILTIN_PREFIX)) return null;
     const key = `line.${id.slice(BUILTIN_PREFIX.length)}.${moment}`;
-    return isMessageKey(key) ? deps.translate(key) : null;
+    return isMessageKey(key) ? deps.translate(key, values) : null;
   };
 
   /** The payload, or null when there is nothing to show (no held text). Takes held text even if notices are off. */
@@ -63,7 +63,8 @@ export function createNotices(deps: NoticesDeps): Notices {
         return { kind: 'line', say: characterLine(notice.moment) ?? deps.translate(LINE_FALLBACK[notice.moment]) };
       case 'ci-red': {
         const names = deps.ciNames?.(notice.runId) ?? UNNAMED;
-        return { kind: 'ci-red', say: characterLine('ciRed'), ...names };
+        const say = names.job === null ? characterLine('ciRed') : characterLine('ciRedNamed', { job: names.job });
+        return { kind: 'ci-red', say, ...names };
       }
       case 'quote': {
         const text = deps.quotes.take('quote');
