@@ -15,7 +15,8 @@
 //   calls it from the settings IPC (the folder dialog lives there).
 // - Repo guard (M4-13/14 security review): before the first git call of every pick, poll and probe (a stored repo's
 //   `.git` can change after the pick), `repo-guard.ts` `checkRepo` reads the `.git` itself, then `gitDirs` must name
-//   the same dirs; otherwise `unsupported-repo` (or `not-found` without a `.git`) and no other git call.
+//   the same dirs; otherwise `unsupported-repo` (or no `.git` in the folder: `not-repo` for a pick, `not-found` for a
+//   poll / probe) and no other git call.
 // - Only `push` runs are watched (`--event=push`, and a row with another event is dropped): a fork's pull request from
 //   a branch of the same name is not the user's CI.
 // Nothing from git or gh output is logged; names and the log tail are untrusted text for M4-15's `dataBlock('ci-log')`.
@@ -217,7 +218,9 @@ export interface CiFailure {
 export type RepoPickCode =
   /** Not a canonical drive-absolute folder (`repoPathSchema`). */
   | 'invalid-path'
-  /** Not a git repo, or no `origin` remote. */
+  /** No `.git` in the folder itself (a subfolder, or not a repo at all). */
+  | 'not-repo'
+  /** A git repo without an `origin` remote. */
   | 'no-origin'
   /** `origin` is not a github.com `owner/name` URL. */
   | 'not-github'
@@ -366,10 +369,13 @@ export function createGitCi({
     return { kind: 'error', reason: REASON_OF[code] };
   };
 
-  /** The repo guard, then git's own view of the dirs: null when git may run in `path`. Logs a fixed line on refusal. */
-  async function guardRepo(path: RepoDir): Promise<RepoIssue | null> {
+  /**
+   * The repo guard, then git's own view of the dirs: null when git may run in `path`; `not-repo` without a `.git` in
+   * it. Logs a fixed line on refusal.
+   */
+  async function guardRepo(path: RepoDir): Promise<RepoIssue | 'not-repo' | null> {
     const checked = await checkRepo(path, repoFs);
-    if (checked.kind === 'not-repo') return 'not-found';
+    if (checked.kind === 'not-repo') return 'not-repo';
     if (checked.kind === 'ok') {
       const dirs = await runner.run(gitDirs(path));
       if (!dirs.ok) return dirs.code;
@@ -385,7 +391,7 @@ export function createGitCi({
       issue = refused;
       return { kind: 'error', reason: 'failed' };
     }
-    if (refused !== null) return failed(refused);
+    if (refused !== null) return failed(refused === 'not-repo' ? 'not-found' : refused);
     const head = await runner.run(gitBranch(path));
     if (!head.ok) return failed(head.code);
     const branch = gitBranchOf(text(head.value));
@@ -538,7 +544,7 @@ export function createGitCi({
 
   async function probeRepo(path: RepoDir): Promise<GitProbe> {
     const refused = await guardRepo(path);
-    if (refused !== null) return { kind: 'error', code: refused };
+    if (refused !== null) return { kind: 'error', code: refused === 'not-repo' ? 'not-found' : refused };
     const head = await runner.run(gitBranch(path));
     if (!head.ok) return { kind: 'error', code: head.code };
     const dirty = await runner.run(gitDirtyCount(path));
@@ -553,7 +559,7 @@ export function createGitCi({
     if (path === null) return { ok: false, code: 'invalid-path' };
     if (closed) return { ok: false, code: 'failed' };
     const refused = await guardRepo(path);
-    if (refused !== null) return { ok: false, code: refused === 'not-found' ? 'no-origin' : refused };
+    if (refused !== null) return { ok: false, code: refused };
     const origin = await runner.run(gitOriginUrl(path));
     if (!origin.ok) return { ok: false, code: origin.code === 'not-found' ? 'no-origin' : origin.code };
     // The URL may carry a credential: parsed here, never logged or stored.

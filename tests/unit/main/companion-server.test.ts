@@ -460,12 +460,17 @@ describe('/mcp body cap and rate (criterion 1, 4)', () => {
     expect(probe.bodies).toEqual([]);
   });
 
-  it('answers a chunked body that passes MCP_BODY_MAX with 413, not a reset', async () => {
+  it('answers a chunked body that passes MCP_BODY_MAX with 413 and closes the connection', async () => {
     const probe = probeRoute();
     const port = await serve({ routes: [probe.route] });
     const { outcome, closed } = endless({ port, path: '/x', headers: goodHeaders(port) }, 1024);
-    expect(await outcome).toEqual({ status: 413, body: '' });
-    await closed;
+    // The client sees the 413, or a reset: `reject()` destroys the socket once the answer is flushed, and a chunk the
+    // client wrote between the server's last read and that destroy is unread, so Windows resets the connection and
+    // may discard the 413 before the client parsed it (the same race as the 401 below; reproduced 50 of 50 with a
+    // chunk sent on the 413 log line). The server's log line pins the 413; the declared-length test above proves it
+    // on the wire.
+    expect([{ status: 413, body: '' }, { closed: true }]).toContainEqual(await outcome);
+    expect(await settlesWithin(closed, 2_000)).toBe(true);
     expect(probe.bodies).toEqual([]);
     expect(logs).toEqual(['[companion] /x 413']);
   });

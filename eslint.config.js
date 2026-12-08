@@ -66,6 +66,16 @@ const NO_CHILD_PROCESS_SYNTAX = [
   `CallExpression[arguments.0.quasis.0.value.cooked=${CHILD_PROCESS_NAME}]`,
   `TSExternalModuleReference[expression.value=${CHILD_PROCESS_NAME}]`,
 ].map((selector) => ({ selector, message: NO_CHILD_PROCESS.message }));
+// Node's internal bindings (`process.binding('spawn_sync')`, `process._linkedBinding`) reach the spawn and fs natives
+// without any module name (repo-guard security re-review). Dotted or computed with a literal; never needed in main.
+const PROCESS_BINDING = '/^(binding|_linkedBinding)$/';
+const NO_PROCESS_BINDING_SYNTAX = [
+  `CallExpression[callee.object.name='process'][callee.property.name=${PROCESS_BINDING}]`,
+  `CallExpression[callee.object.name='process'][callee.property.value=${PROCESS_BINDING}]`,
+].map((selector) => ({
+  selector,
+  message: 'boundary[no-process-binding]: never call Node internal bindings — use the public module API.',
+}));
 
 // M2-02 security review m4 (ADR 003 addendum): the Vercel AI gateway resolves string model ids over the network with
 // env credentials; model instances come from the provider packages only. Everywhere (the pure layers refuse `ai` whole).
@@ -188,7 +198,7 @@ export default defineConfig(
     rules: {
       'no-restricted-imports': ['error', { paths: NO_GATEWAY, patterns: [NO_RENDERER, NO_SQLITE, NO_CHILD_PROCESS] }],
       // Also in exec.ts: its one static import is the runner; it never needs a dynamic one.
-      'no-restricted-syntax': ['error', ...NO_CHILD_PROCESS_SYNTAX],
+      'no-restricted-syntax': ['error', ...NO_CHILD_PROCESS_SYNTAX, ...NO_PROCESS_BINDING_SYNTAX],
     },
   },
   {

@@ -85,6 +85,25 @@ describe('ESLint main boundary', () => {
     }
   });
 
+  // Repo-guard security re-review: Node's internal bindings reach spawn / fs natives without a module name.
+  it.each([
+    "export const b: unknown = process.binding('spawn_sync');",
+    "export const b: unknown = process._linkedBinding('x');",
+    "export const b: unknown = process['binding']('fs');",
+    "export const b: unknown = process['_linkedBinding']('x');",
+  ])('%s in src/main → boundary[no-process-binding]', async (line) => {
+    for (const file of ['src/main/ai/__lint-fixture__.ts', 'src/main/companion/exec.ts', 'src/main/storage/db.ts']) {
+      expect((await boundaryTags(`${line}\n`, file)).filter((tag) => tag.startsWith('no-'))).toEqual([
+        'no-process-binding',
+      ]);
+    }
+  });
+
+  it('other process calls stay allowed in main', async () => {
+    const code = 'export const up = process.uptime();\nexport const m = process.memoryUsage();\n';
+    expect(await boundaryTags(code, 'src/main/__lint-fixture__.ts')).toEqual([]);
+  });
+
   it('a dynamic import of another module stays allowed in main', async () => {
     const code = "export const m = await import('node:module');\nexport { m as n };\n";
     expect(await boundaryTags(code, 'src/main/__lint-fixture__.ts')).toEqual([]);

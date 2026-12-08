@@ -188,9 +188,17 @@ function fakeRepoFs() {
   const files = new Map<string, string>();
   const entries = new Map<string, 'dir' | 'file' | 'other' | null>();
   const reals = new Map<string, string>();
+  const kindOf = (path: string): 'dir' | 'file' | 'other' | null => {
+    if (entries.has(path)) return entries.get(path) ?? null;
+    if (files.has(path)) return 'file';
+    // Any folder up to and including a `.git`; inside one, only the folders holding a planted file.
+    if ([...files.keys()].some((other) => other.startsWith(`${path}\\`))) return 'dir';
+    return path.includes('\\.git\\') ? null : 'dir';
+  };
   const fs: RepoFs = {
-    entry: (path) =>
-      Promise.resolve(entries.has(path) ? (entries.get(path) ?? null) : path.endsWith('.git') ? 'dir' : null),
+    entry: (path) => Promise.resolve(kindOf(path)),
+    // `refs/` and `objects/pack/` are empty here (the walk itself is covered in companion-repo-guard.test.ts).
+    list: (path) => Promise.resolve(kindOf(path) === 'dir' ? { kind: 'ok', entries: [] } : { kind: 'missing' }),
     read: (path) => {
       const content = files.get(path);
       return Promise.resolve(
@@ -580,7 +588,7 @@ describe('repo pick', () => {
   );
 
   it.each([
-    ['no repo / no origin', 'git-origin', fail('not-found'), 'no-origin'],
+    ['no origin remote', 'git-origin', fail('not-found'), 'no-origin'],
     ['git missing', 'git-origin', fail('not-installed'), 'not-installed'],
     ['git < 2.42', 'git-origin', fail('unsupported-git'), 'unsupported-git'],
     ['a gitlab origin', 'git-origin', ok('https://gitlab.com/octo/app.git'), 'not-github'],
@@ -750,10 +758,25 @@ describe('security review: the repo guard runs before any other git call', () =>
     expect(r.fake.calls).toEqual([]);
   });
 
-  it('pick: no .git in the folder (a subfolder, not a repo) → no-origin, nothing spawned', async () => {
+  it('pick: no .git in the folder (a subfolder, not a repo) → not-repo, nothing spawned', async () => {
     const r = rig({ ci: true });
     r.repoFs.entries.set(GIT_DIR, null);
-    await expect(r.ci.pickRepo(REPO_PATH)).resolves.toEqual({ ok: false, code: 'no-origin' });
+    await expect(r.ci.pickRepo(REPO_PATH)).resolves.toEqual({ ok: false, code: 'not-repo' });
+    expect(r.fake.calls).toEqual([]);
+  });
+
+  it('poll / probe: a stored repo that lost its .git is not-found, nothing spawned', async () => {
+    const r = await watching();
+    r.repoFs.entries.set(GIT_DIR, null);
+    await expect(r.ci.probe()).resolves.toEqual({ kind: 'error', code: 'not-found' });
+    await r.poll();
+    expect(r.fake.calls).toEqual([]);
+  });
+
+  it('pick: a link in a parent folder of the repo → unsupported-repo, nothing spawned', async () => {
+    const r = rig({ ci: true });
+    r.repoFs.entries.set('C:\\work', 'other');
+    await expect(r.ci.pickRepo(REPO_PATH)).resolves.toEqual({ ok: false, code: 'unsupported-repo' });
     expect(r.fake.calls).toEqual([]);
   });
 

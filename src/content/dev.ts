@@ -377,6 +377,12 @@ export const CI_LOG_OSC_MAX = 2 * KIB;
  * `config`, `config.worktree`, `info/attributes`, `objects/info/alternates`): a file over this refuses the repo.
  */
 export const GIT_META_READ_MAX = 64 * KIB;
+/**
+ * The repo guard's walk of git's own `refs/` and `objects/pack/` (every entry must be a plain file or folder, no link):
+ * more entries than this in total refuses the repo (repo-guard security re-review). Loose refs past this are rare
+ * (`git pack-refs` / `gc` packs them).
+ */
+export const GIT_META_WALK_MAX = 10_000;
 /** Workflow / job / step name cap after `cleanName` (ADR 019 §4). */
 export const CI_NAME_MAX = 96;
 /** The attachment's own label text around the names and the tail (`workflow:`, `job:`, `step:`, line breaks). */
