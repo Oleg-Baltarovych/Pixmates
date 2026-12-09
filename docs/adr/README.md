@@ -21,3 +21,4 @@
 | 017 | [Chat bubble window lifecycle and a lazy, unloadable AI process](017-chat-bubble-and-ai-process.md) | Accepted (D-41, D-42, 2026-12-01); Built (M2, 2026-12-04; live eval pending) |
 | 018 | [Dev companion local server: one loopback listener, Claude Code HTTP hooks, stateless MCP, one token](018-dev-companion-local-server.md) | Accepted (D-50, 2026-12-04); Built (M4, 2026-12-09; owner session M4-25 pending) |
 | 019 | [Git / CI awareness: a fixed-argv `git`/`gh` runner and a pure CI tracker](019-git-ci-runner.md) | Accepted (D-50, 2026-12-04); Built (M4, 2026-12-09; owner session M4-25 pending) |
+| 020 | [Distribution: unsigned NSIS installer + zip, released from a tag as a draft](020-distribution.md) | Proposed (D-55, 2026-12-10) |
