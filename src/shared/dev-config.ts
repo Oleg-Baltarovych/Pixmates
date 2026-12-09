@@ -105,10 +105,12 @@ function checked({ port, token }: SnippetInput): SnippetInput {
 const origin = (port: number): string => `http://127.0.0.1:${String(port)}`;
 const bearer = (token: string): string => `Bearer ${token}`;
 
+// `headers` before `url` (M4-24 B2): the long url wraps in the settings code block, so the masked Authorization line
+// would sit below its fold; JSON key order means nothing to Claude Code.
 interface HttpHook {
   readonly type: 'http';
-  readonly url: string;
   readonly headers: { readonly Authorization: string };
+  readonly url: string;
   readonly timeout: number;
 }
 
@@ -120,8 +122,8 @@ export function hooksConfig(input: SnippetInput): {
   const entries = HOOK_EVENTS.map((event) => {
     const handler: HttpHook = {
       type: 'http',
-      url: `${origin(port)}/hook/${event}`,
       headers: { Authorization: bearer(token) },
+      url: `${origin(port)}/hook/${event}`,
       timeout: HOOK_TIMEOUT_S,
     };
     return [HOOK_EVENT_NAMES[event], [{ hooks: [handler] }]] as const;

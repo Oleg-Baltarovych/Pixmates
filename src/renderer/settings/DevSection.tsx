@@ -275,6 +275,7 @@ function ConfigRow({
   const [note, setNote] = useState<Note>();
   const titleRef = useRef<HTMLHeadingElement>(null);
   const titleId = useId();
+  const rotateNoteId = useId();
   const { snippets } = view;
   const rotate = (): void => {
     confirm({
@@ -316,9 +317,12 @@ function ConfigRow({
             {view.hooks ? <Snippet snippet="hooks" text={snippets.hooks} settings={settings} t={t} /> : null}
             {view.mcp ? <Snippet snippet="mcp-add" text={snippets.mcpAdd} settings={settings} t={t} /> : null}
             <div className={styles.actions}>
-              <button type="button" className={styles.danger} onClick={rotate}>
+              <button type="button" className={styles.danger} aria-describedby={rotateNoteId} onClick={rotate}>
                 {t('settings.dev.rotate')}
               </button>
+              <span id={rotateNoteId} className={shared.visuallyHidden}>
+                {t('settings.dev.rotate.confirm.body')}
+              </span>
             </div>
           </>
         ) : (
@@ -647,6 +651,8 @@ function HandoffItem({
       {tainted ? (
         <span className={cx(styles.tag, styles.tagPricey)} title={t('chat.handoff.taintedHint')}>
           {t('chat.handoff.tainted')}
+          {/* `title` only reaches a mouse: screen readers get the explanation as text (M4-24 B2). */}
+          <span className={shared.visuallyHidden}> {t('chat.handoff.taintedHint')}</span>
         </span>
       ) : null}
       <span className={styles.factActions}>

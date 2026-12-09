@@ -47,6 +47,16 @@ describe('hooksSnippet', () => {
     }
   });
 
+  it('shows the Authorization line before the long url (in view at the top of the settings code block, M4-24 B2)', () => {
+    const lines = hooksSnippet({ port: PORT, token: TOKEN_MASK }).split('\n');
+    const auth = lines.findIndex((line) => line.includes('"Authorization"'));
+    const url = lines.findIndex((line) => line.includes('"url"'));
+    expect(auth).toBeGreaterThan(-1);
+    expect(auth).toBeLessThan(url);
+    // Line 9: `{`, hooks, SessionStart, `{`, hooks, `{`, type, headers, then Authorization.
+    expect(auth).toBeLessThanOrEqual(8);
+  });
+
   it('parses back to hooksConfig', () => {
     expect(JSON.parse(hooksSnippet({ port: PORT, token: TOKEN }))).toStrictEqual(
       hooksConfig({ port: PORT, token: TOKEN }),

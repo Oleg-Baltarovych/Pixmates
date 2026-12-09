@@ -780,8 +780,10 @@
   scrollbar-width: thin;
 }
 
+/* The hooks block (M4-24 B2): through its masked Authorization line (line 9, wrapped in two at the narrowest
+   column) without scrolling; the half line below the fold says it scrolls. */
 .codeTall {
-  max-height: 200px;
+  max-height: calc(11.5 * 1.5em + 2 * var(--sp-3));
 }
 
 .code:focus-visible {

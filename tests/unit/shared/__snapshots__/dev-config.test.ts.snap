@@ -8,10 +8,10 @@ exports[`hooksSnippet > matches the snapshot (all 9 events, http handlers, timeo
         "hooks": [
           {
             "type": "http",
-            "url": "http://127.0.0.1:49731/hook/session-start",
             "headers": {
               "Authorization": "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
+            "url": "http://127.0.0.1:49731/hook/session-start",
             "timeout": 2
           }
         ]
@@ -22,10 +22,10 @@ exports[`hooksSnippet > matches the snapshot (all 9 events, http handlers, timeo
         "hooks": [
           {
             "type": "http",
-            "url": "http://127.0.0.1:49731/hook/permission-request",
             "headers": {
               "Authorization": "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
+            "url": "http://127.0.0.1:49731/hook/permission-request",
             "timeout": 2
           }
         ]
@@ -36,10 +36,10 @@ exports[`hooksSnippet > matches the snapshot (all 9 events, http handlers, timeo
         "hooks": [
           {
             "type": "http",
-            "url": "http://127.0.0.1:49731/hook/notification",
             "headers": {
               "Authorization": "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
+            "url": "http://127.0.0.1:49731/hook/notification",
             "timeout": 2
           }
         ]
@@ -50,10 +50,10 @@ exports[`hooksSnippet > matches the snapshot (all 9 events, http handlers, timeo
         "hooks": [
           {
             "type": "http",
-            "url": "http://127.0.0.1:49731/hook/stop",
             "headers": {
               "Authorization": "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
+            "url": "http://127.0.0.1:49731/hook/stop",
             "timeout": 2
           }
         ]
@@ -64,10 +64,10 @@ exports[`hooksSnippet > matches the snapshot (all 9 events, http handlers, timeo
         "hooks": [
           {
             "type": "http",
-            "url": "http://127.0.0.1:49731/hook/stop-failure",
             "headers": {
               "Authorization": "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
+            "url": "http://127.0.0.1:49731/hook/stop-failure",
             "timeout": 2
           }
         ]
@@ -78,10 +78,10 @@ exports[`hooksSnippet > matches the snapshot (all 9 events, http handlers, timeo
         "hooks": [
           {
             "type": "http",
-            "url": "http://127.0.0.1:49731/hook/post-tool-use-failure",
             "headers": {
               "Authorization": "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
+            "url": "http://127.0.0.1:49731/hook/post-tool-use-failure",
             "timeout": 2
           }
         ]
@@ -92,10 +92,10 @@ exports[`hooksSnippet > matches the snapshot (all 9 events, http handlers, timeo
         "hooks": [
           {
             "type": "http",
-            "url": "http://127.0.0.1:49731/hook/subagent-start",
             "headers": {
               "Authorization": "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
+            "url": "http://127.0.0.1:49731/hook/subagent-start",
             "timeout": 2
           }
         ]
@@ -106,10 +106,10 @@ exports[`hooksSnippet > matches the snapshot (all 9 events, http handlers, timeo
         "hooks": [
           {
             "type": "http",
-            "url": "http://127.0.0.1:49731/hook/subagent-stop",
             "headers": {
               "Authorization": "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
+            "url": "http://127.0.0.1:49731/hook/subagent-stop",
             "timeout": 2
           }
         ]
@@ -120,10 +120,10 @@ exports[`hooksSnippet > matches the snapshot (all 9 events, http handlers, timeo
         "hooks": [
           {
             "type": "http",
-            "url": "http://127.0.0.1:49731/hook/session-end",
             "headers": {
               "Authorization": "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
+            "url": "http://127.0.0.1:49731/hook/session-end",
             "timeout": 2
           }
         ]

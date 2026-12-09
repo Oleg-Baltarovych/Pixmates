@@ -372,6 +372,9 @@ describe('settings dev: configs and token', () => {
   it('«Change token» asks first: cancel sends nothing, confirm rotates once and says copy again', async () => {
     const h = await setup(listening());
     const rotate = button('settings.dev.rotate');
+    // Before the dialog: the button's description already says the old configs stop working (M4-24 B2).
+    const note = document.getElementById(rotate.getAttribute('aria-describedby') ?? '');
+    expect(note?.textContent).toBe(t('settings.dev.rotate.confirm.body'));
     await h.user.click(rotate);
     const dialog = screen.getByRole('alertdialog', { name: t('settings.dev.rotate.confirm.title') });
     await h.user.click(within(dialog).getByRole('button', { name: t('settings.cancel') }));
@@ -559,7 +562,10 @@ describe('settings dev: gh and handoffs', () => {
     const rows = within(list).getAllByRole('listitem');
     expect(rows).toHaveLength(2);
     expect(within(rows[0] as HTMLElement).queryByText(t('chat.handoff.tainted'))).toBeNull();
-    expect(within(rows[1] as HTMLElement).getByText(t('chat.handoff.tainted'))).toBeTruthy();
+    // The badge explains itself as text, not only through `title` (M4-24 B2).
+    expect(within(rows[1] as HTMLElement).getByText(t('chat.handoff.tainted')).textContent).toBe(
+      `${t('chat.handoff.tainted')} ${t('chat.handoff.taintedHint')}`,
+    );
     expect(t('settings.dev.handoffs.count', { count: 5 })).toBe('5 передач чекають');
     expect(t('settings.dev.handoffs.count', { count: 1 })).toBe('1 передача чекає');
   });
