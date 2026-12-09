@@ -2,9 +2,10 @@
 // only as a delimited data block. The text is NFKC-normalized, control / format / default-ignorable characters are
 // stripped, `&` and EVERY `<` (or `<` lookalike bracket) are escaped unconditionally (lossy on purpose: no tag can
 // survive, whatever letters follow), and the length is capped per kind (surrogate pairs and entities kept whole).
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { CLIPBOARD_MAX, MCP_LIMITS, SAY_MAX, TOOL_RESULT_MAX, UNTRUSTED_BLOCK_MAX } from '../../../src/content/ai.ts';
-import { DATA_KINDS, dataBlock, dataBlockOf, type DataKind } from '../../../src/main/ai/untrusted.ts';
+import { DATA_KINDS, dataBlock, dataBlockOf, type DataKind, setMaskedTokens } from '../../../src/main/ai/untrusted.ts';
+import { TOKEN_MASK } from '../../../src/shared/dev-config.ts';
 import { DATA_BLOCK_RESERVE } from '../../../src/shared/limits.ts';
 
 const OPEN = /^<data kind="([a-z-]+)"( truncated="true")?>\n/;
@@ -216,5 +217,59 @@ describe('dataBlockOf', () => {
     expect(cut.truncated).toBe(true);
     expect(cut.block).toBe(dataBlock('memory', 'x'.repeat(UNTRUSTED_BLOCK_MAX + 1)));
     expect(cut.block.startsWith('<data kind="memory" truncated="true">')).toBe(true);
+  });
+});
+
+describe('dataBlock masks the dev token in every kind (M4-24 security re-review)', () => {
+  /** base64url, 43 characters, low entropy (no secret scanner flags it). */
+  const TOK = 'mnopqrst'.repeat(5) + 'mno';
+  const ZW = '​';
+  let restore: (() => void) | undefined;
+  afterEach(() => {
+    restore?.();
+    restore = undefined;
+  });
+  const noPiece = (text: string): void => {
+    for (let i = 0; i + 8 <= TOK.length; i += 1) expect(text).not.toContain(TOK.slice(i, i + 8));
+  };
+
+  it('a window title holding the token (cmd.exe shows the whole command line) is masked', () => {
+    restore = setMaskedTokens(() => [TOK]);
+    const title = `Administrator: C:\Windows\system32\cmd.exe - claude mcp add --header "Authorization: Bearer ${TOK}"`;
+    const inner = body(dataBlock('window-title', title));
+    noPiece(inner);
+    expect(inner).toContain(`Bearer ${TOKEN_MASK}"`);
+  });
+
+  it('hook text holding the token, split by invisible characters or wrapped, is masked', () => {
+    restore = setMaskedTokens(() => [TOK]);
+    const split = `${TOK.slice(0, 10)}${ZW}${TOK.slice(10, 30)}
+  ${TOK.slice(30)}`;
+    const inner = body(dataBlock('hook', `ran: export PIXMATES_TOKEN=${split} done`));
+    noPiece(inner);
+    expect(inner).toContain(`PIXMATES_TOKEN=${TOKEN_MASK} done`);
+  });
+
+  it.each(DATA_KINDS)('kind %s masks the token', (kind) => {
+    restore = setMaskedTokens(() => ['', TOK]);
+    const inner = body(dataBlock(kind, `before ${TOK} after`));
+    noPiece(inner);
+    expect(inner).toContain(TOKEN_MASK);
+  });
+
+  it('with no token known (none set, locked or failing) only the Bearer-adjacent run is masked', () => {
+    const other = 'Uv7_'.repeat(8);
+    for (const source of [
+      undefined,
+      () => [],
+      (): never => {
+        throw new Error('locked');
+      },
+    ]) {
+      restore = source === undefined ? undefined : setMaskedTokens(source);
+      const inner = body(dataBlock('hook', `Bearer ${other} and ${TOK}`));
+      expect(inner).toBe(`Bearer ${TOKEN_MASK} and ${TOK}`);
+      restore?.();
+    }
   });
 });

@@ -6,6 +6,8 @@
 //    fold to ASCII, so what the model would read as `</data>` is what gets escaped);
 // 3. stripped: control (Cc, but tab and LF), format (Cf: zero-width, bidi, tag characters, …) and default-ignorable
 //    characters (variation selectors, CGJ, Hangul fillers, …), line / paragraph separators (Zl, Zp); lone surrogates → U+FFFD;
+//    then masked (M4-24): every piece of the dev token (`setMaskedTokens`, supplied by main) and any base64url run
+//    after `Bearer` / `Authorization:` → `TOKEN_MASK` (`shared/dev-config.ts` `maskTokens`), for every kind;
 // 4. escaped, unconditionally and lossily: `&` → `&amp;`, then EVERY `<` and every bracket that reads as one →
 //    `&lt;`, whatever follows (no tag of any name, case or script survives; code loses its literal `<`, the model
 //    still reads `&lt;`);
@@ -13,6 +15,7 @@
 //    pairs kept whole, the open tag marked `truncated="true"` when anything was cut.
 // Pure and Electron-free (the worker and `tools/eval.ts` may use it too).
 import { CLIPBOARD_MAX, MCP_LIMITS, SAY_MAX, TOOL_RESULT_MAX, UNTRUSTED_BLOCK_MAX } from '../../content/ai.ts';
+import { maskTokens } from '../../shared/dev-config.ts';
 import { cutText, INVISIBLE_CLASS } from '../../shared/text.ts';
 
 /**
@@ -73,9 +76,37 @@ export function normalizeUntrusted(text: string): string {
   return text.replace(/\r\n?/g, '\n').normalize('NFKC').replace(INVISIBLE, '');
 }
 
-/** The normalized, stripped and escaped text, before the cap. */
-function clean(text: string): string {
-  return normalizeUntrusted(text).replace(LONE_SURROGATE, '\ufffd').replace(/&/g, '&amp;').replace(LT, '&lt;');
+type TokenSource = () => readonly string[];
+const NO_TOKENS: TokenSource = () => [];
+/** The secrets every block masks: main sets the source once (the dev token, live and stored); none by default. */
+let maskedTokens: TokenSource = NO_TOKENS;
+
+/**
+ * Sets where `dataBlock` reads the secrets it masks in every kind (M4-24: a window title or hook text may hold the dev
+ * token). Read on each block, never kept, logged or sent anywhere; a source that throws (secrets locked) leaves only
+ * the `Bearer` / `Authorization:` rule. Returns the undo (a no-op once another source was set).
+ */
+export function setMaskedTokens(source: TokenSource): () => void {
+  maskedTokens = source;
+  return () => {
+    if (maskedTokens === source) maskedTokens = NO_TOKENS;
+  };
+}
+
+function currentTokens(): readonly string[] {
+  try {
+    return maskedTokens();
+  } catch {
+    return [];
+  }
+}
+
+/** The normalized, stripped, masked and escaped text, before the cap. */
+function clean(text: string, tokens: readonly string[] = currentTokens()): string {
+  return maskTokens(normalizeUntrusted(text), tokens)
+    .replace(LONE_SURROGATE, '\ufffd')
+    .replace(/&/g, '&amp;')
+    .replace(LT, '&lt;');
 }
 
 /** Escaped `text` cut to `max` without splitting a surrogate pair or leaving a partial entity at the end. */
@@ -104,8 +135,11 @@ export function dataBlock(kind: DataKind, text: string): string {
 export function dataBlockOf(kind: DataKind, text: string): { block: string; truncated: boolean } {
   if (!isDataKind(kind)) throw new Error('unknown data block kind');
   const max = CAP[kind];
-  const scanned = cutText(text, max * SCAN_FACTOR);
-  const cleaned = clean(scanned);
+  const tokens = currentTokens();
+  // Twice the longest token past the scan: a token that starts inside the scan is read (and masked) whole.
+  const longest = tokens.reduce((most, token) => Math.max(most, token.length), 0);
+  const scanned = cutText(text, max * SCAN_FACTOR + 2 * longest);
+  const cleaned = clean(scanned, tokens);
   const body = capEscaped(cleaned, max);
   const truncated = scanned.length < text.length || body.length < cleaned.length;
   return { block: `<data kind="${kind}"${truncated ? ' truncated="true"' : ''}>\n${body}\n</data>`, truncated };

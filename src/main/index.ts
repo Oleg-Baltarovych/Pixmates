@@ -36,6 +36,7 @@ import { startPerfAiUnload } from './ai-host/perf-unload.ts';
 import { registerAiSettingsIpc } from './ai-host/settings-ipc.ts';
 import { createUsageMeter } from './ai-host/usage.ts';
 import { createAiWorker } from './ai-host/worker-lifecycle.ts';
+import { setMaskedTokens } from './ai/untrusted.ts';
 import { createExternalOpener } from './app/external.ts';
 import { registerOpenLinkIpc } from './app/open-link-ipc.ts';
 import { tzOffsetMin } from './app/time.ts';
@@ -572,12 +573,15 @@ function main(): void {
         clock,
         log,
       });
+      // The dev token (live and stored), masked in every prompt data block (M4-24) and in «explain the copied text»
+      // before its cut. Read in main at use, never sent over IPC or logged.
+      const devTokens = (): readonly string[] =>
+        [devCompanion?.liveToken(), secrets.storedDevToken() ?? undefined].filter((t) => t !== undefined);
+      setMaskedTokens(devTokens);
       const turns: ChatTurns = new ChatTurns({
         settings,
         secrets,
-        // «Explain the copied text» masks the dev token (live and stored) before the clipboard reaches a prompt.
-        devTokens: () =>
-          [devCompanion?.liveToken(), secrets.storedDevToken() ?? undefined].filter((t) => t !== undefined),
+        devTokens,
         db,
         tools: aiTools,
         meter: createUsageMeter(db),
