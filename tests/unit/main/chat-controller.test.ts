@@ -98,6 +98,7 @@ function harness() {
   const holdWorker = vi.fn();
   const writeClipboard = vi.fn();
   const openSettings = vi.fn();
+  const ci = { failure: false };
   const controller: ChatController = new ChatController({
     window,
     stage,
@@ -110,6 +111,7 @@ function harness() {
     newId: () => 'tray-1',
     openSettings,
     drafts,
+    ciFailure: () => ci.failure,
     log: () => undefined,
   });
   const load = (): void => {
@@ -133,6 +135,7 @@ function harness() {
     handoffs,
     notices,
     drafts,
+    ci,
     hooks: () => hooks,
   };
 }
@@ -478,6 +481,21 @@ describe('ChatController dev companion (M4-16)', () => {
     });
     expect(handoffEventOf({ kind: 'cancelled', draftId: DRAFT })).toEqual({ state: 'cancelled', draftId: DRAFT });
     expect(handoffEventOf({ kind: 'expired', draftId: DRAFT })).toEqual({ state: 'expired', draftId: DRAFT });
+  });
+});
+
+describe('ChatController CI failure flag (M4-24)', () => {
+  it('chat:state carries whether the watcher holds a failure; ciChanged pushes it to a loaded page only', () => {
+    const h = harness();
+    h.controller.ciChanged();
+    expect(h.states()).toEqual([]);
+    h.controller.open();
+    h.load();
+    expect(h.states().at(-1)).toMatchObject({ ciFailure: false });
+    h.ci.failure = true;
+    h.controller.ciChanged();
+    expect(h.states().at(-1)).toMatchObject({ ciFailure: true });
+    expect(h.controller.getState().ciFailure).toBe(true);
   });
 });
 

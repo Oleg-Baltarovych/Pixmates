@@ -22,6 +22,7 @@ const makeState = (over: Partial<ChatState> = {}): ChatState => ({
   nameKey: 'character.maid.name',
   side: 'right',
   opaque: false,
+  ciFailure: false,
   mode: 'chat',
   history: [],
   ...over,
@@ -625,8 +626,38 @@ describe('chat bubble: disabled and disclosure', () => {
     const card = screen.getByRole('group', { name: t('chat.disclosure.title') });
     expect(within(card).getByText(t('chat.disclosure.body'))).toBeTruthy();
     expect(within(card).getByText(t('chat.disclosure.dev'))).toBeTruthy();
+    // One item per kind of dev data (M4-24: a list, not a dense paragraph).
+    expect(
+      within(card)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual(
+      (
+        [
+          'chat.disclosure.dev.ciLog',
+          'chat.disclosure.dev.ciNames',
+          'chat.disclosure.dev.branch',
+          'chat.disclosure.dev.changes',
+          'chat.disclosure.dev.lastEvent',
+        ] as const
+      ).map((key) => t(key)),
+    );
     await h.user.click(within(card).getByRole('button', { name: t('chat.disclosure.ack') }));
     expect(h.named('ack')).toEqual([['ack', DESTINATION, true]]);
+  });
+
+  it('disclosure: a card scrolled down opens at its top, the ack focused without scrolling it (M4-24)', async () => {
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+    const h = await setup(makeState({ mode: 'notice' }));
+    const card = (): HTMLElement => screen.getByRole('group', { name: t('chat.disclosure.title') });
+    h.pushState(
+      makeState({ status: { kind: 'enabled', disclosure: { kind: 'needed', destination: DESTINATION, dev: true } } }),
+    );
+    expect(card().scrollTop).toBe(0);
+    const ack = within(card()).getByRole('button', { name: t('chat.disclosure.ack') });
+    expect(document.activeElement).toBe(ack);
+    expect(focus.mock.calls.at(-1)).toEqual([{ preventScroll: true }]);
+    focus.mockRestore();
   });
 
   it('disclosure: a request main started (tray «explain») is held until the ack, then streams', async () => {
@@ -907,7 +938,7 @@ describe('chat bubble: notice cards (M4-18)', () => {
     ({ id, notice: { kind: 'ci-red', say: null, workflow, job: 'check', step: null } }) as const;
 
   it('the newest CI card carries «Чому червоний?» → explain-ci; busy while a turn runs; older CI cards have none', async () => {
-    const h = await setup();
+    const h = await setup(makeState({ ciFailure: true }));
     h.pushNotice(CI('a', 'Old'), CI('b', 'New'));
     const cards = within(log()).getAllByRole('group', { name: /^Сповіщення від/ });
     expect(within(cards[0] as HTMLElement).queryByRole('button')).toBeNull();
@@ -920,6 +951,16 @@ describe('chat bubble: notice cards (M4-18)', () => {
     expect(chip.getAttribute('aria-disabled')).toBe('true');
     await h.user.click(chip);
     expect(h.named('chip')).toHaveLength(1);
+  });
+
+  it('the chip shows only while main holds the failure (a green run or a restart clears it, M4-24)', async () => {
+    const h = await setup(makeState({ ciFailure: false }));
+    h.pushNotice(CI('a', 'CI'));
+    expect(screen.queryByRole('button', { name: t('chat.chip.explainCi') })).toBeNull();
+    h.pushState(makeState({ ciFailure: true }));
+    expect(screen.getByRole('button', { name: t('chat.chip.explainCi') })).toBeTruthy();
+    h.pushState(makeState({ ciFailure: false }));
+    expect(screen.queryByRole('button', { name: t('chat.chip.explainCi') })).toBeNull();
   });
 
   it('notice mode: the CI card has no chip (no chat to answer in)', async () => {

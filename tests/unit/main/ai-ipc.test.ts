@@ -163,6 +163,7 @@ const CHAT_STATE: ResponseOf<'chat:get-state'> = {
   nameKey: 'character.maid.name',
   side: 'left',
   opaque: false,
+  ciFailure: false,
   mode: 'chat',
   history: [],
 };

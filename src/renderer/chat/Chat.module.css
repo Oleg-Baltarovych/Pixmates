@@ -547,12 +547,24 @@ ol.list {
 
 /* --- cards (disclosure, disabled) --- */
 
+/* A card taller than the room the bubble has (the dev disclosure at 125 %) shrinks and scrolls; it opens at its top. */
 .card {
-  flex: none;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
   margin: 0 var(--sp-4) var(--sp-3);
   padding: var(--sp-4);
   background: var(--accent-soft);
   box-shadow: var(--pixel-box);
+}
+
+.cardList {
+  margin: 0 0 var(--sp-3);
+  padding-left: var(--sp-5);
+  font-family: var(--font-body);
+  font-size: 13px;
+  line-height: 1.4;
 }
 
 .cardWarn {

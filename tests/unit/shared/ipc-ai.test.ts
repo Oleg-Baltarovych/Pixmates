@@ -296,6 +296,7 @@ describe('chat:state (main → chat)', () => {
     nameKey: 'character.maid.name',
     side: 'left',
     opaque: false,
+    ciFailure: false,
     mode: 'chat',
     history: [
       { id: 1, role: 'user', text: 'x'.repeat(USER_MESSAGE_MAX) },

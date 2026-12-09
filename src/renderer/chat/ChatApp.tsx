@@ -129,6 +129,15 @@ const TOOL_LABEL: Record<TraceLine['tool'], MessageKey> = {
   draft_handoff: 'chat.tool.draft_handoff',
 };
 
+/** The dev data the disclosure lists when a dev feature is on (`chat.disclosure.dev`, one item each, M4-24). */
+const DISCLOSURE_DEV_ITEMS: readonly MessageKey[] = [
+  'chat.disclosure.dev.ciLog',
+  'chat.disclosure.dev.ciNames',
+  'chat.disclosure.dev.branch',
+  'chat.disclosure.dev.changes',
+  'chat.disclosure.dev.lastEvent',
+];
+
 const DISABLED_LABEL: Record<DisabledReason, MessageKey> = {
   'no-provider': 'chat.disabled.no-provider',
   'no-key': 'chat.disabled.no-key',
@@ -790,6 +799,7 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const ackRef = useRef<HTMLButtonElement>(null);
+  const disclosureRef = useRef<HTMLDivElement>(null);
   const settingsRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => actions.connect(), [actions]);
@@ -820,8 +830,11 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
   // it appears).
   useEffect(() => {
     if (!shown || mode !== 'chat') return;
-    if (needsAck) ackRef.current?.focus();
-    else home();
+    if (needsAck) {
+      // The card scrolls when the bubble is short (the dev list, 125 %): it opens at its top, the ack keeps the focus.
+      ackRef.current?.focus({ preventScroll: true });
+      if (disclosureRef.current) disclosureRef.current.scrollTop = 0;
+    } else home();
   }, [shown, needsAck, off, mode]);
 
   // Notice mode: report every hover / window focus change (main keeps the bubble while either holds). The hover flag is
@@ -916,8 +929,9 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
     () => timeline(history ?? [], turns, devNotices, handoffs),
     [history, turns, devNotices, handoffs],
   );
-  /** Only the newest CI card explains (main holds one failure: the latest). */
-  const latestCi = devNotices.findLast((item) => item.notice.kind === 'ci-red')?.id;
+  /** Only the newest CI card explains (main holds one failure: the latest), and only while main still holds it. */
+  const latestCi =
+    info?.ciFailure === true ? devNotices.findLast((item) => item.notice.kind === 'ci-red')?.id : undefined;
 
   if (!info) return null;
 
@@ -1078,7 +1092,7 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
         </div>
 
         {destination === undefined ? null : (
-          <div className={styles.card} role="group" aria-labelledby="chat-disclosure-title">
+          <div ref={disclosureRef} className={styles.card} role="group" aria-labelledby="chat-disclosure-title">
             <h2 id="chat-disclosure-title" className={styles.cardTitle}>
               {t('chat.disclosure.title')}
             </h2>
@@ -1087,7 +1101,16 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
             <p className={styles.destination}>
               <code>{destination}</code>
             </p>
-            {disclosesDev ? <p className={styles.cardBody}>{t('chat.disclosure.dev')}</p> : null}
+            {disclosesDev ? (
+              <>
+                <p className={styles.cardBody}>{t('chat.disclosure.dev')}</p>
+                <ul className={styles.cardList}>
+                  {DISCLOSURE_DEV_ITEMS.map((key) => (
+                    <li key={key}>{t(key)}</li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
             <button
               ref={ackRef}
               type="button"

@@ -503,6 +503,11 @@ const chatState = z
      * (the page draws the latest `chat:notice` card, no composer).
      */
     mode: z.enum(CHAT_MODES),
+    /**
+     * Main's CI watcher holds a red run's failure now (M4-24): the newest CI card offers «Чому червоний?» only while it
+     * does (a green run or a restart clears it, and a stale card stops offering what `explain-ci` cannot answer).
+     */
+    ciFailure: z.boolean(),
     history: z.array(chatHistoryRow).max(HISTORY_ROWS_MAX),
   })
   .strict();

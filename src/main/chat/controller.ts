@@ -132,6 +132,8 @@ export interface ChatControllerDeps {
   readonly newId: () => string;
   /** `chat:open-settings` (M2-23): opens or focuses the settings window (`WindowManager.showSettings`). */
   readonly openSettings: (section?: SettingsSection) => void;
+  /** The CI watcher holds a red run's failure (`chat:state.ciFailure`); absent = no watcher (never). */
+  readonly ciFailure?: () => boolean;
   /** The handoff drafts (M4-15); absent = no dev companion (a transfer answers `disabled`). */
   readonly drafts?: Pick<HandoffDrafts, 'transfer' | 'cancel' | 'list'>;
   readonly log: (line: string) => void;
@@ -461,6 +463,11 @@ export class ChatController implements ChatIpcHandlers {
     return state;
   }
 
+  /** The CI watcher's held failure may have changed (`GitCi` `onChange`): push `chat:state` to a loaded page. */
+  ciChanged(): void {
+    this.#pushState();
+  }
+
   /** The turns' state changed (status, disclosure, history): push it to a loaded page. */
   stateChanged(): void {
     this.#pushState();
@@ -623,6 +630,7 @@ export class ChatController implements ChatIpcHandlers {
       side: this.#side,
       opaque: this.#deps.opaque,
       mode: this.#notice ? 'notice' : 'chat',
+      ciFailure: this.#deps.ciFailure?.() ?? false,
       history: this.#deps.turns.history(),
     };
   }

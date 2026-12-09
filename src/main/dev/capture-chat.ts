@@ -561,6 +561,8 @@ export function captureChatForDev(deps: ChatCaptureDeps, dir: string): void {
             side: placement.side,
             opaque: shot.opaque === true,
             mode: shot.noticeMode === true ? 'notice' : 'chat',
+            // The CI chip shots show a current failure (M4-24: the chip follows it).
+            ciFailure: true,
             history: [],
           };
           const win = await openWindow(deps.paths, placement.bounds, shot.opaque === true);

@@ -47,7 +47,7 @@ export interface DevCompanionDeps {
   readonly secrets: SecretsStore;
   readonly db: Pick<Db, 'handoffs'>;
   readonly stage: Pick<StageController, 'devEvent' | 'core' | 'active'>;
-  readonly chat: Pick<ChatController, 'handoff' | 'showNotice'>;
+  readonly chat: Pick<ChatController, 'handoff' | 'showNotice' | 'ciChanged'>;
   readonly windows: Pick<WindowManager, 'windowOf'>;
   /** The settings channels' router; undefined while `--capture-settings` serves them over its fake stores. */
   readonly ipc: IpcRouter | undefined;
@@ -106,6 +106,8 @@ export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
         log,
         onChange: () => {
           devSettings?.changed();
+          // The CI card's chip follows the held failure (`chat:state.ciFailure`).
+          chat.ciChanged();
         },
       }),
     core === undefined ? null : ciAwayOf(core),

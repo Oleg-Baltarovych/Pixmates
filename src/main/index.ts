@@ -671,6 +671,8 @@ function main(): void {
           windows.showSettings(section);
         },
         drafts,
+        // Read at call time: the dev companion is built after the chat.
+        ciFailure: () => devCompanion?.gitCi?.hasFailure() ?? false,
         log,
       });
       const chatController = chat;
