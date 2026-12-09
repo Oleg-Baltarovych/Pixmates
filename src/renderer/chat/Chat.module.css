@@ -1003,10 +1003,12 @@ ol.list {
   box-shadow: var(--pixel-box-2);
 }
 
+/* The task grows with its text (M4-24 B2): at least 4 lines (≈ 84 px of text), at most 180 px, then it scrolls. */
 .fieldBody {
-  min-height: 60px;
+  field-sizing: content;
+  min-height: calc(4lh + 2 * var(--sp-1));
   max-height: 180px;
-  resize: vertical;
+  resize: none;
 }
 
 .field:focus-visible {
@@ -1040,6 +1042,8 @@ ol.list {
   gap: var(--sp-2) var(--sp-3);
   margin: 0 calc(-1 * var(--sp-3)) calc(-1 * var(--sp-3));
   padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  /* A visible top edge (M4-24 B2): the task scrolling beneath reads as passing under the bar, not cut off. */
+  border-top: 1px solid var(--edge);
   background: var(--accent-soft);
 }
 

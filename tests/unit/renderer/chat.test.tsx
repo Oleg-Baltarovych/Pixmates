@@ -1164,6 +1164,24 @@ describe('chat bubble: handoff card (M4-18)', () => {
     expect(h.named('transfer')).toEqual([['transfer', DRAFT.draftId, DRAFT.title, `${DRAFT.body} Ще рядок.`]]);
   });
 
+  it('Ctrl+Enter transfers once on a held key: auto-repeats do not resend', async () => {
+    const h = await setup();
+    h.pushHandoff(DRAFT);
+    fireEvent.keyDown(field('body'), { key: 'Enter', ctrlKey: true, repeat: true });
+    expect(h.named('transfer')).toEqual([]);
+    fireEvent.keyDown(field('body'), { key: 'Enter', ctrlKey: true });
+    expect(h.named('transfer')).toHaveLength(1);
+  });
+
+  it('AltGr+Enter (Ctrl+Alt on Windows) does not transfer', async () => {
+    const h = await setup();
+    h.pushHandoff(DRAFT);
+    await h.user.click(field('body'));
+    await h.user.keyboard('{Control>}{Alt>}{Enter}{/Alt}{/Control}');
+    fireEvent.keyDown(field('title'), { key: 'Enter', ctrlKey: true, altKey: true });
+    expect(h.named('transfer')).toEqual([]);
+  });
+
   it('Esc in an edited field only leaves it (the edits stay, the bubble stays); the next Esc closes', async () => {
     const h = await setup();
     h.pushHandoff(DRAFT);

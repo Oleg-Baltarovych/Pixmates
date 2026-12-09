@@ -359,7 +359,8 @@ function HandoffCardView({ card, actions, t }: { card: HandoffCard; actions: Cha
    */
   const onFieldKeyDown = (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>): void => {
     if (event.nativeEvent.isComposing) return;
-    if (event.key === 'Enter' && event.ctrlKey) {
+    // Not AltGr (Ctrl+Alt on Windows) and not an auto-repeat: one deliberate press transfers once.
+    if (event.key === 'Enter' && event.ctrlKey && !event.altKey && !event.repeat) {
       event.preventDefault();
       transfer();
     } else if (event.key === 'Escape' && edited) {
@@ -423,7 +424,7 @@ function HandoffCardView({ card, actions, t }: { card: HandoffCard; actions: Cha
           <textarea
             id={`${id}-b`}
             className={cx(styles.field, styles.fieldBody)}
-            rows={3}
+            rows={4}
             value={body}
             maxLength={HANDOFF_BODY_MAX}
             readOnly={pending}
