@@ -1,8 +1,8 @@
-// The CI log pipeline (ADR 019 §4, `companion/ci-log.ts`): ANSI / OSC / control strip, lossy decoding, the tail on a
+// The CI log pipeline (ADR 019 §4, `companion/ci-log-tail.ts`): ANSI / OSC / control strip, lossy decoding, the tail on a
 // line boundary, the cap, and linear time on hostile escapes.
 import { describe, expect, it } from 'vitest';
 import { CI_LOG_OSC_MAX, CI_LOG_TAIL_MAX } from '../../../src/content/dev.ts';
-import { ciLogTail, tailOnLine } from '../../../src/main/companion/ci-log.ts';
+import { ciLogTail, tailOnLine } from '../../../src/main/companion/ci-log-tail.ts';
 
 describe('log text pipeline (ADR 019 §4)', () => {
   const bytes = (text: string): Buffer => Buffer.from(text, 'utf8');

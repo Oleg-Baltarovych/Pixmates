@@ -147,7 +147,7 @@ export function dataBlockOf(kind: DataKind, text: string): { block: string; trun
 
 /**
  * The body length `text` would have in a block before the cap (normalized, stripped and escaped): for a caller that
- * fits its own text by dropping whole parts (`ci-log.ts`), never by the block's cut. Linear; callers pass bounded text.
+ * fits its own text by dropping whole parts (`ai/ci-log.ts`), never by the block's cut. Linear; callers pass bounded text.
  */
 export const escapedLength = (text: string): number => clean(text).length;
 

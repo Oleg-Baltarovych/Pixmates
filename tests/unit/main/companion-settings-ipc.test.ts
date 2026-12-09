@@ -458,6 +458,13 @@ describe('repo pick: main’s dialog, resolve, then the user’s confirmation [s
     expect(await r.data(CHANNEL.devClearRepo)).toMatchObject({ repo: null });
     expect(r.git.ci.clearRepo).toHaveBeenCalledOnce();
   });
+
+  it('dev:clear-repo with no watcher forgets the stored repo itself, other dev fields kept (clearStoredRepo)', async () => {
+    const r = rig({ ci: true, hooks: true, repo: { path: REPO_PATH, slug: SLUG } }, { gitCi: () => undefined });
+    expect(await r.data(CHANNEL.devClearRepo)).toMatchObject({ repo: null, ci: true, hooks: true });
+    expect(r.settings.get().dev).toMatchObject({ repo: null, ci: true, hooks: true });
+    expect(r.git.ci.clearRepo).not.toHaveBeenCalled();
+  });
 });
 
 describe('handoff:withdraw', () => {

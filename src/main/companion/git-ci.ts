@@ -8,7 +8,7 @@
 //   on the repo polled last (CI toggled off and on) waits until `CI_POLL_ACTIVE_MS` after that poll's start (M4-24:
 //   no `gh` call per toggle); another repo is polled at once.
 // - Failure reader: once per red run id, `gh run view --json jobs` (first failed job + step, `cleanName` ≤
-//   `CI_NAME_MAX`), then the red signal (so the notice can name them), then `--log-failed` through `ci-log.ts` `ciLogTail`
+//   `CI_NAME_MAX`), then the red signal (so the notice can name them), then `--log-failed` through `ci-log-tail.ts` `ciLogTail`
 //   (ADR 019 §4). Kept in memory for that run only; a green, a repo / setting change or quit forgets it.
 // - Probes for the settings / `get_dev_status`: `gh auth status`, branch + dirty count. `unsupported-git` (git < 2.42,
 //   refused by the runner) is a state here, never a crash.
@@ -43,7 +43,7 @@ import {
 import type { DevSignal } from '../../core/dev/signals.ts';
 import { cleanName } from '../sensors/system.ts';
 import type { SettingsStore } from '../storage/settings.ts';
-import { ciLogTail } from './ci-log.ts';
+import { ciLogTail } from './ci-log-tail.ts';
 import {
   decodeTrim,
   type ExecFailure,

@@ -28,6 +28,7 @@ import type { Db } from '../storage/db.ts';
 import type { SecretsStore } from '../storage/secrets.ts';
 import type { SettingsStore } from '../storage/settings.ts';
 import type { WindowManager } from '../windows/manager.ts';
+import { createDevEvents } from './dev-events.ts';
 import type { LastAgentEvent } from './dev-status.ts';
 import { createExecRunner } from './exec.ts';
 import { createGitCi, type GitCi, startGitCi } from './git-ci.ts';
@@ -61,6 +62,8 @@ export interface DevCompanionDeps {
   readonly env: NodeJS.ProcessEnv;
   /** Monotonic clock (ms). */
   readonly clock: () => number;
+  /** Wall-clock ms (`Date.now` at the wiring site): the last event, `get_handoff`'s take, the settings' times. */
+  readonly wallNow: () => number;
   readonly newId: () => string;
   readonly log: (line: string) => void;
 }
@@ -81,16 +84,13 @@ export interface DevCompanion {
 }
 
 export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
-  const { settings, secrets, db, stage, chat, windows, clock, log } = deps;
-  let lastAgent: LastAgentEvent | null = null;
-  /** The last hook / MCP event (wall ms) the settings show. */
-  let lastEventAt: number | null = null;
+  const { settings, secrets, db, stage, chat, windows, clock, wallNow, log } = deps;
   // Built last (below); events before that have no section to tell.
   let devSettings: DevSettings | undefined = undefined;
   let closed = false;
 
   const perfDevRun = perfDevSwitch(deps.argv, deps.tempProfile);
-  if (perfDevRun === 'ignored') console.warn(PERF_DEV_IGNORED);
+  if (perfDevRun === 'ignored') log(PERF_DEV_IGNORED);
   const perfCiRepo = perfDevRun === 'run' ? perfDevCiRepo(deps.argv) : undefined;
   const perfCiSettings = perfCiRepo === undefined ? undefined : perfDevSettings(settings);
   const core = stage.core;
@@ -112,17 +112,24 @@ export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
   );
   if (gitCi === undefined) log('[companion] git/CI runner unavailable');
 
-  /** A hook or MCP event: to the stage, then the settings' last event; a hook also keeps the watcher's active cadence. */
-  const onEvent = (signal: DevSignal, from: 'hook' | 'mcp'): void => {
-    stage.devEvent(signal);
-    if (from === 'hook') {
+  /** Hook / MCP events and handoff takes; closed first at quit, so a call in flight reaches nothing disposed. */
+  const events = createDevEvents({
+    stage,
+    chat,
+    handoffs: db.handoffs,
+    agent: () => {
       gitCi?.agent();
-      if (signal.source === 'agent') lastAgent = { kind: signal.kind, at: Date.now() };
-    }
-    lastEventAt = Date.now();
-    devSettings?.changed();
+    },
+    changed: () => {
+      devSettings?.changed();
+    },
+    wallNow,
+  });
+  const onEvent = (signal: DevSignal, from: 'hook' | 'mcp'): void => {
+    events.onEvent(signal, from);
   };
 
+  // stdout, not `log` (stderr): `tools/perf.ts` reads the `PERF_DEV_LOG` marks from the app's stdout.
   const perfLog = (line: string): void => {
     console.log(line);
   };
@@ -172,22 +179,13 @@ export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
     ),
     mcpRoute: mcpRoute({
       now: clock,
-      wallNow: Date.now,
+      wallNow,
       signal: (signal) => {
         onEvent(signal, 'mcp');
       },
       quotes,
-      handoffs: {
-        // The card of a taken handoff (by its row id) and the settings' queue follow the take.
-        takeOldest: (now) => {
-          const taken = db.handoffs.takeOldest(now);
-          if (taken !== null) {
-            chat.handoff({ state: 'taken', handoffId: taken.id });
-            devSettings?.changed();
-          }
-          return taken;
-        },
-      },
+      // The card of a taken handoff (by its row id) and the settings' queue follow the take.
+      handoffs: { takeOldest: (now) => events.takeOldest(now) },
       log,
     }),
     limits: LOCAL_SERVER,
@@ -212,7 +210,7 @@ export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
         log(`[companion] copy failed: ${error instanceof Error ? error.name : 'unknown'}`);
       });
     },
-    lastEventAt: () => lastEventAt,
+    lastEventAt: () => events.lastEventAt(),
     devChanged: deps.devChanged,
     withdrawn: (handoffId) => {
       chat.handoff({ state: 'withdrawn', handoffId });
@@ -221,7 +219,7 @@ export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
       sendEvent((role) => windows.windowOf(role)?.webContents, 'settings', CHANNEL.devStatus, view);
     },
     hasWindow: () => windows.windowOf('settings') !== undefined,
-    now: () => Date.now(),
+    now: wallNow,
     clock,
   });
   devSettings = section;
@@ -229,7 +227,7 @@ export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
 
   return {
     gitCi,
-    lastAgent: () => lastAgent,
+    lastAgent: () => events.lastAgent(),
     changed: () => {
       section.changed();
     },
@@ -239,6 +237,7 @@ export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
     liveToken: () => companion.config()?.token,
     close() {
       closed = true;
+      events.close();
       section.dispose();
       void perfDev?.dispose();
       // The watcher's timer and any running git / gh child end here (the runner kills its children).

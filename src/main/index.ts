@@ -776,6 +776,7 @@ function main(): void {
         argv: process.argv,
         env: process.env,
         clock,
+        wallNow: Date.now,
         newId: randomUUID,
         log,
       });
