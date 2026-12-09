@@ -8,14 +8,17 @@
 // the disabled card's «Settings» while chat is off, and back there whenever the focused control went away or turned
 // disabled (Stop, the ack, Undo). Chips and Send are busy buttons (UI-GUIDE §4, M2-32 O-7): `aria-disabled` and a
 // guarded handler, never `disabled`, so a chip pressed by keyboard keeps its focus while the turn runs.
-// Dev notices (M4-17, M4-18): in the open bubble a card in the log, in time order with the turns (`timeline`); the
-// newest CI card carries «Чому червоний?» (`explain-ci`, a busy chip like the row's). Handoff cards (M4-18): the draft's
-// title and body are editable plain text (an input and a textarea, never Markdown), a tainted draft wears its badge and
-// a hint the group is described by; «Передати» / «Скасувати», then a state line. Nothing takes focus when a card comes
-// (the log announces it); a pressed button that goes away hands focus home like Stop does. In notice mode (`info.mode`, main showed the
-// window without focus) the newest card alone under the header, plain text (an agent's words are a quote tagged
-// «Claude Code», never Markdown), and every hover / focus change reported to main (`holdNotice`), which keeps the
-// bubble while it is held. Nothing takes focus in notice mode.
+// Dev notices (M4-17, M4-18): in the open bubble a card in the log, in time order with the turns (`timeline`), named by
+// its source (CI, Claude Code, the character); the newest CI card carries «Чому червоний?» (`explain-ci`, a busy chip
+// like the row's). Handoff cards (M4-18, M4-24): the draft's title and body are editable plain text (an input and a
+// textarea, never Markdown), a tainted draft wears its badge on the title row and a hint the group is described by;
+// Ctrl+Enter in a field hands it off, the first Esc in an edited card only leaves the field; «Передати» / «Скасувати»
+// stay in view at the log's bottom (sticky), then a state line. A draft that came out of view and was never seen gets a
+// «Нова чернетка» chip over the log's bottom that scrolls to it. Nothing takes focus when a card comes (the log announces
+// it); a pressed button that goes away hands focus home like Stop does. In notice mode (`info.mode`, main showed the
+// window without focus) the newest card alone under the header (`NoticeView`: fitted to the card, line-clamped past the
+// cap), plain text (an agent's words are a quote tagged «Claude Code», never Markdown), and every hover / focus change
+// reported to main (`holdNotice`), which keeps the bubble while it is held. Nothing takes focus in notice mode.
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useStore } from 'zustand';
 import { USER_MESSAGE_MAX } from '../../content/ai.ts';
@@ -184,6 +187,20 @@ function SourceTag({ children }: { children: string }) {
   return <span className={styles.devNoticeSource}>{children}</span>;
 }
 
+/** Who a notice is from, for its group's name: the CI watcher, Claude Code (its words, its take) or the character. */
+function noticeSource(notice: ChatNotice, speaker: string, t: Translate): string {
+  switch (notice.kind) {
+    case 'line':
+      return speaker;
+    case 'ci-red':
+      return t('chat.notice.source.ci');
+    case 'quote':
+    case 'notify':
+    case 'handoff-taken':
+      return t('chat.notice.source.claudeCode');
+  }
+}
+
 /** The CI card's «Чому червоний?»: a busy chip (`aria-disabled` while nothing can be sent, like the chip row). */
 export interface CiChip {
   readonly sendable: boolean;
@@ -204,11 +221,14 @@ function fitProps(clamp: number | undefined): {
 /** One dev notice, plain text only (an agent's words and the CI names are never Markdown). */
 function DevNoticeCard({
   notice,
+  speaker,
   ciChip,
   clamp,
   t,
 }: {
   notice: ChatNotice;
+  /** The character's name: the source of its own lines (`line`). */
+  speaker: string;
   ciChip?: CiChip | undefined;
   /** The notice bubble's line clamp of the main text (past the window's cap). */
   clamp?: number | undefined;
@@ -223,7 +243,11 @@ function DevNoticeCard({
         ? styles.devNoticeOk
         : undefined;
   return (
-    <div className={cx(styles.devNotice, tone)} role="group" aria-label={t('chat.notice.label')}>
+    <div
+      className={cx(styles.devNotice, tone)}
+      role="group"
+      aria-label={t('chat.notice.by', { source: noticeSource(notice, speaker, t) })}
+    >
       {notice.kind === 'line' ? (
         <p {...fit} className={cx(styles.devNoticeLine, clamped)}>
           {notice.say}
@@ -299,14 +323,8 @@ const HANDOFF_STATE: Record<HandoffEnd, MessageKey> = {
   cancelled: 'chat.handoff.state.cancelled',
 };
 
-/** State is not colour alone: ✓ where it went on, ✗ where it ended without Claude Code. */
-const HANDOFF_GLYPH: Record<HandoffEnd, string> = {
-  ready: '✓ ',
-  taken: '✓ ',
-  withdrawn: '✗ ',
-  expired: '✗ ',
-  cancelled: '✗ ',
-};
+/** The ends where the handoff went on to Claude Code (✓, the ok tone); the rest ended without it (✗). */
+const HANDOFF_OK: ReadonlySet<HandoffEnd> = new Set(['ready', 'taken']);
 
 /** A handoff card: the editable draft, then what became of it. Ids are scoped by the draft (several cards at once). */
 function HandoffCardView({ card, actions, t }: { card: HandoffCard; actions: ChatActions; t: Translate }) {
@@ -321,6 +339,25 @@ function HandoffCardView({ card, actions, t }: { card: HandoffCard; actions: Cha
   const blank = title.trim().length === 0 || body.trim().length === 0;
   const fieldError = failed === 'invalid' || failed === 'secret';
   const hint = card.tainted && draft !== undefined;
+  const edited = title !== card.title || body !== card.body;
+  const transfer = (): void => {
+    if (pending || blank) return;
+    actions.transferHandoff(card.draftId, title, body);
+  };
+  /**
+   * In a field: Ctrl+Enter transfers; the first Esc in an edited card only leaves the field (the edits stay, the bubble
+   * stays open: the page's Esc closes it only when nothing handled the key), the next one closes as usual.
+   */
+  const onFieldKeyDown = (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>): void => {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === 'Enter' && event.ctrlKey) {
+      event.preventDefault();
+      transfer();
+    } else if (event.key === 'Escape' && edited) {
+      event.preventDefault();
+      event.currentTarget.blur();
+    }
+  };
   const described = [hint ? `${id}-taint` : undefined, failed === undefined ? undefined : `${id}-error`]
     .filter((part) => part !== undefined)
     .join(' ');
@@ -347,10 +384,8 @@ function HandoffCardView({ card, actions, t }: { card: HandoffCard; actions: Cha
         <>
           <p className={styles.handoffSentTitle}>{title}</p>
           <p className={styles.handoffSentBody}>{body}</p>
-          <p
-            className={cx(styles.handoffState, HANDOFF_GLYPH[state.kind] === '✓ ' ? styles.handoffStateOk : undefined)}
-          >
-            <span aria-hidden="true">{HANDOFF_GLYPH[state.kind]}</span>
+          <p className={cx(styles.handoffState, HANDOFF_OK.has(state.kind) && styles.handoffStateOk)}>
+            <span aria-hidden="true">{HANDOFF_OK.has(state.kind) ? '✓ ' : '✗ '}</span>
             {t(HANDOFF_STATE[state.kind])}
           </p>
         </>
@@ -367,9 +402,11 @@ function HandoffCardView({ card, actions, t }: { card: HandoffCard; actions: Cha
             maxLength={HANDOFF_TITLE_MAX}
             readOnly={pending}
             aria-invalid={fieldError ? true : undefined}
+            aria-describedby={`${id}-shortcuts`}
             onChange={(event) => {
               setTitle(event.target.value);
             }}
+            onKeyDown={onFieldKeyDown}
           />
           <label className={styles.fieldLabel} htmlFor={`${id}-b`}>
             {t('chat.handoff.field.body')}
@@ -377,16 +414,20 @@ function HandoffCardView({ card, actions, t }: { card: HandoffCard; actions: Cha
           <textarea
             id={`${id}-b`}
             className={cx(styles.field, styles.fieldBody)}
-            rows={4}
+            rows={3}
             value={body}
             maxLength={HANDOFF_BODY_MAX}
             readOnly={pending}
             aria-invalid={fieldError ? true : undefined}
+            aria-describedby={`${id}-shortcuts`}
             onChange={(event) => {
               setBody(event.target.value);
             }}
+            onKeyDown={onFieldKeyDown}
           />
-          <p className={styles.handoffNote}>{t('chat.handoff.hint')}</p>
+          <p id={`${id}-shortcuts`} className={cx(styles.hint, styles.handoffShortcuts)}>
+            {withSlots(t, 'chat.handoff.shortcuts', { transfer: <kbd>Ctrl+Enter</kbd>, leave: <kbd>Esc</kbd> })}
+          </p>
           {failed === undefined ? null : (
             <p id={`${id}-error`} className={styles.handoffError}>
               <span aria-hidden="true">✗ </span>
@@ -398,10 +439,7 @@ function HandoffCardView({ card, actions, t }: { card: HandoffCard; actions: Cha
               type="button"
               className={shared.primary}
               aria-disabled={pending || blank ? true : undefined}
-              onClick={() => {
-                if (pending || blank) return;
-                actions.transferHandoff(card.draftId, title, body);
-              }}
+              onClick={transfer}
             >
               {pending ? t('chat.handoff.transferring') : t('chat.handoff.transfer')}
             </button>
@@ -717,7 +755,9 @@ function NoticeView({
           </button>
         </header>
         <div ref={bodyRef} className={styles.noticeBody} role="status">
-          {!filled || latest === undefined ? null : <DevNoticeCard notice={latest.notice} clamp={lines} t={t} />}
+          {!filled || latest === undefined ? null : (
+            <DevNoticeCard notice={latest.notice} speaker={name} clamp={lines} t={t} />
+          )}
         </div>
       </section>
       {tail}
@@ -743,6 +783,10 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
   const hovered = useRef(false);
   /** The draft card whose top was shown (once per card). */
   const shownTop = useRef<string | undefined>(undefined);
+  /** Draft cards the user has had in view (the «new draft» chip is for one that never was). */
+  const seenDrafts = useRef(new Set<string>());
+  /** The newest draft card that came out of view and was never seen: the chip jumps to it. */
+  const [unseenDraft, setUnseenDraft] = useState<string | undefined>(undefined);
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const ackRef = useRef<HTMLButtonElement>(null);
@@ -816,6 +860,32 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
     if (lost) home();
   }, [needsAck, running, sendable, turns, handoffs, off, mode]);
 
+  /**
+   * Marks the draft cards in the log's view as seen and offers the chip for the newest one never seen (none when the
+   * log has no layout yet). Run after every scroll of the log and every change that moves it.
+   */
+  const findUnseenDraft = (): void => {
+    const log = logRef.current;
+    if (!log) return;
+    const view = log.getBoundingClientRect();
+    let newest: string | undefined;
+    for (const card of log.querySelectorAll<HTMLElement>('[data-show-top]')) {
+      const id = card.dataset.showTop;
+      if (id === undefined) continue;
+      const box = card.getBoundingClientRect();
+      if (view.height === 0 || (box.bottom > view.top && box.top < view.bottom)) seenDrafts.current.add(id);
+      newest = id;
+    }
+    setUnseenDraft(newest !== undefined && !seenDrafts.current.has(newest) ? newest : undefined);
+  };
+  const jumpToDraft = (): void => {
+    const card =
+      unseenDraft === undefined ? null : logRef.current?.querySelector<HTMLElement>(`[data-show-top="${unseenDraft}"]`);
+    card?.scrollIntoView({ block: 'start' });
+    card?.querySelector<HTMLInputElement>('input')?.focus();
+    findUnseenDraft();
+  };
+
   // Keep the newest message in view, again once the web fonts have loaded (they change the line heights). A newest
   // draft card that does not fit shows its top instead, once per card (its title and tainted badge are what to read
   // first; later changes, such as a refused «Передати», keep the bottom where the buttons and the error line are).
@@ -834,7 +904,11 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
       if (over > 0) log.scrollTop -= over;
     };
     toBottom();
-    void document.fonts.ready.then(toBottom);
+    findUnseenDraft();
+    void document.fonts.ready.then(() => {
+      toBottom();
+      findUnseenDraft();
+    });
   }, [turns, info?.history, devNotices, handoffs]);
 
   const history = info?.history;
@@ -938,59 +1012,69 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
           </button>
         </header>
 
-        <div
-          ref={logRef}
-          role="log"
-          aria-live="polite"
-          aria-label={t('chat.log')}
-          aria-busy={running === undefined ? undefined : true}
-          className={styles.log}
-          tabIndex={0}
-        >
-          {greeting === undefined ? null : (
-            <div className={styles.assistant}>
-              <MessageText text={greeting} actions={actions} t={t} />
-            </div>
+        <div className={styles.logWrap}>
+          <div
+            ref={logRef}
+            onScroll={findUnseenDraft}
+            role="log"
+            aria-live="polite"
+            aria-label={t('chat.log')}
+            aria-busy={running === undefined ? undefined : true}
+            className={styles.log}
+            tabIndex={0}
+          >
+            {greeting === undefined ? null : (
+              <div className={styles.assistant}>
+                <MessageText text={greeting} actions={actions} t={t} />
+              </div>
+            )}
+            {entries.map((entry) => {
+              switch (entry.kind) {
+                case 'row':
+                  return <HistoryRow key={`row-${String(entry.row.id)}`} row={entry.row} actions={actions} t={t} />;
+                case 'turn':
+                  return (
+                    <TurnView
+                      key={`turn-${entry.turn.requestId}`}
+                      turn={entry.turn}
+                      held={held && isRunning(entry.turn)}
+                      locale={locale}
+                      actions={actions}
+                      t={t}
+                    />
+                  );
+                case 'notice':
+                  return (
+                    <DevNoticeCard
+                      key={`notice-${entry.notice.id}`}
+                      notice={entry.notice.notice}
+                      speaker={name}
+                      ciChip={
+                        entry.notice.id === latestCi
+                          ? {
+                              sendable,
+                              onPress: () => {
+                                actions.chip('explain-ci');
+                              },
+                            }
+                          : undefined
+                      }
+                      t={t}
+                    />
+                  );
+                case 'handoff':
+                  return (
+                    <HandoffCardView key={`handoff-${entry.card.draftId}`} card={entry.card} actions={actions} t={t} />
+                  );
+              }
+            })}
+          </div>
+          {unseenDraft === undefined ? null : (
+            <button type="button" className={cx(styles.chip, styles.jumpChip)} onClick={jumpToDraft}>
+              <span aria-hidden="true">↓ </span>
+              {t('chat.handoff.jump')}
+            </button>
           )}
-          {entries.map((entry) => {
-            switch (entry.kind) {
-              case 'row':
-                return <HistoryRow key={`row-${String(entry.row.id)}`} row={entry.row} actions={actions} t={t} />;
-              case 'turn':
-                return (
-                  <TurnView
-                    key={`turn-${entry.turn.requestId}`}
-                    turn={entry.turn}
-                    held={held && isRunning(entry.turn)}
-                    locale={locale}
-                    actions={actions}
-                    t={t}
-                  />
-                );
-              case 'notice':
-                return (
-                  <DevNoticeCard
-                    key={`notice-${entry.notice.id}`}
-                    notice={entry.notice.notice}
-                    ciChip={
-                      entry.notice.id === latestCi
-                        ? {
-                            sendable,
-                            onPress: () => {
-                              actions.chip('explain-ci');
-                            },
-                          }
-                        : undefined
-                    }
-                    t={t}
-                  />
-                );
-              case 'handoff':
-                return (
-                  <HandoffCardView key={`handoff-${entry.card.draftId}`} card={entry.card} actions={actions} t={t} />
-                );
-            }
-          })}
         </div>
 
         {destination === undefined ? null : (

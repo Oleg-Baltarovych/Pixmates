@@ -149,6 +149,24 @@
 
 /* --- messages --- */
 
+/* The log and what floats over its bottom (the «new draft» chip, M4-24). */
+.logWrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* «↓ Нова чернетка»: a draft card that came out of view; the chip recipe, floating over the log's bottom edge. */
+.jumpChip {
+  position: absolute;
+  bottom: var(--sp-2);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1;
+}
+
 .log {
   flex: 1;
   min-height: 0;
@@ -916,12 +934,14 @@ ol.list {
 
 .handoffHead {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--sp-2);
 }
 
+/* The title wraps beside the badge (one row, M4-24) rather than the badge dropping under it. */
 .handoffTitle {
+  flex: 1 1 auto;
+  min-width: 0;
   margin: 0;
   font-family: var(--font-head);
   font-size: 18px;
@@ -932,6 +952,7 @@ ol.list {
 
 /* «створено після зовнішніх даних»: the status-tag recipe (mustard + pixel box), never colour alone (it is text). */
 .taintBadge {
+  flex: none;
   padding: 1px 6px;
   background: var(--mustard);
   color: var(--select-ink);
@@ -971,7 +992,7 @@ ol.list {
 }
 
 .fieldBody {
-  min-height: 80px;
+  min-height: 60px;
   max-height: 180px;
   resize: vertical;
 }
@@ -996,11 +1017,23 @@ ol.list {
   line-height: 1.4;
 }
 
+/* Sticky at the log's bottom (M4-24): a card taller than the log keeps «Передати» / «Скасувати» in view; the card's
+   own background under them, so the task scrolls beneath. */
 .handoffActions {
+  position: sticky;
+  bottom: calc(-1 * var(--sp-3));
+  z-index: 1;
   display: flex;
   flex-wrap: wrap;
   gap: var(--sp-2) var(--sp-3);
-  margin-top: var(--sp-1);
+  margin: 0 calc(-1 * var(--sp-3)) calc(-1 * var(--sp-3));
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  background: var(--accent-soft);
+}
+
+/* «Ctrl+Enter передати · Esc вийти з поля»: the composer hint recipe, inside the card. */
+.handoffShortcuts {
+  margin-top: calc(-1 * var(--sp-1));
 }
 
 .handoffCancel {

@@ -799,12 +799,21 @@ describe('chat bubble: dev notices (M4-17)', () => {
     expect(inLog.getByText('Потрібен дозвіл')).toBeTruthy();
     expect(inLog.getByText(t('chat.notice.handoffTaken', { title: 'Тести для notices' }))).toBeTruthy();
     expect(inLog.getByText('CI знову зелений.')).toBeTruthy();
-    expect(inLog.getAllByRole('group', { name: 'Сповіщення' })).toHaveLength(5);
+    expect(inLog.getAllByRole('group', { name: /^Сповіщення від/ })).toHaveLength(5);
+    // Each card is named by its source (M4-24): the watcher, Claude Code, the character.
+    const names = inLog.getAllByRole('group', { name: /^Сповіщення від/ }).map((g) => g.getAttribute('aria-label'));
+    expect(names).toEqual([
+      t('chat.notice.by', { source: 'CI' }),
+      t('chat.notice.by', { source: 'CI' }),
+      t('chat.notice.by', { source: 'Claude Code' }),
+      t('chat.notice.by', { source: 'Claude Code' }),
+      t('chat.notice.by', { source: t('character.maid.name') }),
+    ]);
     // The same id twice is one card; «new chat» clears them.
     h.pushNotice({ id: 'e', notice: { kind: 'line', say: 'CI знову зелений.' } });
-    expect(inLog.getAllByRole('group', { name: 'Сповіщення' })).toHaveLength(5);
+    expect(inLog.getAllByRole('group', { name: /^Сповіщення від/ })).toHaveLength(5);
     await h.user.click(screen.getByRole('button', { name: t('chat.new') }));
-    expect(within(log()).queryAllByRole('group', { name: 'Сповіщення' })).toHaveLength(0);
+    expect(within(log()).queryAllByRole('group', { name: /^Сповіщення від/ })).toHaveLength(0);
   });
 
   it('notice mode: the status region is there before its card (so the card is announced), then filled', async () => {
@@ -900,7 +909,7 @@ describe('chat bubble: notice cards (M4-18)', () => {
   it('the newest CI card carries «Чому червоний?» → explain-ci; busy while a turn runs; older CI cards have none', async () => {
     const h = await setup();
     h.pushNotice(CI('a', 'Old'), CI('b', 'New'));
-    const cards = within(log()).getAllByRole('group', { name: 'Сповіщення' });
+    const cards = within(log()).getAllByRole('group', { name: /^Сповіщення від/ });
     expect(within(cards[0] as HTMLElement).queryByRole('button')).toBeNull();
     const chip = within(cards[1] as HTMLElement).getByRole('button', { name: t('chat.chip.explainCi') });
     expect(within(cards[1] as HTMLElement).getByText('CI')).toBeTruthy();
@@ -1101,6 +1110,75 @@ describe('chat bubble: handoff card (M4-18)', () => {
     await h.user.tab({ shift: true });
     await h.user.keyboard('{Enter}');
     expect(h.named('transfer')).toHaveLength(1);
+  });
+
+  it('Ctrl+Enter in a field hands it off with the edited text; the shortcuts hint describes both fields', async () => {
+    const h = await setup();
+    h.pushHandoff(DRAFT);
+    const hint = within(card()).getByText((_, el) => el?.id.endsWith('-shortcuts') === true);
+    expect(hint.textContent).toBe('Ctrl+Enter передати · Esc вийти з поля');
+    for (const name of ['title', 'body'] as const) expect(field(name).getAttribute('aria-describedby')).toBe(hint.id);
+    await h.user.type(field('body'), ' Ще рядок.');
+    await h.user.keyboard('{Control>}{Enter}{/Control}');
+    expect(h.named('transfer')).toEqual([['transfer', DRAFT.draftId, DRAFT.title, `${DRAFT.body} Ще рядок.`]]);
+  });
+
+  it('Esc in an edited field only leaves it (the edits stay, the bubble stays); the next Esc closes', async () => {
+    const h = await setup();
+    h.pushHandoff(DRAFT);
+    await h.user.type(field('title'), '!');
+    await h.user.keyboard('{Escape}');
+    expect(h.named('close')).toEqual([]);
+    expect(document.activeElement).not.toBe(field('title'));
+    expect(field('title').value).toBe(`${DRAFT.title}!`);
+    await h.user.keyboard('{Escape}');
+    expect(h.named('close')).toHaveLength(1);
+  });
+
+  it('Esc in an unedited field closes the bubble as anywhere else', async () => {
+    const h = await setup();
+    h.pushHandoff(DRAFT);
+    act(() => {
+      field('body').focus();
+    });
+    await h.user.keyboard('{Escape}');
+    expect(h.named('close')).toHaveLength(1);
+  });
+
+  it('a draft that arrives out of view offers «Нова чернетка», which scrolls to it and focuses its title', async () => {
+    // The log shows 0..300; cards sit below it until scrolled into view.
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const top = this.getAttribute('role') === 'log' ? 0 : this.dataset.showTop === undefined ? 0 : 400;
+      const height = this.getAttribute('role') === 'log' ? 300 : 100;
+      return DOMRect.fromRect({ x: 0, y: top, width: 400, height });
+    });
+    const scrolled = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scrolled;
+    try {
+      const h = await setup();
+      h.pushHandoff(DRAFT);
+      const jump = screen.getByRole('button', { name: t('chat.handoff.jump') });
+      // Outside the log: the log announces cards, not this control.
+      expect(log().contains(jump)).toBe(false);
+      await h.user.click(jump);
+      expect(scrolled).toHaveBeenCalledWith({ block: 'start' });
+      expect(document.activeElement).toBe(field('title'));
+      // In view now: the chip goes, and a seen draft never brings it back.
+      rect.mockImplementation(() => DOMRect.fromRect({ x: 0, y: 0, width: 400, height: 100 }));
+      fireEvent.scroll(log());
+      expect(screen.queryByRole('button', { name: t('chat.handoff.jump') })).toBeNull();
+    } finally {
+      rect.mockRestore();
+      Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    }
+  });
+
+  it('a draft in view on arrival offers no chip', async () => {
+    const h = await setup();
+    h.pushHandoff(DRAFT);
+    expect(screen.queryByRole('button', { name: t('chat.handoff.jump') })).toBeNull();
   });
 
   it('main moves it on: a repeated draft keeps the edits; expired and withdrawn end it; «new chat» clears it', async () => {
