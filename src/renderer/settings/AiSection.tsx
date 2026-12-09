@@ -4,7 +4,7 @@
 // bound to the destination shown), the free provider check, the daily token limit (never under `DAILY_BUDGET_MIN`, no
 // off switch), the usage meters, «Reset keys» for a keys file this version cannot use, what the AI receives, and the
 // billing links. Every change goes to main, which normalises and answers; the page shows the answer.
-import { useEffect, useId, useRef, useState, type SubmitEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type SubmitEvent, type ReactNode, type Ref } from 'react';
 import { useStore } from 'zustand';
 import { DAILY_BUDGET_MIN } from '../../content/ai.ts';
 import { PRESET_IDS, PROVIDER_PRESETS, type PresetId } from '../../content/providers.ts';
@@ -54,18 +54,21 @@ export function NoteLine({
 export function Row({
   title,
   titleId,
+  titleRef,
   desc,
   children,
 }: {
   readonly title: string;
   readonly titleId?: string;
+  /** Set when the row hands focus to its title (a control that went away); the title is then focusable (-1). */
+  readonly titleRef?: Ref<HTMLHeadingElement>;
   readonly desc?: ReactNode;
   readonly children: ReactNode;
 }) {
   return (
     <div className={styles.row}>
       <div className={styles.rowText}>
-        <h3 id={titleId} className={styles.rowTitle}>
+        <h3 id={titleId} ref={titleRef} className={styles.rowTitle} tabIndex={titleRef === undefined ? undefined : -1}>
           {title}
         </h3>
         {desc === undefined ? null : <div className={styles.rowDesc}>{desc}</div>}

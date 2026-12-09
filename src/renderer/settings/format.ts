@@ -23,13 +23,12 @@ export function formatUsd(locale: Locale, usd: number): string {
 
 export const formatMicroUsd = (locale: Locale, micro: number): string => formatUsd(locale, micro / MICRO_PER_USD);
 
-/** A wall time: the time of day when it is today (`now`'s local day), else the date with the time. */
-export function formatWhen(locale: Locale, at: number, now: number): string {
-  const sameDay = new Date(at).toDateString() === new Date(now).toDateString();
-  return new Intl.DateTimeFormat(
-    locale,
-    sameDay
-      ? { hour: '2-digit', minute: '2-digit' }
-      : { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' },
-  ).format(at);
+/**
+ * A wall time, always with its date (M4-24: absolute, so the page needs no clock while it renders and a time shown
+ * yesterday never reads as today's).
+ */
+export function formatWhen(locale: Locale, at: number): string {
+  return new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(
+    at,
+  );
 }

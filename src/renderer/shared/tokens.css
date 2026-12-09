@@ -35,6 +35,9 @@
   --ok: #2f6e2b;
   --danger: #b3261e;
   --danger-soft: #fbe1dc;
+  /* A filled destructive button (M4-24): the same dark red with light ink in both themes (≥ 4.5:1). */
+  --danger-fill: #b3261e;
+  --danger-fill-ink: #fff;
   --warn-soft: #fbefcf;
   --focus: #2a2238;
   --focus-on-accent: #ffffff;

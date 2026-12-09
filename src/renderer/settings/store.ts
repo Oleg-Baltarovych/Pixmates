@@ -9,7 +9,9 @@
 // `settings:show-section` (the chat's «Open memory») is subscribed here, before the page renders, and kept as a
 // request the page acts on once the section exists.
 // «Dev companion» (M4-19): main's `DevView`, from `dev:get`, every dev write's answer and the `dev:status` pushes,
-// applied in arrival order (main sends them on one channel, each is main's state when sent). The token never reaches
+// applied in arrival order (main sends them on one channel, each is main's state when sent); a `dev:get` answer counts
+// as a request of the `dev` slice, so one that lands after a newer push or write answer is dropped (M4-24). The token
+// never reaches
 // the page: snippets come masked, and «Copy» asks main to write the real one to the clipboard. A repo pick answers the
 // resolved slug only; main stores it on `dev:confirm-repo` after the user confirmed what the page showed.
 import { createStore, type StoreApi } from 'zustand/vanilla';
@@ -135,13 +137,15 @@ export function createSettings(api: SettingsApi): Settings {
   api.onShowSection(({ section }) => {
     show(section);
   });
+  /** Per-slice request counters: an answer is applied only if no later request of its slice was sent. */
+  const latest = { ai: 0, usage: 0, memory: 0, dev: 0 };
+  /** Main's newest dev view (a push or a write's answer): any `dev:get` still in flight is older, so it is dropped. */
   const devReady = (view: DevView): void => {
+    latest.dev += 1;
     store.setState({ dev: { kind: 'ready', view } });
   };
   api.onDevStatus(devReady);
 
-  /** Per-slice request counters: an answer is applied only if no later request of its slice was sent. */
-  const latest = { ai: 0, usage: 0, memory: 0 };
   const ticket = (slice: keyof typeof latest): (() => boolean) => {
     latest[slice] += 1;
     const mine = latest[slice];
@@ -166,8 +170,10 @@ export function createSettings(api: SettingsApi): Settings {
     if (current() && result?.ok === true) store.setState({ facts: result.data.facts });
   };
   const readDev = async (): Promise<void> => {
+    const current = ticket('dev');
     const result = await call(api.getDev());
-    if (result?.ok === true) devReady(result.data);
+    if (!current()) return;
+    if (result?.ok === true) store.setState({ dev: { kind: 'ready', view: result.data } });
     else if (store.getState().dev.kind === 'loading') store.setState({ dev: { kind: 'failed' } });
   };
   /** A dev write that answers the new view. */
@@ -286,15 +292,9 @@ export function createSettings(api: SettingsApi): Settings {
     async withdrawHandoff(id) {
       const result = await call(api.withdrawHandoff(id));
       if (result?.ok !== true) return failure(result);
-      if (result.data.withdrawn) {
-        // Main's answer: the row is gone from the queue (its `dev:status` push follows).
-        const { dev } = store.getState();
-        if (dev.kind === 'ready')
-          devReady({ ...dev.view, handoffs: dev.view.handoffs.filter((item) => item.id !== id) });
-        return 'ok';
-      }
+      // Withdrawn or not (taken / expired meanwhile), main's view is read again rather than patched here.
       await readDev();
-      return 'gone';
+      return result.data.withdrawn ? 'ok' : 'gone';
     },
   };
   return { store, actions };

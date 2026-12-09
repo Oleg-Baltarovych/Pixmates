@@ -4,7 +4,8 @@
 // token never reaches this page), «Change token» behind a confirmation, the repo picker (main resolves the folder's
 // GitHub slug; the page shows it and stores it only after «Yes, watch»), the `gh` state with its hints, the last
 // Claude Code event and the handoffs waiting for Claude Code with «Withdraw» (confirmed). Main pushes the view
-// (`dev:status`); the server line and the watcher's issue are polite live regions, so a change is announced.
+// (`dev:status`); the server line and the watcher's issue are polite live regions, so a change is announced. Times are
+// absolute (date and time), so nothing here reads a clock while it renders (M4-24).
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useStore } from 'zustand';
 import type { Locale, MessageKey, Translate } from '../../i18n/translator.ts';
@@ -68,6 +69,12 @@ const failureNote = (outcome: 'rate-limited' | 'failed'): Note => ({
   tone: 'bad',
 });
 
+/** A switch that main did not flip: it says the setting stayed as it was (M4-24). */
+const unchangedNote = (outcome: 'rate-limited' | 'failed'): Note => ({
+  key: outcome === 'rate-limited' ? 'settings.dev.switch.rate' : 'settings.dev.switch.failed',
+  tone: 'bad',
+});
+
 /** A busy flag with a guarded runner: a second press while the first runs does nothing (`aria-disabled`). */
 function useBusy(): readonly [boolean, (run: () => Promise<void>) => void] {
   const [busy, setBusy] = useState(false);
@@ -116,7 +123,7 @@ function FeatureRow({
             run(async () => {
               setNote(undefined);
               const outcome = await settings.actions.setDev({ [feature]: !on });
-              if (outcome !== 'ok') setNote(failureNote(outcome));
+              if (outcome !== 'ok') setNote(unchangedNote(outcome));
             });
           }}
         >
@@ -142,7 +149,7 @@ function ServerRow({
 }) {
   const [busy, run] = useBusy();
   const [note, setNote] = useState<Note>();
-  const statusRef = useRef<HTMLParagraphElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const { server } = view;
   const status =
     server.kind === 'listening'
@@ -161,13 +168,8 @@ function ServerRow({
         ? 'settings.dev.token.no-secrets'
         : undefined;
   return (
-    <Row title={t('settings.dev.server.title')} desc={t('settings.dev.server.desc')}>
-      <p
-        ref={statusRef}
-        role="status"
-        tabIndex={-1}
-        className={cx(styles.statusLine, server.kind === 'listening' && styles.statusOk)}
-      >
+    <Row title={t('settings.dev.server.title')} titleRef={titleRef} desc={t('settings.dev.server.desc')}>
+      <p role="status" className={cx(styles.statusLine, server.kind === 'listening' && styles.statusOk)}>
         {status}
       </p>
       {tokenNote === undefined ? null : <p className={styles.rowDesc}>{t(tokenNote)}</p>}
@@ -183,8 +185,9 @@ function ServerRow({
                 const outcome = await settings.actions.newPort();
                 if (outcome === 'ok') {
                   setNote({ key: 'settings.dev.newPort.done', tone: 'ok' });
-                  // The button goes away once the new port listens: the status line takes focus.
-                  statusRef.current?.focus();
+                  // The button goes away once the new port listens: the row's title takes focus (the status line is a
+                  // live region that announces the change itself; focusing it too would read it twice).
+                  titleRef.current?.focus();
                 } else setNote(failureNote(outcome));
               });
             }}
@@ -228,7 +231,7 @@ function Snippet({
       <p id={labelId} className={styles.snippetLabel}>
         {t(hooks ? 'settings.dev.snippet.hooks' : 'settings.dev.snippet.mcp')}
       </p>
-      <pre className={cx(styles.code, hooks && styles.codeTall)} tabIndex={0} aria-labelledby={labelId}>
+      <pre className={cx(styles.code, hooks && styles.codeTall)} role="region" tabIndex={0} aria-labelledby={labelId}>
         {text}
       </pre>
       <div className={cx(styles.actions, styles.copyLine)}>
@@ -428,11 +431,12 @@ function RepoRow({
               ref={pickRef}
               type="button"
               className={styles.button}
+              data-pick-repo=""
               aria-describedby={descId}
               aria-disabled={busy}
               onClick={pick}
             >
-              {busy ? t('settings.dev.repo.picking') : t('settings.dev.repo.pick')}
+              {t('settings.dev.repo.pick')}
             </button>
             {repo === null ? null : (
               <button type="button" className={styles.button} aria-disabled={busy} onClick={clear}>
@@ -456,7 +460,10 @@ function RepoRow({
             <button
               type="button"
               className={styles.button}
+              aria-disabled={busy}
               onClick={() => {
+                // The confirm is in flight: its answer closes the step.
+                if (busy) return;
                 closeConfirm(undefined);
               }}
             >
@@ -465,9 +472,17 @@ function RepoRow({
           </div>
         </div>
       )}
+      {/* «перевіряю…» while a pick or a confirm runs: its own polite line, the button keeps its name. */}
+      <p role="status" className={styles.rowDesc}>
+        {busy ? t('settings.dev.repo.picking') : null}
+      </p>
       <NoteLine note={note} t={t} />
-      {/* The watcher's issue (pushed by main): always in the tree, so a new one is announced. */}
-      <NoteLine note={view.issue === null ? undefined : { key: CODE_KEYS[view.issue], tone: 'bad' }} t={t} />
+      {/* The watcher's issue (pushed by main): always in the tree, so a new one is announced; shown only while there is
+          a repo and the watcher is on (main clears it on a restart, M4-24). */}
+      <NoteLine
+        note={repo !== null && view.ci && view.issue !== null ? { key: CODE_KEYS[view.issue], tone: 'bad' } : undefined}
+        t={t}
+      />
     </Row>
   );
 }
@@ -489,7 +504,7 @@ function GhRow({ view, settings, t }: { readonly view: DevView; readonly setting
     case 'not-installed':
       state = (
         <>
-          <p className={styles.keyState}>{t('settings.dev.gh.not-installed')}</p>
+          <p className={styles.ghBad}>{t('settings.dev.gh.not-installed')}</p>
           <p className={styles.rowDesc}>
             {withSlots(t, 'settings.dev.gh.installHint', { url: cmd('cli.github.com') })}
           </p>
@@ -499,7 +514,7 @@ function GhRow({ view, settings, t }: { readonly view: DevView; readonly setting
     case 'not-authed':
       state = (
         <>
-          <p className={styles.keyState}>{t('settings.dev.gh.not-authed')}</p>
+          <p className={styles.ghBad}>{t('settings.dev.gh.not-authed')}</p>
           <p className={styles.rowDesc}>
             {withSlots(t, 'settings.dev.gh.authHint', { cmd: cmd('gh auth login'), env: cmd('GH_TOKEN') })}
           </p>
@@ -552,7 +567,6 @@ function HandoffsRow({
   const titleRef = useRef<HTMLHeadingElement>(null);
   const titleId = useId();
   const { handoffs } = view;
-  const now = Date.now();
   const withdraw = (index: number, id: number, title: string): void => {
     confirm({
       title: 'settings.dev.handoffs.confirm.title',
@@ -593,7 +607,7 @@ function HandoffsRow({
                 <HandoffItem
                   key={item.id}
                   title={item.title}
-                  when={formatWhen(locale, item.createdAt, now)}
+                  when={formatWhen(locale, item.createdAt)}
                   tainted={item.tainted}
                   t={t}
                   onWithdraw={() => {
@@ -625,7 +639,7 @@ function HandoffItem({
 }) {
   const titleId = useId();
   return (
-    <li className={styles.fact}>
+    <li className={cx(styles.fact, styles.handoffItem)}>
       <span id={titleId} className={styles.factText}>
         {title}
       </span>
@@ -636,7 +650,13 @@ function HandoffItem({
         </span>
       ) : null}
       <span className={styles.factActions}>
-        <button type="button" className={styles.small} data-withdraw="" aria-describedby={titleId} onClick={onWithdraw}>
+        <button
+          type="button"
+          className={styles.small}
+          data-withdraw=""
+          aria-label={t('settings.dev.handoffs.withdrawNamed', { title })}
+          onClick={onWithdraw}
+        >
           {t('settings.dev.handoffs.withdraw')}
         </button>
       </span>
@@ -683,7 +703,7 @@ export function DevSection({
             <p className={styles.prose}>
               {dev.view.lastEventAt === null
                 ? t('settings.dev.lastEvent.none')
-                : t('settings.dev.lastEvent.at', { time: formatWhen(locale, dev.view.lastEventAt, Date.now()) })}
+                : t('settings.dev.lastEvent.at', { time: formatWhen(locale, dev.view.lastEventAt) })}
             </p>
           </Row>
           <HandoffsRow view={dev.view} settings={settings} locale={locale} t={t} confirm={confirm} />

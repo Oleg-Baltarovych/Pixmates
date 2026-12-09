@@ -8,6 +8,8 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import enJson from '../../../src/i18n/locales/en.json' with { type: 'json' };
+import ukJson from '../../../src/i18n/locales/uk.json' with { type: 'json' };
 import { createTranslator, type MessageKey } from '../../../src/i18n/translator.ts';
 import { COPY_FEEDBACK_MS } from '../../../src/renderer/shared/feedback.ts';
 import { SettingsApp } from '../../../src/renderer/settings/SettingsApp.tsx';
@@ -263,13 +265,20 @@ describe('settings dev: switches and status', () => {
     expect(inDev().getByText(t('settings.dev.config.notListening'))).toBeTruthy();
   });
 
-  it('a port taken: «New port» asks main, the new status shows and takes focus', async () => {
+  it('a port taken: «New port» asks main, the new status is announced, the row title takes focus (M4-24)', async () => {
     const h = await setup(makeDev({ hooks: true, server: { kind: 'port-busy' } }));
     expect(statuses()).toContain(t('settings.dev.server.port-busy'));
     await h.user.click(button('settings.dev.newPort'));
     expect(h.named('newPort')).toHaveLength(1);
     expect(inDev().queryByRole('button', { name: t('settings.dev.newPort') })).toBeNull();
-    expect(document.activeElement?.textContent).toBe(t('settings.dev.server.listening', { port: PORT }));
+    expect(statuses()).toContain(t('settings.dev.server.listening', { port: PORT }));
+    // The live status line is not focused too (it would be read twice): the row's title is.
+    expect(document.activeElement?.textContent).toBe(t('settings.dev.server.title'));
+    expect(
+      inDev()
+        .getByText(t('settings.dev.server.listening', { port: PORT }))
+        .hasAttribute('tabindex'),
+    ).toBe(false);
     expect(inDev().getByText(t('settings.dev.copyAgain.title'))).toBeTruthy();
   });
 
@@ -284,11 +293,25 @@ describe('settings dev: switches and status', () => {
     expect(screen.getByRole('heading', { name: t('settings.ai.title') })).toBeTruthy();
   });
 
-  it('the last Claude Code event shows its time', async () => {
+  it('the last Claude Code event shows its absolute date and time, whatever the clock says (M4-24)', async () => {
     const at = new Date(2026, 11, 8, 9, 5).getTime();
-    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 8, 12, 0) });
+    // A clock days later changes nothing: the time is absolute (no «today» guess while rendering).
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 20, 12, 0) });
     await setup(makeDev({ lastEventAt: at }));
-    expect(inDev().getByText(/^О 09:05\.$/u)).toBeTruthy();
+    expect(inDev().getByText(/^8 груд\.?, 09:05$/u)).toBeTruthy();
+  });
+
+  it('a switch main refused says it was not changed', async () => {
+    const h = await setup();
+    h.api.setDev = () => Promise.resolve({ ok: false, code: 'internal' });
+    await h.user.click(toggle('settings.dev.mcp.title'));
+    expect(statuses()).toContain(`✗ ${t('settings.dev.switch.failed')}`);
+    expect(t('settings.dev.switch.failed')).toMatch(/^Не змінено/u);
+    h.api.setDev = () => Promise.resolve({ ok: false, code: 'rate-limited' });
+    await h.user.click(toggle('settings.dev.mcp.title'));
+    expect(statuses()).toContain(`✗ ${t('settings.dev.switch.rate')}`);
+    expect(toggle('settings.dev.mcp.title').getAttribute('aria-checked')).toBe('false');
+    expect(inDev().getAllByText(t('settings.dev.off')).length).toBeGreaterThan(0);
   });
 });
 
@@ -456,6 +479,56 @@ describe('settings dev: repository', () => {
     await setup(makeDev({ ci: true, repo: REPO, issue }));
     expect(statuses()).toContain(`✗ ${t(`settings.dev.code.${issue}`)}`);
   });
+
+  it('the watcher issue shows only with a repo and the watcher on (M4-24)', async () => {
+    const h = await setup(makeDev({ ci: false, repo: REPO, issue: 'not-authed' }));
+    expect(statuses()).not.toContain(`✗ ${t('settings.dev.code.not-authed')}`);
+    act(() => {
+      h.push(makeDev({ ci: true, repo: null, issue: 'not-authed' }));
+    });
+    expect(statuses()).not.toContain(`✗ ${t('settings.dev.code.not-authed')}`);
+    act(() => {
+      h.push(makeDev({ ci: true, repo: REPO, issue: 'not-authed' }));
+    });
+    expect(statuses()).toContain(`✗ ${t('settings.dev.code.not-authed')}`);
+  });
+
+  it('«Choose repository» keeps its name while main checks; «перевіряю…» is its own status line', async () => {
+    const h = await setup();
+    let answer: (value: IpcResult<ResponseOf<'dev:pick-repo'>>) => void = () => undefined;
+    h.api.pickRepo = () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      });
+    await h.user.click(button('settings.dev.repo.pick'));
+    expect(button('settings.dev.repo.pick').getAttribute('aria-disabled')).toBe('true');
+    expect(statuses()).toContain(t('settings.dev.repo.picking'));
+    await act(async () => {
+      answer({ ok: true, data: { ok: false, code: 'cancelled' } });
+      await Promise.resolve();
+    });
+    expect(statuses()).not.toContain(t('settings.dev.repo.picking'));
+  });
+
+  it('«Cancel» is busy while the confirmation runs: a press does nothing until main answers', async () => {
+    const h = await setup();
+    let answer: (value: IpcResult<ResponseOf<'dev:confirm-repo'>>) => void = () => undefined;
+    h.api.confirmRepo = () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      });
+    await h.user.click(button('settings.dev.repo.pick'));
+    await h.user.click(button('settings.dev.repo.confirm.yes'));
+    const cancel = inDev().getByRole('button', { name: t('settings.cancel') });
+    expect(cancel.getAttribute('aria-disabled')).toBe('true');
+    await h.user.click(cancel);
+    expect(inDev().getByRole('group', { name: t('settings.dev.repo.confirm.title') })).toBeTruthy();
+    await act(async () => {
+      answer({ ok: true, data: { ok: false, code: 'no-pending' } });
+      await Promise.resolve();
+    });
+    expect(inDev().queryByRole('group', { name: t('settings.dev.repo.confirm.title') })).toBeNull();
+  });
 });
 
 describe('settings dev: gh and handoffs', () => {
@@ -493,7 +566,7 @@ describe('settings dev: gh and handoffs', () => {
 
   it('«Withdraw» asks first, withdraws that row, focus goes to the next row’s «Withdraw»', async () => {
     const h = await setup(makeDev({ handoffs }));
-    const withdraws = inDev().getAllByRole('button', { name: t('settings.dev.handoffs.withdraw') });
+    const withdraws = inDev().getAllByRole('button', { name: /^Відкликати «/u });
     await h.user.click(withdraws[0] as HTMLElement);
     const dialog = screen.getByRole('alertdialog', { name: t('settings.dev.handoffs.confirm.title') });
     expect(dialog.textContent).toContain('Полагодити тест');
@@ -501,7 +574,9 @@ describe('settings dev: gh and handoffs', () => {
     expect(h.named('withdrawHandoff')).toEqual([['withdrawHandoff', 7]]);
     expect(inDev().queryByText('Полагодити тест')).toBeNull();
     expect(statuses()).toContain(`✓ ${t('settings.dev.handoffs.withdrawn')}`);
-    const left = inDev().getByRole('button', { name: t('settings.dev.handoffs.withdraw') });
+    const left = inDev().getByRole('button', {
+      name: t('settings.dev.handoffs.withdrawNamed', { title: 'Виправити CI' }),
+    });
     expect(document.activeElement).toBe(left);
   });
 
@@ -509,11 +584,70 @@ describe('settings dev: gh and handoffs', () => {
     const h = await setup(makeDev({ handoffs }));
     h.state.withdrawAnswer = false;
     const reads = h.named('getDev').length;
-    await h.user.click(inDev().getAllByRole('button', { name: t('settings.dev.handoffs.withdraw') })[1] as HTMLElement);
+    await h.user.click(inDev().getAllByRole('button', { name: /^Відкликати «/u })[1] as HTMLElement);
     const dialog = screen.getByRole('alertdialog', { name: t('settings.dev.handoffs.confirm.title') });
     await h.user.click(within(dialog).getByRole('button', { name: t('settings.dev.handoffs.confirm.confirm') }));
     expect(statuses()).toContain(`✗ ${t('settings.dev.handoffs.gone')}`);
     expect(h.named('getDev')).toHaveLength(reads + 1);
     expect(inDev().queryByText('Виправити CI')).toBeNull();
+  });
+});
+
+describe('settings dev: wording (M4-24)', () => {
+  const uk = createTranslator('uk');
+  const en = createTranslator('en');
+  const placeholders = (text: string): string[] => [...text.matchAll(/\{\{(\w+)\}\}/gu)].map((m) => m[1] ?? '').sort();
+
+  it('every settings.dev.* key exists in uk and en, non-empty, with the same placeholders', () => {
+    const keys = [...new Set([...Object.keys(ukJson), ...Object.keys(enJson)])].filter((k) =>
+      k.startsWith('settings.dev.'),
+    );
+    expect(keys.length).toBeGreaterThan(80);
+    for (const key of keys) {
+      const a = (ukJson as Record<string, string | undefined>)[key];
+      const b = (enJson as Record<string, string | undefined>)[key];
+      expect({ key, uk: typeof a, en: typeof b }).toEqual({ key, uk: 'string', en: 'string' });
+      expect(a?.trim().length, key).toBeGreaterThan(0);
+      expect(b?.trim().length, key).toBeGreaterThan(0);
+      expect({ key, vars: placeholders(a ?? '') }).toEqual({ key, vars: placeholders(b ?? '') });
+    }
+  });
+
+  it('switch states are spelled out; the rotate confirmation says the old configs stop working', () => {
+    expect([uk('settings.dev.on'), uk('settings.dev.off')]).toEqual(['увімкнено', 'вимкнено']);
+    expect(uk('settings.dev.rotate.confirm.body')).toMatch(/Старі конфіги/u);
+    expect(en('settings.dev.rotate.confirm.body')).toMatch(/old configs/u);
+    expect(uk('settings.dev.code.unsupported-git')).toContain('2.42');
+    expect(en('settings.dev.code.unsupported-git')).toContain('2.42');
+  });
+});
+
+describe('settings dev: store order (M4-24)', () => {
+  it('a dev:get answer that lands after a newer dev:status push is dropped', async () => {
+    const fake = fakeApi(makeDev());
+    let answer: (value: IpcResult<DevView>) => void = () => undefined;
+    fake.api.getDev = () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      });
+    const settings = createSettings(fake.api);
+    const loading = settings.actions.load();
+    fake.push(listening());
+    answer({ ok: true, data: makeDev() });
+    await loading;
+    const { dev } = settings.store.getState();
+    expect(dev.kind === 'ready' ? dev.view.server : undefined).toEqual({ kind: 'listening', port: PORT });
+  });
+
+  it('a withdraw reads main’s view again instead of patching it', async () => {
+    const view = makeDev({ handoffs: [{ id: 7, title: 'A', createdAt: 1, tainted: false }] });
+    const fake = fakeApi(view);
+    const settings = createSettings(fake.api);
+    await settings.actions.load();
+    const reads = fake.named('getDev').length;
+    expect(await settings.actions.withdrawHandoff(7)).toBe('ok');
+    expect(fake.named('getDev')).toHaveLength(reads + 1);
+    const { dev } = settings.store.getState();
+    expect(dev.kind === 'ready' ? dev.view.handoffs : undefined).toEqual([]);
   });
 });

@@ -7,8 +7,9 @@
 // real stores. One shot opens the «Reset keys» confirmation with keyboard input (Tab to the button, Enter).
 // M4-19: «Dev companion» shots run the real dev handlers (`createDevSettings`) over a fake listener, watcher, handoff
 // queue and folder dialog (no socket, no git / gh, no token: the snippets are built with the mask). Each opens the
-// section by keyboard (Shift+Tab from the page title to the nav's last item, Space, End) and, for the repo shots, Tabs past
-// the four switches to «Choose repository» (the scenario keeps the configs row away) and presses it. Then the app quits.
+// section by keyboard (Shift+Tab from the page title to the nav's last item, Space, End) and, for the repo shots, focuses
+// «Choose repository» by its selector (`[data-pick-repo]`, through the DevTools protocol's DOM domain: no script runs in
+// the page, M4-24) and presses it with Space. Then the app quits.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { app, nativeTheme, type BrowserWindow } from 'electron';
@@ -36,8 +37,34 @@ const FULL_HEIGHT = 2300;
 const FIRST_SCREEN_HEIGHT = 720;
 /** The «Dev companion» shots: the page scrolled to its end shows the whole section. */
 const DEV_HEIGHT = 1600;
-/** Tabs from the dev heading to «Choose repository»: the four switches, then the button (no configs row). */
-const TABS_TO_PICK = 5;
+/** «Choose repository» (DevSection's `data-pick-repo`). */
+const PICK_SELECTOR = 'button[data-pick-repo]';
+
+/**
+ * Focuses the first element matching `selector` through the DevTools protocol (DOM.querySelector + DOM.focus): by what
+ * the element is, not by how many Tabs away it sits today. Throws when nothing matches (the shot would be wrong).
+ */
+async function focusSelector(win: BrowserWindow, selector: string): Promise<void> {
+  const cdp = win.webContents.debugger;
+  cdp.attach('1.3');
+  try {
+    const doc: unknown = await cdp.sendCommand('DOM.getDocument', { depth: 0 });
+    const rootId = nodeIdOf(doc, 'root');
+    const found: unknown = await cdp.sendCommand('DOM.querySelector', { nodeId: rootId, selector });
+    const nodeId = nodeIdOf(found);
+    if (nodeId === 0) throw new Error(`[dev] settings capture: nothing matches ${selector}`);
+    await cdp.sendCommand('DOM.focus', { nodeId });
+  } finally {
+    cdp.detach();
+  }
+}
+
+/** `nodeId` of a CDP answer (`{ nodeId }`, or `{ root: { nodeId } }` with `inner`). */
+function nodeIdOf(answer: unknown, inner?: 'root'): number {
+  const holder = inner === undefined ? answer : (answer as Record<string, unknown> | null)?.[inner];
+  const id = (holder as Record<string, unknown> | null)?.nodeId;
+  return typeof id === 'number' ? id : 0;
+}
 
 export interface SettingsCaptureDeps {
   readonly ipc: IpcRouter;
@@ -433,7 +460,7 @@ export function captureSettingsForDev(deps: SettingsCaptureDeps, dir: string): v
               press(win, 'End');
               await captureWait(SETTLE_MS / 2);
               if (scenario.dev.pick !== undefined) {
-                for (let i = 0; i < TABS_TO_PICK; i++) press(win, 'Tab');
+                await focusSelector(win, PICK_SELECTOR);
                 press(win, 'Space');
                 await captureWait(SETTLE_MS);
               }
