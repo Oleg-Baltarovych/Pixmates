@@ -25,15 +25,14 @@ import type { SecretsStore } from '../storage/secrets.ts';
 import type { SettingsStore } from '../storage/settings.ts';
 import type { GitCi, GitProbe } from './git-ci.ts';
 import type { CompanionServer } from './lifecycle.ts';
+import { clearStoredRepo } from './repo-pick.ts';
+import { type Schedule, timerSchedule } from './schedule.ts';
 
 /** What the settings may do with the watcher. */
 export type DevGitCi = Pick<
   GitCi,
   'sync' | 'status' | 'checkGh' | 'probe' | 'resolveRepo' | 'confirmRepo' | 'clearRepo'
 >;
-
-/** One timer: `run` after `ms`; the returned function cancels it. */
-export type DevSchedule = (run: () => void, ms: number) => () => void;
 
 export interface DevSettingsDeps {
   readonly settings: Pick<SettingsStore, 'get' | 'set'>;
@@ -61,7 +60,7 @@ export interface DevSettingsDeps {
   readonly now: () => number;
   /** Monotonic clock (ms): rate gates and the push gap. */
   readonly clock: () => number;
-  readonly schedule?: DevSchedule;
+  readonly schedule?: Schedule;
 }
 
 export interface DevSettings {
@@ -72,16 +71,9 @@ export interface DevSettings {
   dispose(): void;
 }
 
-const defaultSchedule: DevSchedule = (run, ms) => {
-  const timer = setTimeout(run, ms);
-  return () => {
-    clearTimeout(timer);
-  };
-};
-
 export function createDevSettings(deps: DevSettingsDeps): DevSettings {
   const { settings, companion, handoffs } = deps;
-  const schedule = deps.schedule ?? defaultSchedule;
+  const schedule = deps.schedule ?? timerSchedule;
   /** The config epoch each snippet was last copied at (0 = the launch's config, never copied). */
   const copiedAt: Record<DevSnippet, number> = { hooks: 0, 'mcp-add': 0 };
   /** The last probe of the stored repo (`dev:get` while CI is on): its branch, or its issue. */
@@ -124,8 +116,9 @@ export function createDevSettings(deps: DevSettingsDeps): DevSettings {
     };
   };
 
-  /** The view the page gets now (an answer or a push): a later push repeats nothing it already has. */
-  const sent = (current: DevView = view()): DevView => {
+  /** The view as an invoke's answer, recorded as the page's latest: a later push repeats nothing it already has. */
+  const answer = (): DevView => {
+    const current = view();
     lastSent = JSON.stringify(current);
     return current;
   };
@@ -185,7 +178,7 @@ export function createDevSettings(deps: DevSettingsDeps): DevSettings {
       CHANNEL.devGet,
       async () => {
         await refreshProbe();
-        return sent();
+        return answer();
       },
       reads,
     );
@@ -206,7 +199,7 @@ export function createDevSettings(deps: DevSettingsDeps): DevSettings {
         deps.gitCi()?.sync();
         if (!settings.get().dev.ci) lastProbe = null;
         deps.devChanged();
-        return sent();
+        return answer();
       },
       writes,
     );
@@ -228,7 +221,7 @@ export function createDevSettings(deps: DevSettingsDeps): DevSettings {
       CHANNEL.devRotateToken,
       (): ResponseOf<'dev:rotate-token'> => {
         const rotated = companion.rotateToken();
-        return rotated.ok ? { ok: true, view: sent() } : rotated;
+        return rotated.ok ? { ok: true, view: answer() } : rotated;
       },
       writes,
     );
@@ -236,7 +229,7 @@ export function createDevSettings(deps: DevSettingsDeps): DevSettings {
       CHANNEL.devNewPort,
       async () => {
         await companion.newPort();
-        return sent();
+        return answer();
       },
       writes,
     );
@@ -266,7 +259,7 @@ export function createDevSettings(deps: DevSettingsDeps): DevSettings {
         const confirmed = ci.confirmRepo();
         if (!confirmed.ok) return confirmed;
         lastProbe = null;
-        return { ok: true, view: sent() };
+        return { ok: true, view: answer() };
       },
       writes,
     );
@@ -274,10 +267,10 @@ export function createDevSettings(deps: DevSettingsDeps): DevSettings {
       CHANNEL.devClearRepo,
       () => {
         const ci = deps.gitCi();
-        if (ci === undefined) settings.set({ dev: { ...settings.get().dev, repo: null } });
+        if (ci === undefined) clearStoredRepo(settings);
         else ci.clearRepo();
         lastProbe = null;
-        return sent();
+        return answer();
       },
       writes,
     );
@@ -285,7 +278,7 @@ export function createDevSettings(deps: DevSettingsDeps): DevSettings {
       CHANNEL.devCheckGh,
       async () => {
         await deps.gitCi()?.checkGh();
-        return sent();
+        return answer();
       },
       probes,
     );

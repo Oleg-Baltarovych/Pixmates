@@ -65,6 +65,7 @@ import {
 } from './exec.ts';
 import { checkRepo, gitDirsMatch, nodeRepoFs, type RepoFs } from './repo-guard.ts';
 import { createRepoPicker, type RepoGuard, type RepoIssue, type RepoPicker } from './repo-pick.ts';
+import { type Schedule, timerSchedule } from './schedule.ts';
 
 // ---- gh JSON (strict bounds; anything else refuses the reply) ----
 const rawText = z.string().max(CI_RAW_TEXT_MAX);
@@ -155,9 +156,6 @@ export interface CiFailure {
 /** The red run's names alone (the CI notice names them, M4-17). */
 export type CiFailureNames = Pick<CiFailure, 'workflow' | 'job' | 'step'>;
 
-/** One timer: `run` after `ms`; the returned function cancels it. */
-export type CiSchedule = (run: () => void, ms: number) => () => void;
-
 export interface GitCiOptions {
   readonly runner: ExecRunner;
   readonly settings: Pick<SettingsStore, 'get' | 'set'>;
@@ -167,7 +165,7 @@ export interface GitCiOptions {
   readonly signal: (signal: DevSignal) => void;
   /** Fixed text and codes only. */
   readonly log: (line: string) => void;
-  readonly schedule?: CiSchedule;
+  readonly schedule?: Schedule;
   /** The repo guard's file access (tests); Node's by default. */
   readonly repoFs?: RepoFs;
   /** After a poll or a `gh` check settled: `status()` may have changed (the settings' `dev:status`, M4-16). */
@@ -198,13 +196,6 @@ export interface GitCi extends RepoPicker {
   /** Quit: the timer cleared, the runner closed (children killed); later calls do nothing. */
   close(): void;
 }
-
-const defaultSchedule: CiSchedule = (run, ms) => {
-  const timer = setTimeout(run, ms);
-  return () => {
-    clearTimeout(timer);
-  };
-};
 
 /** The tracker's error reason for a runner failure or a repo the guard refused. */
 const REASON_OF: Readonly<Record<RepoIssue, CiErrorReason>> = {
@@ -239,7 +230,7 @@ export function createGitCi({
   now,
   signal,
   log,
-  schedule = defaultSchedule,
+  schedule = timerSchedule,
   repoFs = nodeRepoFs,
   onChange = () => undefined,
 }: GitCiOptions): GitCi {
