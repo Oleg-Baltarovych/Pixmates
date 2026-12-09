@@ -252,7 +252,7 @@
   "chat.handoff.shortcuts": "{{transfer}} hand off · {{leave}} leave the field",
   "chat.handoff.jump": "New draft",
   "chat.handoff.transfer": "Hand off",
-  "chat.handoff.transferring": "handing off…",
+  "chat.handoff.transferring": "Handing off…",
   "chat.handoff.cancel": "Cancel",
   "chat.handoff.state.ready": "Handed off. Waiting for Claude Code to take it.",
   "chat.handoff.state.taken": "Claude Code took the handoff.",

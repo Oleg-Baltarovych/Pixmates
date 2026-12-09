@@ -1075,7 +1075,7 @@ describe('chat bubble: handoff card (M4-18)', () => {
     expect(card().getAttribute('aria-describedby')).toContain(hint.id);
   });
 
-  it('pending: «передаю…», one call only; a refusal keeps the draft with its message (fields marked for secret)', async () => {
+  it('pending: «Передаю…», one call only; a refusal keeps the draft with its message (fields marked for secret)', async () => {
     const h = await setup();
     let answer: (value: Awaited<ReturnType<ChatApi['transferHandoff']>>) => void = () => undefined;
     h.setTransfer(

@@ -360,7 +360,7 @@ function shots(t: Translate): readonly Shot[] {
       character: 'right',
       noticeMode: true,
       state: (s) => s,
-      notices: [{ id: 'n8', notice: { kind: 'notify', level: 'error', title: 'Збірка впала: pnpm build' } }],
+      notices: [{ id: 'n8', notice: { kind: 'notify', level: 'error', title: 'Збірка упала: pnpm build' } }],
     },
     {
       name: 'notice-handoff',
@@ -499,7 +499,7 @@ function shots(t: Translate): readonly Shot[] {
         draftPush(1, 'Відкликано', false),
         draftPush(2, 'Застаріла', false),
         draftPush(3, 'Скасована', false),
-        draftPush(4, 'Узяв Claude Code', true),
+        draftPush(4, 'Взяв Claude Code', true),
         { kind: 'handoff', payload: { state: 'ready', draftId: DRAFT_IDS[0], handoffId: 1 } },
         { kind: 'handoff', payload: { state: 'ready', draftId: DRAFT_IDS[1], handoffId: 2 } },
         { kind: 'handoff', payload: { state: 'withdrawn', handoffId: 2 } },
