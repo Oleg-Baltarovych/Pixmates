@@ -100,6 +100,7 @@ import type { UsageMeter } from '../ai-host/usage.ts';
 import type { AiWorker, WorkerHold } from '../ai-host/worker-lifecycle.ts';
 import type { CiFailureText } from '../ai/ci-log.ts';
 import { assemblePrompt, type BuiltinCharacter } from '../ai/prompt.ts';
+import { normalizeUntrusted } from '../ai/untrusted.ts';
 import type { Db } from '../storage/db.ts';
 import type { KeyRead, SecretsStore } from '../storage/secrets.ts';
 import type { Settings, SettingsStore } from '../storage/settings.ts';
@@ -712,7 +713,9 @@ export class ChatTurns {
     try {
       const copied = await clipboard.readText();
       if (copied.length > 0) {
-        const masked = maskTokens(copied, this.#deps.devTokens?.() ?? []);
+        // Normalize → mask → pre-cut: the mask sees what the data block will show (normalization would rebuild a
+        // split or fullwidth token after a raw mask), and a token the cut would split is already masked.
+        const masked = maskTokens(normalizeUntrusted(copied), this.#deps.devTokens?.() ?? []);
         return { content: 'text', text: masked.slice(0, CLIPBOARD_MAX * CLIPBOARD_PRECUT) };
       }
       return { content: (await clipboard.hasData()) ? 'not-text' : 'empty' };

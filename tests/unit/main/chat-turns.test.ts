@@ -326,6 +326,35 @@ ${TOKEN_MASK} and again ${TOKEN_MASK}`);
     expect(JSON.stringify(h.posted)).not.toContain(token.slice(0, 10));
   });
 
+  it.each([
+    ['a zero-width space', '​'],
+    ['a soft hyphen', '­'],
+    ['a NUL', ' '],
+    ['CRLF-free bidi isolate', '⁦'],
+  ] as const)('a token split by %s is still masked (normalized before the mask, M4-24)', async (_name, split) => {
+    const token = 'splitTok_' + 'd'.repeat(34);
+    const hidden = token.slice(0, 12) + split + token.slice(12, 30) + split + token.slice(30);
+    const h = harness({ clipboard: `Bearer ${hidden} end`, devTokens: [token] });
+    h.turns.start('r1', { kind: 'chip', chip: 'explain-clipboard' });
+    await flush();
+    const text = h.lastTurn().messages.at(-1)?.text ?? '';
+    expect(JSON.stringify(h.posted)).not.toContain(token);
+    expect(JSON.stringify(h.posted)).not.toContain(token.slice(0, 12));
+    expect(text).toContain(`Bearer ${TOKEN_MASK} end`);
+  });
+
+  it('a fullwidth token is still masked (NFKC before the mask, M4-24)', async () => {
+    const token = 'wideTok_' + 'e'.repeat(35);
+    // Fullwidth forms of the ASCII token: U+FF01…U+FF5E = ASCII + 0xFEE0.
+    const wide = token.replace(/[!-~]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0));
+    const h = harness({ clipboard: `x ${wide} y`, devTokens: [token] });
+    h.turns.start('r1', { kind: 'chip', chip: 'explain-clipboard' });
+    await flush();
+    const text = h.lastTurn().messages.at(-1)?.text ?? '';
+    expect(JSON.stringify(h.posted)).not.toContain(token);
+    expect(text).toContain(`x ${TOKEN_MASK} y`);
+  });
+
   it('a long clipboard is cut to its block cap', async () => {
     const h = harness({ clipboard: 'e'.repeat(50_000) });
     h.turns.start('r1', { kind: 'chip', chip: 'explain-clipboard' });

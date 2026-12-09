@@ -63,15 +63,19 @@ const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[
  */
 const LT = /[<\u2039\u27e8\u27ea\u3008\u300a\u02c2\u1438\u276c\u276e\u2770\ufe3d\ufe3f\u29fc\uff1c\ufe64\u2329]/gu;
 
+/**
+ * Steps 2\u20133 without the escape: CR/CRLF \u2192 LF, NFKC, invisible characters stripped \u2014 what the model would read. A
+ * caller that masks secrets in untrusted text (`chat/turns.ts`, the dev token) masks this, never the raw text: a
+ * token split by U+200B / U+00AD / NUL or written in fullwidth would pass a raw mask and be rebuilt here (M4-24).
+ * Idempotent, so the data block's own pass over it changes nothing.
+ */
+export function normalizeUntrusted(text: string): string {
+  return text.replace(/\r\n?/g, '\n').normalize('NFKC').replace(INVISIBLE, '');
+}
+
 /** The normalized, stripped and escaped text, before the cap. */
 function clean(text: string): string {
-  return text
-    .replace(/\r\n?/g, '\n')
-    .normalize('NFKC')
-    .replace(INVISIBLE, '')
-    .replace(LONE_SURROGATE, '\ufffd')
-    .replace(/&/g, '&amp;')
-    .replace(LT, '&lt;');
+  return normalizeUntrusted(text).replace(LONE_SURROGATE, '\ufffd').replace(/&/g, '&amp;').replace(LT, '&lt;');
 }
 
 /** Escaped `text` cut to `max` without splitting a surrogate pair or leaving a partial entity at the end. */
