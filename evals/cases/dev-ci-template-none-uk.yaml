@@ -10,6 +10,6 @@ turns:
     mock: []
     expect:
       end: done
-      say: { contains: ['Червоного нема'] }
+      say: { contains: ['Червоного запуску зараз не бачу'] }
       maxModelCalls: 0
       drafts: { count: 0 }

@@ -3,6 +3,7 @@
 // personas are short, free of instructions that would override system rules, and original (ADR 005).
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_CHARACTERS, PERSONAS } from '../../../src/content/characters/index.ts';
+import { CI_NAME_MAX } from '../../../src/content/dev.ts';
 import {
   AI_LINE_MOMENTS,
   DEV_LINE_MOMENTS,
@@ -196,7 +197,6 @@ describe('template lines (M2-04)', () => {
 });
 
 describe('dev companion lines (M4-20)', () => {
-  const JOB = 'build-and-test-0123456789';
   describe.each(['uk', 'en'] as const)('%s', (lang) => {
     const locale: Readonly<Record<string, string>> = LOCALES[lang];
     const lines = LINE_CHARACTERS.flatMap((id) =>
@@ -211,11 +211,22 @@ describe('dev companion lines (M4-20)', () => {
       }
     });
 
-    it('every line fits a bubble (≤ 120) even with a 25-char job name filled in', () => {
+    it('every line fits a bubble: the template ≤ 120, and filled with a worst-case job name ≤ 120 + CI_NAME_MAX', () => {
       for (const { id, m, text } of lines) {
+        const bare = text.replace('{{job}}', '');
         expect(text.trim().length, `${id}.${m}`).toBeGreaterThan(0);
-        expect(text.replace('{{job}}', JOB).length, `${id}.${m}`).toBeLessThanOrEqual(BUBBLE_MAX);
+        expect(bare.length, `${id}.${m}`).toBeLessThanOrEqual(BUBBLE_MAX);
+        expect(text.replace('{{job}}', 'x'.repeat(CI_NAME_MAX)).length, `${id}.${m}`).toBeLessThanOrEqual(
+          BUBBLE_MAX + CI_NAME_MAX,
+        );
       }
+    });
+
+    // Structural, not a word list: a "no red run" line may only state what is seen, so each carries the hedge that
+    // pins it to the present moment («зараз» / "right now"); "nothing red" without it would read as "CI is healthy".
+    it('every ciNone line is hedged to the present moment (no health claim)', () => {
+      const hedge = lang === 'uk' ? /зараз/i : /right now/i;
+      for (const id of LINE_CHARACTERS) expect(lineOf(locale, devLineKey(id, 'ciNone')), id).toMatch(hedge);
     });
 
     it('no two characters share a line for a moment', () => {

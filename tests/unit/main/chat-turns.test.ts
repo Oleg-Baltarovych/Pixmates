@@ -1131,17 +1131,23 @@ describe('«Чому червоний?» (explain-ci, M4-15) and the dev tools',
   });
 
   it.each([
-    ['a job without a step', { step: null }, 'chat.ci.redNamed'],
-    ['no job', { job: null, step: null }, 'chat.ci.red'],
-  ] as const)('ciRed with %s uses %s; an unread workflow reads «unnamed»', async (_name, names, key) => {
-    const h = harness({ dev: devPort({ failure: { ...FAILURE, ...names, workflow: null } }), key: { kind: 'none' } });
-    h.turns.start('r1', { kind: 'explain-ci' });
-    await flush();
-    const say = h.of('error')[0]?.say ?? '';
-    expect(say.startsWith(t(key, { workflow: t('chat.ci.unnamed'), job: 'lint' }))).toBe(true);
-    // The character's own line follows the facts: with a job it names it, without one it does not.
-    expect(say).toContain('job' in names ? t('line.maid.ciRed') : t('line.maid.ciRedNamed', { job: 'lint' }));
-  });
+    ['a job without a step', { step: null }, 'chat.ci.redNamed', 'line.maid.ciRedNamed'],
+    ['no job', { job: null, step: null }, 'chat.ci.red', 'line.maid.ciRed'],
+  ] as const)(
+    'ciRed with %s uses %s and the %s line; an unread workflow reads «unnamed»',
+    async (_name, names, key, lineKey) => {
+      const h = harness({ dev: devPort({ failure: { ...FAILURE, ...names, workflow: null } }), key: { kind: 'none' } });
+      h.turns.start('r1', { kind: 'explain-ci' });
+      await flush();
+      const say = h.of('error')[0]?.say ?? '';
+      expect(say.startsWith(t(key, { workflow: t('chat.ci.unnamed'), job: 'lint' }))).toBe(true);
+      // The character's own line follows the facts: with a job it names it, without one it does not.
+      expect(say).toContain(t(lineKey, { job: 'lint' }));
+      // Exactly one of the two lines: the named one never shows a made-up name, the plain one never shows when a job is known.
+      const other = lineKey === 'line.maid.ciRed' ? t('line.maid.ciRedNamed', { job: 'lint' }) : t('line.maid.ciRed');
+      expect(say).not.toContain(other);
+    },
+  );
 
   it('over budget → ciRed with the budget line; unreadable usage too (fail closed, still the template)', async () => {
     const day = localDay(NOW, 120);
