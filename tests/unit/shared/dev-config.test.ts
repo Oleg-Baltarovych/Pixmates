@@ -9,6 +9,7 @@ import {
   hooksConfig,
   hooksSnippet,
   maskToken,
+  maskTokens,
   mcpAddLine,
   MCP_SERVER_NAME,
   TOKEN_MASK,
@@ -91,6 +92,53 @@ describe('masking (the token never crosses IPC: the page shows masked snippets)'
     expect(hooksSnippet({ port: PORT, token: TOKEN_MASK })).toBe(real.replaceAll(TOKEN, TOKEN_MASK));
     expect(mcpAddLine({ port: PORT, token: TOKEN_MASK })).toBe(
       mcpAddLine({ port: PORT, token: TOKEN }).replace(TOKEN, TOKEN_MASK),
+    );
+  });
+});
+
+describe('maskTokens (M4-24 security re-review: wrapped, partial and Bearer-adjacent tokens)', () => {
+  /** 43 base64url characters with low entropy (no secret scanner flags it) */
+  const TOK = 'abcdefgh'.repeat(5) + 'abc';
+  const masked = (text: string, tokens: readonly string[] = [TOK]): string => maskTokens(text, tokens);
+
+  it('masks the token wrapped by a line break or spaces', () => {
+    for (const gap of ['\n', '  \n  ', ' ', '\n\n']) {
+      for (const at of [20, 35]) {
+        const wrapped = TOK.slice(0, at) + gap + TOK.slice(at);
+        expect(masked(`x ${wrapped} y`), `${JSON.stringify(gap)} at ${String(at)}`).toBe(`x ${TOKEN_MASK} y`);
+      }
+    }
+  });
+
+  it('masks a partial copy of 24 or more characters, from either end or the middle', () => {
+    expect(masked(`x ${TOK.slice(3)} y`)).toBe(`x ${TOKEN_MASK} y`);
+    expect(masked(`x ${TOK.slice(0, 40)} y`)).toBe(`x ${TOKEN_MASK} y`);
+    expect(masked(`x ${TOK.slice(10, 34)} y`)).toBe(`x ${TOKEN_MASK} y`);
+    expect(masked(`x ${TOK.slice(2, 12)}\n${TOK.slice(12, 38)} y`)).toBe(`x ${TOKEN_MASK} y`);
+  });
+
+  it('leaves a piece shorter than 24 characters and unrelated text alone', () => {
+    const short = TOK.slice(0, 23);
+    expect(masked(`x ${short} y`)).toBe(`x ${short} y`);
+    expect(masked('plain text, no secret')).toBe('plain text, no secret');
+  });
+
+  it('masks a base64url run of 24+ after Bearer / Authorization: in any case, even with no known token', () => {
+    const other = 'Zq0-'.repeat(8);
+    expect(masked(`--header "Authorization: Bearer ${other}"`, [])).toBe(
+      `--header "Authorization: Bearer ${TOKEN_MASK}"`,
+    );
+    expect(masked(`authorization: ${other} end`, [])).toBe(`authorization: ${TOKEN_MASK} end`);
+    expect(masked(`"Authorization": "${other}"`, [])).toBe(`"Authorization": "${TOKEN_MASK}"`);
+    expect(masked(`BEARER ${other.slice(0, 26)}`, [])).toBe(`BEARER ${TOKEN_MASK}`);
+    // A partial, wrapped copy of the `claude mcp add` line.
+    expect(masked(`Bearer ${other.slice(0, 12)}\n${other.slice(12, 30)}" more`, [])).toBe(`Bearer ${TOKEN_MASK}" more`);
+  });
+
+  it('leaves a short run after Bearer and prose alone', () => {
+    expect(masked(`Bearer ${'Zq'.repeat(11)}x`, [])).toBe(`Bearer ${'Zq'.repeat(11)}x`);
+    expect(masked('the bearer of bad news and some more words here', [])).toBe(
+      'the bearer of bad news and some more words here',
     );
   });
 });

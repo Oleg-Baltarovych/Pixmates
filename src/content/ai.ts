@@ -12,6 +12,12 @@ export const CLIPBOARD_MAX = 4_000;
  * data-block helper cuts the rest and marks it truncated (the precut only keeps a huge clipboard out of memory).
  */
 export const CLIPBOARD_PRECUT = 2;
+/**
+ * «Explain» first takes at most `CLIPBOARD_MAX × CLIPBOARD_SCAN` (+ twice the longest dev token, so a token that starts
+ * inside it is read whole) raw clipboard characters: normalizing and masking a 10 MB paste on main's thread would
+ * stall it. Generous, like the data block's own scan factor: normalization mostly shrinks text (M4-24).
+ */
+export const CLIPBOARD_SCAN = 8;
 /** A reply's `say`. Template lines stay ≤ 120 (bubble); an explained error needs a few short paragraphs. */
 export const SAY_MAX = 1_200;
 /** One message typed by the user. */

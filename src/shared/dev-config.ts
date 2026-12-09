@@ -17,11 +17,64 @@ export const MCP_SERVER_NAME = 'pixmates';
 export const TOKEN_MASK = '••••••••';
 
 /**
- * `text` with every occurrence of each non-empty token replaced by `TOKEN_MASK` (M4-18: «explain the copied text» must
- * not carry the dev token into a prompt). Exact matches only; empty strings are skipped (they would match everywhere).
+ * Shortest piece of a token `maskTokens` masks, and shortest base64url run after `Bearer` / `Authorization:` it masks
+ * with no token known: 24 base64url characters are 144 bits, never a chance match.
+ */
+export const TOKEN_PIECE_MIN = 24;
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&');
+
+/** The token's characters from `from` on, each optional after the first, whitespace allowed between them. */
+const continuation = (chars: readonly string[], from: number): string =>
+  chars.slice(from).reduceRight((rest, ch) => (rest === '' ? ch : `${ch}(?:\\s*${rest})?`), '');
+
+/** Last regexes built, by token (one or two tokens per install: the live and the stored one). */
+const pieceRegexes = new Map<string, RegExp>();
+const PIECE_REGEX_CACHE_MAX = 4;
+
+/**
+ * Any run of ≥ `TOKEN_PIECE_MIN` consecutive characters of `token` (the whole token when shorter), whitespace allowed
+ * between them (a terminal wraps a long line with LF and padding). One alternative per start, each extended greedily
+ * to the right; the leftmost start wins, so a match is the whole contiguous piece.
+ */
+function pieceRegex(token: string): RegExp {
+  const cached = pieceRegexes.get(token);
+  if (cached !== undefined) return cached;
+  const chars = Array.from(token, escapeRegExp);
+  const min = Math.min(TOKEN_PIECE_MIN, chars.length);
+  const starts = Array.from({ length: chars.length - min + 1 }, (_, i) => {
+    const head = chars.slice(i, i + min).join('\\s*');
+    const tail = i + min < chars.length ? `(?:\\s*${continuation(chars, i + min)})?` : '';
+    return head + tail;
+  });
+  const regex = new RegExp(starts.join('|'), 'g');
+  if (pieceRegexes.size >= PIECE_REGEX_CACHE_MAX) pieceRegexes.clear();
+  pieceRegexes.set(token, regex);
+  return regex;
+}
+
+/**
+ * A base64url run after `Bearer` or `Authorization:` (any case, JSON or header form), joined across line breaks (a
+ * wrapped terminal line), never across plain spaces (prose after a short word stays).
+ */
+const AFTER_AUTH =
+  /\b(authorization["']?\s*[:=]\s*["']?\s*(?:bearer\b\s*)?|bearer\b\s*)([A-Za-z0-9_-]+(?:[^\S\n]*\n\s*[A-Za-z0-9_-]+)*)/giu;
+
+/**
+ * `text` with every piece of each non-empty token (`pieceRegex`: whole, wrapped or a partial copy) and every base64url
+ * run of ≥ `TOKEN_PIECE_MIN` after `Bearer` / `Authorization:` replaced by `TOKEN_MASK` (M4-18, M4-24: untrusted text
+ * must not carry the dev token into a prompt). Callers pass normalized text (`normalizeUntrusted`): a token split by
+ * invisible characters or written in fullwidth is rebuilt there. Empty tokens are skipped (they would match
+ * everywhere); with no token the `Bearer` rule still applies.
  */
 export function maskTokens(text: string, tokens: readonly string[]): string {
-  return tokens.reduce((masked, token) => (token.length === 0 ? masked : masked.replaceAll(token, TOKEN_MASK)), text);
+  const known = tokens.reduce(
+    (masked, token) => (token.length === 0 ? masked : masked.replace(pieceRegex(token), TOKEN_MASK)),
+    text,
+  );
+  return known.replace(AFTER_AUTH, (whole, prefix: string, run: string) =>
+    run.replace(/\s/g, '').length >= TOKEN_PIECE_MIN ? prefix + TOKEN_MASK : whole,
+  );
 }
 
 /** The listener's port and the dev token (base64url, `secrets.json` `devToken`) or `TOKEN_MASK`. */

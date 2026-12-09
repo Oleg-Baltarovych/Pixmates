@@ -10,6 +10,7 @@ import {
   CHAT_KEEP_HIDDEN_MS,
   CLIPBOARD_MAX,
   CLIPBOARD_PRECUT,
+  CLIPBOARD_SCAN,
   MAIN_DEADLINE_GRACE_MS,
   PROBE_TIMEOUT_MS,
   SAY_MAX,
@@ -353,6 +354,18 @@ ${TOKEN_MASK} and again ${TOKEN_MASK}`);
     const text = h.lastTurn().messages.at(-1)?.text ?? '';
     expect(JSON.stringify(h.posted)).not.toContain(token);
     expect(text).toContain(`x ${TOKEN_MASK} y`);
+  });
+
+  it('a token straddling the raw pre-cut is cut away whole, one just inside it is masked (M4-24)', async () => {
+    const token = 'edgeTok_' + 'f'.repeat(35);
+    const precut = CLIPBOARD_MAX * CLIPBOARD_SCAN;
+    for (const start of [precut - 10, precut - token.length - 5, CLIPBOARD_MAX * CLIPBOARD_PRECUT - 10]) {
+      const h = harness({ clipboard: 'w '.repeat(start / 2) + token + ' tail'.repeat(10), devTokens: [token] });
+      h.turns.start('r1', { kind: 'chip', chip: 'explain-clipboard' });
+      await flush();
+      const sent = JSON.stringify(h.posted);
+      for (let i = 0; i + 8 <= token.length; i += 1) expect(sent, String(start)).not.toContain(token.slice(i, i + 8));
+    }
   });
 
   it('a long clipboard is cut to its block cap', async () => {

@@ -30,6 +30,7 @@
 import {
   CLIPBOARD_MAX,
   CLIPBOARD_PRECUT,
+  CLIPBOARD_SCAN,
   HISTORY_ROWS_MAX,
   MAIN_DEADLINE_GRACE_MS,
   PROBE_TIMEOUT_MS,
@@ -713,9 +714,13 @@ export class ChatTurns {
     try {
       const copied = await clipboard.readText();
       if (copied.length > 0) {
-        // Normalize → mask → pre-cut: the mask sees what the data block will show (normalization would rebuild a
-        // split or fullwidth token after a raw mask), and a token the cut would split is already masked.
-        const masked = maskTokens(normalizeUntrusted(copied), this.#deps.devTokens?.() ?? []);
+        // Raw pre-cut → normalize → mask → cut (M4-24): the raw cut bounds the work on main's thread and keeps a
+        // token that starts inside it whole; the mask sees what the data block will show (normalization would
+        // rebuild a split or fullwidth token after a raw mask); a token the final cut would split is already masked.
+        const tokens = this.#deps.devTokens?.() ?? [];
+        const longest = tokens.reduce((max, token) => Math.max(max, token.length), 0);
+        const raw = copied.slice(0, CLIPBOARD_MAX * CLIPBOARD_SCAN + 2 * longest);
+        const masked = maskTokens(normalizeUntrusted(raw), tokens);
         return { content: 'text', text: masked.slice(0, CLIPBOARD_MAX * CLIPBOARD_PRECUT) };
       }
       return { content: (await clipboard.hasData()) ? 'not-text' : 'empty' };
