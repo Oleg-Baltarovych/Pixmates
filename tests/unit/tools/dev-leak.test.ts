@@ -1,14 +1,12 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { makeTempDir } from '../../fixtures/temp-dirs.ts';
+import { describe, expect, it } from 'vitest';
 import { DEV_MARKERS, findDevLeaks } from '../../../tools/lib/dev-leak.ts';
 
 const root = join(import.meta.dirname, '..', '..', '..');
-let dir: string | undefined;
-
 function outDir(files: Record<string, string>): string {
-  dir = mkdtempSync(join(tmpdir(), 'pixmates-dev-leak-'));
+  const dir = makeTempDir('dev-leak');
   for (const [name, text] of Object.entries(files)) {
     const path = join(dir, name);
     mkdirSync(join(path, '..'), { recursive: true });
@@ -16,11 +14,6 @@ function outDir(files: Record<string, string>): string {
   }
   return dir;
 }
-
-afterEach(() => {
-  if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
-  dir = undefined;
-});
 
 describe('findDevLeaks', () => {
   it('passes a bundle without dev code', () => {
