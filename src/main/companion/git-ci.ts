@@ -311,8 +311,8 @@ const defaultSchedule: CiSchedule = (run, ms) => {
   };
 };
 
-/** The tracker's error reason for a runner failure. */
-const REASON_OF: Readonly<Record<ExecFailure, CiErrorReason>> = {
+/** The tracker's error reason for a runner failure or a repo the guard refused. */
+const REASON_OF: Readonly<Record<RepoIssue, CiErrorReason>> = {
   'not-installed': 'failed',
   'unsupported-git': 'failed',
   'not-authed': 'not-authed',
@@ -321,6 +321,7 @@ const REASON_OF: Readonly<Record<ExecFailure, CiErrorReason>> = {
   failed: 'failed',
   timeout: 'timeout',
   'too-large': 'invalid',
+  'unsupported-repo': 'failed',
 };
 
 interface Watched {
@@ -336,6 +337,9 @@ interface HeldFailure {
   readonly names: () => CiFailureNames | null;
   readonly done: Promise<CiFailure>;
 }
+
+/** The repo guard's verdict: git may run in the folder, or why not (`not-repo`: no `.git` in it). */
+type RepoGuard = { readonly ok: true } | { readonly ok: false; readonly code: RepoIssue | 'not-repo' };
 
 const text = (bytes: Uint8Array): string => new TextDecoder('utf-8').decode(bytes).trim();
 
@@ -399,34 +403,27 @@ export function createGitCi({
     else if (code === 'not-installed' || code === 'not-authed') gh = code;
   };
 
-  const failed = (code: ExecFailure): CiInput => {
+  const failed = (code: RepoIssue): CiInput => {
     issue = code;
     return { kind: 'error', reason: REASON_OF[code] };
   };
 
-  /**
-   * The repo guard, then git's own view of the dirs: null when git may run in `path`; `not-repo` without a `.git` in
-   * it. Logs a fixed line on refusal.
-   */
-  async function guardRepo(path: RepoDir): Promise<RepoIssue | 'not-repo' | null> {
+  /** The repo guard, then git's own view of the dirs. Logs a fixed line when the repo is unsupported. */
+  async function guardRepo(path: RepoDir): Promise<RepoGuard> {
     const checked = await checkRepo(path, repoFs);
-    if (checked.kind === 'not-repo') return 'not-repo';
+    if (checked.kind === 'not-repo') return { ok: false, code: 'not-repo' };
     if (checked.kind === 'ok') {
       const dirs = await runner.run(gitDirs(path));
-      if (!dirs.ok) return dirs.code;
-      if (gitDirsMatch(text(dirs.value), checked)) return null;
+      if (!dirs.ok) return { ok: false, code: dirs.code };
+      if (gitDirsMatch(text(dirs.value), checked)) return { ok: true };
     }
     log('[companion] repo unsupported');
-    return 'unsupported-repo';
+    return { ok: false, code: 'unsupported-repo' };
   }
 
   async function pollOnce({ path, slug }: Watched): Promise<CiInput> {
-    const refused = await guardRepo(path);
-    if (refused === 'unsupported-repo') {
-      issue = refused;
-      return { kind: 'error', reason: 'failed' };
-    }
-    if (refused !== null) return failed(refused === 'not-repo' ? 'not-found' : refused);
+    const guard = await guardRepo(path);
+    if (!guard.ok) return failed(guard.code === 'not-repo' ? 'not-found' : guard.code);
     const head = await runner.run(gitBranch(path));
     if (!head.ok) return failed(head.code);
     const branch = gitBranchOf(text(head.value));
@@ -587,8 +584,8 @@ export function createGitCi({
   }
 
   async function probeRepo(path: RepoDir): Promise<GitProbe> {
-    const refused = await guardRepo(path);
-    if (refused !== null) return { kind: 'error', code: refused === 'not-repo' ? 'not-found' : refused };
+    const guard = await guardRepo(path);
+    if (!guard.ok) return { kind: 'error', code: guard.code === 'not-repo' ? 'not-found' : guard.code };
     const head = await runner.run(gitBranch(path));
     if (!head.ok) return { kind: 'error', code: head.code };
     const dirty = await runner.run(gitDirtyCount(path));
@@ -603,8 +600,8 @@ export function createGitCi({
     const path = repoDirOf(folder);
     if (path === null) return { ok: false, code: 'invalid-path' };
     if (closed) return { ok: false, code: 'failed' };
-    const refused = await guardRepo(path);
-    if (refused !== null) return { ok: false, code: refused };
+    const guard = await guardRepo(path);
+    if (!guard.ok) return { ok: false, code: guard.code };
     const origin = await runner.run(gitOriginUrl(path));
     if (!origin.ok) return { ok: false, code: origin.code === 'not-found' ? 'no-origin' : origin.code };
     // The URL may carry a credential: parsed here, never logged or stored.
