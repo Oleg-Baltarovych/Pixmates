@@ -10,10 +10,10 @@ describe('perfDevSwitch (temp-profile gate)', () => {
     expect(perfDevSwitch(['x', '--perf-dev-companion=1'], true)).toBe('off');
   });
 
-  it('is ignored without --user-data-dir (a fixed log line), and no switch is just off', () => {
+  it('is ignored without a temp profile (a fixed log line), and no switch is just off', () => {
     expect(perfDevSwitch(['x', '--perf-dev-companion'], false)).toBe('ignored');
     expect(perfDevSwitch(['x'], false)).toBe('off');
-    expect(PERF_DEV_IGNORED).toBe('[companion] perf switch ignored: no --user-data-dir');
+    expect(PERF_DEV_IGNORED).toBe('[companion] perf switch ignored: no temp profile');
   });
 });
 

@@ -5,7 +5,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { DevSignal } from '../../../src/core/dev/signals.ts';
 import type { GitCi, RepoPick } from '../../../src/main/companion/git-ci.ts';
-import { PERF_HOOK_BURST, perfCiWatch, startPerfDevCompanion } from '../../../src/main/companion/perf-companion.ts';
+import {
+  PERF_HOOK_BURST,
+  perfCiWatch,
+  type PerfDevSettings,
+  perfDevSettings,
+  startPerfDevCompanion,
+} from '../../../src/main/companion/perf-companion.ts';
 import { PERF_DEV_LOG } from '../../../src/main/companion/perf-switch.ts';
 import { DEFAULT_SETTINGS, type Settings } from '../../../src/main/storage/settings.ts';
 import { HOOK_EVENTS } from '../../../src/shared/hooks.ts';
@@ -78,23 +84,21 @@ describe('startPerfDevCompanion', () => {
 });
 
 describe('perfCiWatch', () => {
-  const store = (): { get: () => Settings; set: (change: Partial<Settings>) => void; current: () => Settings } => {
-    let current = DEFAULT_SETTINGS;
-    return {
-      get: () => current,
-      set: (change) => {
-        current = { ...current, ...change };
-      },
-      current: () => current,
-    };
-  };
-  const fakeCi = (pick: RepoPick | Error): Pick<GitCi, 'pickRepo' | 'sync'> & { syncs: number; picked: string[] } => {
+  /** The real store as a perf run sees it: read only (no `set` to call). */
+  const realStore = (): { get: () => Settings } => ({ get: () => DEFAULT_SETTINGS });
+  const fakeCi = (
+    pick: RepoPick | Error,
+    settings?: PerfDevSettings,
+  ): Pick<GitCi, 'pickRepo' | 'sync'> & { syncs: number; picked: string[] } => {
     const ci = {
       syncs: 0,
       picked: [] as string[],
       pickRepo: (path: string) => {
         ci.picked.push(path);
-        return pick instanceof Error ? Promise.reject(pick) : Promise.resolve(pick);
+        if (pick instanceof Error) return Promise.reject(pick);
+        // Like the real pick: the confirmed repo is stored through the settings the watcher was built with.
+        if (pick.ok) settings?.set({ dev: { ...settings.get().dev, repo: pick.repo } });
+        return Promise.resolve(pick);
       },
       sync: () => {
         ci.syncs += 1;
@@ -102,32 +106,75 @@ describe('perfCiWatch', () => {
     };
     return ci;
   };
+  const REPO = { path: 'C:\\src\\repo', slug: 'owner/repo' };
 
-  it('a picked repo turns dev.ci on and syncs the watcher', async () => {
-    const settings = store();
-    const ci = fakeCi({ ok: true, repo: { path: 'C:\\src\\repo', slug: 'owner/repo' } });
+  it('a picked repo turns dev.ci on in memory and syncs the watcher; the real store is never written', async () => {
+    const real = realStore();
+    const settings = perfDevSettings(real);
+    const ci = fakeCi({ ok: true, repo: REPO }, settings);
     const lines: string[] = [];
-    await perfCiWatch('C:\\src\\repo', { gitCi: ci, settings, log: (l) => lines.push(l) });
+    await perfCiWatch('C:\\src\\repo', { gitCi: ci, settings, closed: () => false, log: (l) => lines.push(l) });
     expect(ci.picked).toEqual(['C:\\src\\repo']);
-    expect(settings.current().dev.ci).toBe(true);
+    expect(settings.get().dev).toMatchObject({ ci: true, repo: REPO });
+    expect(real.get().dev).toMatchObject({ ci: false, repo: null });
     expect(ci.syncs).toBe(1);
     expect(lines).toEqual([PERF_DEV_LOG.ciWatching]);
   });
 
+  it('perfDevSettings reads the real store through and keeps every write in memory', () => {
+    let stored = DEFAULT_SETTINGS;
+    const real = { get: () => stored };
+    const settings = perfDevSettings(real);
+    expect(settings.memoryOnly).toBe(true);
+    expect(settings.get()).toBe(stored);
+    settings.set({ dev: { ...settings.get().dev, ci: true } });
+    expect(settings.get().dev.ci).toBe(true);
+    expect(stored.dev.ci).toBe(false);
+    // Other settings still read through.
+    stored = { ...stored, ai: { ...stored.ai, dailyTokenBudget: 60_000 } };
+    expect(settings.get().ai.dailyTokenBudget).toBe(60_000);
+    expect(settings.get().dev.ci).toBe(true);
+  });
+
+  it('a quit while the pick runs: no state write, no sync, no log', async () => {
+    const settings = perfDevSettings(realStore());
+    let closed = false;
+    let answer: (pick: RepoPick) => void = () => undefined;
+    const ci = {
+      syncs: 0,
+      pickRepo: () =>
+        new Promise<RepoPick>((resolve) => {
+          answer = resolve;
+        }),
+      sync: () => {
+        ci.syncs += 1;
+      },
+    };
+    const lines: string[] = [];
+    const done = perfCiWatch('C:\\src\\repo', { gitCi: ci, settings, closed: () => closed, log: (l) => lines.push(l) });
+    closed = true;
+    answer({ ok: true, repo: REPO });
+    await done;
+    expect(settings.get().dev.ci).toBe(false);
+    expect(ci.syncs).toBe(0);
+    expect(lines).toEqual([]);
+  });
+
   it('a refused or failed pick, or no runner, leaves CI off and logs the failure with its code', async () => {
-    const settings = store();
+    const settings = perfDevSettings(realStore());
     const lines: string[] = [];
     const log = (l: string): number => lines.push(l);
+    const closed = (): boolean => false;
     const refused = fakeCi({ ok: false, code: 'not-authed' });
-    await perfCiWatch('C:\\src\\repo', { gitCi: refused, settings, log });
-    await perfCiWatch('C:\\src\\repo', { gitCi: fakeCi(new Error('boom')), settings, log });
-    await perfCiWatch('C:\\src\\repo', { gitCi: undefined, settings, log });
+    await perfCiWatch('C:\\src\\repo', { gitCi: refused, settings, closed, log });
+    await perfCiWatch('C:\\src\\repo', { gitCi: fakeCi(new Error('boom')), settings, closed, log });
+    await perfCiWatch('C:\\src\\repo', { gitCi: undefined, settings, closed, log });
     expect(lines).toEqual([
       `${PERF_DEV_LOG.ciFailed}: not-authed`,
       `${PERF_DEV_LOG.ciFailed}: failed`,
       `${PERF_DEV_LOG.ciFailed}: no runner`,
     ]);
-    expect(settings.current().dev.ci).toBe(false);
+    expect(settings.get().dev.ci).toBe(false);
     expect(refused.syncs).toBe(0);
   });
 });

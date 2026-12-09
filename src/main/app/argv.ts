@@ -31,6 +31,33 @@ export function userDataDirArg(argv: readonly string[]): UserDataDirArg {
   return { kind: 'dir', dir: win32.resolve(value) };
 }
 
+/** A path as compared for «same folder»: resolved, no trailing separator, case-folded (Windows paths). */
+const pathKey = (path: string): string =>
+  win32
+    .resolve(path)
+    .replace(/[\/]+$/u, '')
+    .toLowerCase();
+
+/**
+ * Whether `--user-data-dir` names a temp profile (M4-24 security review): a `dir` that is not the default profile
+ * (`defaultDir` = `appData` + the app name; Electron has already applied the switch to `app.getPath('userData')`, so
+ * that value cannot be the default). Compared as given and through `real` (a `realpath`, null when it fails): an 8.3
+ * name or a junction onto the real profile is the real profile. The perf switches run only on a temp profile.
+ */
+export function isTempProfile(
+  arg: UserDataDirArg,
+  defaultDir: string,
+  real: (path: string) => string | null = () => null,
+): boolean {
+  if (arg.kind !== 'dir') return false;
+  const forms = (path: string): string[] => {
+    const resolved = real(path);
+    return resolved === null ? [pathKey(path)] : [pathKey(path), pathKey(resolved)];
+  };
+  const defaults = new Set(forms(defaultDir));
+  return !forms(arg.dir).some((form) => defaults.has(form));
+}
+
 /** Largest seed `--perf-seed` takes (the fresh seed's range, `randomInt(0, 2 ** 31)`). */
 export const SEED_MAX = 2 ** 31 - 1;
 

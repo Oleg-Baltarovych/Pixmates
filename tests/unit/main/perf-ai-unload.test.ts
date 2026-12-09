@@ -47,11 +47,11 @@ describe('perfAiSwitch (temp-profile gate)', () => {
     expect(perfAiSwitch(['x', '--perf-ai-load', '--perf-ai-unload'], true)).toBe('load');
     expect(perfAiSwitch(['x'], true)).toBe('off');
   });
-  it('without --user-data-dir either switch is ignored (a fixed log line), and no switch is just off', () => {
+  it('without a temp profile either switch is ignored (a fixed log line), and no switch is just off', () => {
     expect(perfAiSwitch(['x', '--perf-ai-load'], false)).toBe('ignored');
     expect(perfAiSwitch(['x', '--perf-ai-unload'], false)).toBe('ignored');
     expect(perfAiSwitch(['x', '--perf-ai-unload=1'], false)).toBe('off');
-    expect(PERF_SWITCH_IGNORED).toBe('[ai] perf switch ignored: no --user-data-dir');
+    expect(PERF_SWITCH_IGNORED).toBe('[ai] perf switch ignored: no temp profile');
   });
 });
 

@@ -1,6 +1,7 @@
 // Main process entry (plan M0-02…07): single instance, app-wide hardening, the three windows, typed IPC,
 // the stage overlay with its core, tray and the global toggle hotkey.
 import { randomInt, randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   app,
@@ -41,7 +42,7 @@ import { createCompanionServer } from './companion/lifecycle.ts';
 import { mcpRoute } from './companion/mcp-route.ts';
 import { createNotices, type Notices } from './companion/notices.ts';
 import { createPendingQuotes } from './companion/pending-quotes.ts';
-import { perfCiWatch, startPerfDevCompanion } from './companion/perf-companion.ts';
+import { perfCiWatch, perfDevSettings, startPerfDevCompanion } from './companion/perf-companion.ts';
 import { PERF_DEV_IGNORED, perfDevCiRepo, perfDevSwitch } from './companion/perf-switch.ts';
 import { startPerfAiUnload } from './ai-host/perf-unload.ts';
 import { registerAiSettingsIpc } from './ai-host/settings-ipc.ts';
@@ -51,7 +52,7 @@ import { createExternalOpener } from './app/external.ts';
 import { registerOpenLinkIpc } from './app/open-link-ipc.ts';
 import { tzOffsetMin } from './app/time.ts';
 import { createToolHost } from './ai-host/tools.ts';
-import { argValue as argOf, perfSeedArg, userDataDirArg } from './app/argv.ts';
+import { argValue as argOf, isTempProfile, perfSeedArg, userDataDirArg } from './app/argv.ts';
 import { devSurfaces } from './app/dev-build.ts';
 import { isDebugLaunch } from './app/launch-guard.ts';
 import { registerLifecycle, settledWithin } from './app/lifecycle.ts';
@@ -105,6 +106,15 @@ function main(): void {
   // Read from argv: after `pnpm dev --` Chromium does not parse it as a switch at all. A production switch (perf uses
   // it); only a drive-letter absolute path counts (app/argv.ts, rules/security.md).
   const userDataDir = userDataDirArg(process.argv);
+  // The perf switches run only on a temp profile (M4-24 security review): a `--user-data-dir` that is not the default
+  // profile. Electron has already applied the switch to `getPath('userData')`, so the default is `appData` + the name.
+  const tempProfile = isTempProfile(userDataDir, join(app.getPath('appData'), app.getName()), (path) => {
+    try {
+      return realpathSync.native(path);
+    } catch {
+      return null;
+    }
+  });
   if (userDataDir.kind === 'dir') app.setPath('userData', userDataDir.dir);
   else if (userDataDir.kind === 'ignored') console.warn(`[app] --user-data-dir ignored: ${userDataDir.reason}`);
   if (!app.requestSingleInstanceLock()) {
@@ -710,8 +720,8 @@ function main(): void {
       // AI-loaded memory and CPU can be measured. The chat (M2-18) starts its worker lazily instead.
       // `pnpm perf --ai-unload` (M2-28): the same open bubble, but the chat's own worker loaded, then closed and left
       // to the product timers (window destroy, idle unload) — the check that unload returns the app to idle.
-      // Both are production switches honoured only with a temp profile (`--user-data-dir`, rules/security.md).
-      const perfSwitch = perfAiSwitch(process.argv, userDataDir.kind === 'dir');
+      // Both are production switches honoured only with a temp profile (`tempProfile`, rules/security.md).
+      const perfSwitch = perfAiSwitch(process.argv, tempProfile);
       if (perfSwitch === 'ignored') console.warn(PERF_SWITCH_IGNORED);
       const perfAiLoad = perfSwitch === 'load';
       const perfAiUnload = perfSwitch === 'unload';
@@ -770,12 +780,21 @@ function main(): void {
       // the app's own folder (never the repo). A runner that cannot be built (a non drive-absolute install path) leaves
       // the feature off rather than failing the launch.
       // Assigned only once `sync` / `presence` went through (`startGitCi` closes a half-started one).
+      // `--perf-dev-companion` (M4-01 spike, M4-23 `pnpm perf --dev`): its own loopback listener (per-run token) up, one
+      // hook burst into the stage, then one MCP call to itself that loads the SDK chunk, so «listening», «after the
+      // burst» and «after the first MCP call» can be measured on the packaged build; `--perf-dev-ci-repo=` also picks
+      // that repo and turns the real watcher on, over `perfDevSettings` (memory only: the pick and `dev.ci` never reach
+      // the settings file). A production switch honoured only with a temp profile (rules/security.md).
+      const perfDevRun = perfDevSwitch(process.argv, tempProfile);
+      if (perfDevRun === 'ignored') console.warn(PERF_DEV_IGNORED);
+      const perfCiRepo = perfDevRun === 'run' ? perfDevCiRepo(process.argv) : undefined;
+      const perfCiSettings = perfCiRepo === undefined ? undefined : perfDevSettings(settings);
       const core = stage.core;
       gitCi = startGitCi(
         () =>
           createGitCi({
             runner: createExecRunner({ env: process.env, cwd: dirname(process.execPath), log }),
-            settings,
+            settings: perfCiSettings ?? settings,
             now: clock,
             signal: (signal) => {
               stage.devEvent(signal);
@@ -789,13 +808,6 @@ function main(): void {
       );
       if (gitCi === undefined) log('[companion] git/CI runner unavailable');
       const ci = gitCi;
-      // `--perf-dev-companion` (M4-01 spike, M4-23 `pnpm perf --dev`): its own loopback listener (per-run token) up, one
-      // hook burst into the stage, then one MCP call to itself that loads the SDK chunk, so «listening», «after the
-      // burst» and «after the first MCP call» can be measured on the packaged build; `--perf-dev-ci-repo=` also picks
-      // that repo and turns the real watcher on. A production switch honoured only with a temp profile
-      // (rules/security.md).
-      const perfDevRun = perfDevSwitch(process.argv, userDataDir.kind === 'dir');
-      if (perfDevRun === 'ignored') console.warn(PERF_DEV_IGNORED);
       const perfLog = (line: string): void => {
         console.log(line);
       };
@@ -806,12 +818,24 @@ function main(): void {
               log: perfLog,
               onSignal: (signal) => {
                 stage.devEvent(signal);
+                // As a real hook would: the burst keeps the watcher's active cadence (temp profile only, and with
+                // `--perf-dev-ci-repo=` the watcher is the perf run's own, over `perfDevSettings`).
                 ci?.agent();
               },
             })
           : undefined;
-      const perfCiRepo = perfDevRun === 'run' ? perfDevCiRepo(process.argv) : undefined;
-      if (perfCiRepo !== undefined) void perfCiWatch(perfCiRepo, { gitCi: ci, settings, log: perfLog });
+      // Kept (never rejects) for the quit's bounded wait; the quit sets `perfCiClosed` first, so a pick that ends after
+      // it writes, syncs and logs nothing.
+      let perfCiClosed = false;
+      const perfCi =
+        perfCiRepo === undefined || perfCiSettings === undefined
+          ? undefined
+          : perfCiWatch(perfCiRepo, {
+              gitCi: ci,
+              settings: perfCiSettings,
+              closed: () => perfCiClosed,
+              log: perfLog,
+            });
       const quotes = createPendingQuotes();
       notices = createNotices({
         enabled: () => scenarioNotices || settings.get().dev.notices,
@@ -921,6 +945,7 @@ function main(): void {
         perfUnload?.dispose();
         perfChat?.dispose();
         void perfDev?.dispose();
+        perfCiClosed = true;
         screen.removeListener('display-metrics-changed', onDisplayChanged);
         screen.removeListener('display-added', onDisplayChanged);
         screen.removeListener('display-removed', onDisplayChanged);
@@ -934,8 +959,9 @@ function main(): void {
         // The watcher's timer and any running git / gh child end here (the runner kills its children).
         ci?.close();
         // The quit waits for the listener (and any MCP call already past its body read) before `beforeQuit` closes the
-        // DB, so a `get_handoff` in flight never meets a closed DB; bounded, so a hung close cannot hold the quit.
-        return settledWithin(companion.close(), LOCAL_SERVER_CLOSE_MAX_MS).then((result) => {
+        // DB, so a `get_handoff` in flight never meets a closed DB; bounded, so a hung close cannot hold the quit. A perf
+        // CI pick still running (its git / gh children were just killed) is waited for in the same bound.
+        return settledWithin(Promise.all([companion.close(), perfCi]), LOCAL_SERVER_CLOSE_MAX_MS).then((result) => {
           if (result === 'timed-out') log('[companion] close timed out');
         });
       };

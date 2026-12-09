@@ -6,12 +6,13 @@
 // and «after the first MCP call» can be measured on the real build. A production switch honoured only with a temp
 // profile (like the AI perf switches, rules/security.md; gate: `perf-switch.ts`); the token is random per run, in
 // memory only, never logged. The self calls use `node:http` (already loaded by the listener), not `fetch`, so the
-// client side adds no module. `perfCiWatch` (with `--perf-dev-ci-repo=`) picks a repo and turns the real watcher on.
+// client side adds no module. `perfCiWatch` (with `--perf-dev-ci-repo=`) picks a repo and turns the real watcher on,
+// over `perfDevSettings`: the watcher's `dev.repo` / `dev.ci` live in memory only, never in the settings file (M4-24).
 import { randomBytes } from 'node:crypto';
 import { request } from 'node:http';
 import { LOCAL_SERVER, PERF_DEV_HOOK_BURST_MS, PERF_DEV_MCP_CALL_MS } from '../../content/dev.ts';
 import type { DevSignal } from '../../core/dev/signals.ts';
-import type { SettingsStore } from '../storage/settings.ts';
+import type { Settings, SettingsStore } from '../storage/settings.ts';
 import type { GitCi } from './git-ci.ts';
 import { createHookSink } from './hook-signals.ts';
 import { createHookRoutes } from './hooks-route.ts';
@@ -176,20 +177,47 @@ export function startPerfDevCompanion({
   };
 }
 
+/** The settings a perf CI watch runs on: the store read through, every write kept in memory (`memoryOnly`). */
+export interface PerfDevSettings extends Pick<SettingsStore, 'get' | 'set'> {
+  readonly memoryOnly: true;
+}
+
+/**
+ * `--perf-dev-ci-repo=` (M4-24 security review): the watcher and `perfCiWatch` get this view instead of the store, so a
+ * perf run's repo pick and `dev.ci` never reach the settings file, whatever profile it runs on. Reads go to `base`
+ * with the last written `dev` over them; any write is kept in memory (the watcher writes only `dev`).
+ */
+export function perfDevSettings(base: Pick<SettingsStore, 'get'>): PerfDevSettings {
+  let dev: Settings['dev'] | null = null;
+  return {
+    memoryOnly: true,
+    get() {
+      const current = base.get();
+      return dev === null ? current : { ...current, dev };
+    },
+    set(change) {
+      if (change.dev !== undefined) dev = change.dev;
+    },
+  };
+}
+
 /**
  * `--perf-dev-ci-repo=<path>`: picks the folder like the settings (`pickRepo`: repo guard, `origin`, `gh repo view`),
- * then turns `dev.ci` on in the temp profile's settings so the real watcher polls. Logs `ciWatching`, or `ciFailed`
- * plus the pick's code (a fixed enum).
+ * then turns `dev.ci` on in `perfDevSettings` (memory only) so the real watcher polls. Logs `ciWatching`, or
+ * `ciFailed` plus the pick's code (a fixed enum). After a quit (`closed`) it writes, syncs and logs nothing. Never
+ * rejects (the caller keeps the promise).
  */
 export async function perfCiWatch(
   path: string,
   {
     gitCi,
     settings,
+    closed,
     log,
   }: {
     readonly gitCi: Pick<GitCi, 'pickRepo' | 'sync'> | undefined;
-    readonly settings: Pick<SettingsStore, 'get' | 'set'>;
+    readonly settings: PerfDevSettings;
+    readonly closed: () => boolean;
     readonly log: (line: string) => void;
   },
 ): Promise<void> {
@@ -198,11 +226,17 @@ export async function perfCiWatch(
     return;
   }
   const picked = await gitCi.pickRepo(path).catch(() => ({ ok: false, code: 'failed' }) as const);
+  if (closed()) return;
   if (!picked.ok) {
     log(`${PERF_DEV_LOG.ciFailed}: ${picked.code}`);
     return;
   }
-  settings.set({ dev: { ...settings.get().dev, ci: true } });
-  gitCi.sync();
+  try {
+    settings.set({ dev: { ...settings.get().dev, ci: true } });
+    gitCi.sync();
+  } catch {
+    log(`${PERF_DEV_LOG.ciFailed}: failed`);
+    return;
+  }
   log(PERF_DEV_LOG.ciWatching);
 }

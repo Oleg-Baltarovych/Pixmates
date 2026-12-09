@@ -1,10 +1,10 @@
 // The production perf switch `--perf-dev-companion` (M4-01, M4-23) is honoured only with a temp profile
-// (`--user-data-dir`, which `pnpm perf` always passes): on the real profile it would open a loopback listener and call
-// it (rules/security.md). Pure, like `ai-host/perf-switch.ts`. `--perf-dev-ci-repo=<path>` (M4-23, `pnpm perf --dev
+// (a `--user-data-dir` other than the default profile, `app/argv.ts` `isTempProfile`; `pnpm perf` always passes one):
+// on the real profile it would open a loopback listener and call it (rules/security.md). Pure, like `ai-host/perf-switch.ts`. `--perf-dev-ci-repo=<path>` (M4-23, `pnpm perf --dev
 // --ci-repo=`) adds the git/CI watcher on that folder; it counts only with the switch itself.
 
 /** Logged once when the switch is given without `--user-data-dir` (fixed text, nothing from argv). */
-export const PERF_DEV_IGNORED = '[companion] perf switch ignored: no --user-data-dir';
+export const PERF_DEV_IGNORED = '[companion] perf switch ignored: no temp profile';
 
 /**
  * The fixed lines `perf-companion.ts` logs; `pnpm perf --dev` marks its phases on the first three and fails the run on
