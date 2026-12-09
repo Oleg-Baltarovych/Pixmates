@@ -869,13 +869,32 @@ ol.list {
   white-space: pre-wrap;
 }
 
-/* The notice bubble: the card under the header, the rest of the short window scrolls. */
+/* The notice bubble (M4-24): the window fits the card (the page measures it, main clamps it); the bubble sits at the
+   window's bottom, so a window taller than the card (before the first measure, or at the minimum) leaves only
+   transparent room above it. Past the cap the main text is line-clamped (`.clamped`); the notice never scrolls. */
+.noticeRoot {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.noticeRoot .bubble {
+  flex: none;
+  height: auto;
+  max-height: 100%;
+}
+
 .noticeBody {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden;
   padding: var(--sp-3) var(--sp-4) var(--sp-4);
-  scrollbar-width: thin;
+}
+
+.clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 /* --- handoff card (M4-18; UI-GUIDE §3 card recipe inside the log) --- */

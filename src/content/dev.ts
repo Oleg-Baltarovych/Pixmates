@@ -322,8 +322,14 @@ export const DEV_SLOT_TTL_MS = 6 * 60 * MIN;
 export const DEV_SLOT_MINT_RATE = { burst: 2 * DEV_SLOTS_MAX, perMin: DEV_SLOTS_MAX } as const satisfies RateLimit;
 /** Longest slot id main may mint (the core refuses a longer one). */
 export const DEV_SLOT_ID_MAX = 64;
-/** How long a notice stays over the character unless hovered / focused. */
+/**
+ * How long a notice stays over the character unless hovered / focused: `NOTICE_SHOW_MS`, plus `NOTICE_READ_MS_PER_CHAR`
+ * for each character of its text (M4-24: a long quote gets time to be read), at most `NOTICE_SHOW_MAX_MS`.
+ */
 export const NOTICE_SHOW_MS = 8 * SEC;
+/** ≈ 15 characters a second: a slow, careful reading pace for a second language. */
+export const NOTICE_READ_MS_PER_CHAR = 65;
+export const NOTICE_SHOW_MAX_MS = 25 * SEC;
 /**
  * Longest a notice bubble stays after main last showed a notice, held or not (M4-24): a page that never releases
  * `chat:notice-hold` cannot keep it over the desktop. Long enough to read a notice while hovering it.

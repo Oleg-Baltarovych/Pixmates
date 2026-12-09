@@ -9,9 +9,10 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { app, nativeTheme, type BrowserWindow } from 'electron';
 import type { Translate } from '../../i18n/translator.ts';
-import { BUBBLE_CHIPS, type ChatState, type PayloadOf } from '../../shared/ipc.ts';
+import { BUBBLE_CHIPS, IPC, type ChatState, type PayloadOf } from '../../shared/ipc.ts';
 import { CHANNEL } from '../../shared/ipc-channels.ts';
 import { CHAT_BUBBLE, CHAT_NOTICE } from '../../content/chat.ts';
+import { MCP_SAY_MAX } from '../../content/dev.ts';
 import { bubblePlacement } from '../chat/placement.ts';
 import { sendEvent } from '../ipc/handle.ts';
 import type { Rect } from '../menu/placement.ts';
@@ -49,7 +50,10 @@ interface Shot {
   readonly stream?: readonly Stream[];
   /** Dev notices pushed after the state (M4-17). */
   readonly notices?: readonly PayloadOf<'chat:notice'>[];
-  /** The notice bubble: the shorter window (`CHAT_NOTICE.heightDip`) in `notice` mode. */
+  /**
+   * The notice bubble in `notice` mode: opened at `CHAT_NOTICE.maxDip`, then fitted to the page's `chat:notice-size`
+   * (clamped like main does) — the real measure, so the shot shows the fitted window.
+   */
   readonly noticeMode?: boolean;
   /** Pushed last, in this order (M4-18: turns, notices and handoff cards interleaved in time). */
   readonly sequence?: readonly Push[];
@@ -107,6 +111,27 @@ function pressTransfer(win: BrowserWindow): void {
  */
 const SCROLL_DELTA_Y = -4000;
 const SCROLL_AT_Y = 0.15;
+
+/**
+ * The notice shots' stand-in for main's `noticeSize` (the router refuses this window as an unknown sender): the page's
+ * measure, parsed with the channel's schema and clamped like `ChatController.noticeSize`, refits the window (× zoom).
+ */
+function fitNotice(win: BrowserWindow, frame: Rect, area: Rect, zoom: number): void {
+  const schema = IPC[CHANNEL.chatNoticeSize].request;
+  win.webContents.ipc.on(CHANNEL.chatNoticeSize, (_event, payload: unknown) => {
+    const parsed = schema.safeParse(payload);
+    if (!parsed.success || win.isDestroyed()) return;
+    const height = Math.min(Math.max(parsed.data.heightDip, CHAT_NOTICE.minDip), CHAT_NOTICE.maxDip);
+    const { bounds } = bubblePlacement(frame, area, height);
+    const tall = Math.round(bounds.height * zoom);
+    win.setBounds({
+      ...bounds,
+      width: Math.round(bounds.width * zoom),
+      height: tall,
+      y: bounds.y + bounds.height - tall,
+    });
+  });
+}
 
 function scrollToEnd(win: BrowserWindow): void {
   const [width = 0, height = 0] = win.getContentSize();
@@ -265,6 +290,37 @@ function shots(t: Translate): readonly Shot[] {
           notice: { kind: 'quote', text: 'Тести зелені. Можна мерджити, коли переглянеш дифф у src/main/chat.' },
         },
       ],
+    },
+    {
+      // M4-24: a quote past the cap: the window stops at `CHAT_NOTICE.maxDip`, the quote is line-clamped, no scroll.
+      name: 'notice-tall',
+      character: 'left',
+      noticeMode: true,
+      state: (s) => s,
+      notices: [
+        {
+          id: 'n10',
+          notice: {
+            kind: 'quote',
+            // `MCP_SAY_MAX` (280) characters: the longest quote an agent may send.
+            text: [
+              'Готово: переписав парсер журналу CI, тепер він читає лише хвіст логу і прибирає ANSI-коди.',
+              'Тести для ci-log-tail.ts зелені, покриття ядра 93 %. Лишилось переглянути дифф',
+              'у src/main/companion і вирішити, чи мерджити сьогодні, бо ще треба оновити CONTEXT.md.',
+            ]
+              .join(' ')
+              .slice(0, MCP_SAY_MAX),
+          },
+        },
+      ],
+    },
+    {
+      // M4-24: a red run whose workflow name could not be read: no «без назви» in quotes.
+      name: 'notice-ci-unnamed',
+      character: 'right',
+      noticeMode: true,
+      state: (s) => s,
+      notices: [{ id: 'n11', notice: { kind: 'ci-red', say: null, workflow: null, job: 'check', step: null } }],
     },
     {
       name: 'notice-ci',
@@ -496,7 +552,7 @@ export function captureChatForDev(deps: ChatCaptureDeps, dir: string): void {
           const placement = bubblePlacement(
             frame,
             area,
-            shot.noticeMode === true ? CHAT_NOTICE.heightDip : CHAT_BUBBLE.heightDip,
+            shot.noticeMode === true ? CHAT_NOTICE.maxDip : CHAT_BUBBLE.heightDip,
           );
           const base: ChatState = {
             status: { kind: 'enabled', disclosure: { kind: 'none' } },
@@ -518,6 +574,7 @@ export function captureChatForDev(deps: ChatCaptureDeps, dir: string): void {
               width: Math.round(bounds.width * zoom),
               height: Math.round(bounds.height * zoom),
             });
+            if (shot.noticeMode === true) fitNotice(win, frame, area, zoom);
             const targets = (role: string) => (role === 'chat' ? win.webContents : undefined);
             if (!sendEvent(targets, 'chat', CHANNEL.chatState, shot.state(base)))
               console.warn(`[dev] chat capture ${shot.name}: state refused`);

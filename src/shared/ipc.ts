@@ -651,6 +651,8 @@ const maskedSnippet = z
   );
 const ciName = z.string().min(1).max(CI_NAME_MAX).nullable();
 const draftId = z.uuid();
+/** The tallest notice measure the page may report (a sanity bound well past any card; main clamps to its cap). */
+const NOTICE_MEASURE_MAX = 4096;
 const handoffTitle = z.string().min(1).max(HANDOFF_TITLE_MAX);
 
 /**
@@ -1086,6 +1088,15 @@ export const IPC = {
    * `NOTICE_SHOW_MS` after the release. Ignored unless main shows a notice bubble.
    */
   [CHANNEL.chatNoticeHold]: { kind: 'send', request: z.object({ held: z.boolean() }).strict(), windows: ['chat'] },
+  /**
+   * The notice bubble's measured height (M4-24): the card's natural height in CSS px at zoom 1 (= DIP), sent on change.
+   * Main clamps it to `CHAT_NOTICE.minDip`..`maxDip` and resizes the window. Ignored unless main shows a notice bubble.
+   */
+  [CHANNEL.chatNoticeSize]: {
+    kind: 'send',
+    request: z.object({ heightDip: z.number().int().min(1).max(NOTICE_MEASURE_MAX) }).strict(),
+    windows: ['chat'],
+  },
   [CHANNEL.chatHandoff]: { kind: 'event', payload: chatHandoff, windows: ['chat'] },
   /** «Передати»: the draft becomes a `ready` queue row Claude Code can take (`get_handoff`). */
   [CHANNEL.chatHandoffTransfer]: {
@@ -1266,6 +1277,8 @@ export interface ChatApi {
   onNotice(listener: (payload: PayloadOf<'chat:notice'>) => void): () => void;
   /** The notice bubble is hovered / focused (`true`) or released (`false`); sent on change only. */
   noticeHold(held: boolean): void;
+  /** The notice bubble's measured height (DIP); main clamps it and fits the window. */
+  noticeSize(heightDip: number): void;
   onHandoff(listener: (payload: PayloadOf<'chat:handoff'>) => void): () => void;
 }
 

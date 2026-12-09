@@ -6,10 +6,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CHAT_KEEP_HIDDEN_MS, SAY_MAX } from '../../../src/content/ai.ts';
 import { CHAT_BUBBLE, CHAT_NOTICE } from '../../../src/content/chat.ts';
-import { NOTICE_HOLD_MAX_MS, NOTICE_SHOW_MS } from '../../../src/content/dev.ts';
+import {
+  NOTICE_HOLD_MAX_MS,
+  NOTICE_READ_MS_PER_CHAR,
+  NOTICE_SHOW_MAX_MS,
+  NOTICE_SHOW_MS,
+} from '../../../src/content/dev.ts';
 import {
   ChatController,
   handoffEventOf,
+  noticeShowMs,
   type ChatTurnsPort,
   type ChatWindowHooks,
 } from '../../../src/main/chat/controller.ts';
@@ -477,13 +483,15 @@ describe('ChatController dev companion (M4-16)', () => {
 
 describe('ChatController dev notices (M4-17)', () => {
   const QUOTE = { kind: 'quote', text: 'Тести зелені.' } as const;
+  /** The quote's read time (`noticeShowMs`). */
+  const SHOW = noticeShowMs(QUOTE);
 
-  it('bubble closed: the notice window is created at the notice height and shown without focus, holding no worker', () => {
+  it('bubble closed: the notice window is created at the notice cap and shown without focus, holding no worker', () => {
     const h = harness();
     h.controller.showNotice('n1', QUOTE);
     expect(h.window.create).toHaveBeenCalledTimes(1);
     const bounds = h.window.create.mock.calls[0]?.[0] as { height: number };
-    expect(bounds.height).toBe(CHAT_NOTICE.heightDip);
+    expect(bounds.height).toBe(CHAT_NOTICE.maxDip);
     h.load();
     expect(h.window.showInactive).toHaveBeenCalledTimes(1);
     expect(h.window.show).not.toHaveBeenCalled();
@@ -495,11 +503,11 @@ describe('ChatController dev notices (M4-17)', () => {
     expect(h.controller.getState().mode).toBe('notice');
   });
 
-  it('hides after NOTICE_SHOW_MS, then the window goes after CHAT_KEEP_HIDDEN_MS', () => {
+  it('hides after the read time, then the window goes after CHAT_KEEP_HIDDEN_MS', () => {
     const h = harness();
     h.controller.showNotice('n1', QUOTE);
     h.load();
-    vi.advanceTimersByTime(NOTICE_SHOW_MS - 1);
+    vi.advanceTimersByTime(SHOW - 1);
     expect(h.window.hide).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(h.window.hide).toHaveBeenCalledTimes(1);
@@ -509,25 +517,25 @@ describe('ChatController dev notices (M4-17)', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('hovered / focused keeps it; the release starts a fresh NOTICE_SHOW_MS', () => {
+  it('hovered / focused keeps it; the release starts a fresh read time', () => {
     const h = harness();
     h.controller.showNotice('n1', QUOTE);
     h.load();
-    vi.advanceTimersByTime(NOTICE_SHOW_MS - 100);
+    vi.advanceTimersByTime(SHOW - 100);
     h.controller.noticeHold(true);
-    vi.advanceTimersByTime(NOTICE_SHOW_MS * 5);
+    vi.advanceTimersByTime(SHOW * 3);
     expect(h.window.hide).not.toHaveBeenCalled();
     // Only the hold cap is left.
     expect(vi.getTimerCount()).toBe(1);
     h.controller.noticeHold(false);
-    vi.advanceTimersByTime(NOTICE_SHOW_MS - 1);
+    vi.advanceTimersByTime(SHOW - 1);
     expect(h.window.hide).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(h.window.hide).toHaveBeenCalledTimes(1);
   });
 
   it('a page that never releases its hold: closed after NOTICE_HOLD_MAX_MS anyway (M4-24)', () => {
-    expect(NOTICE_HOLD_MAX_MS).toBeGreaterThan(NOTICE_SHOW_MS);
+    expect(NOTICE_HOLD_MAX_MS).toBeGreaterThan(SHOW);
     const h = harness();
     h.controller.showNotice('n1', QUOTE);
     h.load();
@@ -575,12 +583,13 @@ describe('ChatController dev notices (M4-17)', () => {
     const h = harness();
     h.controller.showNotice('n1', QUOTE);
     h.load();
-    vi.advanceTimersByTime(NOTICE_SHOW_MS - 100);
-    h.controller.showNotice('n2', { kind: 'line', say: 'CI знову зелений.' });
+    vi.advanceTimersByTime(SHOW - 100);
+    const line = { kind: 'line', say: 'CI знову зелений.' } as const;
+    h.controller.showNotice('n2', line);
     expect(h.window.create).toHaveBeenCalledTimes(1);
     expect(h.window.showInactive).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(2);
-    vi.advanceTimersByTime(NOTICE_SHOW_MS - 1);
+    vi.advanceTimersByTime(noticeShowMs(line) - 1);
     expect(h.window.hide).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(h.window.hide).toHaveBeenCalledTimes(1);
@@ -597,7 +606,7 @@ describe('ChatController dev notices (M4-17)', () => {
     h.controller.showNotice('n2', QUOTE);
     expect(h.window.create).toHaveBeenCalledTimes(1);
     expect(h.window.showInactive).toHaveBeenCalledTimes(2);
-    vi.advanceTimersByTime(NOTICE_SHOW_MS);
+    vi.advanceTimersByTime(SHOW);
     expect(h.window.hide).toHaveBeenCalledTimes(2);
   });
 
@@ -620,7 +629,7 @@ describe('ChatController dev notices (M4-17)', () => {
     expect(h.window.showInactive).not.toHaveBeenCalled();
     expect(h.window.show).not.toHaveBeenCalled();
     expect(h.window.create).toHaveBeenCalledTimes(1);
-    vi.advanceTimersByTime(NOTICE_SHOW_MS * 2);
+    vi.advanceTimersByTime(SHOW * 2);
     expect(h.window.hide).not.toHaveBeenCalled();
     expect(h.controller.getState().mode).toBe('chat');
   });
@@ -636,7 +645,7 @@ describe('ChatController dev notices (M4-17)', () => {
     expect(h.window.show).toHaveBeenCalledTimes(1);
     expect(h.holdWorker).toHaveBeenCalledWith(true);
     expect(h.states().at(-1)).toMatchObject({ mode: 'chat' });
-    vi.advanceTimersByTime(NOTICE_SHOW_MS * 2);
+    vi.advanceTimersByTime(SHOW * 2);
     expect(h.window.hide).not.toHaveBeenCalled();
     // The hold report of a chat bubble changes nothing.
     h.controller.noticeHold(false);
@@ -698,7 +707,7 @@ describe('ChatController dev notices (M4-17)', () => {
     h.controller.sync();
     expect(h.window.place).toHaveBeenCalledOnce();
     const placed = h.window.place.mock.calls[0]?.[0] as { height: number; x: number };
-    expect(placed.height).toBe(CHAT_NOTICE.heightDip);
+    expect(placed.height).toBe(CHAT_NOTICE.maxDip);
     expect(placed.x).toBeLessThan(1750);
     expect(h.states().at(-1)).toMatchObject({ mode: 'notice', side: 'left' });
     // No chat session: the core is not asked to face anything.
@@ -714,5 +723,75 @@ describe('ChatController dev notices (M4-17)', () => {
     expect(vi.getTimerCount()).toBe(0);
     h.controller.showNotice('n2', QUOTE);
     expect(h.window.create).toHaveBeenCalledTimes(2);
+  });
+
+  it('fits the page measure (M4-24): clamped to minDip..maxDip, bottom kept at the feet; kept while it follows', () => {
+    const h = harness();
+    h.controller.showNotice('n1', QUOTE);
+    h.load();
+    const feet = 900 + 132;
+    const last = (): { y: number; height: number } => h.window.place.mock.calls.at(-1)?.[0] as never;
+    h.controller.noticeSize(150);
+    expect(last()).toMatchObject({ height: 150, y: feet - 150 });
+    h.controller.noticeSize(20);
+    expect(last().height).toBe(CHAT_NOTICE.minDip);
+    h.controller.noticeSize(4000);
+    expect(last().height).toBe(CHAT_NOTICE.maxDip);
+    // A repeat moves nothing.
+    h.window.place.mockClear();
+    h.controller.noticeSize(4000);
+    expect(h.window.place).not.toHaveBeenCalled();
+    // Following the character keeps the fitted height.
+    h.controller.noticeSize(130);
+    h.stage.frame = { x: 600, y: 700, width: 136, height: 132 };
+    h.controller.sync();
+    expect(last()).toMatchObject({ height: 130, y: 700 + 132 - 130 });
+  });
+
+  it('a measure is ignored without a notice bubble (the chat keeps its size; none after dispose)', () => {
+    const h = harness();
+    h.controller.open();
+    h.load();
+    h.window.place.mockClear();
+    h.controller.noticeSize(120);
+    expect(h.window.place).not.toHaveBeenCalled();
+    const n = harness();
+    n.controller.showNotice('n1', QUOTE);
+    n.load();
+    n.controller.dispose();
+    n.window.place.mockClear();
+    n.controller.noticeSize(120);
+    expect(n.window.place).not.toHaveBeenCalled();
+  });
+
+  it('a new window opens at the cap again (its page has measured nothing yet)', () => {
+    const h = harness();
+    h.controller.showNotice('n1', QUOTE);
+    h.load();
+    h.controller.noticeSize(110);
+    h.controller.close();
+    vi.advanceTimersByTime(CHAT_KEEP_HIDDEN_MS);
+    expect(h.window.destroy).toHaveBeenCalledTimes(1);
+    h.controller.showNotice('n2', QUOTE);
+    const created = h.window.create.mock.calls.at(-1)?.[0] as { height: number };
+    expect(created.height).toBe(CHAT_NOTICE.maxDip);
+  });
+
+  it('read time scales with the text (M4-24): base + per character, capped', () => {
+    expect(noticeShowMs({ kind: 'quote', text: 'ab' })).toBe(NOTICE_SHOW_MS + 2 * NOTICE_READ_MS_PER_CHAR);
+    const long = { kind: 'quote', text: 'x'.repeat(2000) } as const;
+    expect(noticeShowMs(long)).toBe(NOTICE_SHOW_MAX_MS);
+    expect(NOTICE_SHOW_MAX_MS).toBeLessThan(NOTICE_HOLD_MAX_MS);
+    // The CI card counts its line and its names.
+    expect(noticeShowMs({ kind: 'ci-red', say: 'abc', workflow: 'CI', job: null, step: null })).toBe(
+      NOTICE_SHOW_MS + 'abc CI'.length * NOTICE_READ_MS_PER_CHAR,
+    );
+    const h = harness();
+    h.controller.showNotice('n1', long);
+    h.load();
+    vi.advanceTimersByTime(NOTICE_SHOW_MAX_MS - 1);
+    expect(h.window.hide).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(h.window.hide).toHaveBeenCalledTimes(1);
   });
 });

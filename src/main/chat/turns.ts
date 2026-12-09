@@ -27,6 +27,7 @@
 // - Dev tools (M4-15): the turn offers them per `dev.offer()` (`planTurn` `dev`); their calls run in the tool host.
 // - Body: one core `turn` event per phase (thinking → talking with the emotion → done with the action).
 // - `ai:test` probes go through the same worker (`probe` / `probe-result`), each with its own deadline.
+import { ciFactsText } from '../../i18n/ci-facts.ts';
 import {
   CLIPBOARD_MAX,
   CLIPBOARD_PRECUT,
@@ -282,18 +283,19 @@ export const CHIP_TEXT: Record<ChatChip, MessageKey> = {
  * The CI facts of a `ciRed` template (ADR 019 §4: plain UI text naming the job and step; the names are the watcher's
  * cleaned, capped text, and i18next inserts them as values, never as keys; the bubble renders the say as Markdown, so
  * each name is `escapeMarkdown`-ed: literal and still readable, M4-15 ai review): `chat.ci.red` without a job,
- * `chat.ci.redNamed` with one, `chat.ci.redNamedStep` with a job and a step. An unread workflow name reads
- * `chat.ci.unnamed`.
+ * `chat.ci.redNamed` with one, `chat.ci.redNamedStep` with a job and a step; an unread workflow name is left out
+ * (`chat.ci.redAnon*`, M4-24, `ciFactsText`).
  */
 export function ciRedFacts(
   t: (key: MessageKey, values?: MessageValues) => string,
   failure: Pick<CiFailureText, 'workflow' | 'job' | 'step'>,
 ): string {
-  const workflow = failure.workflow === null ? t('chat.ci.unnamed') : escapeMarkdown(failure.workflow);
-  if (failure.job === null) return t('chat.ci.red', { workflow });
-  const job = escapeMarkdown(failure.job);
-  if (failure.step === null) return t('chat.ci.redNamed', { workflow, job });
-  return t('chat.ci.redNamedStep', { workflow, job, step: escapeMarkdown(failure.step) });
+  const escaped = (name: string | null): string | null => (name === null ? null : escapeMarkdown(name));
+  return ciFactsText(t, {
+    workflow: escaped(failure.workflow),
+    job: escaped(failure.job),
+    step: escaped(failure.step),
+  });
 }
 
 const PLAN_CODE: Record<PlanMoment, EndCode> = {

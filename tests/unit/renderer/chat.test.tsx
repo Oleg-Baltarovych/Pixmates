@@ -90,6 +90,7 @@ function fakeApi(initial: ChatState | null = makeState()) {
       return () => noticeListeners.delete(listener);
     },
     noticeHold: record('notice-hold'),
+    noticeSize: record('notice-size'),
     onHandoff: (listener) => {
       handoffListeners.add(listener);
       return () => handoffListeners.delete(listener);
@@ -792,7 +793,8 @@ describe('chat bubble: dev notices (M4-17)', () => {
       inLog.getByText(t('chat.ci.redNamedStep', { workflow: 'CI', job: 'check', step: 'pnpm test' })),
     ).toBeTruthy();
     expect(inLog.getByText('Червоне!')).toBeTruthy();
-    expect(inLog.getByText(t('chat.ci.red', { workflow: t('chat.ci.unnamed') }))).toBeTruthy();
+    // An unread workflow name is left out, never «без назви» in quotes (M4-24).
+    expect(inLog.getByText(t('chat.ci.redAnon'))).toBeTruthy();
     expect(inLog.getByText(`Claude Code · ${t('chat.notice.notify.warn')}`)).toBeTruthy();
     expect(inLog.getByText('Потрібен дозвіл')).toBeTruthy();
     expect(inLog.getByText(t('chat.notice.handoffTaken', { title: 'Тести для notices' }))).toBeTruthy();
@@ -803,6 +805,84 @@ describe('chat bubble: dev notices (M4-17)', () => {
     expect(inLog.getAllByRole('group', { name: 'Сповіщення' })).toHaveLength(5);
     await h.user.click(screen.getByRole('button', { name: t('chat.new') }));
     expect(within(log()).queryAllByRole('group', { name: 'Сповіщення' })).toHaveLength(0);
+  });
+
+  it('notice mode: the status region is there before its card (so the card is announced), then filled', async () => {
+    const h = await setup(makeState({ mode: 'notice' }));
+    const status = screen.getByRole('status');
+    expect(status.textContent).toBe('');
+    h.pushNotice(QUOTE);
+    expect(screen.getByRole('status')).toBe(status);
+    expect(within(status).getByText(QUOTE.notice.text)).toBeTruthy();
+  });
+
+  it('notice mode: a window blur forgets the hover (released unless focused), so an old hover never sticks', async () => {
+    const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    const h = await setup(makeState({ mode: 'notice' }));
+    h.pushNotice(QUOTE);
+    const root = screen.getByRole('region', { name: 'Сповіщення' }).parentElement ?? document.body;
+    fireEvent.mouseEnter(root);
+    fireEvent.blur(window);
+    // A state push (main re-sided it) forgets it too: the focus report that follows says what holds now.
+    fireEvent.mouseEnter(root);
+    h.pushState(makeState({ mode: 'notice', side: 'left' }));
+    fireEvent.focus(window);
+    expect(h.named('notice-hold').map((c) => c[1])).toEqual([true, false, true, false]);
+    focused.mockRestore();
+  });
+
+  it('notice mode: the card is measured and its height reported to main (on change only); past the cap the main text is clamped', async () => {
+    const box = { bubble: 150, client: 80, scroll: 80, fit: 60 };
+    const height = (el: Element): number =>
+      el.tagName === 'SECTION' ? box.bubble : el.hasAttribute('data-fit') ? box.fit : 0;
+    const offset = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return height(this);
+    });
+    const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.getAttribute('role') === 'status' ? box.client : 0;
+    });
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.getAttribute('role') === 'status' ? box.scroll : 0;
+    });
+    const real = window.getComputedStyle.bind(window);
+    const computed = vi.spyOn(window, 'getComputedStyle').mockImplementation((el) => {
+      const style = real(el);
+      const over: Record<string, string> = { lineHeight: '20px', paddingTop: '3px', paddingBottom: '12px' };
+      // The real declaration answers the rest (read on itself: its getters check what they are called on).
+      return new Proxy(style, {
+        get: (target, prop) => {
+          if (typeof prop === 'string' && prop in over) return over[prop];
+          const value: unknown = Reflect.get(target, prop, target);
+          return typeof value === 'function' ? (value as () => unknown).bind(target) : value;
+        },
+      });
+    });
+    try {
+      const h = await setup(makeState({ mode: 'notice' }));
+      h.pushNotice(QUOTE);
+      expect(h.named('notice-size').map((c) => c[1])).toEqual([150 + 15]);
+      // A taller card: the full content (the body's scroll height), reported as is; main clamps the window.
+      box.scroll = 400;
+      box.fit = 300;
+      h.pushNotice({ id: 'n2', notice: { kind: 'quote', text: 'довга цитата' } });
+      const sizes = h.named('notice-size').map((c) => c[1]);
+      expect(sizes.at(-1)).toBe(150 - 80 + 400 + 15);
+      // Over the cap by 245 px: the quote keeps floor((300 - 245) / 20) = 2 lines.
+      const quote = within(screen.getByRole('status')).getByText('довга цитата');
+      expect(quote.className).toContain('clamped');
+      expect(new Set(sizes).size).toBe(sizes.length);
+    } finally {
+      offset.mockRestore();
+      client.mockRestore();
+      scroll.mockRestore();
+      computed.mockRestore();
+    }
   });
 
   it('a notice bubble that becomes the chat focuses the input', async () => {

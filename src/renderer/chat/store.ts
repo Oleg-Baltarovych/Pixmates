@@ -44,6 +44,8 @@ export interface ChatActions extends MessageActions {
    * repeat; the page keeps no copy, since a re-shown bubble starts released in main).
    */
   holdNotice(held: boolean): void;
+  /** The notice card's measured height (DIP, M4-24): main clamps it and fits the window. */
+  noticeSize(heightDip: number): void;
   /** «Передати» with the card's text as the user left it (main re-checks it; a refusal keeps the draft). */
   transferHandoff(draftId: string, title: string, body: string): void;
   /** «Скасувати» on a draft card. */
@@ -191,6 +193,9 @@ export function createChat({ api, newId, schedule }: ChatStoreDeps): Chat {
     },
     holdNotice(held) {
       api.noticeHold(held);
+    },
+    noticeSize(heightDip) {
+      api.noticeSize(heightDip);
     },
     transferHandoff(draftId, title, body) {
       const card = store.getState().handoffs.find((c) => c.draftId === draftId);

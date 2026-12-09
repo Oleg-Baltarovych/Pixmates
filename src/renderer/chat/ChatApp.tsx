@@ -16,10 +16,12 @@
 // window without focus) the newest card alone under the header, plain text (an agent's words are a quote tagged
 // «Claude Code», never Markdown), and every hover / focus change reported to main (`holdNotice`), which keeps the
 // bubble while it is held. Nothing takes focus in notice mode.
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useStore } from 'zustand';
 import { USER_MESSAGE_MAX } from '../../content/ai.ts';
 import { HANDOFF_BODY_MAX, HANDOFF_TITLE_MAX } from '../../content/dev.ts';
+import { CHAT_NOTICE } from '../../content/chat.ts';
+import { ciFactsText } from '../../i18n/ci-facts.ts';
 import { isMessageKey, type Locale, type MessageKey, type Translate } from '../../i18n/translator.ts';
 import type { ChatChip, ChatNotice, ChatState, PayloadOf } from '../../shared/ipc.ts';
 import { BUBBLE_CHIPS } from '../../shared/ipc.ts';
@@ -42,6 +44,7 @@ import {
   latestDevNotice,
   runningTurn,
   timeline,
+  type DevNotice,
   type HandoffCard,
   type HandoffState,
   type HandoffTransferCode,
@@ -176,14 +179,6 @@ const NOTIFY_LABEL: Record<Extract<ChatNotice, { kind: 'notify' }>['level'], Mes
   error: 'chat.notice.notify.error',
 };
 
-/** The CI facts of a red run (the names are the watcher's cleaned text, inserted as values, rendered as plain text). */
-function ciFacts(t: Translate, notice: Extract<ChatNotice, { kind: 'ci-red' }>): string {
-  const workflow = notice.workflow ?? t('chat.ci.unnamed');
-  if (notice.job === null) return t('chat.ci.red', { workflow });
-  if (notice.step === null) return t('chat.ci.redNamed', { workflow, job: notice.job });
-  return t('chat.ci.redNamedStep', { workflow, job: notice.job, step: notice.step });
-}
-
 /** The source tag of a notice (mono): «Claude Code» for the agent's own words, «CI» for the watcher's facts. */
 function SourceTag({ children }: { children: string }) {
   return <span className={styles.devNoticeSource}>{children}</span>;
@@ -195,8 +190,32 @@ export interface CiChip {
   readonly onPress: () => void;
 }
 
+/**
+ * The main text's props: `data-fit` marks what the notice bubble clamps past its cap (`clamp` lines, M4-24), the rest of
+ * the card stays whole.
+ */
+function fitProps(clamp: number | undefined): {
+  readonly 'data-fit': '';
+  readonly style?: { readonly WebkitLineClamp: number };
+} {
+  return clamp === undefined ? { 'data-fit': '' } : { 'data-fit': '', style: { WebkitLineClamp: clamp } };
+}
+
 /** One dev notice, plain text only (an agent's words and the CI names are never Markdown). */
-function DevNoticeCard({ notice, ciChip, t }: { notice: ChatNotice; ciChip?: CiChip | undefined; t: Translate }) {
+function DevNoticeCard({
+  notice,
+  ciChip,
+  clamp,
+  t,
+}: {
+  notice: ChatNotice;
+  ciChip?: CiChip | undefined;
+  /** The notice bubble's line clamp of the main text (past the window's cap). */
+  clamp?: number | undefined;
+  t: Translate;
+}) {
+  const fit = fitProps(clamp);
+  const clamped = clamp === undefined ? undefined : styles.clamped;
   const tone =
     notice.kind === 'ci-red' || (notice.kind === 'notify' && notice.level !== 'info')
       ? styles.devNoticeWarn
@@ -205,12 +224,18 @@ function DevNoticeCard({ notice, ciChip, t }: { notice: ChatNotice; ciChip?: CiC
         : undefined;
   return (
     <div className={cx(styles.devNotice, tone)} role="group" aria-label={t('chat.notice.label')}>
-      {notice.kind === 'line' ? <p className={styles.devNoticeLine}>{notice.say}</p> : null}
+      {notice.kind === 'line' ? (
+        <p {...fit} className={cx(styles.devNoticeLine, clamped)}>
+          {notice.say}
+        </p>
+      ) : null}
       {notice.kind === 'ci-red' ? (
         <>
           <SourceTag>{t('chat.notice.source.ci')}</SourceTag>
           {notice.say === null ? null : <p className={styles.devNoticeLine}>{notice.say}</p>}
-          <p className={styles.devNoticeText}>{ciFacts(t, notice)}</p>
+          <p {...fit} className={cx(styles.devNoticeText, clamped)}>
+            {ciFactsText(t, notice)}
+          </p>
           {ciChip === undefined ? null : (
             <button
               type="button"
@@ -228,19 +253,23 @@ function DevNoticeCard({ notice, ciChip, t }: { notice: ChatNotice; ciChip?: CiC
       {notice.kind === 'quote' ? (
         <>
           <SourceTag>{t('chat.notice.source.claudeCode')}</SourceTag>
-          <blockquote className={styles.devNoticeQuote}>{notice.text}</blockquote>
+          <blockquote {...fit} className={cx(styles.devNoticeQuote, clamped)}>
+            {notice.text}
+          </blockquote>
         </>
       ) : null}
       {notice.kind === 'notify' ? (
         <>
           <SourceTag>{t('chat.notice.source.notify', { level: t(NOTIFY_LABEL[notice.level]) })}</SourceTag>
-          <p className={styles.devNoticeText}>{notice.title}</p>
+          <p {...fit} className={cx(styles.devNoticeText, clamped)}>
+            {notice.title}
+          </p>
         </>
       ) : null}
       {notice.kind === 'handoff-taken' ? (
         <>
           {notice.say === null ? null : <p className={styles.devNoticeLine}>{notice.say}</p>}
-          <p className={styles.devNoticeText}>
+          <p {...fit} className={cx(styles.devNoticeText, clamped)}>
             <span aria-hidden="true">✓ </span>
             {t('chat.notice.handoffTaken', { title: notice.title })}
           </p>
@@ -585,6 +614,117 @@ function TurnView({
   );
 }
 
+/** The notice bubble's window padding around the bubble (the root's padding: the edge and the drop shadow). */
+function rootPadding(root: HTMLElement): number {
+  const style = getComputedStyle(root);
+  return (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
+}
+
+/**
+ * The notice bubble (notice mode, M4-17; fitted at M4-24): the newest card alone under the header. The page measures
+ * the card's natural height and reports it (`noticeSize`, on change only); main clamps it to `CHAT_NOTICE.minDip`..
+ * `maxDip` and fits the window. Past the cap the card's main text gets a line clamp sized to what fits, so the notice
+ * never scrolls. The status region mounts empty and the card goes in after, so a screen reader announces it.
+ */
+function NoticeView({
+  rootClass,
+  name,
+  latest,
+  tail,
+  hold,
+  actions,
+  t,
+}: {
+  rootClass: string;
+  name: string;
+  latest: DevNotice | undefined;
+  tail: ReactNode;
+  hold: (over: boolean) => void;
+  actions: ChatActions;
+  t: Translate;
+}) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const bubbleRef = useRef<HTMLElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const reported = useRef<number | undefined>(undefined);
+  const [filled, setFilled] = useState(false);
+  const [clamp, setClamp] = useState<{ readonly id: string; readonly lines: number } | undefined>(undefined);
+  const id = latest?.id;
+  const lines = clamp !== undefined && clamp.id === id ? clamp.lines : undefined;
+
+  useEffect(() => {
+    setFilled(true);
+  }, []);
+
+  useLayoutEffect(() => {
+    const measure = (): void => {
+      const root = rootRef.current;
+      const bubble = bubbleRef.current;
+      const body = bodyRef.current;
+      // Nothing to fit before the card is in (an empty bubble would shrink the window only to grow it again).
+      if (root === null || bubble === null || body === null || !filled || id === undefined) return;
+      // The bubble's height with the body at its full content (the body hides what the window cannot hold).
+      const natural = bubble.offsetHeight - body.clientHeight + body.scrollHeight + rootPadding(root);
+      if (natural <= 0) return;
+      const height = Math.ceil(natural);
+      const fit = body.querySelector<HTMLElement>('[data-fit]');
+      if (height > CHAT_NOTICE.maxDip && lines === undefined && fit !== null) {
+        const lineHeight = Number.parseFloat(getComputedStyle(fit).lineHeight) || 0;
+        if (lineHeight > 0) {
+          const keep = Math.floor((fit.offsetHeight - (height - CHAT_NOTICE.maxDip)) / lineHeight);
+          setClamp({ id, lines: Math.max(1, keep) });
+        }
+      }
+      if (reported.current === height) return;
+      reported.current = height;
+      actions.noticeSize(height);
+    };
+    measure();
+    void document.fonts.ready.then(measure);
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    for (const node of [bubbleRef.current, bodyRef.current?.firstElementChild]) if (node) observer.observe(node);
+    return () => {
+      observer.disconnect();
+    };
+  }, [actions, id, lines, filled]);
+
+  return (
+    <div
+      ref={rootRef}
+      className={rootClass}
+      onMouseEnter={() => {
+        hold(true);
+      }}
+      onMouseLeave={() => {
+        hold(false);
+      }}
+    >
+      <section ref={bubbleRef} className={styles.bubble} aria-label={t('chat.notice.label')}>
+        <header className={styles.head}>
+          <h1 className={styles.name}>{name}</h1>
+          <span className={styles.spacer} />
+          <button
+            type="button"
+            className={styles.headButton}
+            aria-label={t('chat.close')}
+            title={t('chat.close')}
+            onClick={() => {
+              actions.close();
+            }}
+          >
+            <Icon name="cross" />
+          </button>
+        </header>
+        <div ref={bodyRef} className={styles.noticeBody} role="status">
+          {!filled || latest === undefined ? null : <DevNoticeCard notice={latest.notice} clamp={lines} t={t} />}
+        </div>
+      </section>
+      {tail}
+    </div>
+  );
+}
+
 export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: Translate; readonly locale: Locale }) {
   const { store, actions } = chat;
   const info = useStore(store, (v) => v.info);
@@ -640,17 +780,26 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
     else home();
   }, [shown, needsAck, off, mode]);
 
-  // Notice mode: report every hover / window focus change (main keeps the bubble while either holds).
+  // Notice mode: report every hover / window focus change (main keeps the bubble while either holds). The hover flag is
+  // the page's own guess: forgotten when the mode or the state changes and when the window loses focus (a hidden and
+  // re-shown bubble never inherits an old hover; the next mouse move over it says so again).
+  useEffect(() => {
+    hovered.current = false;
+  }, [mode, info]);
   useEffect(() => {
     if (mode !== 'notice') return;
     const report = (): void => {
       actions.holdNotice(hovered.current || document.hasFocus());
     };
+    const onBlur = (): void => {
+      hovered.current = false;
+      report();
+    };
     window.addEventListener('focus', report);
-    window.addEventListener('blur', report);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('focus', report);
-      window.removeEventListener('blur', report);
+      window.removeEventListener('blur', onBlur);
     };
   }, [actions, mode]);
 
@@ -723,37 +872,15 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
       actions.holdNotice(over || document.hasFocus());
     };
     return (
-      <div
-        className={rootClass}
-        onMouseEnter={() => {
-          hold(true);
-        }}
-        onMouseLeave={() => {
-          hold(false);
-        }}
-      >
-        <section className={styles.bubble} aria-label={t('chat.notice.label')}>
-          <header className={styles.head}>
-            <h1 className={styles.name}>{t(info.nameKey)}</h1>
-            <span className={styles.spacer} />
-            <button
-              type="button"
-              className={styles.headButton}
-              aria-label={t('chat.close')}
-              title={t('chat.close')}
-              onClick={() => {
-                actions.close();
-              }}
-            >
-              <Icon name="cross" />
-            </button>
-          </header>
-          <div className={styles.noticeBody} role="status">
-            {latestNotice === undefined ? null : <DevNoticeCard notice={latestNotice.notice} t={t} />}
-          </div>
-        </section>
-        {tail}
-      </div>
+      <NoticeView
+        rootClass={cx(rootClass, styles.noticeRoot)}
+        name={t(info.nameKey)}
+        latest={latestNotice}
+        tail={tail}
+        hold={hold}
+        actions={actions}
+        t={t}
+      />
     );
   }
 

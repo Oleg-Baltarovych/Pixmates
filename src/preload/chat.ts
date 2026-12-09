@@ -41,6 +41,9 @@ const chat: ChatApi = {
   noticeHold: (held) => {
     ipcRenderer.send(CHANNEL.chatNoticeHold, { held });
   },
+  noticeSize: (heightDip) => {
+    ipcRenderer.send(CHANNEL.chatNoticeSize, { heightDip });
+  },
   onHandoff: (listener) => subscribe(CHANNEL.chatHandoff, listener),
 };
 

@@ -114,6 +114,7 @@ const SAMPLE_ARGS: Record<string, unknown[]> = {
   cancelHandoff: ['0b6f3c1e-2a4d-4c8e-9f10-7d2b5a6c8e91'],
   // chat, notice bubble (M4-17)
   noticeHold: [true],
+  noticeSize: [180],
   // settings, dev companion (M4-16): no call carries a token, a path or a slug
   getDev: [],
   setDev: [{ hooks: true }],
@@ -201,6 +202,7 @@ describe('preload API shape [security]', () => {
       'getState',
       'newChat',
       'noticeHold',
+      'noticeSize',
       'onHandoff',
       'onNotice',
       'onState',

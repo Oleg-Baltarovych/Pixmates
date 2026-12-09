@@ -17,14 +17,16 @@
 //   a (re)loaded page gets the current conversation's live drafts again. «Передати» / «Скасувати» act on the drafts;
 //   the chip `explain-ci` (the CI notice card's «Чому червоний?») starts the `explain-ci` request.
 // - Dev notices (M4-17, `companion/notices.ts` builds them): with the bubble open, a `chat:notice` for its log; else the
-//   same window in notice mode (`chat:state.mode`), shorter (`CHAT_NOTICE.heightDip`), shown with `showInactive` (never
-//   focused, so typing elsewhere goes on) and hidden after `NOTICE_SHOW_MS` unless the page reports it hovered /
+//   same window in notice mode (`chat:state.mode`), fitted to the card (M4-24: the page reports its height,
+//   `chat:notice-size`, clamped to `CHAT_NOTICE.minDip`..`maxDip`; a new window opens at `maxDip`), shown with
+//   `showInactive` (never focused, so typing elsewhere goes on) and hidden after the notice's read time
+//   (`noticeShowMs`: `NOTICE_SHOW_MS` + per character, capped) unless the page reports it hovered /
 //   focused (`chat:notice-hold`; the release restarts the wait), and in any case `NOTICE_HOLD_MAX_MS` after main's
 //   last notice (M4-24: a page cannot hold it forever). Two timers at most. A notice window holds no AI worker.
 //   An open (hotkey, tray, radial) turns a shown notice bubble into the chat.
 import { CHAT_KEEP_HIDDEN_MS } from '../../content/ai.ts';
 import { CHAT_NOTICE } from '../../content/chat.ts';
-import { NOTICE_HOLD_MAX_MS, NOTICE_SHOW_MS } from '../../content/dev.ts';
+import { NOTICE_HOLD_MAX_MS, NOTICE_READ_MS_PER_CHAR, NOTICE_SHOW_MAX_MS, NOTICE_SHOW_MS } from '../../content/dev.ts';
 import type { ChatSide, CharacterId } from '../../core/types.ts';
 import type { DraftEvent, HandoffDraft, HandoffDrafts } from '../companion/handoffs.ts';
 import {
@@ -135,6 +137,26 @@ export interface ChatControllerDeps {
   readonly log: (line: string) => void;
 }
 
+/** The text a notice shows (its read time scales with it). */
+function noticeText(notice: ChatNotice): string {
+  switch (notice.kind) {
+    case 'line':
+      return notice.say;
+    case 'ci-red':
+      return [notice.say, notice.workflow, notice.job, notice.step].filter((part) => part !== null).join(' ');
+    case 'quote':
+      return notice.text;
+    case 'notify':
+      return notice.title;
+    case 'handoff-taken':
+      return [notice.say, notice.title].filter((part) => part !== null).join(' ');
+  }
+}
+
+/** How long a notice stays unless held: a base, plus a reading pace per character, capped (M4-24). */
+export const noticeShowMs = (notice: ChatNotice): number =>
+  Math.min(NOTICE_SHOW_MS + noticeText(notice).length * NOTICE_READ_MS_PER_CHAR, NOTICE_SHOW_MAX_MS);
+
 /** The frame the bubble was placed for, in whole DIPs: a sub-pixel change of the shown frame does not move it. */
 const frameKey = (frame: DipBox): string =>
   [frame.x, frame.y, frame.width, frame.height].map((n) => Math.round(n)).join(',');
@@ -157,6 +179,10 @@ export class ChatController implements ChatIpcHandlers {
   /** The page reports the notice bubble hovered / focused: no auto-hide. */
   #noticeHeld = false;
   #noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The notice window's height: `maxDip` until the page measures its card (`chat:notice-size`), then that, clamped. */
+  #noticeHeight: number = CHAT_NOTICE.maxDip;
+  /** The newest notice's read time (`noticeShowMs`). */
+  #noticeShowMs = NOTICE_SHOW_MS;
   /** Closes the notice bubble `NOTICE_HOLD_MAX_MS` after main's last notice, whatever the page says. */
   #noticeCapTimer: ReturnType<typeof setTimeout> | undefined;
   /** Notices for a page that has not loaded yet (sent on load, in order). */
@@ -227,9 +253,12 @@ export class ChatController implements ChatIpcHandlers {
     if (this.#nameKey(stage.active) === undefined || stage.hidden) return;
     const frame = stage.chatFrame();
     if (frame === undefined) return;
-    const { bounds, side } = bubblePlacement(frame, this.#deps.workArea(), CHAT_NOTICE.heightDip);
+    // A new window's page has measured nothing yet: it opens at the cap until it does.
+    if (!window.exists()) this.#noticeHeight = CHAT_NOTICE.maxDip;
+    const { bounds, side } = bubblePlacement(frame, this.#deps.workArea(), this.#noticeHeight);
     this.#clearDestroy();
     const wasShown = this.#notice;
+    this.#noticeShowMs = noticeShowMs(notice);
     this.#notice = true;
     this.#side = side;
     this.#placedFor = frameKey(frame);
@@ -255,6 +284,27 @@ export class ChatController implements ChatIpcHandlers {
     if (this.#disposed || !this.#notice || held === this.#noticeHeld) return;
     this.#noticeHeld = held;
     this.#armNotice();
+  }
+
+  /**
+   * `chat:notice-size` (M4-24): the page measured its card. Clamped to `CHAT_NOTICE.minDip`..`maxDip`, the window is
+   * re-placed at that height (its bottom stays level with the feet). Ignored unless a notice bubble is shown.
+   */
+  noticeSize(heightDip: number): void {
+    if (this.#disposed || !this.#notice) return;
+    const height = Math.min(Math.max(Math.round(heightDip), CHAT_NOTICE.minDip), CHAT_NOTICE.maxDip);
+    if (height === this.#noticeHeight) return;
+    this.#noticeHeight = height;
+    const { stage, window } = this.#deps;
+    const frame = stage.chatFrame();
+    if (frame === undefined || !window.exists()) return;
+    this.#placedFor = frameKey(frame);
+    const { bounds, side } = bubblePlacement(frame, this.#deps.workArea(), height);
+    window.place(bounds);
+    if (side !== this.#side) {
+      this.#side = side;
+      this.#pushState();
+    }
   }
 
   /** Tray «Поясни скопійоване»: open, then the explain chip (once the page can show it). */
@@ -325,7 +375,7 @@ export class ChatController implements ChatIpcHandlers {
     const key = frameKey(frame);
     if (key === this.#placedFor) return;
     this.#placedFor = key;
-    const { bounds, side } = bubblePlacement(frame, this.#deps.workArea(), CHAT_NOTICE.heightDip);
+    const { bounds, side } = bubblePlacement(frame, this.#deps.workArea(), this.#noticeHeight);
     window.place(bounds);
     if (side !== this.#side) {
       this.#side = side;
@@ -462,14 +512,14 @@ export class ChatController implements ChatIpcHandlers {
     this.#pendingNotices = [...this.#pendingNotices, { id, notice }].slice(-CHAT_NOTICE.logMax);
   }
 
-  /** The one auto-hide timer: (re)armed for `NOTICE_SHOW_MS` while a notice bubble is shown and not held. */
+  /** The one auto-hide timer: (re)armed for the newest notice's read time while a notice bubble is shown and not held. */
   #armNotice(): void {
     this.#clearNoticeTimer();
     if (!this.#notice || this.#noticeHeld) return;
     this.#noticeTimer = setTimeout(() => {
       this.#noticeTimer = undefined;
       this.#hideNotice();
-    }, NOTICE_SHOW_MS);
+    }, this.#noticeShowMs);
   }
 
   /** The hold cap: (re)armed by main's notices only, never by the page's hold reports. */

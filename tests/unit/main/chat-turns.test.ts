@@ -1173,16 +1173,16 @@ describe('«Чому червоний?» (explain-ci, M4-15) and the dev tools',
   });
 
   it.each([
-    ['a job without a step', { step: null }, 'chat.ci.redNamed', 'line.maid.ciRedNamed'],
-    ['no job', { job: null, step: null }, 'chat.ci.red', 'line.maid.ciRed'],
+    ['a job without a step', { step: null }, 'chat.ci.redAnonNamed', 'line.maid.ciRedNamed'],
+    ['no job', { job: null, step: null }, 'chat.ci.redAnon', 'line.maid.ciRed'],
   ] as const)(
-    'ciRed with %s uses %s and the %s line; an unread workflow reads «unnamed»',
+    'ciRed with %s uses %s and the %s line; an unread workflow is left out (M4-24)',
     async (_name, names, key, lineKey) => {
       const h = harness({ dev: devPort({ failure: { ...FAILURE, ...names, workflow: null } }), key: { kind: 'none' } });
       h.turns.start('r1', { kind: 'explain-ci' });
       await flush();
       const say = h.of('error')[0]?.say ?? '';
-      expect(say.startsWith(t(key, { workflow: t('chat.ci.unnamed'), job: 'lint' }))).toBe(true);
+      expect(say.startsWith(t(key, { job: 'lint' }))).toBe(true);
       // The character's own line follows the facts: with a job it names it, without one it does not.
       expect(say).toContain(t(lineKey, { job: 'lint' }));
       // Exactly one of the two lines: the named one never shows a made-up name, the plain one never shows when a job is known.

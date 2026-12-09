@@ -211,6 +211,7 @@ function rig(
       transferHandoff: () => ({ ok: false, code: 'disabled' }),
       cancelHandoff: () => undefined,
       noticeHold: () => undefined,
+      noticeSize: () => undefined,
       ...chat,
     },
     () => ms,
@@ -757,6 +758,26 @@ describe('rate limits', () => {
     expect(held).toHaveLength(CHAT_CONTROL_RATE.burst);
     call(CHANNEL.chatClose, {}, 'chat');
     expect(closed).toBe(1);
+  });
+
+  it('chat:notice-size (M4-24): chat window only, strict, a positive whole bounded height, its own budget', () => {
+    const sizes: number[] = [];
+    const held: boolean[] = [];
+    const { call } = rig({}, fakeSettings(), fakeDb(), {
+      noticeSize: (value) => sizes.push(value),
+      noticeHold: (value) => held.push(value),
+    });
+    call(CHANNEL.chatNoticeSize, { heightDip: 140 }, 'chat');
+    call(CHANNEL.chatNoticeSize, { heightDip: 140 }, 'settings');
+    call(CHANNEL.chatNoticeSize, { heightDip: 0 }, 'chat');
+    call(CHANNEL.chatNoticeSize, { heightDip: 12.5 }, 'chat');
+    call(CHANNEL.chatNoticeSize, { heightDip: 100_000 }, 'chat');
+    call(CHANNEL.chatNoticeSize, { heightDip: 140, extra: 1 }, 'chat');
+    expect(sizes).toEqual([140]);
+    for (let i = 0; i < CHAT_CONTROL_RATE.burst + 5; i++) call(CHANNEL.chatNoticeSize, { heightDip: 100 + i }, 'chat');
+    expect(sizes).toHaveLength(CHAT_CONTROL_RATE.burst);
+    call(CHANNEL.chatNoticeHold, { held: true }, 'chat');
+    expect(held).toEqual([true]);
   });
 
   it('app:open-link: one channel for chat and settings, one rate budget, the handler gets the parsed url', () => {
