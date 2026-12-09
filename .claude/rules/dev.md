@@ -16,8 +16,12 @@ paths:
   `say` text is displayed as a quote attributed to the agent, rate-limited, never stored or fed to a model, and never spoken as the character's own words.
 - Events go into the core as typed dev events. The core decides whether and how the character reacts (priority, cooldown, quiet mode).
 - Git/CI (ADR 019):
-  - read-only; the repo is picked by the user, never taken from a hook `cwd`;
-  - one runner `companion/exec.ts`: `git.exe` / `gh.exe` resolved to absolute paths from absolute `PATH` entries only (never the current folder); `spawn` with `shell: false`, an allow-listed env, timeout, bounded output;
-  - argv only from the named builders in ADR 019 §2 (`git -C <repo> -c core.fsmonitor=false …`, `gh run list`, `gh run view <WatchedRunId>` …); a run id comes only from the core tracker, never from a tool argument or IPC;
-  - polling ≥ 60 s; CI logs are untrusted: ANSI stripped, tail-capped, into prompts only as `dataBlock('ci-log')`.
+  - read-only; the repo is picked by the user (folder dialog → resolve → the user confirms slug + path, `dev:confirm-repo`), never taken from a hook `cwd`;
+  - before the first git call of every pick, poll and probe, `companion/repo-guard.ts` checks the folder's `.git` with fs calls only (`.git` in the picked folder itself, every path part `lstat`ed from the drive root, local drive-letter dirs after realpath, no `include*` / `attributesFile` / UNC config value, no `filter=` in `info/attributes`, no alternates, `refs/` + `objects/pack/` walked ≤ `GIT_META_WALK_MAX`); then `gitDirs` must name the same dirs; refused → `unsupported-repo`;
+  - one runner `companion/exec.ts`: `git.exe` / `gh.exe` resolved on first use to absolute paths from drive-absolute `PATH` entries only (never the current folder, relative, `C:x`, UNC or `%VAR%` entries); `spawn` with `shell: false`, cwd = the app's own dir, an allow-listed env, timeout, bounded output; stderr only classified, never logged;
+  - argv only from the named builders (ADR 019 §2 + «As built»): `gitVersion`, `gitDirs` (`rev-parse --path-format=absolute --absolute-git-dir --git-common-dir`), `gitBranch`, `gitDirtyCount` (count only), `gitOriginUrl` (`remote get-url origin`, pick only, never logged), `ghAuthStatus`, `ghRepoView` (`repo view --json nameWithOwner -- <slug>`, pick only), `ghRunList` (`--repo=` / `--branch=` single entries, `--event=push`, `--limit 1`), `ghRunJobs`, `ghRunLogFailed`; each builder re-checks its branded input;
+  - every repo call carries `-C <repo> -c core.fsmonitor=false -c core.hooksPath=NUL --no-optional-locks --attr-source=<empty tree>` (`status` also `--ignore-submodules=all`); git < 2.42 is refused (`unsupported-git`), never run without `--attr-source`;
+  - a run id comes only from the core tracker (`WatchedRunId`), never from a tool argument or IPC; only push runs are watched;
+  - polling ≥ 60 s; CI logs are untrusted: ANSI / OSC / C1 stripped, tail-capped, into prompts only as `dataBlock('ci-log')`.
 - Logs never contain the token, headers, prompts or hook payload text (route + status only).
+- Untrusted text reaching a prompt passes `dataBlock`, which masks dev-token pieces ≥ 24 chars and base64url runs ≥ 24 after `Bearer` / `Authorization:` for every kind (ADR 018 «As built»); keep the live + stored token wired through `setMaskedTokens`.
