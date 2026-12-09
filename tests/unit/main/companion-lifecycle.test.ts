@@ -143,18 +143,22 @@ describe('companion lifecycle', () => {
 
   // Windows binds the more specific address: a wildcard holder does not block us, and loopback requests (where Claude
   // Code sends the token) reach our listener, not the holder (M4-08 port-squatting note).
-  it('owns 127.0.0.1 on the stored port even when another socket holds 0.0.0.0 on it', async () => {
-    let squatterAccepted = 0;
-    const held = await squat('0.0.0.0');
-    squatters[0]?.on('connection', (socket) => {
-      squatterAccepted++;
-      socket.destroy();
-    });
-    enable({ hooks: true, port: held });
-    expect(await companion.sync()).toEqual({ kind: 'listening', port: held });
-    expect(await hook(held)).toEqual({ status: 204, body: '' });
-    expect(squatterAccepted).toBe(0);
-  });
+  // Windows-only: Linux refuses 127.0.0.1 while another socket holds 0.0.0.0 on the port (the app is Windows-only in v1).
+  it.skipIf(process.platform !== 'win32')(
+    'owns 127.0.0.1 on the stored port even when another socket holds 0.0.0.0 on it',
+    async () => {
+      let squatterAccepted = 0;
+      const held = await squat('0.0.0.0');
+      squatters[0]?.on('connection', (socket) => {
+        squatterAccepted++;
+        socket.destroy();
+      });
+      enable({ hooks: true, port: held });
+      expect(await companion.sync()).toEqual({ kind: 'listening', port: held });
+      expect(await hook(held)).toEqual({ status: 204, body: '' });
+      expect(squatterAccepted).toBe(0);
+    },
+  );
 
   it('newPort while running moves the listener; while off it only forgets the stored port', async () => {
     enable({ hooks: true });

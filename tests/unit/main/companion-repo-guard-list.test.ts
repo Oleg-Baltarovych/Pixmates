@@ -39,7 +39,8 @@ describe('nodeRepoFs.list: an entry of unknown type is classified by its own lst
     rmSync(root, { recursive: true, force: true });
   });
 
-  it('a placeholder folder / file → dir / file; a junction → other', async () => {
+  // Windows-only: placeholders and junctions are NTFS reparse-point concepts (on Linux the placeholders list as 'other').
+  it.skipIf(process.platform !== 'win32')('a placeholder folder / file → dir / file; a junction → other', async () => {
     mkdirSync(join(root, 'placeholder-dir'));
     writeFileSync(join(root, 'placeholder-file'), 'x');
     mkdirSync(join(root, 'target'));
