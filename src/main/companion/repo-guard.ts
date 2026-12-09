@@ -12,16 +12,19 @@
 // - every path (repo, git dir, common dir, each file read) is `lstat`ed part by part from the drive root down, and a
 //   link, junction or anything else that is not a plain folder / file refuses before anything goes through it;
 // - the repo, its git dir and common dir are local drive-letter folders (also after `realpath`); a `.git` file /
-//   `commondir` only to such a path; git's own entries (`HEAD`, `index`, `refs`, `objects`, …) and everything under
-//   `refs/` and `objects/pack/` (`GIT_META_WALK_MAX` in total) are plain files or folders;
+//   `commondir` only to such a path; git's own entries (`HEAD`, `index`, `refs`, `objects`, …), every entry at the
+//   top level of the git dir and common dir (listed, not walked: `shallow`, `MERGE_HEAD`, `sharedindex.*`,
+//   `rebase-*/`, `sequencer/`, …; M4-24) and everything under `refs/`, `objects/info/` and `objects/pack/`
+//   (`GIT_META_WALK_MAX` in total) are plain files or folders;
 // - the config has no `include` / `includeIf` section, no `attributesFile` and no value starting with two slashes
 //   (UNC); `info/attributes` names no `filter=`; alternates are refused. Each file is read with a cap
 //   (`GIT_META_READ_MAX`).
 // Then `exec.ts` `gitDirs` must report the same two dirs (`gitDirsMatch`), or the repo is refused all the same.
-// Residuals (plan § repo-guard link fixes): loose objects under `objects/xx/` are not walked; a link inside the work
-// tree is git's own business under `status`; an entry can be swapped for a link between this check and the read (a
-// local writer already runs code as the user). Any other tool running `git status` in such a folder has the same
-// exposure.
+// Residuals (plan § repo-guard link fixes, § M4-24): loose objects under `objects/xx/` and folders below the top level
+// other than the walked ones (`rebase-merge/…`, `worktrees/<other>/…`) are not walked; the parts of a `subst` drive's
+// target are not walked (its root's `realpath` only has to stay local); a link inside the work tree is git's own
+// business under `status`; an entry can be swapped for a link between this check and the read (a local writer already
+// runs code as the user). Any other tool running `git status` in such a folder has the same exposure.
 import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import { win32 } from 'node:path';
 import { GIT_META_READ_MAX, GIT_META_WALK_MAX } from '../../content/dev.ts';
@@ -110,7 +113,8 @@ type Clean = 'dir' | 'file' | 'link' | null;
 
 /**
  * Per check: the drive root's `realpath` first (once per drive), then each part of a path from the root down
- * (`lstat`, once per prefix), stopping at the first link before anything goes through it.
+ * (`lstat`, once per exact prefix: a case-sensitive folder can hold `repo` and a link `REPO`, M4-24), stopping at the
+ * first link before anything goes through it. Drive letters are case-insensitive, so the drive cache folds them.
  */
 function cleanWalker(fs: RepoFs): (path: string) => Promise<Clean> {
   const drives = new Map<string, boolean>();
@@ -133,11 +137,10 @@ function cleanWalker(fs: RepoFs): (path: string) => Promise<Clean> {
     let kind: Clean = 'dir';
     for (const [index, name] of names.entries()) {
       prefix = index === 0 ? `${root}${name}` : `${prefix}\\${name}`;
-      const key = prefix.toLowerCase();
-      let entry = parts.get(key);
+      let entry = parts.get(prefix);
       if (entry === undefined) {
         entry = await fs.entry(prefix);
-        parts.set(key, entry);
+        parts.set(prefix, entry);
       }
       if (entry === 'other') return 'link';
       // Absent, or a file in the middle (ENOTDIR): nothing further exists.
@@ -162,7 +165,16 @@ const GIT_OWN_ENTRIES: readonly (readonly string[])[] = [
   ['refs'],
 ];
 /** The folders walked whole (each entry a plain file or folder), within `GIT_META_WALK_MAX` entries in total. */
-const GIT_WALKED: readonly (readonly string[])[] = [['refs'], ['objects', 'pack']];
+const GIT_WALKED: readonly (readonly string[])[] = [['refs'], ['objects', 'info'], ['objects', 'pack']];
+
+/** The entries of `dir` (already checked clean), one level: each a plain file or folder, within the shared `budget`. */
+async function topLevelPlain(fs: RepoFs, dir: string, budget: { left: number }): Promise<boolean> {
+  const listed = await fs.list(dir, budget.left);
+  if (listed.kind === 'missing') return true;
+  if (listed.kind === 'refused') return false;
+  budget.left -= listed.entries.length;
+  return listed.entries.every((entry) => entry.kind !== 'other');
+}
 
 /** Every entry under `start` (already checked clean) a plain file or folder, within the shared `budget`. */
 async function walkPlain(fs: RepoFs, start: string, budget: { left: number }): Promise<boolean> {
@@ -229,6 +241,7 @@ export async function checkRepo(repo: RepoDir, fs: RepoFs): Promise<RepoCheck> {
   }
   const budget = { left: GIT_META_WALK_MAX };
   for (const dir of dirs) {
+    if (!(await topLevelPlain(fs, dir, budget))) return unsupported;
     for (const parts of GIT_WALKED) if (!(await walkPlain(fs, win32.join(dir, ...parts), budget))) return unsupported;
   }
 
@@ -309,10 +322,14 @@ export const nodeRepoFs: RepoFs = {
   async list(path, max) {
     try {
       const entries: DirEntry[] = [];
-      // libuv marks any reparse point (link, junction) as a link entry: `other` here. Leaving the loop closes the dir.
+      // libuv lists any reparse point (link, junction, a OneDrive placeholder) as a link and some entries as unknown:
+      // such an entry is classified by its own `lstat` (`entry`: a link or junction stays `other`, a placeholder is the
+      // plain file / folder it stands for; M4-24). Leaving the loop closes the dir.
       for await (const dirent of await opendir(path)) {
         if (entries.length >= max) return { kind: 'refused' };
-        entries.push({ name: dirent.name, kind: dirent.isDirectory() ? 'dir' : dirent.isFile() ? 'file' : 'other' });
+        const listed = dirent.isDirectory() ? 'dir' : dirent.isFile() ? 'file' : null;
+        const kind = listed ?? (await nodeRepoFs.entry(win32.join(path, dirent.name))) ?? 'other';
+        entries.push({ name: dirent.name, kind });
       }
       return { kind: 'ok', entries };
     } catch (error) {

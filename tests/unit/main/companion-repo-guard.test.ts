@@ -260,6 +260,19 @@ describe('checkRepo', () => {
       (f) => f.files.set(`${GIT_DIR}\\refs\\remotes\\origin\\feat\\x`, ''),
     ],
     ['an entry in objects/pack', `${GIT_DIR}\\objects\\pack\\pack-2.idx`, () => undefined],
+    // M4-24: objects/info is walked; the top level of the git dir and common dir is listed (one level), no link.
+    ['an entry in objects/info', `${GIT_DIR}\\objects\\info\\packs`, () => undefined],
+    ...['shallow', 'MERGE_HEAD', 'FETCH_HEAD', 'sharedindex.0123abcd', 'rebase-merge', 'sequencer'].map(
+      (name): [string, string, Setup] => [`a top-level ${name}`, `${GIT_DIR}\\${name}`, () => undefined],
+    ),
+    [
+      'a top-level entry of a worktree’s common dir',
+      'C:\\work\\shared\\.git\\shallow',
+      (f) => {
+        f.files.set(`${GIT_DIR}\\commondir`, '../../shared/.git\n');
+        f.entries.set('C:\\work\\shared\\.git', 'dir');
+      },
+    ],
   ])('a link on the way: %s → unsupported, nothing goes through it', async (_, link, setup) => {
     const f = fakeFs();
     plainRepo(f);
@@ -307,10 +320,25 @@ describe('checkRepo', () => {
       };
       return checkRepo(REPO, fs);
     };
-    // Each walk adds the fixture's own few entries (refs: heads, tags, v1; pack: none beyond the synthetic ones).
+    // Each walk adds the fixture's own few entries (refs: heads, tags, v1; pack: none beyond the synthetic ones; the
+    // git dir's top level (M4-24): 7; objects/info: 1).
     const half = GIT_META_WALK_MAX / 2;
-    await expect(run(half - 10, half)).resolves.toMatchObject({ kind: 'ok' });
+    await expect(run(half - 20, half)).resolves.toMatchObject({ kind: 'ok' });
     await expect(run(half, half + 1)).resolves.toEqual({ kind: 'unsupported' });
+  });
+
+  it('the walk cache is keyed by the exact path: an other-case twin in a case-sensitive folder is lstat’ed (M4-24)', async () => {
+    // `C:\cs` is case-sensitive (fsutil setCaseSensitiveInfo): `repo` is a plain folder, `REPO` a link next to it.
+    const f = fakeFs();
+    const repo = must(repoDirOf('C:\\cs\\repo'));
+    plainRepo(f, 'C:\\cs\\REPO\\.git');
+    f.entries.set('C:\\cs\\repo', 'dir');
+    f.entries.set('C:\\cs\\repo\\.git', 'file');
+    f.files.set('C:\\cs\\repo\\.git', 'gitdir: C:/cs/REPO/.git\n');
+    f.entries.set('C:\\cs\\REPO', 'other');
+    await expect(checkRepo(repo, f.fs)).resolves.toEqual({ kind: 'unsupported' });
+    expect(f.ops).toContainEqual(['entry', 'C:\\cs\\REPO']);
+    expect(f.ops.filter(([op, path]) => op !== 'entry' && path.startsWith('C:\\cs\\REPO\\'))).toEqual([]);
   });
 
   it('a worktree: the .git file and commondir resolve to local dirs', async () => {
