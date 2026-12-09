@@ -42,6 +42,28 @@ describe('isTempProfile (M4-24 security review: the perf switches never run on t
   });
 });
 
+describe('isTempProfile on first run (M4-24 re-review: the default profile does not exist yet)', () => {
+  it('an 8.3 name of the default profile is not a temp profile when only an ancestor exists', () => {
+    const LONG = 'C:\\Users\\olegb\\AppData\\Roaming';
+    // Only the ancestors exist: realpath of the profile itself fails for both spellings.
+    const existing = new Map([
+      ['c:\\users\\olegb~1\\appdata\\roaming', LONG],
+      ['c:\\users\\olegb\\appdata\\roaming', LONG],
+      ['c:\\users\\olegb~1\\appdata', 'C:\\Users\\olegb\\AppData'],
+      ['c:\\users\\olegb\\appdata', 'C:\\Users\\olegb\\AppData'],
+      ['c:\\users\\olegb~1', 'C:\\Users\\olegb'],
+      ['c:\\users\\olegb', 'C:\\Users\\olegb'],
+      ['c:\\users', 'C:\\Users'],
+      ['c:\\', 'C:\\'],
+    ]);
+    const real = (path: string): string | null => existing.get(path.toLowerCase()) ?? null;
+    const arg = userDataDirArg(argv('--user-data-dir=C:\\Users\\OLEGB~1\\AppData\\Roaming\\Pixmates'));
+    expect(isTempProfile(arg, `${LONG}\\Pixmates`, real)).toBe(false);
+    const other = userDataDirArg(argv('--user-data-dir=C:\\Users\\OLEGB~1\\AppData\\Local\\Temp\\perf'));
+    expect(isTempProfile(other, `${LONG}\\Pixmates`, real)).toBe(true);
+  });
+});
+
 describe('userDataDirArg (security review M1-22: drive-letter absolute only)', () => {
   it('absent → none', () => {
     expect(userDataDirArg(argv('--perf-seed=1'))).toEqual({ kind: 'none' });

@@ -260,7 +260,11 @@ export function createGitCi({
     cancel = null;
     if (ms === null || closed) return;
     const last = lastPollStart;
-    const same = last !== null && watched?.path === last.repo.path && watched.slug === last.repo.slug;
+    // Case-folded: Windows paths and GitHub slugs are case-insensitive, a re-spelled repo is the same repo (M4-24).
+    const same =
+      last !== null &&
+      watched?.path.toLowerCase() === last.repo.path.toLowerCase() &&
+      watched.slug.toLowerCase() === last.repo.slug.toLowerCase();
     const wait = same ? Math.max(ms, last.at + CI_POLL_ACTIVE_MS - now()) : ms;
     cancel = schedule(() => {
       cancel = null;

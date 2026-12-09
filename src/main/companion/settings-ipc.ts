@@ -78,6 +78,13 @@ export function createDevSettings(deps: DevSettingsDeps): DevSettings {
   const copiedAt: Record<DevSnippet, number> = { hooks: 0, 'mcp-add': 0 };
   /** The last probe of the stored repo (`dev:get` while CI is on): its branch, or its issue. */
   let lastProbe: { readonly path: string; readonly at: number; readonly probe: GitProbe } | null = null;
+  /** The probe running now: concurrent `dev:get` calls wait for it instead of starting their own (M4-24). */
+  let probing: { readonly path: string; readonly done: Promise<void> } | null = null;
+  /** Drops the last probe and any probe in flight (its result is not kept). */
+  const forgetProbe = (): void => {
+    lastProbe = null;
+    probing = null;
+  };
   let picking = false;
   let disposed = false;
   let lastSent: string | undefined;
@@ -160,13 +167,28 @@ export function createDevSettings(deps: DevSettingsDeps): DevSettings {
     const { dev } = settings.get();
     const ci = deps.gitCi();
     if (!dev.ci || dev.repo === null || ci === undefined) {
-      lastProbe = null;
+      forgetProbe();
       return;
     }
     const path = dev.repo.path;
     if (lastProbe?.path === path && deps.clock() - lastProbe.at < DEV_PROBE_CACHE_MS) return;
+    if (probing?.path === path) return probing.done;
     const at = deps.clock();
-    lastProbe = { path, at, probe: await ci.probe() };
+    const run = {
+      path,
+      done: ci.probe().then(
+        (probe) => {
+          if (probing === run) lastProbe = { path, at, probe };
+        },
+        () => undefined,
+      ),
+    };
+    probing = run;
+    try {
+      await run.done;
+    } finally {
+      if (probing === run) probing = null;
+    }
   };
 
   const register = (ipc: IpcRouter): void => {
@@ -197,7 +219,7 @@ export function createDevSettings(deps: DevSettingsDeps): DevSettings {
         });
         await companion.sync();
         deps.gitCi()?.sync();
-        if (!settings.get().dev.ci) lastProbe = null;
+        if (!settings.get().dev.ci) forgetProbe();
         deps.devChanged();
         return answer();
       },
@@ -258,7 +280,7 @@ export function createDevSettings(deps: DevSettingsDeps): DevSettings {
         if (ci === undefined) return { ok: false, code: 'no-pending' };
         const confirmed = ci.confirmRepo();
         if (!confirmed.ok) return confirmed;
-        lastProbe = null;
+        forgetProbe();
         return { ok: true, view: answer() };
       },
       writes,
@@ -269,7 +291,7 @@ export function createDevSettings(deps: DevSettingsDeps): DevSettings {
         const ci = deps.gitCi();
         if (ci === undefined) clearStoredRepo(settings);
         else ci.clearRepo();
-        lastProbe = null;
+        forgetProbe();
         return answer();
       },
       writes,

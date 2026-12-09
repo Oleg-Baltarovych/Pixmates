@@ -358,6 +358,17 @@ describe('watcher: CI toggled off and on (M4-24)', () => {
     expect(r.fake.calls.map((c) => c.name)).toEqual(['git-dirs', 'git-branch', 'gh-run-list']);
   });
 
+  it('the same repo spelled in another case is still throttled (M4-24 re-review)', async () => {
+    const r = await watching();
+    r.settings.set({
+      dev: { ...r.settings.get().dev, ci: false, repo: { path: REPO_PATH.toUpperCase(), slug: SLUG.toUpperCase() } },
+    });
+    r.ci.sync();
+    r.settings.set({ dev: { ...r.settings.get().dev, ci: true } });
+    r.ci.sync();
+    expect(r.timers.delay()).toBe(CI_POLL_ACTIVE_MS);
+  });
+
   it('another repo is still polled at once', async () => {
     const r = await watching();
     r.settings.set({ dev: { ...r.settings.get().dev, repo: { path: 'C:\\work\\other', slug: 'octo/other' } } });

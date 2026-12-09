@@ -355,6 +355,26 @@ describe('features', () => {
     expect(r.git.ci.probe).toHaveBeenCalledTimes(4);
   });
 
+  it('concurrent dev:get calls share one in-flight probe (M4-24 re-review)', async () => {
+    const r = rig({ ci: true, repo: { path: REPO_PATH, slug: SLUG } });
+    r.git.probe.value = { kind: 'ok', branch: gitBranchOf('feat/m4'), dirty: 0 };
+    const views = await Promise.all([1, 2, 3, 4].map(() => r.data(CHANNEL.devGet)));
+    expect(r.git.ci.probe).toHaveBeenCalledOnce();
+    for (const view of views) expect((view as DevView).repo?.branch).toBe('feat/m4');
+  });
+
+  it('a probe still in flight when CI goes off is not kept (M4-24 re-review)', async () => {
+    const r = rig({ ci: true, repo: { path: REPO_PATH, slug: SLUG } });
+    r.git.probe.value = { kind: 'ok', branch: gitBranchOf('feat/m4'), dirty: 0 };
+    const get = r.data(CHANNEL.devGet);
+    await r.data(CHANNEL.devSet, { ci: false });
+    await get;
+    await r.data(CHANNEL.devSet, { ci: true });
+    r.git.probe.value = { kind: 'ok', branch: gitBranchOf('main'), dirty: 0 };
+    expect(((await r.data(CHANNEL.devGet)) as DevView).repo?.branch).toBe('main');
+    expect(r.git.ci.probe).toHaveBeenCalledTimes(2);
+  });
+
   it('toggling CI through dev:set syncs the watcher each time and probes nothing itself (M4-24)', async () => {
     const r = rig({ repo: { path: REPO_PATH, slug: SLUG } });
     for (let i = 0; i < 4; i++) {
