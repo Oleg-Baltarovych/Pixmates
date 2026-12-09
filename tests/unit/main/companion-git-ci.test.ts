@@ -345,6 +345,36 @@ describe('watcher: on / off', () => {
   });
 });
 
+describe('watcher: CI toggled off and on (M4-24)', () => {
+  it('re-enabling the same repo waits for CI_POLL_ACTIVE_MS since the last poll: no gh spawn per toggle', async () => {
+    const r = await watching();
+    const toggle = (ci: boolean): void => {
+      r.settings.set({ dev: { ...r.settings.get().dev, ci } });
+      r.ci.sync();
+    };
+    for (let i = 0; i < 5; i++) {
+      toggle(false);
+      toggle(true);
+    }
+    expect(r.timers.delay()).toBe(CI_POLL_ACTIVE_MS);
+    await settle();
+    expect(r.fake.calls).toEqual([]);
+    r.advance(10_000);
+    toggle(false);
+    toggle(true);
+    expect(r.timers.delay()).toBe(CI_POLL_ACTIVE_MS - 10_000);
+    await r.poll();
+    expect(r.fake.calls.map((c) => c.name)).toEqual(['git-dirs', 'git-branch', 'gh-run-list']);
+  });
+
+  it('another repo is still polled at once', async () => {
+    const r = await watching();
+    r.settings.set({ dev: { ...r.settings.get().dev, repo: { path: 'C:\\work\\other', slug: 'octo/other' } } });
+    r.ci.sync();
+    expect(r.timers.delay()).toBe(0);
+  });
+});
+
 describe('watcher: signals (driven by ciStep)', () => {
   it('the first look at a branch is a silent baseline, even for a red run (no failure read)', async () => {
     const r = rig(WATCHING);

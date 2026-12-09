@@ -119,6 +119,21 @@ describe('dev:get / dev:status view (main → settings)', () => {
     expect(accepts(schema, view({ snippets: { kind: 'ready', hooks: masked.hooks, mcpAdd: 'claude' } }))).toBe(false);
   });
 
+  it('refuses token characters right after the mask and any base64url run of 32+ characters (M4-24) [security]', () => {
+    const ready = (mcpAdd: string): DevView => view({ snippets: { kind: 'ready', hooks: masked.hooks, mcpAdd } });
+    // The token glued to the mask.
+    const glued = masked.mcpAdd.replace(TOKEN_MASK, `${TOKEN_MASK}${TOKEN}`);
+    expect(accepts(schema, ready(glued))).toBe(false);
+    expect(accepts(schema, ready(masked.mcpAdd.replace(TOKEN_MASK, `${TOKEN_MASK}x`)))).toBe(false);
+    expect(accepts(schema, ready(masked.mcpAdd.replace(TOKEN_MASK, `${TOKEN_MASK}-`)))).toBe(false);
+    // A token-shaped run anywhere, not after `Bearer ` (a URL, an env line).
+    expect(accepts(schema, ready(`${masked.mcpAdd} http://127.0.0.1:1/?t=${'Q'.repeat(32)}`))).toBe(false);
+    expect(accepts(schema, ready(`${masked.mcpAdd} PIXMATES_TOKEN=${'a_b-'.repeat(8)}`))).toBe(false);
+    // 31 base64url characters in a row is not a token-shaped run; the real snippets' longest is 21.
+    expect(accepts(schema, ready(`${masked.mcpAdd} ${'w'.repeat(31)}`))).toBe(true);
+    expect(accepts(schema, view())).toBe(true);
+  });
+
   it('refuses extra fields, a sixth handoff, a bad port and a slug with a path in it', () => {
     expect(accepts(schema, { ...view(), token: TOKEN })).toBe(false);
     expect(accepts(schema, { ...view(), devToken: TOKEN })).toBe(false);

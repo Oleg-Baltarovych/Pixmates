@@ -13,10 +13,10 @@
 // - `dev:status` (main → settings): the same view, pushed by `changed()` only while the settings window exists, only
 //   when it differs from the last view the page got, at most once per `DEV_STATUS_PUSH_GAP_MS` (a burst of hook events
 //   arms one trailing timer; nothing runs while nothing changes).
-// Rate gates: `dev:get` `IPC_READ_RATE`; writes (set, copy, rotate, new port, confirm, clear, withdraw)
+// Rate gates: `dev:get` `IPC_READ_RATE` (its git probe reused for `DEV_PROBE_CACHE_MS`); writes (set, copy, rotate, new port, confirm, clear, withdraw)
 // `SETTINGS_WRITE_RATE`; `dev:pick-repo` / `dev:check-gh` (they run git / gh) `DEV_PROBE_RATE`.
 import { IPC_READ_RATE, SETTINGS_WRITE_RATE } from '../../content/ai.ts';
-import { DEV_PROBE_RATE, DEV_STATUS_PUSH_GAP_MS } from '../../content/dev.ts';
+import { DEV_PROBE_CACHE_MS, DEV_PROBE_RATE, DEV_STATUS_PUSH_GAP_MS } from '../../content/dev.ts';
 import { devSnippets, TOKEN_MASK } from '../../shared/dev-config.ts';
 import { CHANNEL, type DevSnippet, type DevView, type ResponseOf } from '../../shared/ipc.ts';
 import { rateOf, type IpcRouter } from '../ipc/handle.ts';
@@ -85,7 +85,7 @@ export function createDevSettings(deps: DevSettingsDeps): DevSettings {
   /** The config epoch each snippet was last copied at (0 = the launch's config, never copied). */
   const copiedAt: Record<DevSnippet, number> = { hooks: 0, 'mcp-add': 0 };
   /** The last probe of the stored repo (`dev:get` while CI is on): its branch, or its issue. */
-  let lastProbe: { readonly path: string; readonly probe: GitProbe } | null = null;
+  let lastProbe: { readonly path: string; readonly at: number; readonly probe: GitProbe } | null = null;
   let picking = false;
   let disposed = false;
   let lastSent: string | undefined;
@@ -159,7 +159,10 @@ export function createDevSettings(deps: DevSettingsDeps): DevSettings {
     }, wait);
   };
 
-  /** The stored repo's branch / issue now, only while CI is on (`get_dev_status`'s rule: no git otherwise). */
+  /**
+   * The stored repo's branch / issue now, only while CI is on (`get_dev_status`'s rule: no git otherwise); the last
+   * probe of the same repo is reused for `DEV_PROBE_CACHE_MS` (M4-24: `dev:get` runs no git per call).
+   */
   const refreshProbe = async (): Promise<void> => {
     const { dev } = settings.get();
     const ci = deps.gitCi();
@@ -168,7 +171,9 @@ export function createDevSettings(deps: DevSettingsDeps): DevSettings {
       return;
     }
     const path = dev.repo.path;
-    lastProbe = { path, probe: await ci.probe() };
+    if (lastProbe?.path === path && deps.clock() - lastProbe.at < DEV_PROBE_CACHE_MS) return;
+    const at = deps.clock();
+    lastProbe = { path, at, probe: await ci.probe() };
   };
 
   const register = (ipc: IpcRouter): void => {

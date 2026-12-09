@@ -5,7 +5,7 @@
 // only on a change, only to a live settings window, coalesced.
 import { describe, expect, it, vi } from 'vitest';
 import { IPC_READ_RATE, SETTINGS_WRITE_RATE } from '../../../src/content/ai.ts';
-import { DEV_PROBE_RATE, DEV_STATUS_PUSH_GAP_MS } from '../../../src/content/dev.ts';
+import { DEV_PROBE_CACHE_MS, DEV_PROBE_RATE, DEV_STATUS_PUSH_GAP_MS } from '../../../src/content/dev.ts';
 import type { GitCiStatus, GitProbe, RepoConfirm, RepoPick } from '../../../src/main/companion/git-ci.ts';
 import { gitBranchOf } from '../../../src/main/companion/exec.ts';
 import type { CompanionStatus, RotateResult } from '../../../src/main/companion/lifecycle.ts';
@@ -328,7 +328,42 @@ describe('features', () => {
       branch: 'feat/m4',
     });
     r.git.probe.value = { kind: 'error', code: 'unsupported-repo' };
+    r.advance(DEV_PROBE_CACHE_MS);
     expect(await r.data(CHANNEL.devGet)).toMatchObject({ issue: 'unsupported-repo', repo: { path: REPO_PATH } });
+  });
+
+  it('dev:get reuses the last probe for DEV_PROBE_CACHE_MS: one git probe per window, not per call (M4-24)', async () => {
+    const r = rig({ ci: true, repo: { path: REPO_PATH, slug: SLUG } });
+    r.git.probe.value = { kind: 'ok', branch: gitBranchOf('feat/m4'), dirty: 0 };
+    for (let i = 0; i < 5; i++) await r.data(CHANNEL.devGet);
+    expect(r.git.ci.probe).toHaveBeenCalledOnce();
+    r.advance(DEV_PROBE_CACHE_MS - 1);
+    r.git.probe.value = { kind: 'ok', branch: gitBranchOf('main'), dirty: 0 };
+    expect(((await r.data(CHANNEL.devGet)) as DevView).repo?.branch).toBe('feat/m4');
+    expect(r.git.ci.probe).toHaveBeenCalledOnce();
+    r.advance(1);
+    expect(((await r.data(CHANNEL.devGet)) as DevView).repo?.branch).toBe('main');
+    expect(r.git.ci.probe).toHaveBeenCalledTimes(2);
+    // Another repo is probed at once; CI off forgets the probe, so CI back on probes again.
+    r.settings.set({ dev: { ...r.settings.get().dev, repo: { path: 'D:\\other', slug: SLUG } } });
+    await r.data(CHANNEL.devGet);
+    expect(r.git.ci.probe).toHaveBeenCalledTimes(3);
+    await r.data(CHANNEL.devSet, { ci: false });
+    await r.data(CHANNEL.devSet, { ci: true });
+    await r.data(CHANNEL.devGet);
+    expect(r.git.ci.probe).toHaveBeenCalledTimes(4);
+  });
+
+  it('toggling CI through dev:set syncs the watcher each time and probes nothing itself (M4-24)', async () => {
+    const r = rig({ repo: { path: REPO_PATH, slug: SLUG } });
+    for (let i = 0; i < 4; i++) {
+      await r.data(CHANNEL.devSet, { ci: true });
+      await r.data(CHANNEL.devSet, { ci: false });
+    }
+    // The watcher itself spaces the polls on the same repo (companion-git-ci.test.ts § CI toggled off and on).
+    expect(r.git.ci.sync).toHaveBeenCalledTimes(8);
+    expect(r.git.ci.probe).not.toHaveBeenCalled();
+    expect(r.git.ci.checkGh).not.toHaveBeenCalled();
   });
 
   it('dev:check-gh runs gh auth status and answers the view', async () => {

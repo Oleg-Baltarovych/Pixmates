@@ -624,17 +624,29 @@ export const DEV_ROTATE_CODES = ['no-secrets', 'locked', 'write-failed'] as cons
 export const DEV_SNIPPETS = ['hooks', 'mcp-add'] as const;
 
 const port = z.int().min(1).max(0xffff);
-/** A masked snippet: names `Bearer ` + `TOKEN_MASK` and nothing else after any `Bearer ` (no token character). */
+/** A base64url character (the dev token's alphabet). */
+const TOKEN_CHAR = /^[A-Za-z0-9_-]/;
+/**
+ * A run of base64url characters as long as a token could be (the token is 43; the real snippets' longest word is 21):
+ * no token-shaped text in a masked snippet, wherever it sits (M4-24).
+ */
+const TOKEN_RUN = /[A-Za-z0-9_-]{32,}/;
+/**
+ * A masked snippet: names `TOKEN_MASK`, every `Bearer ` is followed by `TOKEN_MASK` and no token character right after
+ * it, and no base64url run of 32+ characters anywhere.
+ */
 const maskedSnippet = z
   .string()
   .min(1)
   .max(LIMITS_DEV.snippetMax)
   .refine(
     (text) =>
+      text.includes(TOKEN_MASK) &&
+      !TOKEN_RUN.test(text) &&
       text
         .split('Bearer ')
         .slice(1)
-        .every((rest) => rest.startsWith(TOKEN_MASK)) && text.includes(TOKEN_MASK),
+        .every((rest) => rest.startsWith(TOKEN_MASK) && !TOKEN_CHAR.test(rest.slice(TOKEN_MASK.length))),
     'snippet not masked',
   );
 const ciName = z.string().min(1).max(CI_NAME_MAX).nullable();

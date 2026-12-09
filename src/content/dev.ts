@@ -415,6 +415,8 @@ export const HANDOFF_DRAFTS_MAX = 5;
 export const DEV_REPO_CONFIRM_TTL_MS = 10 * MIN;
 /** `dev:pick-repo` / `dev:check-gh` (each runs git / gh): one budget. */
 export const DEV_PROBE_RATE = { burst: 3, perMinute: 12 } as const;
+/** `dev:get` reuses the stored repo's last git probe this long (M4-24: a page pulling the view runs no git per call). */
+export const DEV_PROBE_CACHE_MS = 5 * SEC;
 /** `dev:status` pushes at most once per this gap (a burst of hook events coalesces into one trailing push). */
 export const DEV_STATUS_PUSH_GAP_MS = 1 * SEC;
 

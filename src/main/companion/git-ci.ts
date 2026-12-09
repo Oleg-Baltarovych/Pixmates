@@ -4,7 +4,9 @@
 //   user is away: the character asleep, the session locked, the PC suspended — `ciAwayOf`, fed after every stage
 //   dispatch). A poll reads the branch (`rev-parse`; detached → no branch, no `gh` call), then `gh run list` for it,
 //   parses the row with zod and steps the tracker; its `ci` signals go to the stage like hook signals
-//   (`StageController.devEvent`). Claude Code hook signals reach the tracker as `agent` (active cadence).
+//   (`StageController.devEvent`). Claude Code hook signals reach the tracker as `agent` (active cadence). A restart
+//   on the repo polled last (CI toggled off and on) waits until `CI_POLL_ACTIVE_MS` after that poll's start (M4-24:
+//   no `gh` call per toggle); another repo is polled at once.
 // - Failure reader: once per red run id, `gh run view --json jobs` (first failed job + step, `cleanName` ≤
 //   `CI_NAME_MAX`), then the red signal (so the notice can name them), then `--log-failed` through `ciLogTail` (ADR 019
 //   §4). Kept in memory for that run only; a green, a repo / setting change or quit forgets it.
@@ -27,6 +29,7 @@ import {
   CI_JOBS_MAX,
   CI_LOG_TAIL_MAX,
   CI_NAME_MAX,
+  CI_POLL_ACTIVE_MS,
   CI_RAW_TEXT_MAX,
   CI_LOG_OSC_MAX,
   CI_STEPS_MAX,
@@ -352,6 +355,8 @@ export function createGitCi({
   /** Bumped on every watcher restart: a poll or read that started before it is dropped. */
   let epoch = 0;
   let polling = false;
+  /** The repo and clock of the last poll's start: a restart on the same repo keeps the shortest cadence after it. */
+  let lastPollStart: { readonly repo: Watched; readonly at: number } | null = null;
   let away = false;
   let closed = false;
   let gh: GhState = 'unknown';
@@ -373,10 +378,13 @@ export function createGitCi({
     cancel?.();
     cancel = null;
     if (ms === null || closed) return;
+    const last = lastPollStart;
+    const same = last !== null && watched?.path === last.repo.path && watched.slug === last.repo.slug;
+    const wait = same ? Math.max(ms, last.at + CI_POLL_ACTIVE_MS - now()) : ms;
     cancel = schedule(() => {
       cancel = null;
       void poll();
-    }, ms);
+    }, wait);
   };
 
   const step = (input: CiInput): void => {
@@ -455,6 +463,7 @@ export function createGitCi({
     const repo = watched;
     if (polling || closed || state.kind === 'off' || repo === null) return;
     polling = true;
+    lastPollStart = { repo, at: now() };
     const at = epoch;
     let input: CiInput;
     try {
