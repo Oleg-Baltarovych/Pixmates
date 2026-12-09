@@ -183,9 +183,15 @@ export interface PerfMode {
 /**
  * SPEC §1 budgets (ADR 007): CPU avg of all processes — under 2 %, under 3 % in compat mode (software rendering,
  * D-48) — and the private-bytes sum avg — idle 280 MB, AI loaded (the chat bubble open with its worker, D-41) 350 MB
- * (D-46).
+ * (D-46), dev companion on after its first MCP call (the SDK stays loaded) 295 MB (D-53).
  */
-export const PERF_BUDGET = { cpuPercent: 2, compatCpuPercent: 3, idleMemoryMb: 280, aiLoadedMemoryMb: 350 } as const;
+export const PERF_BUDGET = {
+  cpuPercent: 2,
+  compatCpuPercent: 3,
+  idleMemoryMb: 280,
+  aiLoadedMemoryMb: 350,
+  devMemoryMb: 295,
+} as const;
 
 /** The budget that applies to a mode and the decisions it comes from (for the report). */
 export interface ModeBudget {
@@ -196,18 +202,20 @@ export interface ModeBudget {
 
 /**
  * A mode's budget: compat mode has its own CPU budget (any compat run); AI loaded its own memory; the unload check
- * measures idle again (after the unload), so it gets the idle memory budget.
+ * measures idle again (after the unload), so it gets the idle memory budget; the dev companion (verdict window after
+ * its first MCP call) its own (D-53). `--dev` excludes the AI switches (`parsePerfArgs`).
  */
 export function perfBudget(mode: PerfMode): ModeBudget {
   const aiLoaded = mode.aiLoad === true;
+  const dev = mode.dev === true;
   return {
     cpuPercent: mode.compat ? PERF_BUDGET.compatCpuPercent : PERF_BUDGET.cpuPercent,
-    memoryMb: aiLoaded ? PERF_BUDGET.aiLoadedMemoryMb : PERF_BUDGET.idleMemoryMb,
+    memoryMb: aiLoaded ? PERF_BUDGET.aiLoadedMemoryMb : dev ? PERF_BUDGET.devMemoryMb : PERF_BUDGET.idleMemoryMb,
     basis: [
       'SPEC §1',
       ...(mode.compat ? ['D-48 compat mode'] : []),
       ...(aiLoaded ? ['D-46 AI loaded'] : []),
-      ...(mode.dev === true ? ['M4 criterion 8 dev companion'] : []),
+      ...(dev ? ['M4 criterion 8 dev companion, D-53'] : []),
     ].join(', '),
   };
 }

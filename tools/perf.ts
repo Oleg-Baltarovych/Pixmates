@@ -36,7 +36,7 @@ import {
 } from './lib/perf-args.ts';
 
 // Memory is checked on the private-bytes sum (avg) (ADR 007); working set is reported alongside. Budgets:
-// `PERF_BUDGET` / `perfBudget` (CPU 2 %, compat 3 % D-48; idle 280 MB, AI loaded 350 MB D-46).
+// `PERF_BUDGET` / `perfBudget` (CPU 2 %, compat 3 % D-48; idle 280 MB, AI loaded 350 MB D-46, dev companion 295 MB D-53).
 /** `--ai-unload`: slack on top of the product timers before the run gives up waiting for the unload. */
 const UNLOAD_SLACK_S = 120;
 /** Every child-process call is bounded (rules/security.md, tools/ exception). */

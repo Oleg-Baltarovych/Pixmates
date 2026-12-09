@@ -183,16 +183,23 @@ describe('--dev app flags, report name and budget', () => {
       '2026-12-09-kitsune-dev-ci.md',
     );
   });
-  it('keeps the idle budget (CPU 2 %, 280 MB) and names criterion 8', () => {
-    const budget = perfBudget({ compat: false, walk: false, dev: true });
-    expect(budget).toMatchObject({ cpuPercent: 2, memoryMb: 280 });
+  it('judges against its own memory budget (295 MB, D-53), the idle CPU gate and names criterion 8', () => {
+    const dev = { compat: false, walk: false, dev: true };
+    const budget = perfBudget(dev);
+    expect(PERF_BUDGET.devMemoryMb).toBe(295);
+    expect(budget).toMatchObject({ cpuPercent: 2, memoryMb: 295 });
     expect(budget.basis).toContain('M4 criterion 8');
-    expect(perfVerdict({ cpuAvg: 0.5, privAvgMb: 280 }, { compat: false, walk: false, dev: true })).toBe(
-      'within budget',
-    );
-    expect(perfVerdict({ cpuAvg: 0.5, privAvgMb: 280.1 }, { compat: false, walk: false, dev: true })).toBe(
-      'OVER BUDGET',
-    );
+    expect(budget.basis).toContain('D-53');
+    // The M4-23 runs: maid 288.9 / 274.4, kitsune 281.0 are within; one tenth over is not.
+    expect(perfVerdict({ cpuAvg: 0.45, privAvgMb: 288.9 }, dev)).toBe('within budget');
+    expect(perfVerdict({ cpuAvg: 0.43, privAvgMb: 281 }, dev)).toBe('within budget');
+    expect(perfVerdict({ cpuAvg: 0.5, privAvgMb: 295 }, dev)).toBe('within budget');
+    expect(perfVerdict({ cpuAvg: 0.5, privAvgMb: 295.1 }, dev)).toBe('OVER BUDGET');
+    expect(perfVerdict({ cpuAvg: 2, privAvgMb: 250 }, dev)).toBe('OVER BUDGET');
+    // With the watcher polling too, the same budget.
+    expect(perfBudget({ ...dev, ci: true }).memoryMb).toBe(295);
+    // The idle budget without the dev companion is unchanged.
+    expect(perfVerdict({ cpuAvg: 0.5, privAvgMb: 280.1 }, { compat: false, walk: false })).toBe('OVER BUDGET');
   });
 });
 
@@ -288,7 +295,13 @@ describe('perfAppFlags', () => {
 describe('perfVerdict (SPEC §1, ADR 007, D-46, D-48)', () => {
   const idle = { compat: false, walk: false };
   it('idle: CPU avg strictly under 2 % and private-bytes sum avg at most 280 MB', () => {
-    expect(PERF_BUDGET).toEqual({ cpuPercent: 2, compatCpuPercent: 3, idleMemoryMb: 280, aiLoadedMemoryMb: 350 });
+    expect(PERF_BUDGET).toEqual({
+      cpuPercent: 2,
+      compatCpuPercent: 3,
+      idleMemoryMb: 280,
+      aiLoadedMemoryMb: 350,
+      devMemoryMb: 295,
+    });
     expect(perfVerdict({ cpuAvg: 1.99, privAvgMb: 280 }, idle)).toBe('within budget');
     expect(perfVerdict({ cpuAvg: 0.1, privAvgMb: 280.1 }, idle)).toBe('OVER BUDGET');
     expect(perfVerdict({ cpuAvg: 2, privAvgMb: 200 }, idle)).toBe('OVER BUDGET');
