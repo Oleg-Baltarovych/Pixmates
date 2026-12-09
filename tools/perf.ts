@@ -3,19 +3,27 @@
 // Windows only. No dependencies: one long-running PowerShell sampler (Win32_Process tree + Get-Process counters).
 // Not via Playwright: the EnableNodeCliInspectArguments fuse is off, so `_electron` cannot drive the build.
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { AI_UNLOAD_IDLE_MS, CHAT_KEEP_HIDDEN_MS } from '../src/content/ai.ts';
+import { PERF_DEV_HOOK_BURST_MS, PERF_DEV_MCP_CALL_MS } from '../src/content/dev.ts';
 import { PERF_AI_UNLOAD_SHOW_MS } from '../src/main/ai-host/perf-unload.ts';
-import { runCli } from './lib/cli.ts';
+import { runCli, UsageError } from './lib/cli.ts';
 import {
   checkShipped,
   coldStartSummary,
+  DEV_SETTLE_S,
+  devFailure,
+  devMark,
+  devTimeline,
+  type DevMark,
+  type DevTimeline,
   parsePerfArgs,
   perfAppFlags,
   perfBudget,
+  perfCiRepoFlag,
   PERF_USAGE,
   perfReportName,
   perfVerdict,
@@ -35,6 +43,8 @@ const UNLOAD_SLACK_S = 120;
 const TIMEOUT_MS = { build: 10 * 60_000, short: 30_000 } as const;
 /** How much of the app's `[ai]` output a report keeps. */
 const AI_LOG_MAX = { lines: 10, chars: 300 } as const;
+/** How much of the app's `[companion]` output a `--dev` report keeps. */
+const DEV_LOG_MAX = { lines: 12, chars: 200 } as const;
 const root = path.resolve(import.meta.dirname, '..');
 const exe = path.join(root, 'release', 'win-unpacked', 'Pixmates.exe');
 const shippedRoot = path.join(root, 'release', 'win-unpacked', 'resources', 'characters');
@@ -111,48 +121,82 @@ function privateStats(samples: readonly Sample[]): { sum: number; byType: Map<st
   };
 }
 
-/**
- * `--ai-unload`: one table of the private bytes per phase of the run (bubble shown → hidden → window gone → unloaded),
- * each phase from its mark to the next (the first after the warm-up).
- */
+interface Phase {
+  readonly name: string;
+  readonly samples: readonly Sample[];
+}
+
+const between = (samples: readonly Sample[], from: number, to: number): Sample[] =>
+  samples.filter((s) => s.t >= from && s.t < to);
+const span = (from: number, to: number): string =>
+  `${String(Math.round(from / 1000))}–${String(Math.round(to / 1000))} s`;
+
+/** One table of the private bytes (avg MB) per process type and phase of the run (`--ai-unload`, `--dev`). */
+function phaseTable(heading: string, phases: readonly Phase[]): string[] {
+  const stats = phases.map((ph) => privateStats(ph.samples));
+  const types = [...new Set(stats.flatMap((st) => [...st.byType.keys()]))];
+  const cell = (v: number | undefined): string => (v === undefined || Number.isNaN(v) ? '—' : v.toFixed(1));
+  return [
+    heading,
+    '',
+    `| Process type | ${phases.map((ph) => ph.name).join(' | ')} |`,
+    `|---|${phases.map(() => '---').join('|')}|`,
+    ...types.map((type) => `| ${type} | ${stats.map((st) => cell(st.byType.get(type))).join(' | ')} |`),
+    `| **sum** | ${stats.map((st) => `**${cell(st.sum)}**`).join(' | ')} |`,
+    `| processes | ${stats.map((st) => String(st.procs)).join(' | ')} |`,
+    '',
+  ];
+}
+
+/** `--ai-unload`: bubble shown → hidden → window gone → unloaded, each phase from its mark to the next. */
 function unloadPhaseTable(
   samples: readonly Sample[],
   { closed, windowGone, unloaded }: UnloadTimeline,
   warmupMs: number,
   measured: readonly Sample[],
 ): string[] {
-  const between = (from: number, to: number): Sample[] => samples.filter((s) => s.t >= from && s.t < to);
-  const phases = [
-    { name: 'bubble shown, worker loaded', stats: privateStats(between(warmupMs, closed)) },
-    { name: 'bubble hidden, worker loaded', stats: privateStats(between(closed, windowGone)) },
-    { name: 'no chat window, worker loaded', stats: privateStats(between(windowGone, unloaded)) },
-    { name: 'unloaded (measured)', stats: privateStats(measured) },
-  ];
-  const types = [...new Set(phases.flatMap((ph) => [...ph.stats.byType.keys()]))];
-  const cell = (v: number | undefined): string => (v === undefined || Number.isNaN(v) ? '—' : v.toFixed(1));
-  const span = (from: number, to: number): string =>
-    `${String(Math.round(from / 1000))}–${String(Math.round(to / 1000))} s`;
-  return [
+  return phaseTable(
     `Unload check, private avg MB per phase (${span(warmupMs, closed)} / ${span(closed, windowGone)} / ${span(windowGone, unloaded)} / ${String(measured.length)} samples after the unload + ${String(UNLOAD_SETTLE_S)} s):`,
-    '',
-    `| Process type | ${phases.map((ph) => ph.name).join(' | ')} |`,
-    `|---|${phases.map(() => '---').join('|')}|`,
-    ...types.map((type) => `| ${type} | ${phases.map((ph) => cell(ph.stats.byType.get(type))).join(' | ')} |`),
-    `| **sum** | ${phases.map((ph) => `**${cell(ph.stats.sum)}**`).join(' | ')} |`,
-    `| processes | ${phases.map((ph) => String(ph.stats.procs)).join(' | ')} |`,
-    '',
-  ];
+    [
+      { name: 'bubble shown, worker loaded', samples: between(samples, warmupMs, closed) },
+      { name: 'bubble hidden, worker loaded', samples: between(samples, closed, windowGone) },
+      { name: 'no chat window, worker loaded', samples: between(samples, windowGone, unloaded) },
+      { name: 'unloaded (measured)', samples: measured },
+    ],
+  );
+}
+
+/** `--dev`: listening → after the hook burst → after the first MCP call (measured, from its settle on). */
+function devPhaseTable(
+  samples: readonly Sample[],
+  { burst, mcp }: DevTimeline,
+  warmupMs: number,
+  measured: readonly Sample[],
+): string[] {
+  return phaseTable(
+    `Dev companion, private avg MB per phase (${span(warmupMs, burst)} / ${span(burst, mcp)} / ${String(measured.length)} samples from ${String(DEV_SETTLE_S)} s after the MCP call):`,
+    [
+      { name: 'listening', samples: between(samples, warmupMs, burst) },
+      { name: 'after the hook burst', samples: between(samples, burst, mcp) },
+      { name: 'after the first MCP call (measured)', samples: measured },
+    ],
+  );
 }
 
 async function main(): Promise<void> {
   // Arguments first, so a usage error shows on any platform; then the Windows-only check.
-  const { help, skipBuild, compat, walk, aiLoad, aiUnload, warmupS, durationS, character } = parsePerfArgs(
+  const { help, skipBuild, compat, walk, aiLoad, aiUnload, dev, ciRepo, warmupS, durationS, character } = parsePerfArgs(
     process.argv.slice(2),
   );
-  const mode = { compat, walk, aiLoad, aiUnload };
+  const mode = { compat, walk, aiLoad, aiUnload, dev, ci: ciRepo !== undefined };
   if (help) {
     console.log(PERF_USAGE);
     return;
+  }
+  // The app's repo pick wants a drive-absolute folder; the tool resolves a relative one against the cwd first.
+  const ciFolder = ciRepo === undefined ? undefined : path.resolve(ciRepo);
+  if (ciFolder !== undefined && statSync(ciFolder, { throwIfNoEntry: false })?.isDirectory() !== true) {
+    throw new UsageError('--ci-repo=<path>: not a folder');
   }
   if (process.platform !== 'win32') throw new Error('pnpm perf measures the Windows build only');
   if (!skipBuild)
@@ -171,7 +215,11 @@ async function main(): Promise<void> {
   // Own temp profile: a running `pnpm dev` or installed instance holds the single-instance lock of the default
   // userData, which would make the measured launch quit at once; it also keeps perf runs off real user data.
   const userData = mkdtempSync(path.join(os.tmpdir(), 'pixmates-perf-'));
-  const extra = [...(character === undefined ? [] : [`--character=${character}`]), ...perfAppFlags(mode)];
+  const extra = [
+    ...(character === undefined ? [] : [`--character=${character}`]),
+    ...perfAppFlags(mode),
+    ...(ciFolder === undefined ? [] : [perfCiRepoFlag(ciFolder)]),
+  ];
   const samples: Sample[] = [];
   /** The app's `[ai]` log lines (`--perf-ai-load` cold starts and bubble show), capped. */
   const aiLog: string[] = [];
@@ -179,11 +227,19 @@ async function main(): Promise<void> {
   const marks = new Map<UnloadMark, number>();
   /** `--ai-unload`: the first app line saying the check went wrong (the run stops and fails). */
   let unloadFailed: string | undefined;
+  /** `--dev`: the app's `[companion]` lines (statuses and timings only), capped. */
+  const devLog: string[] = [];
+  /** `--dev`: sampler time (ms) of the last sample when each dev step was logged. */
+  const devMarks = new Map<DevMark, number>();
+  /** `--dev`: the first app line saying the run went wrong (the run stops and fails). */
+  let devFailed: string | undefined;
   const totalS = warmupS + durationS;
   /** `--ai-unload`: the run waits for the unload (bubble shown, then the product timers), then measures. */
   const deadlineS = aiUnload
     ? warmupS + (PERF_AI_UNLOAD_SHOW_MS + CHAT_KEEP_HIDDEN_MS + AI_UNLOAD_IDLE_MS) / 1000 + UNLOAD_SLACK_S + durationS
-    : totalS + 60;
+    : dev
+      ? PERF_DEV_MCP_CALL_MS / 1000 + DEV_SETTLE_S + UNLOAD_SLACK_S + durationS
+      : totalS + 60;
   let app: ReturnType<typeof spawn> | undefined;
   let sampler: ReturnType<typeof spawn> | undefined;
   // Cleanup must also run on Ctrl+C: `finally` does not run when the process is killed by a signal.
@@ -218,6 +274,12 @@ async function main(): Promise<void> {
       const mark = unloadMark(line);
       if (mark !== undefined && !marks.has(mark)) marks.set(mark, samples.at(-1)?.t ?? 0);
       if (aiUnload && unloadFailed === undefined && unloadFailure(line)) unloadFailed = line;
+      if (dev && line.startsWith('[companion] ') && devLog.length < DEV_LOG_MAX.lines) {
+        devLog.push(line.slice(0, DEV_LOG_MAX.chars));
+      }
+      const step = dev ? devMark(line) : undefined;
+      if (step !== undefined && !devMarks.has(step)) devMarks.set(step, samples.at(-1)?.t ?? 0);
+      if (dev && devFailed === undefined && devFailure(line)) devFailed = line.slice(0, DEV_LOG_MAX.chars);
     });
     const sampling = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', SAMPLER], {
       env: { ...env, PERF_ROOT_PID: String(started.pid) },
@@ -227,7 +289,9 @@ async function main(): Promise<void> {
     console.log(
       aiUnload
         ? `[perf] unload check: waiting up to ${String(Math.round(deadlineS / 60))} min for the worker to unload, then measuring ${String(durationS)} s …`
-        : `[perf] warm-up ${String(warmupS)} s, measuring ${String(durationS)} s …`,
+        : dev
+          ? `[perf] dev companion: hook burst at ${String(PERF_DEV_HOOK_BURST_MS / 1000)} s, MCP call at ${String(PERF_DEV_MCP_CALL_MS / 1000)} s after listening, then measuring ${String(durationS)} s …`
+          : `[perf] warm-up ${String(warmupS)} s, measuring ${String(durationS)} s …`,
     );
     await new Promise<void>((resolve) => {
       // Overall deadline: never hang if the sampler dies while the app keeps running.
@@ -245,13 +309,18 @@ async function main(): Promise<void> {
           return; // ignore a malformed sampler line
         }
         samples.push(parsed);
-        if (unloadFailed !== undefined) done();
+        if (unloadFailed !== undefined || devFailed !== undefined) done();
         const unloadedAt = marks.get('unloaded');
+        const mcpAt = devMarks.get('mcp');
         const endMs = aiUnload
           ? unloadedAt === undefined
             ? Infinity
             : unloadedAt + (UNLOAD_SETTLE_S + durationS) * 1000
-          : totalS * 1000;
+          : dev
+            ? mcpAt === undefined
+              ? Infinity
+              : mcpAt + (DEV_SETTLE_S + durationS) * 1000
+            : totalS * 1000;
         if (parsed.t >= endMs) done();
       });
       started.on('exit', done);
@@ -266,7 +335,17 @@ async function main(): Promise<void> {
   if (aiUnload && timeline === undefined) {
     throw new Error(`the AI worker did not unload in order (logged: ${aiLog.join('; ') || 'nothing'})`);
   }
-  const measureFrom = timeline === undefined ? warmupS * 1000 : timeline.unloaded + UNLOAD_SETTLE_S * 1000;
+  if (devFailed !== undefined) throw new Error(`the dev companion run failed: ${devFailed}`);
+  const devSteps = dev ? devTimeline(devMarks, ciFolder !== undefined) : undefined;
+  if (dev && devSteps === undefined) {
+    throw new Error(`the dev companion steps did not run in order (logged: ${devLog.join('; ') || 'nothing'})`);
+  }
+  const measureFrom =
+    timeline !== undefined
+      ? timeline.unloaded + UNLOAD_SETTLE_S * 1000
+      : devSteps !== undefined
+        ? devSteps.mcp + DEV_SETTLE_S * 1000
+        : warmupS * 1000;
   const measured = samples.filter((s) => s.t >= measureFrom);
   if (measured.length < 2) throw new Error('the app exited before the measurement window');
   const cores = os.availableParallelism();
@@ -304,7 +383,7 @@ async function main(): Promise<void> {
   const budget = perfBudget(mode);
   const date = new Date().toISOString().slice(0, 10);
   const report = [
-    `# Perf — ${date} — ${walk ? 'walking' : 'idle'} ${character ?? 'default character'}${compat ? ' — compat mode' : ''}${aiLoad ? ' — AI loaded' : ''}${aiUnload ? ' — after the AI unload' : ''}`,
+    `# Perf — ${date} — ${walk ? 'walking' : 'idle'} ${character ?? 'default character'}${compat ? ' — compat mode' : ''}${aiLoad ? ' — AI loaded' : ''}${aiUnload ? ' — after the AI unload' : ''}${dev ? ' — dev companion' : ''}${ciFolder === undefined ? '' : ' + CI watcher'}`,
     '',
     `- Build: release/win-unpacked (electron-builder --dir, fuses on), \`${['--perf-seed=1', ...perfAppFlags(mode)].join(' ')}\``,
     `- Machine: ${os.cpus()[0]?.model ?? 'unknown CPU'}, ${String(cores)} logical cores, ${String(Math.round(mb(os.totalmem())))} MB RAM, Windows ${os.release()}`,
@@ -313,6 +392,12 @@ async function main(): Promise<void> {
       ? `- Unload check: bubble open + the chat's worker loaded, closed at ${String(PERF_AI_UNLOAD_SHOW_MS / 1000)} s; window destroyed after ${String(CHAT_KEEP_HIDDEN_MS / 1000)} s hidden, worker unloaded ${String(AI_UNLOAD_IDLE_MS / 1000)} s later; measured ${String(durationS)} s from ${String(UNLOAD_SETTLE_S)} s after the unload at 1 Hz (${String(measured.length)} samples), ${String(processCount)} processes`
       : `- Warm-up ${String(warmupS)} s, measured ${String(durationS)} s at 1 Hz (${String(measured.length)} samples), ${String(processCount)} processes`,
     `- Budget (${budget.basis}): CPU < ${String(budget.cpuPercent)} % (avg), memory ≤ ${String(budget.memoryMb)} MB (private-bytes sum of all processes, avg)`,
+    ...(dev
+      ? [
+          `- Dev companion: own loopback listener (per-run token), hook burst ${String(PERF_DEV_HOOK_BURST_MS / 1000)} s and one MCP call (SDK load) ${String(PERF_DEV_MCP_CALL_MS / 1000)} s after it listens${ciFolder === undefined ? '' : '; CI watcher polling the --ci-repo folder'}; verdict window from ${String(DEV_SETTLE_S)} s after the MCP call`,
+          `- Dev companion log: ${devLog.map((l) => `\`${l}\``).join('; ')}`,
+        ]
+      : []),
     ...(aiLoad
       ? [
           `- ${coldStartSummary(aiLog) ?? 'AI worker cold start: not logged'}`,
@@ -322,6 +407,7 @@ async function main(): Promise<void> {
     '- Memory metric: the verdict uses the **private-bytes sum (avg)** (ADR 007); working set is shown alongside (it double-counts shared pages).',
     '',
     ...(timeline === undefined ? [] : unloadPhaseTable(samples, timeline, warmupS * 1000, measured)),
+    ...(devSteps === undefined ? [] : devPhaseTable(samples, devSteps, warmupS * 1000, measured)),
     '| Metric | avg | p95 | max |',
     '|---|---|---|---|',
     `| CPU, % | ${cpuAvg.toFixed(2)} | ${cpuP95.toFixed(2)} | ${cpuMax.toFixed(2)} |`,

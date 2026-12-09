@@ -41,8 +41,8 @@ import { createCompanionServer } from './companion/lifecycle.ts';
 import { mcpRoute } from './companion/mcp-route.ts';
 import { createNotices, type Notices } from './companion/notices.ts';
 import { createPendingQuotes } from './companion/pending-quotes.ts';
-import { startPerfDevCompanion } from './companion/perf-companion.ts';
-import { PERF_DEV_IGNORED, perfDevSwitch } from './companion/perf-switch.ts';
+import { perfCiWatch, startPerfDevCompanion } from './companion/perf-companion.ts';
+import { PERF_DEV_IGNORED, perfDevCiRepo, perfDevSwitch } from './companion/perf-switch.ts';
 import { startPerfAiUnload } from './ai-host/perf-unload.ts';
 import { registerAiSettingsIpc } from './ai-host/settings-ipc.ts';
 import { createUsageMeter } from './ai-host/usage.ts';
@@ -761,21 +761,6 @@ function main(): void {
           })
         : undefined;
 
-      // `--perf-dev-companion` (M4-01 spike, M4-23): the dev companion's loopback listener up, then one MCP call to
-      // itself that loads the SDK chunk, so «listening» and «after the first MCP call» can be measured on the packaged
-      // build. A production switch honoured only with a temp profile (rules/security.md).
-      const perfDevRun = perfDevSwitch(process.argv, userDataDir.kind === 'dir');
-      if (perfDevRun === 'ignored') console.warn(PERF_DEV_IGNORED);
-      const perfDev =
-        perfDevRun === 'run'
-          ? startPerfDevCompanion({
-              now: () => performance.now(),
-              log: (line) => {
-                console.log(line);
-              },
-            })
-          : undefined;
-
       // The dev companion's loopback listener (ADR 018, M4-09): up only while `dev.hooks` or `dev.mcp` is on (both off by
       // default, so nothing listens and no token is made). A hook call becomes an agent signal on its session slot
       // (`hook-signals.ts`, M4-10) and goes to the stage; the settings IPC calls `sync` / `newPort` / `rotateToken`
@@ -804,6 +789,29 @@ function main(): void {
       );
       if (gitCi === undefined) log('[companion] git/CI runner unavailable');
       const ci = gitCi;
+      // `--perf-dev-companion` (M4-01 spike, M4-23 `pnpm perf --dev`): its own loopback listener (per-run token) up, one
+      // hook burst into the stage, then one MCP call to itself that loads the SDK chunk, so «listening», «after the
+      // burst» and «after the first MCP call» can be measured on the packaged build; `--perf-dev-ci-repo=` also picks
+      // that repo and turns the real watcher on. A production switch honoured only with a temp profile
+      // (rules/security.md).
+      const perfDevRun = perfDevSwitch(process.argv, userDataDir.kind === 'dir');
+      if (perfDevRun === 'ignored') console.warn(PERF_DEV_IGNORED);
+      const perfLog = (line: string): void => {
+        console.log(line);
+      };
+      const perfDev =
+        perfDevRun === 'run'
+          ? startPerfDevCompanion({
+              now: () => performance.now(),
+              log: perfLog,
+              onSignal: (signal) => {
+                stage.devEvent(signal);
+                ci?.agent();
+              },
+            })
+          : undefined;
+      const perfCiRepo = perfDevRun === 'run' ? perfDevCiRepo(process.argv) : undefined;
+      if (perfCiRepo !== undefined) void perfCiWatch(perfCiRepo, { gitCi: ci, settings, log: perfLog });
       const quotes = createPendingQuotes();
       notices = createNotices({
         enabled: () => scenarioNotices || settings.get().dev.notices,

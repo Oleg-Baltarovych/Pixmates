@@ -1,19 +1,28 @@
-// `--perf-dev-companion` (M4-01 spike; M4-23 grows it into `pnpm perf --dev` with a hook burst): the packaged app
-// starts the loopback listener with the `/mcp` route and, after `PERF_DEV_MCP_CALL_MS`, makes one MCP call to itself
-// (legacy `initialize` + `tools/list`), which loads the SDK chunk without a side effect (no signal, no handoff taken). So the memory of «listening» and «after the first
-// MCP call» can be measured on the real build. A production switch honoured only with a temp profile (like the AI
-// perf switches, rules/security.md; gate: `perf-switch.ts`); the token is random per run, in memory only, never logged.
-// The self call uses `node:http` (already loaded by the listener), not `fetch`, so the client side adds no module.
+// `--perf-dev-companion` (M4-01 spike, M4-23 `pnpm perf --dev`): the packaged app starts the loopback listener with the
+// 9 hook routes and the `/mcp` route; `PERF_DEV_HOOK_BURST_MS` after it listens it POSTs one hook burst to itself (one
+// Claude Code session, all 9 events, through the real routes and slots to `onSignal`, i.e. the stage), and
+// `PERF_DEV_MCP_CALL_MS` after it listens it makes one MCP call (legacy `initialize` + `tools/list`), which loads the
+// SDK chunk without a side effect (no signal, no handoff taken). So the memory of «listening», «after the hook burst»
+// and «after the first MCP call» can be measured on the real build. A production switch honoured only with a temp
+// profile (like the AI perf switches, rules/security.md; gate: `perf-switch.ts`); the token is random per run, in
+// memory only, never logged. The self calls use `node:http` (already loaded by the listener), not `fetch`, so the
+// client side adds no module. `perfCiWatch` (with `--perf-dev-ci-repo=`) picks a repo and turns the real watcher on.
 import { randomBytes } from 'node:crypto';
 import { request } from 'node:http';
-import { LOCAL_SERVER, PERF_DEV_MCP_CALL_MS } from '../../content/dev.ts';
+import { LOCAL_SERVER, PERF_DEV_HOOK_BURST_MS, PERF_DEV_MCP_CALL_MS } from '../../content/dev.ts';
+import type { DevSignal } from '../../core/dev/signals.ts';
+import type { SettingsStore } from '../storage/settings.ts';
+import type { GitCi } from './git-ci.ts';
+import { createHookSink } from './hook-signals.ts';
+import { createHookRoutes } from './hooks-route.ts';
 import { mcpRoute } from './mcp-route.ts';
 import { NO_HANDOFFS } from './mcp-tools.ts';
 import { createPendingQuotes } from './pending-quotes.ts';
+import { PERF_DEV_LOG } from './perf-switch.ts';
 import { type LocalServer, startLocalServer } from './server.ts';
 
 /** The legacy (2025) handshake: one request answered as one SSE event (M4-00). */
-const CALLS = [
+const MCP_CALLS = [
   {
     jsonrpc: '2.0',
     id: 1,
@@ -23,13 +32,33 @@ const CALLS = [
   { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
 ] as const;
 
-function post(port: number, token: string, body: string): Promise<number> {
+/** One Claude Code turn with helpers, a tool failure and a permission prompt: every hook route once, one session. */
+export const PERF_HOOK_BURST = [
+  { path: '/hook/session-start', body: { hook_event_name: 'SessionStart', source: 'startup' } },
+  { path: '/hook/subagent-start', body: { hook_event_name: 'SubagentStart', agent_type: 'Explore' } },
+  {
+    path: '/hook/post-tool-use-failure',
+    body: { hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', is_interrupt: false },
+  },
+  { path: '/hook/subagent-stop', body: { hook_event_name: 'SubagentStop', agent_type: 'Explore' } },
+  { path: '/hook/permission-request', body: { hook_event_name: 'PermissionRequest', tool_name: 'Bash' } },
+  { path: '/hook/notification', body: { hook_event_name: 'Notification', notification_type: 'permission_prompt' } },
+  { path: '/hook/stop-failure', body: { hook_event_name: 'StopFailure', error: 'rate_limit' } },
+  { path: '/hook/stop', body: { hook_event_name: 'Stop' } },
+  { path: '/hook/session-end', body: { hook_event_name: 'SessionEnd', reason: 'other' } },
+] as const;
+
+/** The status every served hook call answers (an empty 204, ADR 018 §2) and every MCP call of the handshake. */
+const HOOK_OK = 204;
+const MCP_OK = 200;
+
+function post(port: number, token: string, path: string, body: string): Promise<number> {
   return new Promise((resolve, reject) => {
     const req = request(
       {
         host: '127.0.0.1',
         port,
-        path: '/mcp',
+        path,
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -49,20 +78,36 @@ function post(port: number, token: string, body: string): Promise<number> {
   });
 }
 
-/** Starts the listener and arms the one self call; `dispose` clears the timer and closes the listener. */
+/** When the burst and the MCP call run after the listener is up, ms (tests shorten them). */
+export interface PerfDevTiming {
+  readonly burstMs: number;
+  readonly mcpMs: number;
+}
+
+/**
+ * Starts the listener and arms the hook burst and the one MCP call; `dispose` clears the timers and closes the
+ * listener. Logs `PERF_DEV_LOG` lines (fixed text) plus one detail line per call set (statuses and ms only).
+ */
 export function startPerfDevCompanion({
   now,
   log,
+  onSignal,
+  timing = { burstMs: PERF_DEV_HOOK_BURST_MS, mcpMs: PERF_DEV_MCP_CALL_MS },
 }: {
   readonly now: () => number;
   readonly log: (line: string) => void;
+  /** An agent signal of the burst (the stage's `devEvent`, as the real hook routes). */
+  readonly onSignal: (signal: DevSignal) => void;
+  readonly timing?: PerfDevTiming;
 }): { dispose(): Promise<void> } {
   const token = randomBytes(32).toString('base64url');
+  const session = randomBytes(16).toString('hex');
   let server: LocalServer | undefined;
-  let timer: NodeJS.Timeout | undefined;
+  const timers: NodeJS.Timeout[] = [];
   let disposed = false;
-  // Only `tools/list` is called: the tool callbacks never run.
+  // Only `tools/list` is called: the MCP tool callbacks never run.
   const routes = [
+    ...createHookRoutes(createHookSink({ now, onSignal })),
     mcpRoute({
       now,
       wallNow: Date.now,
@@ -72,6 +117,25 @@ export function startPerfDevCompanion({
       log,
     }),
   ];
+  /** Posts the calls in order; logs the detail line, then `done` when every status is `ok`, else `failed`. */
+  const callSet = (
+    name: string,
+    port: number,
+    calls: readonly { readonly path: string; readonly body: string }[],
+    ok: number,
+    done: string,
+    failed: string,
+  ): void => {
+    const t0 = now();
+    void (async () => {
+      const statuses: number[] = [];
+      for (const call of calls) statuses.push(await post(port, token, call.path, call.body));
+      log(`[companion] perf: ${name} ${statuses.join(' ')} in ${String(Math.round(now() - t0))} ms`);
+      log(statuses.every((s) => s === ok) ? done : failed);
+    })().catch(() => {
+      log(failed);
+    });
+  };
   const started = startLocalServer({
     port: 0,
     token: () => token,
@@ -83,28 +147,62 @@ export function startPerfDevCompanion({
     (listening) => {
       server = listening;
       if (disposed) return;
-      log('[companion] perf: listening');
-      timer = setTimeout(() => {
-        const t0 = now();
-        void (async () => {
-          const statuses: number[] = [];
-          for (const call of CALLS) statuses.push(await post(listening.port, token, JSON.stringify(call)));
-          log(`[companion] perf: first MCP call ${statuses.join(' ')} in ${String(Math.round(now() - t0))} ms`);
-        })().catch(() => {
-          log('[companion] perf: first MCP call failed');
-        });
-      }, PERF_DEV_MCP_CALL_MS);
+      log(PERF_DEV_LOG.listening);
+      const burst = PERF_HOOK_BURST.map((call) => ({
+        path: call.path,
+        body: JSON.stringify({ ...call.body, session_id: session }),
+      }));
+      const mcp = MCP_CALLS.map((call) => ({ path: '/mcp', body: JSON.stringify(call) }));
+      timers.push(
+        setTimeout(() => {
+          callSet('hook burst', listening.port, burst, HOOK_OK, PERF_DEV_LOG.burst, PERF_DEV_LOG.burstFailed);
+        }, timing.burstMs),
+        setTimeout(() => {
+          callSet('first MCP call', listening.port, mcp, MCP_OK, PERF_DEV_LOG.mcp, PERF_DEV_LOG.mcpFailed);
+        }, timing.mcpMs),
+      );
     },
     () => {
-      log('[companion] perf: listen failed');
+      log(PERF_DEV_LOG.listenFailed);
     },
   );
   return {
     async dispose() {
       disposed = true;
-      clearTimeout(timer);
+      for (const timer of timers) clearTimeout(timer);
       await started;
       await server?.close();
     },
   };
+}
+
+/**
+ * `--perf-dev-ci-repo=<path>`: picks the folder like the settings (`pickRepo`: repo guard, `origin`, `gh repo view`),
+ * then turns `dev.ci` on in the temp profile's settings so the real watcher polls. Logs `ciWatching`, or `ciFailed`
+ * plus the pick's code (a fixed enum).
+ */
+export async function perfCiWatch(
+  path: string,
+  {
+    gitCi,
+    settings,
+    log,
+  }: {
+    readonly gitCi: Pick<GitCi, 'pickRepo' | 'sync'> | undefined;
+    readonly settings: Pick<SettingsStore, 'get' | 'set'>;
+    readonly log: (line: string) => void;
+  },
+): Promise<void> {
+  if (gitCi === undefined) {
+    log(`${PERF_DEV_LOG.ciFailed}: no runner`);
+    return;
+  }
+  const picked = await gitCi.pickRepo(path).catch(() => ({ ok: false, code: 'failed' }) as const);
+  if (!picked.ok) {
+    log(`${PERF_DEV_LOG.ciFailed}: ${picked.code}`);
+    return;
+  }
+  settings.set({ dev: { ...settings.get().dev, ci: true } });
+  gitCi.sync();
+  log(PERF_DEV_LOG.ciWatching);
 }
