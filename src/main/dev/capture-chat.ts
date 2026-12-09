@@ -58,6 +58,8 @@ interface Shot {
    * «Скасувати»). The capture window is not the controller's, so main refuses the call: the card shows its error line.
    */
   readonly pressTransfer?: boolean;
+  /** M4-22: wheel the log to its end before the shot (a tall card's lower part: the handoff card's buttons). */
+  readonly scrollToEnd?: boolean;
 }
 
 type Push =
@@ -97,6 +99,20 @@ function pressTransfer(win: BrowserWindow): void {
   win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
   win.webContents.sendInputEvent({ type: 'char', keyCode: 'Enter' });
   win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
+}
+
+/**
+ * Wheel ticks down, far past any capture's log height, over the log's top (a card's heading, a fraction of the window
+ * height): the bubble's middle can be the task textarea, which would take the wheel itself.
+ */
+const SCROLL_DELTA_Y = -4000;
+const SCROLL_AT_Y = 0.15;
+
+function scrollToEnd(win: BrowserWindow): void {
+  const [width = 0, height = 0] = win.getContentSize();
+  const at = { x: Math.round(width / 2), y: Math.round(height * SCROLL_AT_Y) };
+  win.webContents.sendInputEvent({ type: 'mouseMove', ...at });
+  win.webContents.sendInputEvent({ type: 'mouseWheel', ...at, deltaX: 0, deltaY: SCROLL_DELTA_Y });
 }
 
 const HISTORY: ChatState['history'] = [
@@ -258,6 +274,73 @@ function shots(t: Translate): readonly Shot[] {
       notices: [{ id: 'n2', notice: { kind: 'ci-red', say: null, workflow: 'CI', job: 'check', step: 'pnpm test' } }],
     },
     {
+      // M4-22: the notice bubble for each kind the CI / quote shots above do not cover.
+      name: 'notice-line',
+      character: 'right',
+      noticeMode: true,
+      state: (s) => s,
+      notices: [{ id: 'n6', notice: { kind: 'line', say: t('line.maid.helpers') } }],
+    },
+    {
+      name: 'notice-ci-named',
+      character: 'left',
+      noticeMode: true,
+      state: (s) => s,
+      notices: [
+        {
+          id: 'n7',
+          notice: {
+            kind: 'ci-red',
+            say: t('line.maid.ciRedNamed', { job: 'check' }),
+            workflow: 'CI',
+            job: 'check',
+            step: 'pnpm test',
+          },
+        },
+      ],
+    },
+    {
+      name: 'notice-notify',
+      character: 'right',
+      noticeMode: true,
+      state: (s) => s,
+      notices: [{ id: 'n8', notice: { kind: 'notify', level: 'error', title: 'Збірка впала: pnpm build' } }],
+    },
+    {
+      name: 'notice-handoff',
+      character: 'left',
+      noticeMode: true,
+      state: (s) => s,
+      notices: [
+        {
+          id: 'n9',
+          notice: {
+            kind: 'handoff-taken',
+            say: t('line.maid.handoffTaken'),
+            title: 'Дописати тести для notices.ts',
+          },
+        },
+      ],
+    },
+    {
+      // M4-22: the open bubble with one CI card: its «Чому червоний?» chip (newest CI card, nothing busy).
+      name: 'notice-ci-chip',
+      character: 'left',
+      state: (s) => ({ ...s, history: HISTORY.slice(0, 2) }),
+      notices: [
+        {
+          id: 'n10',
+          notice: {
+            kind: 'ci-red',
+            say: t('line.maid.ciRedNamed', { job: 'check' }),
+            workflow: 'CI',
+            job: 'check',
+            step: 'pnpm test',
+          },
+        },
+      ],
+    },
+    {
       // The open bubble: notices land in its log.
       name: 'notice-log',
       character: 'left',
@@ -341,6 +424,14 @@ function shots(t: Translate): readonly Shot[] {
       state: (s) => s,
       sequence: [draftPush(0, 'Полагодити CI після червоного запуску', true)],
       pressTransfer: true,
+    },
+    {
+      // M4-22: the same tainted draft wheeled to its end: the task, «Скасувати» and «Передати» in view.
+      name: 'handoff-tainted-end',
+      character: 'left',
+      state: (s) => ({ ...s, history: HISTORY.slice(0, 2) }),
+      sequence: [draftPush(0, 'Полагодити CI після червоного запуску', true)],
+      scrollToEnd: true,
     },
     {
       // M4-18: what became of handoffs: ready, withdrawn, expired, cancelled, taken (tainted: the badge stays).
@@ -448,6 +539,10 @@ export function captureChatForDev(deps: ChatCaptureDeps, dir: string): void {
             if (shot.pressTransfer === true) {
               await captureWait(SETTLE_MS);
               pressTransfer(win);
+            }
+            if (shot.scrollToEnd === true) {
+              await captureWait(SETTLE_MS);
+              scrollToEnd(win);
             }
             await captureWait(SETTLE_MS);
             const image = await win.webContents.capturePage();

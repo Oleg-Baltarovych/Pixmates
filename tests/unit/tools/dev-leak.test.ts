@@ -43,6 +43,13 @@ describe('findDevLeaks', () => {
     );
   });
 
+  it('names the dev scenario code left in the entry (M4-22)', () => {
+    const leaks = findDevLeaks(
+      outDir({ 'index.js': 'run({ chat: w, closeNotice: () => c.close() }, DEV_SCENARIO_REACTIONS);\n' }),
+    );
+    expect(leaks).toEqual(['index.js: DEV_SCENARIO_REACTIONS', 'index.js: closeNotice']);
+  });
+
   // A minifier may strip comments and rename the chunk; the extra file alone must still fail the check.
   it('fails any file outside the main bundle allowlist, even without markers', () => {
     const bundle = outDir({ 'index.js': 'main();\n', 'chunks/a1b2.js': 'export{a as b};\n' });

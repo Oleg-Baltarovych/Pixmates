@@ -6,6 +6,7 @@ import { AI_ACTIONS, CHAT_BODY, type AiActionId } from '../../content/ai-actions
 import { SWITCH_WALK_MAX_MS } from '../../content/behavior.ts';
 import { sensingChange } from '../../core/sensing.ts';
 import { initialState } from '../../core/state.ts';
+import type { DevReactionKey } from '../../content/dev.ts';
 import type {
   AnimName,
   BehaviorKind,
@@ -19,7 +20,7 @@ import type {
   SwitchMode,
 } from '../../core/types.ts';
 
-export const CAPTURE_SCENARIOS = ['walk', 'sit', 'fling', 'sleep', 'switch', 'chat'] as const;
+export const CAPTURE_SCENARIOS = ['walk', 'sit', 'fling', 'sleep', 'switch', 'chat', 'dev'] as const;
 export type Scenario = (typeof CAPTURE_SCENARIOS)[number];
 
 /** Every scenario starts from this seed, so a character's run is the same each time (and the same spot for all 8). */
@@ -104,6 +105,8 @@ export interface Phase {
   /** A `chat` phase: where the turn is and the anim shown (an emotion beat and the talk body are both `talking`). */
   readonly chat?: ChatPhase;
   readonly anim?: AnimName;
+  /** A `react` phase: the cursor gesture or the dev reaction row it runs (M4-22). */
+  readonly reaction?: string;
 }
 
 export function scenarioPhaseOf({ behavior, character, pos }: CoreState): Phase {
@@ -116,6 +119,7 @@ export function scenarioPhaseOf({ behavior, character, pos }: CoreState): Phase 
     ...(behavior.kind === 'switch_out' || behavior.kind === 'switch_in' ? { mode: behavior.mode } : {}),
     ...(behavior.kind === 'switch_out' && behavior.mode === 'walk' ? { leg: behavior.leg } : {}),
     ...(behavior.kind === 'chat' ? { chat: behavior.phase, anim: behavior.anim } : {}),
+    ...(behavior.kind === 'react' ? { reaction: behavior.reaction, anim: behavior.anim } : {}),
   };
 }
 
@@ -198,6 +202,24 @@ function inOrder(timeline: readonly Phase[], expected: readonly Expected[]): str
   return undefined;
 }
 
+/**
+ * The `dev` scenario's reactions in the order it sends their signals (M4-22): Claude Code hook signals on their own
+ * session slots, then a CI green and a CI red minted by the real tracker (`ciStep`).
+ */
+export const DEV_SCENARIO_REACTIONS = [
+  'agent.needs-you',
+  'agent.done',
+  'agent.failed',
+  'agent.helpers-start',
+  'ci.green',
+  'ci.red',
+] as const satisfies readonly DevReactionKey[];
+
+const ofReaction = (reaction: DevReactionKey): Expected => ({
+  label: `react ${reaction}`,
+  is: (phase) => phase.kind === 'react' && phase.reaction === reaction,
+});
+
 /** The chat body through `CHAT_TURN`: attending, think, the emotion beat, talk, the action, attending again. */
 // A function, not a module constant: top-level calls would keep this dev module in the production bundle (check-build).
 const chatBeats = (): readonly Expected[] => [
@@ -241,6 +263,8 @@ export function scenarioProblems(scenario: Scenario, timeline: readonly Phase[])
     }
     case 'chat':
       return order(chatBeats());
+    case 'dev':
+      return order(DEV_SCENARIO_REACTIONS.map(ofReaction));
   }
 }
 

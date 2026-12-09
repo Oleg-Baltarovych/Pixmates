@@ -86,6 +86,11 @@ export const DEV_MARKERS = [
   'switchHalves',
   'SCENARIO_SEED',
   'CHAT_TURN',
+  // The `dev` scenario (M4-22): its exported reaction list, the scenario deps main passes only to it, and the notice
+  // shot helper.
+  'DEV_SCENARIO_REACTIONS',
+  'closeNotice',
+  'noticeShot',
 ] as const;
 
 /**

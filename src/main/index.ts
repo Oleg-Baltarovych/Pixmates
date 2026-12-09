@@ -331,12 +331,14 @@ function main(): void {
       // sleep override), so the real desktop and user-idle reports never reach the core while it runs. Only when one
       // really runs: a valid name and a `--capture-stage` dir (else the app runs as usual, with real sensors).
       let sensed: SensingTarget = stage;
-      if (
+      const scenarioRuns =
         import.meta.env.DEV &&
         dev &&
         scenarioArg(argValue('capture-scenario')).kind === 'scenario' &&
-        argValue('capture-stage') !== undefined
-      ) {
+        argValue('capture-stage') !== undefined;
+      // The `dev` scenario (M4-22) captures the notice bubbles its signals ask for, whatever `dev.notices` says.
+      const scenarioNotices = scenarioRuns && argValue('capture-scenario') === 'dev';
+      if (scenarioRuns) {
         sensed = {
           onSensing: (sink) => {
             stage.onSensing(sink);
@@ -431,6 +433,10 @@ function main(): void {
                   stage: () => windows.windowOf('stage'),
                   controller: stage,
                   roster: switchable,
+                  chat: () => windows.windowOf('chat'),
+                  closeNotice: () => {
+                    chat?.close();
+                  },
                   quit: () => {
                     app.quit();
                   },
@@ -800,7 +806,7 @@ function main(): void {
       const ci = gitCi;
       const quotes = createPendingQuotes();
       notices = createNotices({
-        enabled: () => settings.get().dev.notices,
+        enabled: () => scenarioNotices || settings.get().dev.notices,
         active: () => stage.active,
         translate: (key, values) => t(key, values),
         ciNames: (runId) => ci?.failureNames(runId) ?? null,
