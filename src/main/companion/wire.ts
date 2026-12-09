@@ -1,0 +1,254 @@
+// The dev companion's wiring in main (moved out of `index.ts` at M4-24), built in `ready` after the chat:
+// - the loopback listener (ADR 018, M4-09): up only while `dev.hooks` or `dev.mcp` is on (both off by default, so
+//   nothing listens and no token is made). A hook call becomes an agent signal on its session slot (`hook-signals.ts`,
+//   M4-10) and goes to the stage; MCP `say` / `notify` texts wait in `quotes` for the notice (M4-17); the handoff queue
+//   is the DB (M4-12);
+// - the git/CI watcher (ADR 019, M4-14): polls only while `dev.ci` is on with a picked repo and the user is here
+//   (asleep / locked / suspended pause it via the stage's `syncDev`); hook signals keep its active cadence. The
+//   runner's cwd is the app's own folder (never the repo). A runner that cannot be built (a non drive-absolute install
+//   path) leaves the feature off rather than failing the launch; `startGitCi` closes a half-started one;
+// - the notices (M4-17) and the settings' «Dev companion» channels (M4-16);
+// - `--perf-dev-companion` (M4-01 spike, M4-23 `pnpm perf --dev`): its own loopback listener (per-run token) up, one
+//   hook burst into the stage, then one MCP call to itself that loads the SDK chunk, so «listening», «after the burst»
+//   and «after the first MCP call» can be measured on the packaged build; `--perf-dev-ci-repo=` also picks that repo
+//   and turns the real watcher on, over `perfDevSettings` (memory only: the pick and `dev.ci` never reach the settings
+//   file). A production switch honoured only with a temp profile (rules/security.md).
+// `close()` is the one teardown of all of it, in its order.
+import { dirname } from 'node:path';
+import { clipboard, dialog } from 'electron';
+import { LOCAL_SERVER, LOCAL_SERVER_CLOSE_MAX_MS } from '../../content/dev.ts';
+import { ciAwayOf } from '../../core/dev/ci.ts';
+import type { DevSignal, Notice } from '../../core/dev/signals.ts';
+import { CHANNEL } from '../../shared/ipc.ts';
+import { settledWithin } from '../app/lifecycle.ts';
+import type { ChatController } from '../chat/controller.ts';
+import { type IpcRouter, sendEvent } from '../ipc/handle.ts';
+import type { StageController } from '../stage/controller.ts';
+import type { Db } from '../storage/db.ts';
+import type { SecretsStore } from '../storage/secrets.ts';
+import type { SettingsStore } from '../storage/settings.ts';
+import type { WindowManager } from '../windows/manager.ts';
+import type { LastAgentEvent } from './dev-status.ts';
+import { createExecRunner } from './exec.ts';
+import { createGitCi, type GitCi, startGitCi } from './git-ci.ts';
+import { createHookSink } from './hook-signals.ts';
+import { createHookRoutes } from './hooks-route.ts';
+import { createCompanionServer } from './lifecycle.ts';
+import { mcpRoute } from './mcp-route.ts';
+import { createNotices, type NoticesDeps } from './notices.ts';
+import { createPendingQuotes } from './pending-quotes.ts';
+import { perfCiWatch, perfDevSettings, startPerfDevCompanion } from './perf-companion.ts';
+import { PERF_DEV_IGNORED, perfDevCiRepo, perfDevSwitch } from './perf-switch.ts';
+import { createDevSettings, type DevSettings } from './settings-ipc.ts';
+
+export interface DevCompanionDeps {
+  readonly settings: SettingsStore;
+  readonly secrets: SecretsStore;
+  readonly db: Pick<Db, 'handoffs'>;
+  readonly stage: Pick<StageController, 'devEvent' | 'core' | 'active'>;
+  readonly chat: Pick<ChatController, 'handoff' | 'showNotice'>;
+  readonly windows: Pick<WindowManager, 'windowOf'>;
+  /** The settings channels' router; undefined while `--capture-settings` serves them over its fake stores. */
+  readonly ipc: IpcRouter | undefined;
+  readonly translate: NoticesDeps['translate'];
+  /** The dev features changed: the chat's state (the disclosure's dev line). */
+  readonly devChanged: () => void;
+  /** Notices shown whatever `dev.notices` says (the `dev` capture scenario, M4-22). */
+  readonly forceNotices: boolean;
+  /** `isTempProfile`: the perf switches run only on a temp profile. */
+  readonly tempProfile: boolean;
+  readonly argv: readonly string[];
+  readonly env: NodeJS.ProcessEnv;
+  /** Monotonic clock (ms). */
+  readonly clock: () => number;
+  readonly newId: () => string;
+  readonly log: (line: string) => void;
+}
+
+export interface DevCompanion {
+  /** The watcher; undefined when its runner could not be built (the feature stays off). */
+  readonly gitCi: GitCi | undefined;
+  /** The last Claude Code agent hook event (`get_dev_status`). */
+  lastAgent(): LastAgentEvent | null;
+  /** Something the settings' «Dev companion» view shows may have changed. */
+  changed(): void;
+  /** The core's `Notice` effect; nothing after `close()`. */
+  notice(notice: Notice): void;
+  /** The listener's live token (the clipboard mask, M4-18). */
+  liveToken(): string | undefined;
+  /** Quit: everything stopped in order; settles once the listener closed, bounded by `LOCAL_SERVER_CLOSE_MAX_MS`. */
+  close(): Promise<void>;
+}
+
+export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
+  const { settings, secrets, db, stage, chat, windows, clock, log } = deps;
+  let lastAgent: LastAgentEvent | null = null;
+  /** The last hook / MCP event (wall ms) the settings show. */
+  let lastEventAt: number | null = null;
+  // Built last (below); events before that have no section to tell.
+  let devSettings: DevSettings | undefined = undefined;
+  let closed = false;
+
+  const perfDevRun = perfDevSwitch(deps.argv, deps.tempProfile);
+  if (perfDevRun === 'ignored') console.warn(PERF_DEV_IGNORED);
+  const perfCiRepo = perfDevRun === 'run' ? perfDevCiRepo(deps.argv) : undefined;
+  const perfCiSettings = perfCiRepo === undefined ? undefined : perfDevSettings(settings);
+  const core = stage.core;
+  const gitCi = startGitCi(
+    () =>
+      createGitCi({
+        runner: createExecRunner({ env: deps.env, cwd: dirname(process.execPath), log }),
+        settings: perfCiSettings ?? settings,
+        now: clock,
+        signal: (signal) => {
+          stage.devEvent(signal);
+        },
+        log,
+        onChange: () => {
+          devSettings?.changed();
+        },
+      }),
+    core === undefined ? null : ciAwayOf(core),
+  );
+  if (gitCi === undefined) log('[companion] git/CI runner unavailable');
+
+  /** A hook or MCP event: to the stage, then the settings' last event; a hook also keeps the watcher's active cadence. */
+  const onEvent = (signal: DevSignal, from: 'hook' | 'mcp'): void => {
+    stage.devEvent(signal);
+    if (from === 'hook') {
+      gitCi?.agent();
+      if (signal.source === 'agent') lastAgent = { kind: signal.kind, at: Date.now() };
+    }
+    lastEventAt = Date.now();
+    devSettings?.changed();
+  };
+
+  const perfLog = (line: string): void => {
+    console.log(line);
+  };
+  const perfDev =
+    perfDevRun === 'run'
+      ? startPerfDevCompanion({
+          now: () => performance.now(),
+          log: perfLog,
+          onSignal: (signal) => {
+            stage.devEvent(signal);
+            // As a real hook would: the burst keeps the watcher's active cadence (temp profile only, and with
+            // `--perf-dev-ci-repo=` the watcher is the perf run's own, over `perfDevSettings`).
+            gitCi?.agent();
+          },
+        })
+      : undefined;
+  // Kept (never rejects) for the quit's bounded wait; `close` sets `closed` first, so a pick that ends after it
+  // writes, syncs and logs nothing.
+  const perfCi =
+    perfCiRepo === undefined || perfCiSettings === undefined
+      ? undefined
+      : perfCiWatch(perfCiRepo, { gitCi, settings: perfCiSettings, closed: () => closed, log: perfLog });
+
+  const quotes = createPendingQuotes();
+  const notices = createNotices({
+    enabled: () => deps.forceNotices || settings.get().dev.notices,
+    active: () => stage.active,
+    translate: deps.translate,
+    ciNames: (runId) => gitCi?.failureNames(runId) ?? null,
+    quotes,
+    show: (id, notice) => {
+      chat.showNotice(id, notice);
+    },
+    newId: deps.newId,
+    log,
+  });
+  const companion = createCompanionServer({
+    settings,
+    secrets,
+    hookRoutes: createHookRoutes(
+      createHookSink({
+        now: clock,
+        onSignal: (signal) => {
+          onEvent(signal, 'hook');
+        },
+      }),
+    ),
+    mcpRoute: mcpRoute({
+      now: clock,
+      wallNow: Date.now,
+      signal: (signal) => {
+        onEvent(signal, 'mcp');
+      },
+      quotes,
+      handoffs: {
+        // The card of a taken handoff (by its row id) and the settings' queue follow the take.
+        takeOldest: (now) => {
+          const taken = db.handoffs.takeOldest(now);
+          if (taken !== null) {
+            chat.handoff({ state: 'taken', handoffId: taken.id });
+            devSettings?.changed();
+          }
+          return taken;
+        },
+      },
+      log,
+    }),
+    limits: LOCAL_SERVER,
+    now: clock,
+    log,
+  });
+  void companion.sync();
+  const section = createDevSettings({
+    settings,
+    secrets,
+    companion,
+    gitCi: () => gitCi,
+    handoffs: db.handoffs,
+    pickFolder: async () => {
+      const parent = windows.windowOf('settings');
+      if (parent === undefined) return null;
+      const picked = await dialog.showOpenDialog(parent, { properties: ['openDirectory', 'dontAddToRecent'] });
+      return picked.canceled ? null : (picked.filePaths[0] ?? null);
+    },
+    writeClipboard: (text) => {
+      clipboard.writeText(text).catch((error: unknown) => {
+        log(`[companion] copy failed: ${error instanceof Error ? error.name : 'unknown'}`);
+      });
+    },
+    lastEventAt: () => lastEventAt,
+    devChanged: deps.devChanged,
+    withdrawn: (handoffId) => {
+      chat.handoff({ state: 'withdrawn', handoffId });
+    },
+    push: (view) => {
+      sendEvent((role) => windows.windowOf(role)?.webContents, 'settings', CHANNEL.devStatus, view);
+    },
+    hasWindow: () => windows.windowOf('settings') !== undefined,
+    now: () => Date.now(),
+    clock,
+  });
+  devSettings = section;
+  if (deps.ipc !== undefined) section.register(deps.ipc);
+
+  return {
+    gitCi,
+    lastAgent: () => lastAgent,
+    changed: () => {
+      section.changed();
+    },
+    notice: (notice) => {
+      if (!closed) notices.notice(notice);
+    },
+    liveToken: () => companion.config()?.token,
+    close() {
+      closed = true;
+      section.dispose();
+      void perfDev?.dispose();
+      // The watcher's timer and any running git / gh child end here (the runner kills its children).
+      gitCi?.close();
+      // The quit waits for the listener (and any MCP call already past its body read) before `beforeQuit` closes the
+      // DB, so a `get_handoff` in flight never meets a closed DB; bounded, so a hung close cannot hold the quit. A perf
+      // CI pick still running (its git / gh children were just killed) is waited for in the same bound.
+      return settledWithin(Promise.all([companion.close(), perfCi]), LOCAL_SERVER_CLOSE_MAX_MS).then((result) => {
+        if (result === 'timed-out') log('[companion] close timed out');
+      });
+    },
+  };
+}

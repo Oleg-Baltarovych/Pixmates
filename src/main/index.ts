@@ -2,11 +2,10 @@
 // the stage overlay with its core, tray and the global toggle hotkey.
 import { randomInt, randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import {
   app,
   clipboard,
-  dialog,
   globalShortcut,
   ipcMain,
   Menu,
@@ -21,7 +20,6 @@ import {
 } from 'electron';
 import { HOTKEY_REPEAT_QUIET_MS } from '../content/behavior.ts';
 import { BUILTIN_CHARACTERS } from '../content/characters/index.ts';
-import { LOCAL_SERVER, LOCAL_SERVER_CLOSE_MAX_MS } from '../content/dev.ts';
 import { ciAwayOf } from '../core/dev/ci.ts';
 import { bandOf } from '../core/mood.ts';
 import { APP_ID } from '../shared/app.ts';
@@ -30,20 +28,10 @@ import { CHANNEL } from '../shared/ipc.ts';
 import { WINDOW_ROLES } from '../shared/windows.ts';
 import { AI_WORKER_FILE, aiWorkerEnv, aiWorkerForkOptions, startPerfAiLoad } from './ai-host/worker-process.ts';
 import { PERF_SWITCH_IGNORED, perfAiSwitch } from './ai-host/perf-switch.ts';
-import { createExecRunner } from './companion/exec.ts';
-import { createDevStatusReader, type LastAgentEvent } from './companion/dev-status.ts';
 import { devOfferOf } from './companion/dev-offer.ts';
-import { createGitCi, startGitCi, type GitCi } from './companion/git-ci.ts';
+import { createDevStatusReader } from './companion/dev-status.ts';
+import { type DevCompanion, startDevCompanion } from './companion/wire.ts';
 import { createHandoffDrafts } from './companion/handoffs.ts';
-import { createDevSettings, type DevSettings } from './companion/settings-ipc.ts';
-import { createHookSink } from './companion/hook-signals.ts';
-import { createHookRoutes } from './companion/hooks-route.ts';
-import { createCompanionServer } from './companion/lifecycle.ts';
-import { mcpRoute } from './companion/mcp-route.ts';
-import { createNotices, type Notices } from './companion/notices.ts';
-import { createPendingQuotes } from './companion/pending-quotes.ts';
-import { perfCiWatch, perfDevSettings, startPerfDevCompanion } from './companion/perf-companion.ts';
-import { PERF_DEV_IGNORED, perfDevCiRepo, perfDevSwitch } from './companion/perf-switch.ts';
 import { startPerfAiUnload } from './ai-host/perf-unload.ts';
 import { registerAiSettingsIpc } from './ai-host/settings-ipc.ts';
 import { createUsageMeter } from './ai-host/usage.ts';
@@ -55,7 +43,7 @@ import { createToolHost } from './ai-host/tools.ts';
 import { argValue as argOf, isTempProfile, perfSeedArg, userDataDirArg } from './app/argv.ts';
 import { devSurfaces } from './app/dev-build.ts';
 import { isDebugLaunch } from './app/launch-guard.ts';
-import { registerLifecycle, settledWithin } from './app/lifecycle.ts';
+import { registerLifecycle } from './app/lifecycle.ts';
 import { loadFxAtlas } from './characters/fx-atlas.ts';
 import { loadRegistry, type CharacterPack } from './characters/registry.ts';
 import { nextCharacter, parseArtLineup, selectCharacters, switchTargets } from './characters/selection.ts';
@@ -67,7 +55,7 @@ import { ChatTurns } from './chat/turns.ts';
 import { createTranslator, type Locale } from './i18n.ts';
 import { MenuService } from './menu/service.ts';
 import { menuState } from './menu/state.ts';
-import { IpcRouter, sendEvent } from './ipc/handle.ts';
+import { IpcRouter } from './ipc/handle.ts';
 import { HOTKEYS, HotkeyService, onePerHold } from './services/hotkeys.ts';
 import { createWin32Binding } from './sensors/desktop.win32.ts';
 import { createSystemReader } from './sensors/system.ts';
@@ -203,10 +191,11 @@ function main(): void {
   // The chat bubble's controller (M2-18) is built in `ready` (keys, the worker and the clipboard need it); the stage
   // hands it `EndChat` and its post-dispatch sync through these, which do nothing until then.
   let chat: ChatController | undefined;
-  /** The git/CI watcher (M4-14), built in `ready`; it reads presence after every stage dispatch. */
-  let gitCi: GitCi | undefined;
-  /** Dev notices (M4-17), built in `ready`: the core's `Notice` effect → `chat:notice` (bubble log or notice bubble). */
-  let notices: Notices | undefined;
+  /**
+   * The dev companion (`companion/wire.ts`), built in `ready` after the chat: its watcher reads presence after every
+   * stage dispatch; the core's `Notice` effect → `chat:notice` (bubble log or notice bubble).
+   */
+  let devCompanion: DevCompanion | undefined;
   const stage: StageController = new StageController({
     stage: () => windows.windowOf('stage'),
     display: displayForStage,
@@ -237,10 +226,10 @@ function main(): void {
     },
     syncDev: () => {
       const core = stage.core;
-      if (core !== undefined) gitCi?.presence(ciAwayOf(core));
+      if (core !== undefined) devCompanion?.gitCi?.presence(ciAwayOf(core));
     },
     notice: (notice) => {
-      notices?.notice(notice);
+      devCompanion?.notice(notice);
     },
     animCycle: lineup !== undefined || (dev && process.argv.includes('--anim-cycle')),
     ...(fxAtlas.ok ? { fx: fxAtlas.atlas } : {}),
@@ -530,14 +519,9 @@ function main(): void {
       // Built-in AI tools (M2-13): nothing runs at idle — the system reader loads its native binding and starts a timer
       // only inside a tool call. The chat turns hand it the worker's tool calls; the teardown disposes it (a pending
       // process sample ends as unavailable).
-      // Dev tools (M4-15): the CI watcher is created below (read through `gitCi` at call time); the handoff drafts live
-      // in memory here (`companion/handoffs.ts`); their card events reach the bubble as `chat:handoff` (M4-16).
-      // The settings' «Dev companion» channels (M4-16) are created with the listener below (`devSettings`).
-      let lastAgent: LastAgentEvent | null = null;
-      /** The last hook / MCP event (wall ms) the settings show. */
-      let lastEventAt: number | null = null;
-      // Assigned once the listener and the watcher exist (below); events before that have no section to tell.
-      let devSettings: DevSettings | undefined = undefined;
+      // Dev tools (M4-15): the dev companion is started below (its watcher read through `devCompanion` at call time);
+      // the handoff drafts live in memory here (`companion/handoffs.ts`); their card events reach the bubble as
+      // `chat:handoff` (M4-16).
       const drafts = createHandoffDrafts({
         store: db.handoffs,
         enabled: () => settings.get().dev.mcp,
@@ -545,17 +529,17 @@ function main(): void {
         newId: randomUUID,
         onEvent: (event) => {
           chat?.handoff(handoffEventOf(event));
-          if (event.kind === 'ready') devSettings?.changed();
+          if (event.kind === 'ready') devCompanion?.changed();
         },
         log,
       });
       const devStatus = createDevStatusReader({
         settings,
-        gitCi: () => gitCi,
-        lastAgent: () => lastAgent,
+        gitCi: () => devCompanion?.gitCi,
+        lastAgent: () => devCompanion?.lastAgent() ?? null,
         now: () => Date.now(),
       });
-      const ciFailure = async () => (await gitCi?.failure()) ?? null;
+      const ciFailure = async () => (await devCompanion?.gitCi?.failure()) ?? null;
       const aiTools = createToolHost({
         reader: createSystemReader({ loadBinding: createWin32SystemBinding, isOnline: () => net.isOnline() }),
         memory: db,
@@ -588,13 +572,12 @@ function main(): void {
         clock,
         log,
       });
-      /** The dev listener's live token (set once the companion server below exists; M4-18 clipboard mask). */
-      let liveDevToken: () => string | undefined = () => undefined;
       const turns: ChatTurns = new ChatTurns({
         settings,
         secrets,
         // «Explain the copied text» masks the dev token (live and stored) before the clipboard reaches a prompt.
-        devTokens: () => [liveDevToken(), secrets.storedDevToken() ?? undefined].filter((t) => t !== undefined),
+        devTokens: () =>
+          [devCompanion?.liveToken(), secrets.storedDevToken() ?? undefined].filter((t) => t !== undefined),
         db,
         tools: aiTools,
         meter: createUsageMeter(db),
@@ -621,7 +604,7 @@ function main(): void {
         },
         t,
         dev: {
-          offer: () => devOfferOf(settings.get().dev, gitCi?.hasFailure() ?? false),
+          offer: () => devOfferOf(settings.get().dev, devCompanion?.gitCi?.hasFailure() ?? false),
           ciFailure,
           conversationEnded: (conversationId) => {
             drafts.dropConversation(conversationId);
@@ -771,160 +754,28 @@ function main(): void {
           })
         : undefined;
 
-      // The dev companion's loopback listener (ADR 018, M4-09): up only while `dev.hooks` or `dev.mcp` is on (both off by
-      // default, so nothing listens and no token is made). A hook call becomes an agent signal on its session slot
-      // (`hook-signals.ts`, M4-10) and goes to the stage; the settings IPC calls `sync` / `newPort` / `rotateToken`
-      // in M4-16. MCP `say` / `notify` texts wait in `quotes` for the notice (M4-17); the handoff queue is the DB (M4-12).
-      // The git/CI watcher (ADR 019, M4-14): polls only while `dev.ci` is on with a picked repo and the user is here
-      // (asleep / locked / suspended pause it via `syncDev`); hook signals keep its active cadence. The runner's cwd is
-      // the app's own folder (never the repo). A runner that cannot be built (a non drive-absolute install path) leaves
-      // the feature off rather than failing the launch.
-      // Assigned only once `sync` / `presence` went through (`startGitCi` closes a half-started one).
-      // `--perf-dev-companion` (M4-01 spike, M4-23 `pnpm perf --dev`): its own loopback listener (per-run token) up, one
-      // hook burst into the stage, then one MCP call to itself that loads the SDK chunk, so «listening», «after the
-      // burst» and «after the first MCP call» can be measured on the packaged build; `--perf-dev-ci-repo=` also picks
-      // that repo and turns the real watcher on, over `perfDevSettings` (memory only: the pick and `dev.ci` never reach
-      // the settings file). A production switch honoured only with a temp profile (rules/security.md).
-      const perfDevRun = perfDevSwitch(process.argv, tempProfile);
-      if (perfDevRun === 'ignored') console.warn(PERF_DEV_IGNORED);
-      const perfCiRepo = perfDevRun === 'run' ? perfDevCiRepo(process.argv) : undefined;
-      const perfCiSettings = perfCiRepo === undefined ? undefined : perfDevSettings(settings);
-      const core = stage.core;
-      gitCi = startGitCi(
-        () =>
-          createGitCi({
-            runner: createExecRunner({ env: process.env, cwd: dirname(process.execPath), log }),
-            settings: perfCiSettings ?? settings,
-            now: clock,
-            signal: (signal) => {
-              stage.devEvent(signal);
-            },
-            log,
-            onChange: () => {
-              devSettings?.changed();
-            },
-          }),
-        core === undefined ? null : ciAwayOf(core),
-      );
-      if (gitCi === undefined) log('[companion] git/CI runner unavailable');
-      const ci = gitCi;
-      const perfLog = (line: string): void => {
-        console.log(line);
-      };
-      const perfDev =
-        perfDevRun === 'run'
-          ? startPerfDevCompanion({
-              now: () => performance.now(),
-              log: perfLog,
-              onSignal: (signal) => {
-                stage.devEvent(signal);
-                // As a real hook would: the burst keeps the watcher's active cadence (temp profile only, and with
-                // `--perf-dev-ci-repo=` the watcher is the perf run's own, over `perfDevSettings`).
-                ci?.agent();
-              },
-            })
-          : undefined;
-      // Kept (never rejects) for the quit's bounded wait; the quit sets `perfCiClosed` first, so a pick that ends after
-      // it writes, syncs and logs nothing.
-      let perfCiClosed = false;
-      const perfCi =
-        perfCiRepo === undefined || perfCiSettings === undefined
-          ? undefined
-          : perfCiWatch(perfCiRepo, {
-              gitCi: ci,
-              settings: perfCiSettings,
-              closed: () => perfCiClosed,
-              log: perfLog,
-            });
-      const quotes = createPendingQuotes();
-      notices = createNotices({
-        enabled: () => scenarioNotices || settings.get().dev.notices,
-        active: () => stage.active,
-        translate: (key, values) => t(key, values),
-        ciNames: (runId) => ci?.failureNames(runId) ?? null,
-        quotes,
-        show: (id, notice) => {
-          chatController.showNotice(id, notice);
-        },
-        newId: randomUUID,
-        log,
-      });
-      const companion = createCompanionServer({
+      // The dev companion (ADR 018 / 019): listener, git/CI watcher, notices, settings channels, perf dev switches.
+      devCompanion = startDevCompanion({
         settings,
         secrets,
-        hookRoutes: createHookRoutes(
-          createHookSink({
-            now: clock,
-            onSignal: (signal) => {
-              stage.devEvent(signal);
-              ci?.agent();
-              if (signal.source === 'agent') lastAgent = { kind: signal.kind, at: Date.now() };
-              lastEventAt = Date.now();
-              devSettings?.changed();
-            },
-          }),
-        ),
-        mcpRoute: mcpRoute({
-          now: clock,
-          wallNow: Date.now,
-          signal: (signal) => {
-            stage.devEvent(signal);
-            lastEventAt = Date.now();
-            devSettings?.changed();
-          },
-          quotes,
-          handoffs: {
-            // The card of a taken handoff (by its row id) and the settings' queue follow the take.
-            takeOldest: (now) => {
-              const taken = db.handoffs.takeOldest(now);
-              if (taken !== null) {
-                chat?.handoff({ state: 'taken', handoffId: taken.id });
-                devSettings?.changed();
-              }
-              return taken;
-            },
-          },
-          log,
-        }),
-        limits: LOCAL_SERVER,
-        now: clock,
-        log,
-      });
-      liveDevToken = () => companion.config()?.token;
-      void companion.sync();
-      const devSection: DevSettings = createDevSettings({
-        settings,
-        secrets,
-        companion,
-        gitCi: () => ci,
-        handoffs: db.handoffs,
-        pickFolder: async () => {
-          const parent = windows.windowOf('settings');
-          if (parent === undefined) return null;
-          const picked = await dialog.showOpenDialog(parent, { properties: ['openDirectory', 'dontAddToRecent'] });
-          return picked.canceled ? null : (picked.filePaths[0] ?? null);
-        },
-        writeClipboard: (text) => {
-          clipboard.writeText(text).catch((error: unknown) => {
-            log(`[companion] copy failed: ${error instanceof Error ? error.name : 'unknown'}`);
-          });
-        },
-        lastEventAt: () => lastEventAt,
+        db,
+        stage,
+        chat: chatController,
+        windows,
+        ipc: settingsCaptured ? undefined : ipc,
+        translate: t,
         devChanged: () => {
           turns.settingsChanged();
         },
-        withdrawn: (handoffId) => {
-          chat?.handoff({ state: 'withdrawn', handoffId });
-        },
-        push: (view) => {
-          sendEvent((role) => windows.windowOf(role)?.webContents, 'settings', CHANNEL.devStatus, view);
-        },
-        hasWindow: () => windows.windowOf('settings') !== undefined,
-        now: () => Date.now(),
+        forceNotices: scenarioNotices,
+        tempProfile,
+        argv: process.argv,
+        env: process.env,
         clock,
+        newId: randomUUID,
+        log,
       });
-      devSettings = devSection;
-      if (!settingsCaptured) devSection.register(ipc);
+      const companion = devCompanion;
 
       // `pnpm perf --walk` (M1-34): keep the character crossing its surface so a walk can be measured; the core runs it.
       // Created last, right before the teardown that clears it, so no earlier throw can leave it unregistered.
@@ -935,8 +786,8 @@ function main(): void {
         : undefined;
 
       return () => {
-        devSection.dispose();
-        notices = undefined;
+        // First: the dev companion's settings push, notices, perf runs, watcher and listener (`wire.ts` `close`).
+        const companionClosed = companion.close();
         chatController.dispose();
         worker.dispose();
         aiTools.dispose();
@@ -944,8 +795,6 @@ function main(): void {
         perfAi?.dispose();
         perfUnload?.dispose();
         perfChat?.dispose();
-        void perfDev?.dispose();
-        perfCiClosed = true;
         screen.removeListener('display-metrics-changed', onDisplayChanged);
         screen.removeListener('display-added', onDisplayChanged);
         screen.removeListener('display-removed', onDisplayChanged);
@@ -956,14 +805,7 @@ function main(): void {
         stage.dispose();
         tray?.dispose();
         tray = undefined;
-        // The watcher's timer and any running git / gh child end here (the runner kills its children).
-        ci?.close();
-        // The quit waits for the listener (and any MCP call already past its body read) before `beforeQuit` closes the
-        // DB, so a `get_handoff` in flight never meets a closed DB; bounded, so a hung close cannot hold the quit. A perf
-        // CI pick still running (its git / gh children were just killed) is waited for in the same bound.
-        return settledWithin(Promise.all([companion.close(), perfCi]), LOCAL_SERVER_CLOSE_MAX_MS).then((result) => {
-          if (result === 'timed-out') log('[companion] close timed out');
-        });
+        return companionClosed;
       };
     },
     // A second launch only brings the companion back.
