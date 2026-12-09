@@ -77,6 +77,7 @@ import { expectedPageUrl, rendererRoot, trustedDevServerUrl, type PathContext } 
 import { hardenSession, hardenWebContents } from './windows/secure.ts';
 // Pure and dev-only in use (inside `import.meta.env.DEV` blocks): a production build tree-shakes it (check-build).
 import { scenarioArg } from './dev/scenarios.ts';
+import { createHandoffSeeder, handoffSeedOn } from './dev/handoff-seed.ts';
 
 /** `--name=value` switch of this process, or undefined. */
 const argValue = (name: string): string | undefined => argOf(process.argv, name);
@@ -623,15 +624,31 @@ function main(): void {
       });
       /** `--perf-ai-load` / `--perf-ai-unload` only (M2-20, M2-28): times the bubble's first show. */
       let perfChat: PerfChatOpen | undefined;
+      // Dev `--dev-handoff-seed` (D-50 Q7): a sample draft through the real draft store on each chat open. The
+      // literal `import.meta.env.DEV` lets a production build drop it and its module.
+      const handoffSeed =
+        import.meta.env.DEV && handoffSeedOn(process.argv, dev)
+          ? createHandoffSeeder({
+              drafts,
+              conversation: () => turns.currentConversation(),
+              locale: () => appLocale,
+              log,
+            })
+          : undefined;
       chat = new ChatController({
         window: {
           create: (bounds, hooks) => {
+            handoffSeed?.windowCreated();
             windows.createChat(bounds, compatMode, {
               ...hooks,
               onReady: () => {
                 // Read at show time: the perf open's first attempt creates the window before `perfChat` is assigned.
                 perfChat?.shown();
                 hooks.onReady();
+              },
+              onLoad: () => {
+                hooks.onLoad();
+                handoffSeed?.pageLoaded();
               },
             });
           },
@@ -641,6 +658,7 @@ function main(): void {
           },
           show: () => {
             windows.showChat();
+            handoffSeed?.chatShown();
           },
           showInactive: () => {
             windows.showChatInactive();

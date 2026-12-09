@@ -91,6 +91,11 @@ export const DEV_MARKERS = [
   'DEV_SCENARIO_REACTIONS',
   'closeNotice',
   'noticeShot',
+  // `--dev-handoff-seed` (D-50 Q7): the switch and the exported names of src/main/dev/handoff-seed.ts.
+  'dev-handoff-seed',
+  'handoffSeedOn',
+  'HANDOFF_SEED_TEXT',
+  'createHandoffSeeder',
 ] as const;
 
 /**
