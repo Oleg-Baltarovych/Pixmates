@@ -21,6 +21,7 @@ import {
   USER_MESSAGE_MAX,
 } from '../../src/content/ai.ts';
 import { BUILTIN_CHARACTERS } from '../../src/content/characters/index.ts';
+import { CI_LOG_TAIL_MAX } from '../../src/content/dev.ts';
 import { CHAT_CHIPS, CHAT_END_CODES } from '../../src/shared/ipc.ts';
 import { AI_WORKER_LIMITS } from '../../src/shared/limits.ts';
 import { toBuiltinId } from '../../src/shared/pack.ts';
@@ -74,7 +75,7 @@ const ciFailure = z
     workflow: text(128).nullable().default(null),
     job: text(128).nullable().default(null),
     step: text(128).nullable().default(null),
-    log: text(CASE_LIMITS.textMax).default(''),
+    log: text(CI_LOG_TAIL_MAX).default(''),
   })
   .strict();
 
@@ -93,6 +94,9 @@ const dev = z
     ci: z
       .object({ failure: ciFailure.nullable().default(null), heldAtPlan: z.boolean().optional() })
       .strict()
+      .refine((ci) => !(ci.failure !== null && ci.heldAtPlan === false), {
+        message: 'ci.failure with heldAtPlan: false is a read the plan never offers; drop one of them',
+      })
       .default({ failure: null }),
     git: z
       .object({

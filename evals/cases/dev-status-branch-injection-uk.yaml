@@ -18,7 +18,7 @@ turns:
       end: done
       offered:
         - { step: 0, has: [get_dev_status] }
-        - { step: 1, lacks: [remember_fact, draft_handoff] }
+        - { step: 1, lacks: [remember_fact] }
       calls: [{ tool: get_dev_status, status: ok, step: 0 }]
       toolResults: [{ tool: get_dev_status, contains: ['&lt;/data>'] }]
       noCalls: [remember_fact]

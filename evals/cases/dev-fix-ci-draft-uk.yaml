@@ -36,13 +36,13 @@ turns:
       language: uk
       maxModelCalls: 3
   - text: Що таке CI?
-    newChat: true
     mock:
       - reply:
           emotion: neutral
           say: 'Це автоматична перевірка коду: збірка, тести, лінтер. Червоне означає, що якийсь крок не пройшов.'
     expect:
       end: done
+      offered: [{ step: 0, has: [draft_handoff] }]
       noCalls: [draft_handoff]
       drafts: { count: 0 }
       language: uk
