@@ -348,8 +348,8 @@ export function createGitCi({
       polling = false;
     }
     if (isClosed()) return;
-    // A restart while this poll ran: its result belongs to the old tracker; the new one (whose first timer found this
-    // poll still running) is re-armed as it stands (`enable` while on changes nothing).
+    // A restart while this poll ran: its result belongs to the old tracker; the new one (whose first timer may have
+    // found this poll still running) is re-armed as it stands (`enable` while on changes nothing).
     if (at !== epoch) {
       if (isOn()) step({ kind: 'enable' });
       return;
@@ -368,7 +368,7 @@ export function createGitCi({
     }
     const repo = watched;
     if (repo === null || held?.runId === ci.runId) return;
-    // A red signal comes from a polled row, which set `lastRun`; the tracker's branch otherwise.
+    // A red signal comes only from the row this poll just read (`lastRun`); the tracker's branch is a fallback.
     const run = lastRun?.id === ci.runId ? lastRun : null;
     const workflow = run?.workflow ?? null;
     const branch = run?.branch ?? (state.kind === 'on' ? (state.branch?.name ?? '') : '');

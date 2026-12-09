@@ -18,6 +18,8 @@ import type { CiFailureNames } from './git-ci.ts';
 import type { PendingQuotes } from './pending-quotes.ts';
 
 type LineMoment = Extract<Notice, { kind: 'line' }>['moment'];
+/** The moments a notice asks the character's own line for (`line.<id>.<moment>`, M4-20). */
+type CharacterLineMoment = LineMoment | 'ciRed' | 'ciRedNamed' | 'handoffTaken';
 
 /** The plain line a `line` notice shows while the character has none of its own. */
 const LINE_FALLBACK: Readonly<Record<LineMoment, MessageKey>> = {
@@ -49,7 +51,7 @@ export interface Notices {
 
 export function createNotices(deps: NoticesDeps): Notices {
   /** The character's own line `line.<id>.<moment>`, when the locales carry it. */
-  const characterLine = (moment: string, values?: MessageValues): string | null => {
+  const characterLine = (moment: CharacterLineMoment, values?: MessageValues): string | null => {
     const id = deps.active();
     if (id === undefined || !id.startsWith(BUILTIN_PREFIX)) return null;
     const key = `line.${id.slice(BUILTIN_PREFIX.length)}.${moment}`;
