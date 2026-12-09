@@ -1,6 +1,6 @@
 # 021. One-click Claude Code connection: a `pixmates` plugin that reads a per-start connection file
 
-- Status: Proposed (D-54, 2026-12-10; plan `docs/plans/2026-12-10-m4b.md`)
+- Status: Accepted (D-57, owner 2026-12-10; proposed D-54; plan `docs/plans/2026-12-10-m4b.md`)
 - Date: 2026-12-10
 - Amends: ADR 018 §1 (port choice), §2 (hooks transport: command hooks via the plugin), §4 (two accepted
   credentials), §5 (a second, per-start token in a plain file). ADR 018's manual config stays as the fallback.
