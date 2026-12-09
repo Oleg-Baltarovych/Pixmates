@@ -167,6 +167,20 @@ The order becomes **M1 → M2 → M4 → M-MCP → M3 → M5 → M6**:
 - **M4 moves before M3.** The Dev companion is the differentiator, and its reactions need only the M1 core priorities and anti-spam. Fullscreen-hide and quiet mode stay in M3, and they are a hard part of §14 before release.
 - **M-MCP is its own milestone, not folded into M4.** It is a different trust boundary (outbound and code execution, where M4 is inbound localhost). It needs its own security review and evals, and folding it in would make M4 too large to accept.
 
+## Proposed amendments (M-MCP plan, 2026-12-10; pending the owner with plan `docs/plans/2026-12-10-m-mcp.md`)
+- **§1 approval:** the gate is main (the worker proxies MCP calls like built-ins), not AI SDK `toolApproval` (ADR 022 §4).
+- **§2 stdio:** our own launcher `main/mcp-host/launch.ts` (second `child_process` user), not the SDK's
+  `StdioClientTransport` / `cross-spawn`; `.cmd`/`.bat` only via `cmd.exe /d /s /c` with a safe argument charset
+  (ADR 022 §3). OAuth stays step 2.
+- **§3 results:** the block is the existing `dataBlock('mcp', …)` with a `server="<namespace>"` attribute (as-built
+  M2 format), not a new `<tool_result … untrusted>` tag. Schemas: allow-listed JSON Schema keywords, nested
+  descriptions sanitised; `$ref`/`$defs` → «schema not supported» in v1. New caps: `argsMax`, `toolDefsMax`
+  (all offered defs per turn), `toolsListedMax` per server. A denied call repeated in the same turn is auto-denied.
+- **§4 lifecycle:** a lazy `mcp-host` utility process in a Job Object (`KILL_ON_JOB_CLOSE`, per-process memory limit)
+  replaces RSS sampling and per-PID tree kill (ADR 022 §1–2).
+- **§5 core:** `decideBriefCall` (brief: `ask` → silent `deny`); `planTurn` falls back to a built-in turn when the
+  budget cannot cover the MCP turn.
+
 ## Candidate "wow" features (not scope; owner picks)
 Ranked by value/effort. Each fits §0 and §10: read tools, in-app actions, everything opt-in.
 
