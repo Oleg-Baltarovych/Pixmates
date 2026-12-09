@@ -19,11 +19,12 @@
 // - Dev notices (M4-17, `companion/notices.ts` builds them): with the bubble open, a `chat:notice` for its log; else the
 //   same window in notice mode (`chat:state.mode`), shorter (`CHAT_NOTICE.heightDip`), shown with `showInactive` (never
 //   focused, so typing elsewhere goes on) and hidden after `NOTICE_SHOW_MS` unless the page reports it hovered /
-//   focused (`chat:notice-hold`; the release restarts the wait). One timer at most. A notice window holds no AI worker.
+//   focused (`chat:notice-hold`; the release restarts the wait), and in any case `NOTICE_HOLD_MAX_MS` after main's
+//   last notice (M4-24: a page cannot hold it forever). Two timers at most. A notice window holds no AI worker.
 //   An open (hotkey, tray, radial) turns a shown notice bubble into the chat.
 import { CHAT_KEEP_HIDDEN_MS } from '../../content/ai.ts';
 import { CHAT_NOTICE } from '../../content/chat.ts';
-import { NOTICE_SHOW_MS } from '../../content/dev.ts';
+import { NOTICE_HOLD_MAX_MS, NOTICE_SHOW_MS } from '../../content/dev.ts';
 import type { ChatSide, CharacterId } from '../../core/types.ts';
 import type { DraftEvent, HandoffDraft, HandoffDrafts } from '../companion/handoffs.ts';
 import {
@@ -156,6 +157,8 @@ export class ChatController implements ChatIpcHandlers {
   /** The page reports the notice bubble hovered / focused: no auto-hide. */
   #noticeHeld = false;
   #noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Closes the notice bubble `NOTICE_HOLD_MAX_MS` after main's last notice, whatever the page says. */
+  #noticeCapTimer: ReturnType<typeof setTimeout> | undefined;
   /** Notices for a page that has not loaded yet (sent on load, in order). */
   #pendingNotices: { readonly id: string; readonly notice: ChatNotice }[] = [];
   /** The worker is held for this window (the chat opened in it; a notice window holds none). */
@@ -244,6 +247,7 @@ export class ChatController implements ChatIpcHandlers {
     }
     this.#sendNotice(id, notice);
     this.#armNotice();
+    this.#armNoticeCap();
   }
 
   /** `chat:notice-hold`: the notice bubble hovered / focused or released (ignored unless one is shown). */
@@ -333,7 +337,7 @@ export class ChatController implements ChatIpcHandlers {
   dispose(): void {
     this.#disposed = true;
     this.#clearDestroy();
-    this.#clearNoticeTimer();
+    this.#clearNoticeTimers();
     this.#pendingNotices = [];
     this.#deps.turns.dispose();
   }
@@ -468,16 +472,32 @@ export class ChatController implements ChatIpcHandlers {
     }, NOTICE_SHOW_MS);
   }
 
+  /** The hold cap: (re)armed by main's notices only, never by the page's hold reports. */
+  #armNoticeCap(): void {
+    if (this.#noticeCapTimer !== undefined) clearTimeout(this.#noticeCapTimer);
+    this.#noticeCapTimer = setTimeout(() => {
+      this.#noticeCapTimer = undefined;
+      this.#hideNotice();
+    }, NOTICE_HOLD_MAX_MS);
+  }
+
   #clearNoticeTimer(): void {
     if (this.#noticeTimer !== undefined) clearTimeout(this.#noticeTimer);
     this.#noticeTimer = undefined;
+  }
+
+  /** Both notice timers (the notice bubble ends, or quit). */
+  #clearNoticeTimers(): void {
+    this.#clearNoticeTimer();
+    if (this.#noticeCapTimer !== undefined) clearTimeout(this.#noticeCapTimer);
+    this.#noticeCapTimer = undefined;
   }
 
   /** Leaves notice mode without touching the window (the chat takes it over). */
   #endNotice(): void {
     this.#notice = false;
     this.#noticeHeld = false;
-    this.#clearNoticeTimer();
+    this.#clearNoticeTimers();
   }
 
   /** The notice bubble goes: hidden, then destroyed like a closed chat (`CHAT_KEEP_HIDDEN_MS`). */

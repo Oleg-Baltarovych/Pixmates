@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CHAT_KEEP_HIDDEN_MS, SAY_MAX } from '../../../src/content/ai.ts';
 import { CHAT_BUBBLE, CHAT_NOTICE } from '../../../src/content/chat.ts';
-import { NOTICE_SHOW_MS } from '../../../src/content/dev.ts';
+import { NOTICE_HOLD_MAX_MS, NOTICE_SHOW_MS } from '../../../src/content/dev.ts';
 import {
   ChatController,
   handoffEventOf,
@@ -517,7 +517,8 @@ describe('ChatController dev notices (M4-17)', () => {
     h.controller.noticeHold(true);
     vi.advanceTimersByTime(NOTICE_SHOW_MS * 5);
     expect(h.window.hide).not.toHaveBeenCalled();
-    expect(vi.getTimerCount()).toBe(0);
+    // Only the hold cap is left.
+    expect(vi.getTimerCount()).toBe(1);
     h.controller.noticeHold(false);
     vi.advanceTimersByTime(NOTICE_SHOW_MS - 1);
     expect(h.window.hide).not.toHaveBeenCalled();
@@ -525,7 +526,52 @@ describe('ChatController dev notices (M4-17)', () => {
     expect(h.window.hide).toHaveBeenCalledTimes(1);
   });
 
-  it('a second notice while shown: one window, shown once, the wait restarts (one timer)', () => {
+  it('a page that never releases its hold: closed after NOTICE_HOLD_MAX_MS anyway (M4-24)', () => {
+    expect(NOTICE_HOLD_MAX_MS).toBeGreaterThan(NOTICE_SHOW_MS);
+    const h = harness();
+    h.controller.showNotice('n1', QUOTE);
+    h.load();
+    h.controller.noticeHold(true);
+    // Toggling the hold does not restart the cap.
+    vi.advanceTimersByTime(NOTICE_HOLD_MAX_MS / 2);
+    h.controller.noticeHold(false);
+    h.controller.noticeHold(true);
+    vi.advanceTimersByTime(NOTICE_HOLD_MAX_MS / 2 - 1);
+    expect(h.window.hide).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(h.window.hide).toHaveBeenCalledTimes(1);
+    expect(h.controller.getState().mode).toBe('chat');
+    // A late hold report after the close changes nothing; only the destroy timer is left.
+    h.controller.noticeHold(true);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(CHAT_KEEP_HIDDEN_MS);
+    expect(h.window.destroy).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a new notice while held starts a fresh cap (main shows it, not the page)', () => {
+    const h = harness();
+    h.controller.showNotice('n1', QUOTE);
+    h.load();
+    h.controller.noticeHold(true);
+    vi.advanceTimersByTime(NOTICE_HOLD_MAX_MS - 100);
+    h.controller.showNotice('n2', QUOTE);
+    vi.advanceTimersByTime(NOTICE_HOLD_MAX_MS - 1);
+    expect(h.window.hide).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(h.window.hide).toHaveBeenCalledTimes(1);
+  });
+
+  it('the CI chip in notice mode is refused and starts nothing (only an open chat answers it, M4-24)', () => {
+    const h = harness();
+    h.controller.showNotice('n1', { kind: 'ci-red', say: null, workflow: 'CI', job: 'build', step: 'test' });
+    h.load();
+    expect(h.controller.getState().mode).toBe('notice');
+    expect(h.controller.chip({ requestId: 'r1', chip: 'explain-ci' })).toEqual({ accepted: false, reason: 'disabled' });
+    expect(h.turns.start).not.toHaveBeenCalled();
+  });
+
+  it('a second notice while shown: one window, shown once, the wait restarts (the wait + the cap)', () => {
     const h = harness();
     h.controller.showNotice('n1', QUOTE);
     h.load();
@@ -533,7 +579,7 @@ describe('ChatController dev notices (M4-17)', () => {
     h.controller.showNotice('n2', { kind: 'line', say: 'CI знову зелений.' });
     expect(h.window.create).toHaveBeenCalledTimes(1);
     expect(h.window.showInactive).toHaveBeenCalledTimes(1);
-    expect(vi.getTimerCount()).toBe(1);
+    expect(vi.getTimerCount()).toBe(2);
     vi.advanceTimersByTime(NOTICE_SHOW_MS - 1);
     expect(h.window.hide).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);

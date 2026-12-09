@@ -125,6 +125,19 @@ describe.each<McpEra>(['modern', 'legacy'])('MCP tools on the %s era', (era) => 
     expect(deps.quotes.take('notify')).toBe('Build slow');
   });
 
+  it('say / notify: every bidi override and isolate (U+202A–202E, U+2066–2069) is stripped (M4-24)', async () => {
+    const { client, deps } = await setup(era);
+    const bidi = [0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069].map((c) =>
+      String.fromCodePoint(c),
+    );
+    const text = `ok${bidi.join('')}done`;
+    await client.callTool({ name: 'say', arguments: { text } });
+    clock += SAY_PER_MS;
+    await client.callTool({ name: 'notify', arguments: { level: 'info', title: `‮evil⁦ title` } });
+    expect(deps.quotes.take('quote')).toBe('okdone');
+    expect(deps.quotes.take('notify')).toBe('evil title');
+  });
+
   it.each([
     ['say', {}],
     ['say', { text: '' }],

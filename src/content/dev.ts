@@ -324,6 +324,11 @@ export const DEV_SLOT_MINT_RATE = { burst: 2 * DEV_SLOTS_MAX, perMin: DEV_SLOTS_
 export const DEV_SLOT_ID_MAX = 64;
 /** How long a notice stays over the character unless hovered / focused. */
 export const NOTICE_SHOW_MS = 8 * SEC;
+/**
+ * Longest a notice bubble stays after main last showed a notice, held or not (M4-24): a page that never releases
+ * `chat:notice-hold` cannot keep it over the desktop. Long enough to read a notice while hovering it.
+ */
+export const NOTICE_HOLD_MAX_MS = 60 * SEC;
 
 /** Mood deltas (SPEC §4.5, Q8): small; failures lower mood a little, never affinity. */
 export const DEV_MOOD = {
