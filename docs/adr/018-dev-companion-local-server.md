@@ -2,6 +2,8 @@
 
 - Status: Accepted (owner, 2026-12-04, D-50; M4 plan `docs/plans/2026-12-04-m4.md`)
 - Date: 2026-12-04
+- Amended by: ADR 021 (Proposed, M4b): plugin command hooks, a per-start plugin token in a connection file, a
+  preferred port 47311; the manual config below stays as the fallback.
 - Refines: ADR 006 (dev companion). Touches ADR 017 §3 (build allow-list) and §1 (bubble reused for notices).
 - SPEC: §7, §10, §11, §12 (M4)
 

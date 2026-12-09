@@ -1,6 +1,6 @@
 # 020. Distribution: unsigned NSIS installer + zip, released from a tag by GitHub Actions as a draft
 
-- Status: Proposed (D-55, 2026-12-10; plan `docs/plans/2026-12-10-m-dist.md`)
+- Status: Accepted (D-56, owner 2026-12-10; proposed D-55; plan `docs/plans/2026-12-10-m-dist.md`)
 - Date: 2026-12-10
 - Refines: ADR 001 (Electron, Windows-only); SPEC §2 (electron-builder NSIS), §12 (M-DIST, M6), §13 (SmartScreen)
 - SPEC: §12, §13, §14
