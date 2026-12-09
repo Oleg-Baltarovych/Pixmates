@@ -1,13 +1,11 @@
 // The git / CI service (ADR 019, plan M4-14) over a fake runner and a fake one-timer schedule: exact argv per call
 // (the real builders), the watcher driven only by `ciStep` (baseline silence, red once per run with one failure read,
 // green after red, poll delays, nothing while off / without a repo / away), detached HEAD and unsupported git as
-// states, gh JSON refused outside its schema, the probes, the repo pick (happy path and every refusal), the quit, and
-// the log text pipeline (ANSI / OSC / control strip, tail on a line boundary, cap). No real git or gh runs here.
+// states, gh JSON refused outside its schema, the probes, the repo pick (happy path and every refusal), the quit (the
+// log text pipeline: `companion-ci-log.test.ts`). No real git or gh runs here.
 import { describe, expect, it } from 'vitest';
 import {
   CI_ACTIVE_WINDOW_MS,
-  CI_LOG_OSC_MAX,
-  CI_LOG_TAIL_MAX,
   CI_NAME_MAX,
   CI_POLL_ACTIVE_MS,
   CI_POLL_IDLE_MS,
@@ -26,14 +24,7 @@ import {
   type OutputOf,
   RUN_LIST_FIELDS,
 } from '../../../src/main/companion/exec.ts';
-import {
-  ciLogTail,
-  createGitCi,
-  failedNames,
-  type GitCi,
-  startGitCi,
-  tailOnLine,
-} from '../../../src/main/companion/git-ci.ts';
+import { createGitCi, failedNames, type GitCi, startGitCi } from '../../../src/main/companion/git-ci.ts';
 import type { RepoFs } from '../../../src/main/companion/repo-guard.ts';
 import { DEFAULT_SETTINGS, type Settings } from '../../../src/main/storage/settings.ts';
 
@@ -765,45 +756,6 @@ describe('failure names', () => {
   });
 });
 
-describe('log text pipeline (ADR 019 §4)', () => {
-  const bytes = (text: string): Buffer => Buffer.from(text, 'utf8');
-
-  it('strips ANSI CSI / OSC / other escapes and every control but LF and tab', () => {
-    const raw =
-      '\u001b]0;title\u0007\u001b]8;;https://x.test\u001b\\link\u001b]8;;\u001b\\ ok\r\n' +
-      '\u001b[1;31mred\u001b[0m\tcol\u009b2Kgone\u001b(B\u0000\u0008\u007f\r\n' +
-      'bidi\u202e\u2066 end\rcr\n';
-    expect(ciLogTail(bytes(raw))).toBe('link ok\nred\tcolgone\nbidi end\ncr');
-  });
-
-  it('decodes invalid UTF-8 lossily (a tail may start inside a character)', () => {
-    expect(ciLogTail(Buffer.concat([Buffer.from([0x98, 0x83]), bytes('ok\n')]))).toBe('\ufffd\ufffdok');
-  });
-
-  it('keeps the last CI_LOG_TAIL_MAX characters, starting on a line boundary', () => {
-    const lines = Array.from({ length: 400 }, (_, i) => `line ${String(i).padStart(3, '0')} ${'x'.repeat(20)}`);
-    const tail = ciLogTail(bytes(lines.join('\n')));
-    expect(tail.length).toBeLessThanOrEqual(CI_LOG_TAIL_MAX);
-    expect(tail.length).toBeGreaterThan(CI_LOG_TAIL_MAX - 40);
-    expect(tail.endsWith(lines.at(-1) ?? '')).toBe(true);
-    expect(lines).toContain(tail.split('\n')[0]);
-  });
-
-  it('a last line longer than the cap keeps its own last characters, never half a surrogate pair', () => {
-    expect(tailOnLine('ab\ncdefgh', 4)).toBe('efgh');
-    expect(tailOnLine('x😀yz', 3)).toBe('yz');
-    expect(tailOnLine('short', 10)).toBe('short');
-  });
-
-  it('stays linear on an endless unterminated escape', () => {
-    const raw = `${'\u001b]'.repeat(50_000)}${'\u001b['.repeat(50_000)}${'1;'.repeat(100_000)}done`;
-    const started = performance.now();
-    // The last `ESC [` opens a CSI whose parameters run to the `d` of `done`.
-    expect(ciLogTail(bytes(raw))).toBe('one');
-    expect(performance.now() - started).toBeLessThan(1_000);
-  });
-});
-
 // ---- M4-13/14 security review ----
 describe('security review: only push runs are the user’s CI', () => {
   it('a row with another event (a fork’s pull request on a same-named branch) is dropped: no red, no failure read', async () => {
@@ -1036,27 +988,5 @@ describe('security review: start', () => {
     r.ci.presence(false);
     await r.poll();
     expect(r.fake.names()).toEqual(['git-dirs', 'git-branch', 'gh-run-list']);
-  });
-});
-
-describe('security review: OSC strip', () => {
-  const bytes = (text: string): Buffer => Buffer.from(text, 'utf8');
-
-  it('an unterminated OSC hides at most CI_LOG_OSC_MAX characters of its line, never the next lines', () => {
-    // `8;;` and the first CI_LOG_OSC_MAX - 3 x's are the capped body; the rest of the line stays.
-    const body = 'x'.repeat(CI_LOG_OSC_MAX + 500);
-    expect(ciLogTail(bytes(`ok\n\u001b]8;;${body}tail`))).toBe(`ok\n${'x'.repeat(503)}tail`);
-    expect(ciLogTail(bytes('ok\n\u001b]0;title\nimportant\n'))).toBe('ok\n\nimportant');
-  });
-
-  it('a C1 OSC (U+009D) is stripped as a sequence, ended by ST, BEL or ESC \\', () => {
-    expect(ciLogTail(bytes('a\u009d0;title\u009cb \u009d8;;u\u0007c \u009d8;;v\u001b\\d'))).toBe('ab c d');
-  });
-
-  it('stays linear on endless OSC openers of both kinds', () => {
-    const raw = `${'\u009d'.repeat(100_000)}${'\u001b]'.repeat(100_000)}${'\u009dx'.repeat(50_000)}done`;
-    const started = performance.now();
-    ciLogTail(bytes(raw));
-    expect(performance.now() - started).toBeLessThan(1_000);
   });
 });

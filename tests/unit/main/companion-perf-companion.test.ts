@@ -4,7 +4,8 @@
 // `perfCiWatch` picks the repo and turns the watcher on (fakes: no git, no gh).
 import { afterEach, describe, expect, it } from 'vitest';
 import type { DevSignal } from '../../../src/core/dev/signals.ts';
-import type { GitCi, RepoPick } from '../../../src/main/companion/git-ci.ts';
+import type { GitCi } from '../../../src/main/companion/git-ci.ts';
+import type { RepoPick } from '../../../src/main/companion/repo-pick.ts';
 import {
   PERF_HOOK_BURST,
   perfCiWatch,

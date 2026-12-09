@@ -600,7 +600,7 @@ export const DEV_REPO_ISSUES = [
 /** What the watcher or the last probe ran into (`git-ci.ts` `WatchIssue` without null, type test). */
 export const DEV_WATCH_ISSUES = [...DEV_REPO_ISSUES, 'no-branch', 'invalid'] as const;
 /**
- * `dev:pick-repo` refusals: `git-ci.ts` `RepoPickCode` (type test), plus main's own: the dialog was cancelled, or a
+ * `dev:pick-repo` refusals: `repo-pick.ts` `RepoPickCode` (type test), plus main's own: the dialog was cancelled, or a
  * dialog is already open.
  */
 export const DEV_PICK_CODES = [

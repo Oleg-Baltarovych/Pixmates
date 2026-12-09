@@ -8,15 +8,11 @@
 //   on the repo polled last (CI toggled off and on) waits until `CI_POLL_ACTIVE_MS` after that poll's start (M4-24:
 //   no `gh` call per toggle); another repo is polled at once.
 // - Failure reader: once per red run id, `gh run view --json jobs` (first failed job + step, `cleanName` ≤
-//   `CI_NAME_MAX`), then the red signal (so the notice can name them), then `--log-failed` through `ciLogTail` (ADR 019
-//   §4). Kept in memory for that run only; a green, a repo / setting change or quit forgets it.
+//   `CI_NAME_MAX`), then the red signal (so the notice can name them), then `--log-failed` through `ci-log.ts` `ciLogTail`
+//   (ADR 019 §4). Kept in memory for that run only; a green, a repo / setting change or quit forgets it.
 // - Probes for the settings / `get_dev_status`: `gh auth status`, branch + dirty count. `unsupported-git` (git < 2.42,
 //   refused by the runner) is a state here, never a crash.
-// - Repo pick: folder → `repoPathSchema` → the repo guard → `remote get-url origin` → github.com slug → `gh repo view
-//   <slug>` → the canonical slug, stored as `dev.repo` (only by the latest pick, and not after a `clearRepo`). The
-//   settings IPC (M4-16, the folder dialog lives there) splits it: `resolveRepo` finds the slug and holds the pick,
-//   the user sees the slug, and `confirmRepo` stores the held pick (M4-13/14 security review: never a slug the user
-//   was not shown). A held pick lasts `DEV_REPO_CONFIRM_TTL_MS`; a later pick or a clear drops it.
+// - Repo pick: `repo-pick.ts` (resolve → confirm), over this service's repo guard, `gh` state and `sync`.
 // - Repo guard (M4-13/14 security review): before the first git call of every pick, poll and probe (a stored repo's
 //   `.git` can change after the pick), `repo-guard.ts` `checkRepo` reads the `.git` itself, then `gitDirs` must name
 //   the same dirs; otherwise `unsupported-repo` (or no `.git` in the folder: `not-repo` for a pick, `not-found` for a
@@ -27,13 +23,10 @@
 import { z } from 'zod';
 import {
   CI_JOBS_MAX,
-  CI_LOG_TAIL_MAX,
   CI_NAME_MAX,
   CI_POLL_ACTIVE_MS,
   CI_RAW_TEXT_MAX,
-  CI_LOG_OSC_MAX,
   CI_STEPS_MAX,
-  DEV_REPO_CONFIRM_TTL_MS,
   GIT_BRANCH_MAX,
 } from '../../content/dev.ts';
 import {
@@ -48,15 +41,15 @@ import {
   type WatchedRunId,
 } from '../../core/dev/ci.ts';
 import type { DevSignal } from '../../core/dev/signals.ts';
-import { cleanBlockText } from '../../shared/text.ts';
 import { cleanName } from '../sensors/system.ts';
 import type { SettingsStore } from '../storage/settings.ts';
+import { ciLogTail } from './ci-log.ts';
 import {
+  decodeTrim,
   type ExecFailure,
   type ExecRunner,
   type GitBranch,
   ghAuthStatus,
-  ghRepoView,
   ghRunJobs,
   ghRunList,
   ghRunLogFailed,
@@ -64,15 +57,14 @@ import {
   gitDirs,
   gitBranchOf,
   gitDirtyCount,
-  gitOriginUrl,
+  parseReply,
   type RepoDir,
   repoDirOf,
   type RepoSlug,
   repoSlugOf,
-  slugOfRemoteUrl,
 } from './exec.ts';
 import { checkRepo, gitDirsMatch, nodeRepoFs, type RepoFs } from './repo-guard.ts';
-import { repoSlugSchema } from './repo-rules.ts';
+import { createRepoPicker, type RepoGuard, type RepoIssue, type RepoPicker } from './repo-pick.ts';
 
 // ---- gh JSON (strict bounds; anything else refuses the reply) ----
 const rawText = z.string().max(CI_RAW_TEXT_MAX);
@@ -110,20 +102,6 @@ const jobsSchema = z
   })
   .strict();
 
-const repoViewSchema = z.object({ nameWithOwner: repoSlugSchema }).strict();
-
-/** The parsed JSON of a bounded reply, or null (not UTF-8 JSON, or outside the schema). */
-function parseReply<T>(schema: z.ZodType<T>, bytes: Uint8Array): T | null {
-  let value: unknown;
-  try {
-    value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-  } catch {
-    return null;
-  }
-  const parsed = schema.safeParse(value);
-  return parsed.success ? parsed.data : null;
-}
-
 // ---- Failure names and the log tail (ADR 019 §4) ----
 /** Job / step conclusions that make a run red (the tracker's red verdicts). */
 const RED_CONCLUSIONS: ReadonlySet<string> = new Set(['failure', 'timed_out', 'startup_failure']);
@@ -144,47 +122,6 @@ export function failedNames(jobs: z.infer<typeof jobsSchema>['jobs']): {
   return { job: nameOrNull(job.name), step: step === undefined ? null : nameOrNull(step.name) };
 }
 
-/**
- * ANSI OSC, 7-bit (`ESC ]`) or C1 (U+009D), ended by BEL, `ESC \` or C1 ST (U+009C), or unterminated up to the next
- * ESC / BEL / ST / line break; the body is capped at `CI_LOG_OSC_MAX` so an unterminated one cannot hide the rest of
- * the log. Linear: the body excludes every terminator and is bounded.
- */
-const ANSI_OSC = new RegExp(
-  `(?:\u001b\\]|\u009d)[^\u0007\u001b\u009c\n]{0,${String(CI_LOG_OSC_MAX)}}(?:\u0007|\u001b\\\\|\u009c)?`,
-  'gu',
-);
-/** ANSI CSI (`ESC [` params, intermediates, final) and its one-byte C1 form. Disjoint classes: linear. */
-const ANSI_CSI = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]/gu;
-/** Any other escape (`ESC` intermediates final: charset selection, keypad modes, …). */
-const ANSI_OTHER = /\u001b[ -/]*[0-~]/gu;
-const LOW_SURROGATE_MIN = 0xdc00;
-const LOW_SURROGATE_MAX = 0xdfff;
-
-/**
- * The last `max` characters of `text` starting on a line boundary; a last line longer than `max` keeps its own last
- * `max` characters (never starting on the second half of a surrogate pair).
- */
-export function tailOnLine(text: string, max: number): string {
-  if (text.length <= max) return text;
-  const cut = text.slice(text.length - max);
-  const newline = cut.indexOf('\n');
-  if (newline !== -1 && newline < cut.length - 1) return cut.slice(newline + 1);
-  const first = cut.charCodeAt(0);
-  return first >= LOW_SURROGATE_MIN && first <= LOW_SURROGATE_MAX ? cut.slice(1) : cut;
-}
-
-/**
- * The `--log-failed` bytes as the text M4-15 attaches: UTF-8 decoded lossily (the kept tail may start inside a
- * character) → ANSI OSC / CSI / other escapes removed → `cleanBlockText` (NFC, CRLF → LF, every Cc / Cf / invisible
- * character but LF and tab removed, blank edge lines dropped) → the last `CI_LOG_TAIL_MAX` characters on a line
- * boundary. Linear in the input (≤ `CI_LOG_READ_MAX` bytes).
- */
-export function ciLogTail(bytes: Uint8Array, max: number = CI_LOG_TAIL_MAX): string {
-  const decoded = new TextDecoder('utf-8').decode(bytes);
-  const plain = decoded.replace(ANSI_OSC, '').replace(ANSI_CSI, '').replace(ANSI_OTHER, '');
-  return tailOnLine(cleanBlockText(plain), max);
-}
-
 // ---- Public shapes ----
 /** `gh` as the settings show it (`dev:get`). */
 export type GhState = 'not-installed' | 'not-authed' | 'ok' | 'unknown';
@@ -195,12 +132,6 @@ export type GitProbe =
   /** `branch` null: detached HEAD (or a name outside the ref rules). `dirty`: tracked files with changes. */
   | { readonly kind: 'ok'; readonly branch: GitBranch | null; readonly dirty: number }
   | { readonly kind: 'error'; readonly code: RepoIssue };
-
-/**
- * A git call on the picked repo that did not run or failed: a runner failure, or `unsupported-repo` (the repo guard
- * refused its `.git`: a git dir off the local drives, an include / alternates / attributes filter, …).
- */
-export type RepoIssue = ExecFailure | 'unsupported-repo';
 
 /** What the last poll ran into (null = fine or not polled yet); `unsupported-git` = git < 2.42. */
 export type WatchIssue = RepoIssue | 'no-branch' | 'invalid' | null;
@@ -224,34 +155,6 @@ export interface CiFailure {
 /** The red run's names alone (the CI notice names them, M4-17). */
 export type CiFailureNames = Pick<CiFailure, 'workflow' | 'job' | 'step'>;
 
-export type RepoPickCode =
-  /** Not a canonical drive-absolute folder (`repoPathSchema`). */
-  | 'invalid-path'
-  /** No `.git` in the folder itself (a subfolder, or not a repo at all). */
-  | 'not-repo'
-  /** A git repo without an `origin` remote. */
-  | 'no-origin'
-  /** `origin` is not a github.com `owner/name` URL. */
-  | 'not-github'
-  /** `gh repo view` answered outside its schema. */
-  | 'invalid'
-  /** A later pick or a `clearRepo` came while this one ran: nothing stored. */
-  | 'superseded'
-  /**
-   * From the runner or the repo guard (`unsupported-repo`); `not-found` from `gh repo view`: GitHub does not know the
-   * repo (or the login cannot see it).
-   */
-  | RepoIssue;
-
-export type RepoPick =
-  | { readonly ok: true; readonly repo: { readonly path: string; readonly slug: string } }
-  | { readonly ok: false; readonly code: RepoPickCode };
-
-/** `confirmRepo` refusals: no held pick (none, expired, or dropped by a later pick or a clear), or a quit. */
-export type RepoConfirm =
-  | { readonly ok: true; readonly repo: { readonly path: string; readonly slug: string } }
-  | { readonly ok: false; readonly code: 'no-pending' | 'superseded' };
-
 /** One timer: `run` after `ms`; the returned function cancels it. */
 export type CiSchedule = (run: () => void, ms: number) => () => void;
 
@@ -271,7 +174,7 @@ export interface GitCiOptions {
   readonly onChange?: () => void;
 }
 
-export interface GitCi {
+export interface GitCi extends RepoPicker {
   /** Starts, stops or restarts the watcher to match `dev.ci` + `dev.repo` now (a repo change starts a fresh tracker). */
   sync(): void;
   /** A Claude Code hook signal arrived: the active cadence for `CI_ACTIVE_WINDOW_MS`. */
@@ -292,14 +195,6 @@ export interface GitCi {
    * that signal, the log after it); null when another run or none is held.
    */
   failureNames(runId: WatchedRunId): CiFailureNames | null;
-  /** Validates the folder, finds its GitHub slug, stores `dev.repo` and syncs the watcher (`resolveRepo` + `confirmRepo`). */
-  pickRepo(path: string): Promise<RepoPick>;
-  /** Validates the folder and finds its GitHub slug like `pickRepo`, but only holds the pick for `confirmRepo`. */
-  resolveRepo(path: string): Promise<RepoPick>;
-  /** Stores the held pick (the latest resolve, within `DEV_REPO_CONFIRM_TTL_MS`, no pick or clear since) and syncs. */
-  confirmRepo(): RepoConfirm;
-  /** Forgets `dev.repo` and stops the watcher. */
-  clearRepo(): void;
   /** Quit: the timer cleared, the runner closed (children killed); later calls do nothing. */
   close(): void;
 }
@@ -338,11 +233,6 @@ interface HeldFailure {
   readonly done: Promise<CiFailure>;
 }
 
-/** The repo guard's verdict: git may run in the folder, or why not (`not-repo`: no `.git` in it). */
-type RepoGuard = { readonly ok: true } | { readonly ok: false; readonly code: RepoIssue | 'not-repo' };
-
-const text = (bytes: Uint8Array): string => new TextDecoder('utf-8').decode(bytes).trim();
-
 export function createGitCi({
   runner,
   settings,
@@ -368,10 +258,6 @@ export function createGitCi({
   /** The newest row's run id, branch and cleaned workflow name (for the failure of that run). */
   let lastRun: { readonly id: number; readonly branch: string; readonly workflow: string | null } | null = null;
   let held: HeldFailure | null = null;
-  /** Bumped by every `pickRepo` and `clearRepo`: only the latest pick, with no clear after it, stores its repo. */
-  let repoTicket = 0;
-  /** The resolved pick waiting for the user's confirmation (its ticket must still be the latest). */
-  let pending: { readonly ticket: number; readonly at: number; readonly repo: Watched } | null = null;
   let probing: { readonly path: RepoDir; readonly done: Promise<GitProbe> } | null = null;
   let checkingGh: Promise<GhState> | null = null;
   // Read through functions after an `await`: TS keeps the narrowing from before it, the values may have changed.
@@ -415,7 +301,7 @@ export function createGitCi({
     if (checked.kind === 'ok') {
       const dirs = await runner.run(gitDirs(path));
       if (!dirs.ok) return { ok: false, code: dirs.code };
-      if (gitDirsMatch(text(dirs.value), checked)) return { ok: true };
+      if (gitDirsMatch(decodeTrim(dirs.value), checked)) return { ok: true };
     }
     log('[companion] repo unsupported');
     return { ok: false, code: 'unsupported-repo' };
@@ -426,7 +312,7 @@ export function createGitCi({
     if (!guard.ok) return failed(guard.code === 'not-repo' ? 'not-found' : guard.code);
     const head = await runner.run(gitBranch(path));
     if (!head.ok) return failed(head.code);
-    const branch = gitBranchOf(text(head.value));
+    const branch = gitBranchOf(decodeTrim(head.value));
     if (branch === null) {
       // Detached HEAD: there is no branch to ask GitHub about.
       issue = 'no-branch';
@@ -590,58 +476,18 @@ export function createGitCi({
     if (!head.ok) return { kind: 'error', code: head.code };
     const dirty = await runner.run(gitDirtyCount(path));
     if (!dirty.ok) return { kind: 'error', code: dirty.code };
-    return { kind: 'ok', branch: gitBranchOf(text(head.value)), dirty: dirty.value };
+    return { kind: 'ok', branch: gitBranchOf(decodeTrim(head.value)), dirty: dirty.value };
   }
 
-  async function resolveRepo(folder: string): Promise<RepoPick> {
-    repoTicket += 1;
-    pending = null;
-    const ticket = repoTicket;
-    const path = repoDirOf(folder);
-    if (path === null) return { ok: false, code: 'invalid-path' };
-    if (closed) return { ok: false, code: 'failed' };
-    const guard = await guardRepo(path);
-    if (!guard.ok) return { ok: false, code: guard.code };
-    const origin = await runner.run(gitOriginUrl(path));
-    if (!origin.ok) return { ok: false, code: origin.code === 'not-found' ? 'no-origin' : origin.code };
-    // The URL may carry a credential: parsed here, never logged or stored.
-    const candidate = slugOfRemoteUrl(text(origin.value));
-    if (candidate === null) return { ok: false, code: 'not-github' };
-    const view = await runner.run(ghRepoView(candidate));
-    if (!view.ok) {
-      noteGh(view.code);
-      return { ok: false, code: view.code };
-    }
-    noteGh(null);
-    const canonical = parseReply(repoViewSchema, view.value);
-    const slug = canonical === null ? null : repoSlugOf(canonical.nameWithOwner);
-    if (slug === null) return { ok: false, code: 'invalid' };
-    if (isClosed()) return { ok: false, code: 'failed' };
-    if (ticket !== repoTicket) return { ok: false, code: 'superseded' };
-    const repo = { path, slug };
-    pending = { ticket, at: now(), repo };
-    return { ok: true, repo };
-  }
-
-  function confirmRepo(): RepoConfirm {
-    const held = pending;
-    pending = null;
-    if (closed) return { ok: false, code: 'superseded' };
-    if (held === null) return { ok: false, code: 'no-pending' };
-    const age = now() - held.at;
-    if (held.ticket !== repoTicket || age < 0 || age > DEV_REPO_CONFIRM_TTL_MS)
-      return { ok: false, code: 'no-pending' };
-    settings.set({ dev: { ...settings.get().dev, repo: held.repo } });
-    sync();
-    return { ok: true, repo: held.repo };
-  }
-
-  async function pickRepo(folder: string): Promise<RepoPick> {
-    const resolved = await resolveRepo(folder);
-    if (!resolved.ok) return resolved;
-    const confirmed = confirmRepo();
-    return confirmed.ok ? confirmed : { ok: false, code: 'superseded' };
-  }
+  const picker = createRepoPicker({
+    runner,
+    settings,
+    now,
+    guard: guardRepo,
+    noteGh,
+    closed: isClosed,
+    sync,
+  });
 
   return {
     sync,
@@ -667,16 +513,7 @@ export function createGitCi({
     failureNames(runId) {
       return held?.runId === runId ? held.names() : null;
     },
-    pickRepo,
-    resolveRepo,
-    confirmRepo,
-    clearRepo() {
-      if (closed) return;
-      repoTicket += 1;
-      pending = null;
-      settings.set({ dev: { ...settings.get().dev, repo: null } });
-      sync();
-    },
+    ...picker,
     close() {
       if (closed) return;
       closed = true;

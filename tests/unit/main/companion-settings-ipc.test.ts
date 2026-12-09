@@ -6,7 +6,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { IPC_READ_RATE, SETTINGS_WRITE_RATE } from '../../../src/content/ai.ts';
 import { DEV_PROBE_CACHE_MS, DEV_PROBE_RATE, DEV_STATUS_PUSH_GAP_MS } from '../../../src/content/dev.ts';
-import type { GitCiStatus, GitProbe, RepoConfirm, RepoPick } from '../../../src/main/companion/git-ci.ts';
+import type { GitCiStatus, GitProbe } from '../../../src/main/companion/git-ci.ts';
+import type { RepoConfirm, RepoPick } from '../../../src/main/companion/repo-pick.ts';
 import { gitBranchOf } from '../../../src/main/companion/exec.ts';
 import type { CompanionStatus, RotateResult } from '../../../src/main/companion/lifecycle.ts';
 import { createDevSettings, type DevGitCi, type DevSettingsDeps } from '../../../src/main/companion/settings-ipc.ts';

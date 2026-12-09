@@ -6,7 +6,8 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { HANDOFF_BODY_MAX, HANDOFF_QUEUE_MAX, MCP_SAY_MAX } from '../../../src/content/dev.ts';
 import type { NotifyLevel } from '../../../src/core/dev/signals.ts';
-import type { GhState, RepoConfirm, RepoIssue, RepoPickCode, WatchIssue } from '../../../src/main/companion/git-ci.ts';
+import type { GhState, WatchIssue } from '../../../src/main/companion/git-ci.ts';
+import type { RepoConfirm, RepoIssue, RepoPickCode } from '../../../src/main/companion/repo-pick.ts';
 import type { TransferCode } from '../../../src/main/companion/handoffs.ts';
 import type { CompanionStatus, RotateResult } from '../../../src/main/companion/lifecycle.ts';
 import { REPO_PATH_MAX, REPO_SLUG_MAX } from '../../../src/main/companion/repo-rules.ts';

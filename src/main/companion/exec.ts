@@ -29,6 +29,7 @@ import {
   EXEC_TIMEOUT_MS,
   GIT_BRANCH_MAX,
 } from '../../content/dev.ts';
+import type { z } from 'zod';
 import type { WatchedRunId } from '../../core/dev/ci.ts';
 import { repoPathSchema, repoSlugSchema } from './repo-rules.ts';
 
@@ -416,6 +417,22 @@ export function gitSupportsAttrSource(output: string): boolean {
   return (
     major > GIT_ATTR_SOURCE_MIN.major || (major === GIT_ATTR_SOURCE_MIN.major && minor >= GIT_ATTR_SOURCE_MIN.minor)
   );
+}
+
+// ---- Reading a reply ----
+/** A reply's bytes as UTF-8 text (lossy), trimmed. */
+export const decodeTrim = (bytes: Uint8Array): string => new TextDecoder('utf-8').decode(bytes).trim();
+
+/** The parsed JSON of a bounded reply, or null (not UTF-8 JSON, or outside the schema). */
+export function parseReply<T>(schema: z.ZodType<T>, bytes: Uint8Array): T | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch {
+    return null;
+  }
+  const parsed = schema.safeParse(value);
+  return parsed.success ? parsed.data : null;
 }
 
 const defaultIsFile = (file: string): boolean => statSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
