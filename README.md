@@ -20,7 +20,8 @@ and window edges, reacts to you and to your system, and talks in character throu
 > 🚧 **In development.** M0 (scaffold), M-ART (all 8 characters) and M1 (the behaviour core) are done: the
 > character lives on your desktop — walks the taskbar and window tops, sleeps, reacts to the cursor, can be dragged,
 > flung and switched from the tray or a radial menu. M2 (AI chat in character) is built and waits for the live model
-> evaluation and the owner's session. Expect breaking changes until v1.
+> evaluation and the owner's session. M4 (Dev companion for Claude Code) is code-complete and waits for the owner's
+> hands-on session. Expect breaking changes until v1.
 
 <p align="center">
   <img src="docs/media/cast.gif" alt="The eight Pixmates characters: idle, walk, happy">
@@ -55,7 +56,18 @@ Planned for v1. ✅ done · 🚧 in progress · ⏳ planned.
   structured `{say, emotion, action}`, so the character thinks, reacts and gestures while it answers. Read-only
   system tools («what is slowing my PC?» reads real process numbers), «explain the copied error» from the clipboard
   only on request, memory facts you can see, edit and undo, a daily token budget and a cost meter in settings.
-- ⏳ **Dev companion** — reacts to Claude Code sessions through local hooks and an MCP server.
+- 🚧 **Dev companion** (built, owner session pending) — the character lives through your Claude Code session. Every
+  part is off until you switch it on in settings, which generate the configs for you to paste:
+  - **Hooks** — Claude Code posts its events to a loopback listener; the character looks worried when the agent
+    needs you, cheers when it is done, sweats when it fails and «calls helpers» for subagents. Pixmates always
+    answers an empty `204`, so it can never allow, deny or inject anything.
+  - **MCP server** — `say`, `emote` and `notify` let the agent speak through the character (shown as a quote from
+    Claude Code, never in the character's voice).
+  - **«Why is CI red?»** — pick a repo and the character watches its latest push run through `gh`; on a red run it
+    names the failed job and step without any model, and with one explains the log in character.
+  - **Handoff** — ask in chat and the character drafts a task card; edit it, press «Передати», and Claude Code takes
+    it exactly once through `get_handoff`. A draft made after untrusted data (a CI log) is flagged on both ends.
+  - Notices pop up in a small unfocused bubble sized to its text, read time by length.
 - ⏳ **Your own characters** — import character packs; uk and en UI.
 - ✅ **Eight original characters** — generated entirely by code, deterministic, reviewed on the real overlay.
 
@@ -82,7 +94,7 @@ and English, both through the model and through fixed template lines that work w
 ```mermaid
 flowchart LR
   subgraph Main["Main process (Node)"]
-    M["windows · tray · hotkeys<br/>character registry · stage controller<br/>chat turns · tool host · storage · keys<br/>(later: sensors, local servers)"]
+    M["windows · tray · hotkeys<br/>character registry · stage controller<br/>chat turns · tool host · storage · keys<br/>dev companion: 127.0.0.1 hooks + MCP, git/gh runner"]
   end
   W["AI worker<br/>utility process, lazy, unloaded when idle<br/>AI SDK · prompt · providers"]
   M <-- "zod-validated port<br/>(key per turn, tools run in main)" --> W
@@ -109,6 +121,12 @@ flowchart LR
   Electron utility process with a minimal environment, started on the first chat and ended after 10 idle minutes,
   so the idle memory budget is untouched by M2. Keys, the database, the clipboard and every tool call stay in main;
   the worker gets the key only inside one turn's message.
+- **Dev companion boundaries** ([ADR 018](docs/adr/018-dev-companion-local-server.md),
+  [ADR 019](docs/adr/019-git-ci-runner.md)) — one listener on `127.0.0.1` with an exact `Host` check, any `Origin`
+  refused, a bearer token kept in `safeStorage` that never crosses IPC, per-route body caps and rates; hook payload
+  text is dropped unread. `git` and `gh` run from one module only: absolute paths, fixed argument builders, no shell,
+  hardened git flags (no fsmonitor, hooks or attribute filters, git ≥ 2.42), and a check of the picked repo's `.git`
+  before every call.
 
 ## Tech stack
 
@@ -146,9 +164,10 @@ flowchart LR
 - **Performance budget** ([ADR 007](docs/adr/007-window-strategy.md)) — idle < 2 % CPU and ≤ 280 MB private
   memory, summed over all Electron processes of the packaged build; with the chat open and the AI loaded,
   < 2 % CPU and ≤ 350 MB. `pnpm perf` gates both: idle **0.15–0.57 % CPU, 264–271 MB** for every character, AI
-  loaded **318–321 MB**, and back to **252 MB** after the AI process unloads.
-- **Evals, not vibes** — `pnpm eval` runs 41 YAML cases (all 8 characters, uk and en: tool use with numbers only
-  from tool output, clipboard and prompt injection, memory, budget, language) through the real chat pipeline in
+  loaded **318–321 MB**, and back to **252 MB** after the AI process unloads. With the Dev companion on, after the
+  first MCP call: ≤ 295 MB (measured **274–289 MB**, CPU ≤ 0.45 %).
+- **Evals, not vibes** — `pnpm eval` runs 51 YAML cases (all 8 characters, uk and en: tool use with numbers only
+  from tool output, clipboard, CI-log and prompt injection, handoff drafts, memory, budget, language) through the real chat pipeline in
   plain Node. A scripted mock model runs them in CI; live runs on Haiku need an explicit flag and a spend cap.
   Measured cost per message: _pending the first live run_. <!-- M2-27: fill in $/message and cache hit -->
 - **The model is not trusted either** — replies are validated against the character's emotions and actions (a bad
@@ -175,7 +194,7 @@ flowchart LR
 | M1 | Behaviour core: state machine, physics, window surfaces, cursor, drag/fling, sleep, tray, radial menu, character switch | ✅ done |
 | M2 | AI: 3 providers, `{say, emotion, action}` replies, tools, memory, token budget, evals | 🚧 built; live eval and owner session pending |
 | M3 | Sensors, quiet mode, throttled reactions, Pomodoro, reminders | ⏳ |
-| M4 | Dev companion: Claude Code hooks, MCP server, git/CI | ⏳ |
+| M4 | Dev companion: Claude Code hooks, MCP server, git/CI, «why is CI red?», handoff to Claude Code | 🚧 built; owner session and live eval pending |
 | M5 | Pack import, settings, uk/en | ⏳ |
 | M6 | NSIS installer, auto-update, e2e smoke, release | ⏳ |
 
@@ -188,6 +207,7 @@ src/
   shared/        zod IPC contracts, AI worker port, reply schema, pack manifest schema, limits
   main/          windows, tray, hotkeys, character registry, stage controller, storage, chat, AI host
   main/ai/       AI worker (utility process): providers, prompt, turn runner
+  main/companion/ Dev companion: loopback listener, hooks, MCP server, git/gh runner, CI watcher, handoffs
   preload/       minimal contextBridge APIs per window
   renderer/      stage (PixiJS), chat and settings (React)
   i18n/          uk, en
