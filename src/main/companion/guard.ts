@@ -21,7 +21,7 @@ export interface GuardInput {
   readonly now: number;
 }
 
-/** A token bucket one or more routes spend from (the hook paths share one, ADR 018 §4). */
+/** A token bucket one or more routes spend from (the hook paths split into a lifecycle and an activity bucket, ADR 018 §4). */
 export interface RateBucket {
   /** Whether a request at `now` (ms) fits the rate; a passing request spends from the bucket. */
   take(now: number): boolean;
