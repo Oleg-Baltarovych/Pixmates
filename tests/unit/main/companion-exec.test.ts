@@ -425,6 +425,28 @@ describe('runner', () => {
     expect(() => createExecRunner({ env: {}, cwd: '.', log: () => undefined })).toThrow();
   });
 
+  it('the PATH scan is lazy: no file is checked at creation (an idle launch with dev off), then once at first use', async () => {
+    const checked: string[] = [];
+    const runner = createExecRunner({
+      env: { PATH: 'C:\\Git\\cmd;C:\\gh' },
+      cwd: 'C:\\app',
+      log: () => undefined,
+      isFile: (file) => {
+        checked.push(file);
+        return EXES.has(file);
+      },
+      spawn: () => new FakeChild(),
+    });
+    expect(checked).toEqual([]);
+    expect(runner.installed('gh')).toBe(true);
+    const scanned = checked.length;
+    expect(scanned).toBeGreaterThan(0);
+    expect(runner.installed('git')).toBe(true);
+    runner.close();
+    expect(await runner.run(ghAuthStatus())).toEqual({ ok: false, code: 'failed' });
+    expect(checked).toHaveLength(scanned);
+  });
+
   it('a missing executable → not-installed, nothing spawned', async () => {
     const calls: string[] = [];
     const runner = createExecRunner({

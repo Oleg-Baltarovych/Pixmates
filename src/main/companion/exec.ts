@@ -1,7 +1,7 @@
 // The one `child_process` user in the app (ADR 019 §2, plan M4-13; `.claude/rules/security.md` «Processes»): the
 // read-only `git` / `gh` calls of the git/CI watcher. Nothing else can be spawned:
-// - executables: `git.exe` / `gh.exe` resolved once to absolute paths from the absolute (drive-letter) `PATH` entries
-//   only; never the current folder, a relative or a UNC entry; missing → `not-installed`;
+// - executables: `git.exe` / `gh.exe` resolved once, on first use, to absolute paths from the absolute (drive-letter)
+//   `PATH` entries only; never the current folder, a relative or a UNC entry; missing → `not-installed`;
 // - argv: only from the named builders below (a command is minted here and checked by identity in `run`); their
 //   inputs are branded values validated here (`RepoDir`, `RepoSlug`, `GitBranch`) or a core `WatchedRunId`, and each
 //   builder checks them again at runtime (a cast cannot smuggle an option in);
@@ -381,7 +381,7 @@ export interface ExecRunnerOptions {
 }
 
 export interface ExecRunner {
-  /** Resolved at creation: `false` → the feature state `not-installed`. */
+  /** Resolved on first use (`installed` or `run`), once: `false` → the feature state `not-installed`. */
   installed(tool: ExecTool): boolean;
   run<K extends ModeKind>(cmd: ExecCommand<K>): Promise<ExecResult<OutputOf<K>>>;
   /** Quit: kills running children; later calls fail. */
@@ -502,7 +502,10 @@ export function createExecRunner({
 }: ExecRunnerOptions): ExecRunner {
   if (!DRIVE_ABSOLUTE.test(cwd)) throw new Error('exec cwd must be a drive-absolute folder');
   const pathKey = Object.keys(env).find((name) => name.toLowerCase() === 'path');
-  const executables = resolveExecutables(pathKey === undefined ? undefined : env[pathKey], isFile);
+  const pathValue = pathKey === undefined ? undefined : env[pathKey];
+  /** Scanned on first use, once: the runner exists at every launch, and an idle one with dev off checks no file. */
+  let scanned: Executables | null = null;
+  const executables = (): Executables => (scanned ??= resolveExecutables(pathValue, isFile));
   const childEnv = execEnv(env);
   const live = new Set<ExecChild>();
   let closed = false;
@@ -588,11 +591,11 @@ export function createExecRunner({
   }
 
   return {
-    installed: (tool) => executables[tool] !== null,
+    installed: (tool) => executables()[tool] !== null,
     async run(cmd) {
       if (!MINTED.has(cmd)) throw new TypeError('exec: not a command from a named builder');
       if (closed) return fail(cmd.name, 'failed');
-      const file = executables[cmd.tool];
+      const file = executables()[cmd.tool];
       if (file === null) return fail(cmd.name, 'not-installed');
       if (cmd.tool === 'git' && cmd.name !== 'git-version') {
         const refused = await gitReady(file);
