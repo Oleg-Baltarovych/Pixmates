@@ -4,7 +4,7 @@
 // order, `415` variants, per-route body caps (hook drain → 204 + the event without fields, MCP 413, beyond the drain
 // cap → closed), rates (hook 204 + dropped, MCP 429), the server limits (timeouts, `maxConnections`), the token read
 // per request, and logs that carry route + status only.
-import { IncomingMessage } from 'node:http';
+import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -20,6 +20,7 @@ import {
 } from '../../../src/content/dev.ts';
 import type { RateBucket } from '../../../src/main/companion/guard.ts';
 import { createHookRoutes } from '../../../src/main/companion/hooks-route.ts';
+import { sendWebResponse } from '../../../src/main/companion/bridge.ts';
 import { mcpRoute } from '../../../src/main/companion/mcp-route.ts';
 import { MCP_TOOL_NAMES } from '../../../src/main/companion/mcp-tools.ts';
 import {
@@ -869,6 +870,84 @@ describe('web request bridge', () => {
     expect(seen?.get('content-type')).toBe('application/json');
     for (const name of ['authorization', 'cookie', 'proxy-authorization']) expect(seen?.has(name), name).toBe(false);
     expect([...(seen?.values() ?? [])].join('\n')).not.toContain(TEST_TOKEN);
+  });
+});
+
+// Security review of 05f39d2: a response that is already closed, or closes between two reads, still cancels the body.
+describe('web response bridge', () => {
+  /** A body that never ends on its own: it sends one chunk per read and counts its cancels. */
+  function endlessBody(onPull?: () => void): { body: ReadableStream<Uint8Array>; cancelled: () => boolean } {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          onPull?.();
+          controller.enqueue(new TextEncoder().encode('data: tick\n\n'));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      // Pulled only when the bridge reads, so `onPull` runs inside that read.
+      { highWaterMark: 0 },
+    );
+    return { body, cancelled: () => cancelled };
+  }
+
+  it('cancels the body when the client left before the route answered (close settles)', async () => {
+    let cancelled = (): boolean => false;
+    let answered = false;
+    const route: WebRoute = {
+      ...probeRoute().route,
+      // Answers only once the client is gone: the response's `close` has fired before the bridge listens for it.
+      handle: (request) =>
+        new Promise((resolve) => {
+          request.signal.addEventListener('abort', () => {
+            setTimeout(() => {
+              let gone = false;
+              cancelled = () => gone;
+              // Nothing more to send and never closes, like an SDK stream whose answer never comes.
+              const silent = new ReadableStream<Uint8Array>({
+                cancel() {
+                  gone = true;
+                },
+              });
+              answered = true;
+              resolve(new Response(silent, { headers: { 'Content-Type': 'text/event-stream' } }));
+            }, 20);
+          });
+        }),
+    };
+    const server = await startLocalServer({
+      port: 0,
+      token: () => TEST_TOKEN,
+      routes: () => [route],
+      limits: LOCAL_SERVER,
+      now: () => clock,
+      log: () => undefined,
+    });
+    const { port } = server;
+    const { request } = await import('node:http');
+    const req = request({ host: '127.0.0.1', port, path: '/x', method: 'POST', headers: goodHeaders(port) });
+    req.on('error', () => undefined);
+    req.end('{}');
+    // Let the server read the body and call the route, then leave.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    req.destroy();
+    await vi.waitFor(() => {
+      expect(answered).toBe(true);
+    });
+    expect(await settlesWithin(server.close(), 1_000)).toBe(true);
+    expect(cancelled()).toBe(true);
+  });
+
+  it('cancels the body when the response is destroyed during a read', async () => {
+    const res = new ServerResponse(new IncomingMessage(new Socket()));
+    const endless = endlessBody(() => {
+      res.destroy();
+    });
+    expect(await settlesWithin(sendWebResponse(res, new Response(endless.body)), 1_000)).toBe(true);
+    expect(endless.cancelled()).toBe(true);
   });
 });
 

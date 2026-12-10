@@ -342,3 +342,44 @@ describe('MCP rate and logs', () => {
     for (const line of lines) expect(line).not.toContain(secret);
   });
 });
+
+// Security review of 05f39d2 (minor): a `get_handoff` whose answer can no longer reach the client must not mark the
+// handoff taken. Pins the SDK behaviour the route relies on: a request whose signal aborted before dispatch (the
+// client left while the route read the body, or during the first call's SDK chunk import) is answered 499 without
+// running the tool. Once loaded, the SDK reaches the tool in the same microtask run, so a socket event cannot land
+// before the take; a drop after the take (the answer in flight) is not covered: MCP has no receipt to roll back on.
+describe('get_handoff for a request no longer accepted', () => {
+  const handoff = (): HandoffTake => ({ title: 'Fix the red test', body: 'Line 1', createdAt: 0, tainted: false });
+  const CALL = `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_handoff","arguments":{},${ENVELOPE}}}`;
+  /** A raw `get_handoff` call on `signal`. */
+  const getHandoff = (signal: AbortSignal): Request =>
+    new Request('http://127.0.0.1/mcp', {
+      method: 'POST',
+      signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        'MCP-Protocol-Version': MODERN_ERA,
+        'Mcp-Method': 'tools/call',
+        'Mcp-Name': 'get_handoff',
+      },
+      body: CALL,
+    });
+
+  it('takes nothing when the request aborts before the SDK dispatches it; a live request takes it', async () => {
+    const queue = fakeQueue([handoff()]);
+    const deps = mcpDeps({ handoffs: queue });
+    const { handle } = mcpRoute(deps);
+    const gone = new AbortController();
+    gone.abort();
+    const refused = await handle(getHandoff(gone.signal));
+    expect(refused.status).toBe(499);
+    expect(queue.takenAt).toEqual([]);
+    expect(deps.signals).toEqual([]);
+
+    const answer = await handle(getHandoff(new AbortController().signal));
+    expect(answer.status).toBe(200);
+    expect(await answer.text()).toContain('Fix the red test');
+    expect(queue.takenAt).toEqual([0]);
+  });
+});
