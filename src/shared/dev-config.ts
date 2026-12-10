@@ -3,12 +3,12 @@
 // with `maskToken`. Formats checked against code.claude.com/docs/en/hooks and /mcp (2026-12-06, Claude Code 2.1.331):
 // - hooks: `~/.claude/settings.json` `hooks → <Event> → [{matcher?, hooks: [handler]}]`; an `http` handler is
 //   `{type: 'http', url, headers, timeout}` (`timeout` in seconds). The matcher is optional and an omitted one matches
-//   every occurrence; `Stop` has no matcher support (one would be ignored). We want every occurrence of all 9 events,
-//   so no group carries a matcher. No `onFailure` (default `continue`: Pixmates never blocks Claude Code).
+//   every occurrence; `Stop` has no matcher support (one would be ignored). We want every occurrence of the 8 events
+//   (`SNIPPET_HOOK_EVENTS`: `SessionStart` runs no `http` hook, M4-25 finding 7), so no group carries a matcher. No `onFailure` (default `continue`: Pixmates never blocks Claude Code).
 // - MCP: `claude mcp add --transport http <name> <url> --scope user --header "Authorization: Bearer <token>"`.
 // The user merges the hooks block into their own settings; Pixmates never edits Claude Code's files.
 import { HOOK_TIMEOUT_S } from '../content/dev.ts';
-import { HOOK_EVENT_NAMES, HOOK_EVENTS, type HookEventName } from './hooks.ts';
+import { HOOK_EVENT_NAMES, SNIPPET_HOOK_EVENTS, type SnippetHookEvent } from './hooks.ts';
 
 /** The MCP server name the `claude mcp add` line registers. */
 export const MCP_SERVER_NAME = 'pixmates';
@@ -114,12 +114,15 @@ interface HttpHook {
   readonly timeout: number;
 }
 
-/** The `hooks` object for `~/.claude/settings.json`, one `http` handler per event. */
+/** The Claude Code event names the snippet registers (`SNIPPET_HOOK_EVENTS`: no `SessionStart`). */
+type SnippetEventName = (typeof HOOK_EVENT_NAMES)[SnippetHookEvent];
+
+/** The `hooks` object for `~/.claude/settings.json`, one `http` handler per `SNIPPET_HOOK_EVENTS` event. */
 export function hooksConfig(input: SnippetInput): {
-  readonly hooks: Readonly<Record<HookEventName, readonly [{ readonly hooks: readonly [HttpHook] }]>>;
+  readonly hooks: Readonly<Record<SnippetEventName, readonly [{ readonly hooks: readonly [HttpHook] }]>>;
 } {
   const { port, token } = checked(input);
-  const entries = HOOK_EVENTS.map((event) => {
+  const entries = SNIPPET_HOOK_EVENTS.map((event) => {
     const handler: HttpHook = {
       type: 'http',
       headers: { Authorization: bearer(token) },
@@ -128,15 +131,15 @@ export function hooksConfig(input: SnippetInput): {
     };
     return [HOOK_EVENT_NAMES[event], [{ hooks: [handler] }]] as const;
   });
-  // `HOOK_EVENTS` lists every event once, so the entries are the whole record.
+  // `SNIPPET_HOOK_EVENTS` lists every snippet event once, so the entries are the whole record.
   const hooks = Object.fromEntries(entries) as Record<
-    HookEventName,
+    SnippetEventName,
     readonly [{ readonly hooks: readonly [HttpHook] }]
   >;
   return { hooks };
 }
 
-/** The hooks block as the user pastes it (two-space JSON, LF, events in `HOOK_EVENTS` order). */
+/** The hooks block as the user pastes it (two-space JSON, LF, events in `SNIPPET_HOOK_EVENTS` order). */
 export function hooksSnippet(input: SnippetInput): string {
   return JSON.stringify(hooksConfig(input), null, 2);
 }

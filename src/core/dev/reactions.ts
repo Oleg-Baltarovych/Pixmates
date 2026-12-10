@@ -248,12 +248,40 @@ function show(state: CoreState, reacting: Reacting, now: number): StepResult {
 }
 
 /**
- * A `dev` event (plan M4 Design → Core): record its facts, then drop it (no reaction row, silenced, or a sleeper it
- * must not wake) or tell its notice (`notices.ts`: character lines only when fresh, agent words even while the body
- * cools down). A fresh reaction (news, cooled down) then shows — or queues, its mood moving only when it plays; a
- * stale one shows nothing.
+ * The session start an agent signal implies (M4-25 finding 7): Claude Code runs no http `SessionStart` hook, so the
+ * first sighting of a slot (new, or pruned / evicted / ended before) by any signal but `session-start` itself or
+ * `session-end` is the session's start — unless the signal's own reaction outranks the greeting (needs-you 90,
+ * done / failed 65 over 50), which then plays alone. A fact-only signal (no row) never outranks it. The greeting is
+ * the `agent.session-start` row with its own rules (global cooldown, never wakes a sleeper), so restarts and rotating
+ * slots cannot spam it.
+ */
+function impliedStart(dev: DevState, signal: DevSignal, now: number): DevSignal | null {
+  if (signal.source !== 'agent' || signal.kind === 'session-start' || signal.kind === 'session-end') return null;
+  const seen = dev.slots.some((slot) => slot.id === signal.slot && runsAt(now, slot.seenAt, DEV_SLOT_TTL_MS));
+  if (seen) return null;
+  const key = reactionKeyOf(signal);
+  if (key !== null && DEV_REACTIONS[key].priority > DEV_REACTIONS['agent.session-start'].priority) return null;
+  return { source: 'agent', kind: 'session-start', slot: signal.slot };
+}
+
+/**
+ * A `dev` event (plan M4 Design → Core). A signal that first sights its session slot is handled as that session's
+ * start followed by the signal (`impliedStart`): the greeting reacts, the signal's own reaction queues behind it.
  */
 export function onDev(state: CoreState, signal: DevSignal, now: number): StepResult {
+  const start = impliedStart(state.dev, signal, now);
+  if (start === null) return onSignal(state, signal, now);
+  const greeted = onSignal(state, start, now);
+  const own = onSignal(greeted.state, signal, now);
+  return { state: own.state, effects: [...greeted.effects, ...own.effects] };
+}
+
+/**
+ * One signal: record its facts, then drop it (no reaction row, silenced, or a sleeper it must not wake) or tell its
+ * notice (`notices.ts`: character lines only when fresh, agent words even while the body cools down). A fresh reaction
+ * (news, cooled down) then shows — or queues, its mood moving only when it plays; a stale one shows nothing.
+ */
+function onSignal(state: CoreState, signal: DevSignal, now: number): StepResult {
   const recorded = record(state.dev, signal, now);
   const noted: CoreState = { ...state, dev: recorded.dev };
   const reacting = reactingOf(signal);

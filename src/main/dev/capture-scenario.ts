@@ -497,12 +497,18 @@ const devScript: Script = async (run, deps) => {
   if (!begin()) return;
   await wait(300);
   await run.shot('start');
-  // Each on its own fresh session slot, so no slot cooldown hides one (the rows differ, so no global floor does).
-  const agent = (kind: 'needs-you' | 'done' | 'failed' | 'helpers-start', slot: string): DevSignal => ({
+  // Each on its own fresh session slot, so no slot cooldown hides one (the rows differ, so no global floor does). The
+  // first, a fact-only hook, greets its new session (M4-25 finding 7); the greeting's global cooldown then keeps the
+  // later first sightings to their own reactions (the others outrank it anyway).
+  const agent = (
+    kind: 'needs-you' | 'done' | 'failed' | 'helpers-start' | 'helpers-stop',
+    slot: string,
+  ): DevSignal => ({
     source: 'agent',
     kind,
     slot,
   });
+  if (!(await react(agent('helpers-stop', 'cap-0'), 'agent.session-start', false))) return;
   if (!(await react(agent('needs-you', 'cap-1'), 'agent.needs-you', false))) return;
   if (!(await react(agent('done', 'cap-2'), 'agent.done', false))) return;
   if (!(await react(agent('failed', 'cap-3'), 'agent.failed', false))) return;

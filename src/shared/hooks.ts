@@ -19,7 +19,7 @@
 import { z } from 'zod';
 import { HOOK_NAME_MAX, HOOK_SESSION_ID_MAX } from '../content/dev.ts';
 
-/** The hook paths (`/hook/<event>`), kebab-case, in the order the hooks snippet lists them. */
+/** The hook paths (`/hook/<event>`) the server serves, kebab-case. */
 export const HOOK_EVENTS = [
   'session-start',
   'permission-request',
@@ -32,6 +32,16 @@ export const HOOK_EVENTS = [
   'session-end',
 ] as const;
 export type HookEvent = (typeof HOOK_EVENTS)[number];
+
+/**
+ * The events the hooks snippet registers, in its order: every route but `session-start`. Claude Code runs only
+ * `command` / `mcp_tool` hooks on `SessionStart` (code.claude.com/docs/en/hooks), so an http one never fires; the core
+ * greets a session on its first hook instead (M4-25 finding 7). The route stays served (204) for older snippets.
+ */
+export const SNIPPET_HOOK_EVENTS = HOOK_EVENTS.filter(
+  (event): event is Exclude<HookEvent, 'session-start'> => event !== 'session-start',
+);
+export type SnippetHookEvent = (typeof SNIPPET_HOOK_EVENTS)[number];
 
 /** Path event ↔ Claude Code's `hook_event_name` (the `hooks` key in `settings.json`). */
 export const HOOK_EVENT_NAMES = {

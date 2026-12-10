@@ -1,5 +1,5 @@
 // M4-07 (ADR 018 §5): the Claude Code snippets the settings page shows (masked) and «Copy» puts on the clipboard (real
-// token). Formats per code.claude.com/docs/en/hooks and /mcp: `hooks → <Event> → [{hooks: [http handler]}]` for the 9
+// token). Formats per code.claude.com/docs/en/hooks and /mcp: `hooks → <Event> → [{hooks: [http handler]}]` for the 8
 // events (no matcher: every occurrence; `Stop` has no matcher support), `timeout` = `HOOK_TIMEOUT_S` seconds; one
 // `claude mcp add --transport http … --scope user --header "Authorization: Bearer …"` line.
 import { describe, expect, it } from 'vitest';
@@ -14,7 +14,7 @@ import {
   MCP_SERVER_NAME,
   TOKEN_MASK,
 } from '../../../src/shared/dev-config.ts';
-import { HOOK_EVENT_NAMES, HOOK_EVENTS } from '../../../src/shared/hooks.ts';
+import { HOOK_EVENT_NAMES, HOOK_EVENTS, SNIPPET_HOOK_EVENTS } from '../../../src/shared/hooks.ts';
 
 /**
  * base64url and 43 chars like the real `devToken`, one repeated letter so its entropy is 0 and no secret scanner
@@ -24,14 +24,14 @@ const TOKEN = 'a'.repeat(43);
 const PORT = 49_731;
 
 describe('hooksSnippet', () => {
-  it('matches the snapshot (all 9 events, http handlers, timeout, bearer header)', () => {
+  it('matches the snapshot (8 events, http handlers, timeout, bearer header)', () => {
     expect(hooksSnippet({ port: PORT, token: TOKEN })).toMatchSnapshot();
   });
 
   it('is the settings.json shape: one group per event, no matcher, one http handler on that event’s path', () => {
     const { hooks } = JSON.parse(hooksSnippet({ port: PORT, token: TOKEN })) as ReturnType<typeof hooksConfig>;
-    expect(Object.keys(hooks)).toEqual(HOOK_EVENTS.map((e) => HOOK_EVENT_NAMES[e]));
-    for (const event of HOOK_EVENTS) {
+    expect(Object.keys(hooks)).toEqual(SNIPPET_HOOK_EVENTS.map((e) => HOOK_EVENT_NAMES[e]));
+    for (const event of SNIPPET_HOOK_EVENTS) {
       expect(hooks[HOOK_EVENT_NAMES[event]]).toStrictEqual([
         {
           hooks: [
@@ -47,13 +47,20 @@ describe('hooksSnippet', () => {
     }
   });
 
+  it('registers no SessionStart: Claude Code runs only command / mcp_tool hooks there (M4-25 finding 7)', () => {
+    const { hooks } = hooksConfig({ port: PORT, token: TOKEN });
+    expect(Object.keys(hooks)).not.toContain('SessionStart');
+    // Every other route the server serves is in the snippet.
+    expect(SNIPPET_HOOK_EVENTS).toEqual(HOOK_EVENTS.filter((event) => event !== 'session-start'));
+  });
+
   it('shows the Authorization line before the long url (in view at the top of the settings code block, M4-24 B2)', () => {
     const lines = hooksSnippet({ port: PORT, token: TOKEN_MASK }).split('\n');
     const auth = lines.findIndex((line) => line.includes('"Authorization"'));
     const url = lines.findIndex((line) => line.includes('"url"'));
     expect(auth).toBeGreaterThan(-1);
     expect(auth).toBeLessThan(url);
-    // Line 9: `{`, hooks, SessionStart, `{`, hooks, `{`, type, headers, then Authorization.
+    // Line 9: `{`, hooks, PermissionRequest, `{`, hooks, `{`, type, headers, then Authorization.
     expect(auth).toBeLessThanOrEqual(8);
   });
 

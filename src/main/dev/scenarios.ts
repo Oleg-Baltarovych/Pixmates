@@ -204,9 +204,11 @@ function inOrder(timeline: readonly Phase[], expected: readonly Expected[]): str
 
 /**
  * The `dev` scenario's reactions in the order it sends their signals (M4-22): Claude Code hook signals on their own
- * session slots, then a CI green and a CI red minted by the real tracker (`ciStep`).
+ * session slots — the first a fact-only hook that greets its new session (M4-25 finding 7) — then a CI green and a
+ * CI red minted by the real tracker (`ciStep`).
  */
 export const DEV_SCENARIO_REACTIONS = [
+  'agent.session-start',
   'agent.needs-you',
   'agent.done',
   'agent.failed',

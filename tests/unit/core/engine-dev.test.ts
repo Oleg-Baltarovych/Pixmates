@@ -35,6 +35,18 @@ const ANIMS = ['idle_a', 'idle_b', 'walk', 'turn', 'drag', 'happy', 'wave', 'thi
 const calm = (overrides: Partial<CoreState> = {}, seed = 7): CoreState =>
   makeCoreState({ wakeAt: null, ...overrides }, { seed, character: makeCharacter(ANIMS) });
 
+/**
+ * `calm` with these session slots already seen at 0 (no helpers, no cooldowns): a signal on them is not a first
+ * sighting, so it reacts alone, without the session greeting (M4-25 finding 7).
+ */
+const known = (...ids: readonly string[]): CoreState => {
+  const start = calm();
+  return {
+    ...start,
+    dev: { ...start.dev, slots: ids.map((slot) => ({ id: slot, seenAt: 0, helpers: 0, firedAt: {} })) },
+  };
+};
+
 const dev = (signal: DevSignal): CoreEvent => ({ type: 'dev', signal });
 const agent = (kind: AgentKind, slot = 's1'): CoreEvent => dev({ source: 'agent', kind, slot });
 const ci = (kind: 'running' | 'red' | 'green', runId = 1): CoreEvent => dev({ source: 'ci', kind, runId: id(runId) });
@@ -85,7 +97,7 @@ describe('dev reaction → Show + Fx', () => {
     ];
     for (const [signal, key] of signals) {
       const row = DEV_REACTIONS[key as keyof typeof DEV_REACTIONS];
-      const result = step(calm(), dev(signal), 2_000);
+      const result = step(known('a'), dev(signal), 2_000);
       expect(shownAnims(result.effects), key).toEqual([row.anim]);
       expect(marks(result.effects), key).toEqual(row.mark === null ? [] : [row.mark]);
       expect(reactionOf(result.state), key).toBe(key);
@@ -230,7 +242,7 @@ describe('cooldowns (Q2)', () => {
     for (const key of ['agent.needs-you', 'agent.done', 'agent.failed', 'agent.helpers-start'] as const) {
       const { globalFloorMs } = DEV_REACTIONS[key];
       const kind = key.slice('agent.'.length) as AgentKind;
-      const first = step(calm(), agent(kind, 'a'), 1_000);
+      const first = step(known('a', 'b', 'c'), agent(kind, 'a'), 1_000);
       const rested = driveFrom(at(first, 1_000), [], 1_000 + globalFloorMs - 1);
       const early = step(rested.state, agent(kind, 'b'), 1_000 + globalFloorMs - 1);
       expect(reactionOf(early.state), key).not.toBe(key);
@@ -320,7 +332,7 @@ describe('slots and helpers', () => {
   it('helpers-start reacts once on 0 → 1; helpers-stop only counts down, never reacts', () => {
     const { cooldownMs } = DEV_REACTIONS['agent.helpers-start'];
     const gap = cooldownMs + 1;
-    const run = drive(calm(), [
+    const run = drive(known('s1'), [
       [1_000, agent('helpers-start')],
       [1_000 + gap, agent('helpers-start')],
       [1_000 + 2 * gap, agent('helpers-stop')],
@@ -341,7 +353,7 @@ describe('slots and helpers', () => {
   });
 
   it('helpers are counted per slot', () => {
-    const run = drive(calm(), [
+    const run = drive(known('a', 'b'), [
       [1_000, agent('helpers-start', 'a')],
       [1_000 + DEV_REACTIONS['agent.helpers-start'].globalFloorMs, agent('helpers-start', 'b')],
     ]);
@@ -349,14 +361,16 @@ describe('slots and helpers', () => {
   });
 
   it('a slot unseen for DEV_SLOT_TTL_MS is pruned: its counter and cooldowns start over', () => {
-    const run = drive(calm(), [
+    const run = drive(known('a'), [
       [1_000, agent('helpers-start', 'a')],
       [1_000 + DEV_SLOT_TTL_MS - 1, agent('helpers-start', 'a')],
     ]);
     // Still known: 1 → 2 is no reaction (its cooldown ran out long ago).
     expect(reactionOf(run.log.at(-1)?.result.state ?? run.state)).not.toBe('agent.helpers-start');
-    const pruned = driveFrom(run, [[1_000 + 2 * DEV_SLOT_TTL_MS, agent('helpers-start', 'a')]]);
-    expect(reactionOf(pruned.state)).toBe('agent.helpers-start');
+    // Pruned: a first sighting again, so the session greeting plays first and the 0 → 1 helper start after it.
+    const t = 1_000 + 2 * DEV_SLOT_TTL_MS;
+    const pruned = driveFrom(run, [[t, agent('helpers-start', 'a')]], t + DEV_REACTIONS['agent.session-start'].holdMs);
+    expect(pruned.log.map((e) => reactionOf(e.result.state))).toContain('agent.helpers-start');
     expect(pruned.state.dev.slots.map((slot) => slot.id)).toEqual(['a']);
   });
 
@@ -381,6 +395,97 @@ describe('slots and helpers', () => {
       [10_000, agent('session-end', 'a')],
     ]);
     expect(run.state.dev.slots.map((slot) => slot.id)).toEqual(['b']);
+  });
+});
+
+// M4-25 finding 7: Claude Code runs no http `SessionStart` hook, so the first hook of a new session slot is its start.
+describe('a new session greets on its first hook', () => {
+  const greet = DEV_REACTIONS['agent.session-start'];
+  /** The distinct start times of the greeting reaction in a run. */
+  const greetsAt = (run: Run): number[] => [
+    ...new Set(
+      run.log.flatMap(({ result: { state } }) =>
+        reactionOf(state) === 'agent.session-start' && state.behavior.kind === 'react' ? [state.behavior.since] : [],
+      ),
+    ),
+  ];
+
+  it('a first hook at or below the greeting priority plays the wave first, its own reaction after it', () => {
+    expect(DEV_REACTIONS['agent.helpers-start'].priority).toBeLessThanOrEqual(greet.priority);
+    const first = step(calm(), agent('helpers-start', 'a'), 1_000);
+    expect(reactionOf(first.state)).toBe('agent.session-start');
+    expect(shownAnims(first.effects)).toEqual([greet.anim]);
+    expect(first.state.dev.slots.map((slot) => [slot.id, slot.helpers])).toEqual([['a', 1]]);
+    const after = driveFrom(at(first, 1_000), [], 1_000 + greet.holdMs);
+    expect(after.log.some((e) => reactionOf(e.result.state) === 'agent.helpers-start')).toBe(true);
+  });
+
+  it('a fact-only first hook (helpers-stop) still greets', () => {
+    const first = step(calm(), agent('helpers-stop', 'a'), 1_000);
+    expect(reactionOf(first.state)).toBe('agent.session-start');
+    expect(shownAnims(first.effects)).toEqual([greet.anim]);
+  });
+
+  it('a first hook that outranks the greeting plays alone: no wave before or after it', () => {
+    for (const kind of ['needs-you', 'done', 'failed'] as const) {
+      expect(DEV_REACTIONS[`agent.${kind}`].priority, kind).toBeGreaterThan(greet.priority);
+      const run = drive(calm(), [[1_000, agent(kind, 'a')]], 1_000 + 60_000);
+      expect(reactionOf(run.log[0]?.result.state ?? run.state), kind).toBe(`agent.${kind}`);
+      expect(greetsAt(run), kind).toEqual([]);
+      expect(run.state.dev.firedAt['agent.session-start'], kind).toBeUndefined();
+    }
+  });
+
+  it('an explicit session-start greets once; the hooks after it in that slot do not greet again', () => {
+    const run = drive(calm(), [
+      [1_000, agent('session-start', 'a')],
+      [1_000 + greet.holdMs + 100, agent('helpers-start', 'a')],
+    ]);
+    expect(greetsAt(run)).toEqual([1_000]);
+    expect(reactionOf(run.state)).toBe('agent.helpers-start');
+  });
+
+  it('only the first sighting greets: a known slot never does, even after the greeting cooled down', () => {
+    const run = drive(calm(), [
+      [1_000, agent('helpers-stop', 'a')],
+      [1_000 + greet.cooldownMs + 1, agent('helpers-stop', 'a')],
+    ]);
+    expect(greetsAt(run)).toEqual([1_000]);
+  });
+
+  it('keeps the global greeting cooldown: new sessions within it, a re-created slot or restart-like bursts do not wave again', () => {
+    const t0 = 1_000;
+    const run = drive(calm(), [
+      [t0, agent('helpers-stop', 'a')],
+      [t0 + greet.holdMs + 100, agent('helpers-stop', 'b')],
+      [t0 + greet.holdMs + 200, agent('session-start', 'c')],
+      [t0 + greet.holdMs + 300, agent('session-end', 'a')],
+      [t0 + greet.holdMs + 400, agent('helpers-stop', 'a')],
+    ]);
+    expect(greetsAt(run)).toEqual([t0]);
+    const later = driveFrom(run, [[t0 + greet.cooldownMs, agent('helpers-stop', 'd')]]);
+    expect(reactionOf(later.state)).toBe('agent.session-start');
+  });
+
+  it('a slot pruned after DEV_SLOT_TTL_MS greets again when seen (the cooldown long over)', () => {
+    const run = drive(calm(), [
+      [1_000, agent('helpers-stop', 'a')],
+      [1_000 + DEV_SLOT_TTL_MS + 1, agent('helpers-stop', 'a')],
+    ]);
+    expect(greetsAt(run)).toEqual([1_000, 1_000 + DEV_SLOT_TTL_MS + 1]);
+  });
+
+  it('a first session-end does not greet', () => {
+    const run = drive(calm(), [[1_000, agent('session-end', 'a')]]);
+    expect(greetsAt(run)).toEqual([]);
+    expect(reactionOf(run.log[0]?.result.state ?? run.state)).toBe('agent.session-end');
+  });
+
+  it('the greeting keeps its own rules: it does not wake a user-idle sleeper (the first hook still counts)', () => {
+    const sleeping = step(calm(), { type: 'user-idle', idleMs: USER_IDLE_SLEEP_MS }, 1_000).state;
+    const result = step(sleeping, agent('helpers-stop', 'a'), 2_000);
+    expect(result.effects).toEqual([]);
+    expect(result.state.dev.slots.map((slot) => slot.id)).toEqual(['a']);
   });
 });
 

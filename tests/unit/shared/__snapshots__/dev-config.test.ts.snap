@@ -1,22 +1,8 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`hooksSnippet > matches the snapshot (all 9 events, http handlers, timeout, bearer header) 1`] = `
+exports[`hooksSnippet > matches the snapshot (8 events, http handlers, timeout, bearer header) 1`] = `
 "{
   "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "type": "http",
-            "headers": {
-              "Authorization": "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-            },
-            "url": "http://127.0.0.1:49731/hook/session-start",
-            "timeout": 2
-          }
-        ]
-      }
-    ],
     "PermissionRequest": [
       {
         "hooks": [
