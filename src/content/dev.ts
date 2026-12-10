@@ -357,6 +357,11 @@ export const CI_ACTIVE_WINDOW_MS = 30 * MIN;
  */
 export const CI_RUN_CLOCK_SKEW_MS = 30 * SEC;
 /**
+ * How many red run ids (told or seen at a baseline, on any branch) the tracker remembers, so switching between
+ * branches never re-tells one (oldest dropped first).
+ */
+export const CI_TOLD_REDS_MAX = 16;
+/**
  * A poll still running this long after its start is abandoned (an error `timeout`, its late result dropped): above
  * its worst bounded case, four runner calls of `EXEC_TIMEOUT_MS` each plus the repo guard's file reads (M4-25).
  */

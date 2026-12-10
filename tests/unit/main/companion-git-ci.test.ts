@@ -526,9 +526,62 @@ describe('watcher: a poll or read that never ends (M4-25 live session, finding 2
     open();
     await settle();
     expect(r.signals).toEqual([]);
+    // The late result leaves no trace: the issue is still the abandoned poll's.
+    expect(r.ci.status().issue).toBe('timeout');
     await r.poll();
     expect(r.signals).toEqual([{ source: 'ci', kind: 'red', runId: 23 }]);
     expect(r.ci.status().issue).toBeNull();
+  });
+});
+
+describe('watcher: code review of the stuck-poll and away paths', () => {
+  it('a poll stuck across a restart is abandoned without a timeout for the new tracker: it polls at once', async () => {
+    const r = await watching();
+    r.fake.gate('gh-run-list');
+    await r.poll();
+    r.settings.set({ dev: { ...r.settings.get().dev, repo: { path: 'C:\\work\\other', slug: 'octo/other' } } });
+    r.ci.sync();
+    // The new tracker's first timer finds the old poll running: it waits for the watchdog, then abandons it.
+    await r.poll();
+    expect(r.timers.delay()).toBeGreaterThan(0);
+    await r.poll();
+    expect(r.logs).toContain('[companion] ci poll stuck');
+    expect(r.ci.status().issue).toBeNull();
+    expect(r.timers.delay()).toBe(0);
+  });
+
+  it('a result dropped while away does not forget the held failure, though it names another branch', async () => {
+    const r = await watching();
+    r.fake.replies.set('gh-run-list', list(row(52, 'failure')));
+    await r.poll();
+    expect(r.ci.hasFailure()).toBe(true);
+    r.fake.replies.set('git-branch', ok('feat/x\n'));
+    r.fake.replies.set('gh-run-list', list());
+    const open = r.fake.gate('gh-run-list');
+    await r.poll();
+    r.ci.presence('away');
+    open();
+    await settle();
+    expect(r.ci.hasFailure()).toBe(true);
+  });
+
+  it('a result dropped while away leaves no issue behind', async () => {
+    const r = await watching();
+    r.fake.replies.set('gh-run-list', fail('rate-limited'));
+    const open = r.fake.gate('gh-run-list');
+    await r.poll();
+    r.ci.presence('away');
+    open();
+    await settle();
+    expect(r.ci.status().issue).toBeNull();
+  });
+
+  it('gh createdAt with a UTC offset is accepted, not an invalid reply', async () => {
+    const r = await watching();
+    r.fake.replies.set('gh-run-list', list(row(53, 'failure', { createdAt: '2026-12-07T12:00:00+02:00' })));
+    await r.poll();
+    expect(r.ci.status().issue).toBeNull();
+    expect(r.signals).toEqual([{ source: 'ci', kind: 'red', runId: 53 }]);
   });
 });
 
@@ -565,7 +618,7 @@ describe('watcher: cadence and presence', () => {
     expect(r.timers.delay()).toBe(CI_POLL_IDLE_MS);
   });
 
-  it('away (asleep / locked / suspended) clears the timer; back re-arms it from the last poll', async () => {
+  it('away (locked / suspended) clears the timer; back re-arms it from the last poll', async () => {
     const r = await watching();
     r.ci.presence('away');
     expect(r.timers.delay()).toBeNull();
@@ -675,7 +728,7 @@ describe('watcher: repo states', () => {
     ['an id that is not a positive safe integer', list(row(2 ** 53, 'success'))],
     ['an over-long name', list(row(1, 'success', { workflowName: 'x'.repeat(2_000) }))],
     ['a createdAt that is not an ISO time', list(row(1, 'success', { createdAt: 'yesterday' }))],
-    ['a createdAt with an offset', list(row(1, 'success', { createdAt: '2026-12-07T10:00:00+02:00' }))],
+    ['a createdAt without a zone', list(row(1, 'success', { createdAt: '2026-12-07T10:00:00' }))],
     ['not JSON', ok('{')],
     ['not UTF-8', ok(Buffer.from([0x5b, 0xff, 0x5d]))],
   ])('a run list with %s is refused (invalid, no signal)', async (_, reply) => {

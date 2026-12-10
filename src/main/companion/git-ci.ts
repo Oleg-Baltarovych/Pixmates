@@ -87,9 +87,9 @@ const runRowSchema = z
     workflowName: rawText,
     headBranch: z.string().max(GIT_BRANCH_MAX),
     event: rawText,
-    // ISO 8601 UTC (`…Z`), as ms; only compared with the wall clock (D-59).
+    // ISO 8601 (gh prints UTC `…Z`; an offset is accepted too), as ms; only compared with the wall clock (D-59).
     createdAt: z.iso
-      .datetime()
+      .datetime({ offset: true })
       .transform((value) => Date.parse(value))
       .pipe(z.number()),
     url: rawText,
@@ -247,6 +247,19 @@ interface Watched {
   readonly slug: RepoSlug;
 }
 
+interface LastRun {
+  readonly id: number;
+  readonly branch: string;
+  readonly workflow: string | null;
+}
+
+/** One poll's result as the tracker input, the issue it found and the push row it read (applied only if accepted). */
+interface Polled {
+  readonly input: CiInput;
+  readonly issue: WatchIssue;
+  readonly run?: LastRun;
+}
+
 interface HeldFailure {
   readonly runId: WatchedRunId;
   /** The branch the red run was on: a poll on another branch forgets the failure. */
@@ -276,14 +289,17 @@ export function createGitCi({
   let polling = false;
   /** Bumped by every poll start and by abandoning a stuck poll: a poll whose number is stale drops its result. */
   let pollSeq = 0;
-  /** The repo and clock of the last poll's start: a restart on the same repo keeps the shortest cadence after it. */
-  let lastPollStart: { readonly repo: Watched; readonly at: number } | null = null;
+  /**
+   * The repo, clock and epoch of the last poll's start: a restart on the same repo keeps the shortest cadence after
+   * it; a stuck poll from before a restart is abandoned without a step.
+   */
+  let lastPollStart: { readonly repo: Watched; readonly at: number; readonly epoch: number } | null = null;
   let presence: CiPresence = 'here';
   let closed = false;
   let gh: GhState = 'unknown';
   let issue: WatchIssue = null;
   /** The newest row's run id, branch and cleaned workflow name (for the failure of that run). */
-  let lastRun: { readonly id: number; readonly branch: string; readonly workflow: string | null } | null = null;
+  let lastRun: LastRun | null = null;
   let held: HeldFailure | null = null;
   let probing: { readonly path: RepoDir; readonly done: Promise<GitProbe> } | null = null;
   let checkingGh: Promise<GhState> | null = null;
@@ -328,10 +344,7 @@ export function createGitCi({
     else if (code === 'not-installed' || code === 'not-authed') gh = code;
   };
 
-  const failed = (code: RepoIssue): CiInput => {
-    issue = code;
-    return { kind: 'error', reason: REASON_OF[code] };
-  };
+  const failed = (code: RepoIssue): Polled => ({ input: { kind: 'error', reason: REASON_OF[code] }, issue: code });
 
   /** The repo guard, then git's own view of the dirs. Logs a fixed line when the repo is unsupported. */
   async function guardRepo(path: RepoDir): Promise<RepoGuard> {
@@ -346,7 +359,8 @@ export function createGitCi({
     return { ok: false, code: 'unsupported-repo' };
   }
 
-  async function pollOnce({ path, slug }: Watched): Promise<CiInput> {
+  /** One poll's result; nothing in the watcher changes until `accept` takes it. */
+  async function pollOnce({ path, slug }: Watched): Promise<Polled> {
     const guard = await guardRepo(path);
     if (!guard.ok) return failed(guard.code === 'not-repo' ? 'not-found' : guard.code);
     const head = await runner.run(gitBranch(path));
@@ -354,8 +368,7 @@ export function createGitCi({
     const branch = gitBranchOf(decodeTrim(head.value));
     if (branch === null) {
       // Detached HEAD: there is no branch to ask GitHub about.
-      issue = 'no-branch';
-      return { kind: 'error', reason: 'not-found' };
+      return { input: { kind: 'error', reason: 'not-found' }, issue: 'no-branch' };
     }
     const list = await runner.run(ghRunList(slug, branch));
     if (!list.ok) {
@@ -365,26 +378,42 @@ export function createGitCi({
     noteGh(null);
     const rows = parseReply(runListSchema, list.value);
     if (rows === null) {
-      issue = 'invalid';
       log('[companion] ci run list invalid');
-      return { kind: 'error', reason: 'invalid' };
+      return { input: { kind: 'error', reason: 'invalid' }, issue: 'invalid' };
     }
-    issue = null;
     const row = rows[0];
     // `--event=push` asks for push runs only; any other row (a fork's pull request) is not the user's CI.
-    if (row?.event !== 'push') return { kind: 'none', branch };
-    lastRun = { id: row.databaseId, branch, workflow: nameOrNull(row.workflowName) };
+    if (row?.event !== 'push') return { input: { kind: 'none', branch }, issue: null };
     return {
-      kind: 'run',
-      branch,
-      row: {
-        id: row.databaseId,
-        branch: row.headBranch,
-        status: row.status,
-        conclusion: row.conclusion,
-        ageMs: wallNow() - row.createdAt,
+      input: {
+        kind: 'run',
+        branch,
+        row: {
+          id: row.databaseId,
+          branch: row.headBranch,
+          status: row.status,
+          conclusion: row.conclusion,
+          ageMs: wallNow() - row.createdAt,
+        },
       },
+      issue: null,
+      run: { id: row.databaseId, branch, workflow: nameOrNull(row.workflowName) },
     };
+  }
+
+  /**
+   * Steps the tracker with a current poll's result. One the tracker drops (it landed while away) leaves no trace:
+   * the issue, the last run and the held failure stay as they were.
+   */
+  function accept({ input, issue: found, run }: Polled): void {
+    if (state.kind === 'on' && state.presence !== 'away') {
+      issue = found;
+      if (run !== undefined) lastRun = run;
+      // The red run's failure belongs to its branch: a poll that reports another one forgets it.
+      if ((input.kind === 'run' || input.kind === 'none') && held !== null && held.branch !== input.branch) held = null;
+    }
+    trace(input, step(input));
+    onChange();
   }
 
   async function poll(): Promise<void> {
@@ -398,15 +427,15 @@ export function createGitCi({
     pollSeq += 1;
     const seq = pollSeq;
     const startedAt = now();
-    lastPollStart = { repo, at: startedAt };
     const at = epoch;
+    lastPollStart = { repo, at: startedAt, epoch: at };
     // The watchdog: a poll that never ends still leaves the loop a timer; its result re-arms as usual.
     arm(CI_POLL_STUCK_MS);
-    let input: CiInput;
+    let result: Polled;
     try {
-      input = await pollOnce(repo);
+      result = await pollOnce(repo);
     } catch {
-      input = { kind: 'error', reason: 'failed' };
+      result = failed('failed');
     }
     // Abandoned as stuck (`busy`): the tracker already took a `timeout` for it.
     if (seq !== pollSeq) return;
@@ -418,10 +447,7 @@ export function createGitCi({
       if (isOn()) step({ kind: 'enable' });
       return;
     }
-    // The red run's failure belongs to its branch: a poll that reports another one forgets it.
-    if ((input.kind === 'run' || input.kind === 'none') && held !== null && held.branch !== input.branch) held = null;
-    trace(input, step(input));
-    onChange();
+    accept(result);
   }
 
   /**
@@ -429,8 +455,8 @@ export function createGitCi({
    * error `timeout`; its late result is dropped) so the loop goes on.
    */
   function busy(): void {
-    const startedAt = lastPollStart?.at ?? now();
-    const left = startedAt + CI_POLL_STUCK_MS - now();
+    const start = lastPollStart;
+    const left = (start?.at ?? now()) + CI_POLL_STUCK_MS - now();
     if (left > 0) {
       arm(left);
       return;
@@ -438,9 +464,13 @@ export function createGitCi({
     pollSeq += 1;
     polling = false;
     log('[companion] ci poll stuck');
-    const input = failed('timeout');
-    trace(input, step(input));
-    onChange();
+    // A poll from before a restart: the new tracker never ran it, so it only re-arms (`enable` while on changes
+    // nothing) instead of taking the timeout and backing off.
+    if (start !== null && start.epoch !== epoch) {
+      if (isOn()) step({ kind: 'enable' });
+      return;
+    }
+    accept(failed('timeout'));
   }
 
   function onSignal(ci: CiSignal): void {

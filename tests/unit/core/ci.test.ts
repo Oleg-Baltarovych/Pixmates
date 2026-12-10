@@ -10,6 +10,7 @@ import {
   CI_POLL_ACTIVE_MS,
   CI_POLL_IDLE_MS,
   CI_RUN_CLOCK_SKEW_MS,
+  CI_TOLD_REDS_MAX,
 } from '../../../src/content/dev.ts';
 import {
   CI_OFF,
@@ -451,6 +452,75 @@ describe('ciStep new runs first seen settled (D-59): told when created after the
       ciStep(later.state, run(done(20, 'failure', FEAT, 1_000 + 2 * CI_POLL_IDLE_MS), FEAT), at + 2 * CI_POLL_IDLE_MS)
         .signal,
     ).toBeNull();
+  });
+
+  // Quick switches (a restart or repo pick polls at once) keep a told red inside the skew window, so it looks new.
+  const QUICK = CI_RUN_CLOCK_SKEW_MS / 4;
+  const switchBack = (branches: readonly string[]): CiStep[] => {
+    const enabled = ciStep(CI_OFF, { kind: 'enable' }, T0).state;
+    const inputs: CiInput[] = [
+      run(done(20, 'failure', FEAT, 0), FEAT),
+      ...branches.map((b, i) => run(done(30 + i, 'failure', b, 0), b)),
+      run(done(20, 'failure', FEAT, (branches.length + 1) * QUICK), FEAT),
+    ];
+    return replay(inputs, enabled, T0, QUICK);
+  };
+
+  it('A → B with its own red → A within the skew: A’s told red is not told again', () => {
+    const steps = switchBack(['feat/b']);
+    expect(signals(steps)).toEqual(['red:20', 'red:30']);
+  });
+
+  it('A → B → C, each with a red, → A within the skew: A’s told red is not told again', () => {
+    const steps = switchBack(['feat/b', 'feat/c']);
+    expect(signals(steps)).toEqual(['red:20', 'red:30', 'red:31']);
+  });
+
+  it('a baseline red on B does not push A’s told red out of memory', () => {
+    const enabled = ciStep(CI_OFF, { kind: 'enable' }, T0).state;
+    const steps = replay(
+      [
+        run(done(20, 'failure', FEAT, 0), FEAT),
+        run(done(30, 'failure', 'feat/b'), 'feat/b'),
+        run(done(20, 'failure', FEAT, 2 * QUICK), FEAT),
+      ],
+      enabled,
+      T0,
+      QUICK,
+    );
+    expect(signals(steps)).toEqual(['red:20']);
+  });
+
+  it(`remembers the last ${String(CI_TOLD_REDS_MAX)} reds across branches; older ones may be told again`, () => {
+    const enabled = ciStep(CI_OFF, { kind: 'enable' }, T0).state;
+    const reds = Array.from({ length: CI_TOLD_REDS_MAX }, (_, i) =>
+      run(done(100 + i, 'failure', `b${String(i)}`, 0), `b${String(i)}`),
+    );
+    const steps = replay(
+      [
+        ...reds,
+        run(done(100, 'failure', 'b0', 0), 'b0'),
+        run(done(999, 'failure', 'z', 0), 'z'),
+        run(done(100, 'failure', 'b0', 0), 'b0'),
+      ],
+      enabled,
+      T0,
+      QUICK,
+    );
+    // Still in memory → silent; one more red evicts the oldest → told again.
+    expect(signals(steps).slice(CI_TOLD_REDS_MAX)).toEqual(['red:999', 'red:100']);
+  });
+
+  // Known limit (D-59): the old-red guard trusts the PC clock to agree with GitHub within `CI_RUN_CLOCK_SKEW_MS`.
+  it('limit: with the PC clock 10 min behind GitHub, a red created up to 10 min before launch is told as new', () => {
+    const BEHIND = 10 * 60_000;
+    const enabled = ciStep(CI_OFF, { kind: 'enable' }, T0).state;
+    // Created 5 min before launch on GitHub's clock: its age on the PC's clock is negative.
+    const recent = done(10, 'failure', MAIN, 5 * 60_000 - BEHIND);
+    expect(ciStep(enabled, run(recent), T0).signal?.kind).toBe('red');
+    // Created more than the lag (plus the skew) before launch: still a silent baseline.
+    const older = done(10, 'failure', MAIN, 11 * 60_000 + CI_RUN_CLOCK_SKEW_MS - BEHIND);
+    expect(ciStep(enabled, run(older), T0).signal).toBeNull();
   });
 });
 

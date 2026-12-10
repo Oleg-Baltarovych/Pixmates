@@ -6,9 +6,12 @@
 //   baseline red) and keeps red once per run as a backstop. The first poll on a branch is a baseline: a settled run
 //   there is remembered, not told (no old red announced on every launch or branch switch), unless it was created after
 //   the last good look (on any branch; the enable time before the first), give or take `CI_RUN_CLOCK_SKEW_MS` (D-59:
-//   a branch created, pushed and failed between two polls); a run in progress is told. A branch change forgets the red
-//   (memory is per branch) but keeps the last told red's id, so a branch watched again never re-tells it. A row older
-//   than the one seen is stale (a newer run was deleted) and ignored.
+//   a branch created, pushed and failed between two polls); a run in progress is told. Known limit (D-59): the guard
+//   trusts the PC clock to agree with GitHub within the skew; a PC clock behind GitHub makes reds created up to that
+//   lag before the enable look new, so they are told at launch, enable or repo pick. A branch change forgets the red
+//   (memory is per branch), but the last `CI_TOLD_REDS_MAX` red run ids (told or baseline, any branch) are kept, so
+//   switching between branches never re-tells one. A row older than the one seen is stale (a newer run was deleted)
+//   and ignored.
 // - Cadence: `CI_POLL_ACTIVE_MS` while the seen run is in progress or a Claude Code event came within
 //   `CI_ACTIVE_WINDOW_MS`, else `CI_POLL_IDLE_MS`; always counted from the last poll, so polls stay ≥ the active
 //   period apart. A failed or invalid poll keeps the memory and backs off to idle until a good poll. Asleep: always
@@ -16,7 +19,13 @@
 //   result that lands while away is dropped (it still counts for the rate, not as a look).
 // - `WatchedRunId` is minted only here, from a row whose id is a positive safe integer (real ids ≈ 4.7e10, above
 //   int32). It is the only run id `gh run view` accepts (ADR 019 §2); no tool argument or IPC field carries one.
-import { CI_ACTIVE_WINDOW_MS, CI_POLL_ACTIVE_MS, CI_POLL_IDLE_MS, CI_RUN_CLOCK_SKEW_MS } from '../../content/dev.ts';
+import {
+  CI_ACTIVE_WINDOW_MS,
+  CI_POLL_ACTIVE_MS,
+  CI_POLL_IDLE_MS,
+  CI_RUN_CLOCK_SKEW_MS,
+  CI_TOLD_REDS_MAX,
+} from '../../content/dev.ts';
 import type { CoreState } from '../types.ts';
 import type { DevSignal } from './signals.ts';
 
@@ -90,10 +99,8 @@ type SeenRun =
   | { readonly id: WatchedRunId; readonly phase: 'in-progress' }
   | { readonly id: WatchedRunId; readonly phase: 'settled'; readonly verdict: Verdict };
 
-/** Red memory on one branch: a red outstanding, or quiet with the last red already told (once per run id). */
-export type CiRedMemory =
-  | { readonly kind: 'quiet'; readonly lastRedRun: WatchedRunId | null }
-  | { readonly kind: 'red'; readonly runId: WatchedRunId };
+/** Red memory on one branch: a red outstanding (its green is told), or quiet. */
+export type CiRedMemory = { readonly kind: 'quiet' } | { readonly kind: 'red'; readonly runId: WatchedRunId };
 
 export interface CiBranch {
   readonly name: string;
@@ -117,6 +124,8 @@ export type CiState =
       readonly lookedAt: number;
       readonly lastAgentAt: number | null;
       readonly branch: CiBranch | null;
+      /** Red run ids already told or seen at a baseline, on any branch; oldest first, ≤ `CI_TOLD_REDS_MAX`. */
+      readonly reds: readonly WatchedRunId[];
     };
 
 export type CiSignal = Extract<DevSignal, { source: 'ci' }>;
@@ -139,6 +148,7 @@ const onFresh = (now: number): OnState => ({
   lookedAt: now,
   lastAgentAt: null,
   branch: null,
+  reds: [],
 });
 
 function cadenceOf(state: OnState, now: number): number {
@@ -170,16 +180,20 @@ function seenOf(row: CiRunRow, branch: string): SeenRun | null {
   return row.conclusion === null ? null : { id, phase: 'settled', verdict: VERDICT[row.conclusion] };
 }
 
-const lastRedOf = (red: CiRedMemory): WatchedRunId | null => (red.kind === 'red' ? red.runId : red.lastRedRun);
+/** `reds` with `id` added (once; the oldest dropped past `CI_TOLD_REDS_MAX`). */
+const remember = (reds: readonly WatchedRunId[], id: WatchedRunId): readonly WatchedRunId[] =>
+  reds.includes(id) ? reds : [...reds, id].slice(-CI_TOLD_REDS_MAX);
 
 /**
  * The red memory after `run` and the signal it earns. `baseline` = the first poll on the branch with a settled run
- * created before the last good look: remembered, not told (a run in progress is live, so it is).
+ * created before the last good look: remembered, not told (a run in progress is live, so it is). `reds` = red ids
+ * already told or remembered.
  */
 function observe(
   branch: CiBranch,
   run: SeenRun,
   baseline: boolean,
+  reds: readonly WatchedRunId[],
 ): { readonly red: CiRedMemory; readonly signal: CiSignal | null } {
   const { seen, red } = branch;
   switch (run.phase === 'in-progress' ? run.phase : run.verdict) {
@@ -188,7 +202,7 @@ function observe(
       return { red, signal: entered ? { source: 'ci', kind: 'running', runId: run.id } : null };
     }
     case 'red': {
-      const told = baseline || lastRedOf(red) === run.id;
+      const told = baseline || reds.includes(run.id);
       return {
         red: { kind: 'red', runId: run.id },
         signal: told ? null : { source: 'ci', kind: 'red', runId: run.id },
@@ -196,7 +210,7 @@ function observe(
     }
     case 'green':
       return red.kind === 'red'
-        ? { red: { kind: 'quiet', lastRedRun: red.runId }, signal: { source: 'ci', kind: 'green', runId: run.id } }
+        ? { red: { kind: 'quiet' }, signal: { source: 'ci', kind: 'green', runId: run.id } }
         : { red, signal: null };
     case 'neutral':
       return { red, signal: null };
@@ -209,22 +223,22 @@ function polled(state: OnState, input: Extract<CiInput, { kind: 'run' | 'none' |
     return settle({ ...state, lastPoll: { at: now, outcome: state.lastPoll?.outcome ?? 'ok' } }, now);
   }
   const failed = (): CiStep => settle({ ...state, lastPoll: { at: now, outcome: 'error' } }, now);
-  const ok = (branch: CiBranch, signal: CiSignal | null = null): CiStep =>
-    settle({ ...state, lastPoll: { at: now, outcome: 'ok' }, lookedAt: now, branch }, now, signal);
+  const ok = (branch: CiBranch, signal: CiSignal | null = null, reds = state.reds): CiStep =>
+    settle({ ...state, lastPoll: { at: now, outcome: 'ok' }, lookedAt: now, branch, reds }, now, signal);
   if (input.kind === 'error') return failed();
   const switched = state.branch?.name !== input.branch;
-  // A new branch starts quiet but keeps the last told red's id (run ids are unique across branches).
-  const quiet: CiRedMemory = { kind: 'quiet', lastRedRun: state.branch === null ? null : lastRedOf(state.branch.red) };
+  // A new branch starts quiet; the told reds stay with the tracker (run ids are unique across branches).
   const branch: CiBranch =
-    state.branch !== null && !switched ? state.branch : { name: input.branch, seen: null, red: quiet };
+    state.branch !== null && !switched ? state.branch : { name: input.branch, seen: null, red: { kind: 'quiet' } };
   if (input.kind === 'none') return ok(branch);
   const run = seenOf(input.row, input.branch);
   if (run === null) return failed();
   if (branch.seen !== null && run.id < branch.seen.id) return ok(branch);
   const createdAt = now - input.row.ageMs;
   const baseline = switched && createdAt < state.lookedAt - CI_RUN_CLOCK_SKEW_MS;
-  const { red, signal } = observe(branch, run, baseline);
-  return ok({ ...branch, seen: run, red }, signal);
+  const { red, signal } = observe(branch, run, baseline, state.reds);
+  const reds = red.kind === 'red' ? remember(state.reds, red.runId) : state.reds;
+  return ok({ ...branch, seen: run, red }, signal, reds);
 }
 
 /** One tracker step: the next state, at most one `ci` signal, and when to poll next. */
