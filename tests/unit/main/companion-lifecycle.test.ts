@@ -30,14 +30,14 @@ const fakeSettings = {
 };
 
 const fakeSecrets = {
-  getOrCreateDevToken: (): DevTokenResult => {
+  getOrCreateDevToken: (): Promise<DevTokenResult> => {
     tokenReads++;
-    return tokenRead;
+    return Promise.resolve(tokenRead);
   },
   // Like the real store: a rotated token is saved, so the next read returns it.
-  rotateDevToken: (): DevTokenResult => {
+  rotateDevToken: (): Promise<DevTokenResult> => {
     if (rotation.ok) tokenRead = rotation;
-    return rotation;
+    return Promise.resolve(rotation);
   },
 };
 
@@ -228,7 +228,7 @@ describe('companion lifecycle', () => {
   it('rotateToken applies from the next request and never returns the token', async () => {
     enable({ hooks: true });
     const port = portOf(await companion.sync());
-    expect(companion.rotateToken()).toEqual({ ok: true });
+    expect(await companion.rotateToken()).toEqual({ ok: true });
     expect(await hook(port, TEST_TOKEN)).toEqual({ status: 401, body: '' });
     expect(await hook(port, OTHER_TOKEN)).toEqual({ status: 204, body: '' });
   });
@@ -252,7 +252,7 @@ describe('companion lifecycle', () => {
     enable({ mcp: true });
     const port = portOf(await companion.sync());
     expect(companion.config()).toEqual({ port, token: TEST_TOKEN });
-    companion.rotateToken();
+    await companion.rotateToken();
     expect(companion.config()).toEqual({ port, token: OTHER_TOKEN });
     enable({ mcp: false });
     await companion.sync();
@@ -268,12 +268,12 @@ describe('companion lifecycle', () => {
     enable({ hooks: true });
     await companion.sync();
     expect(companion.configEpoch()).toBe(0);
-    companion.rotateToken();
+    await companion.rotateToken();
     expect(companion.configEpoch()).toBe(1);
     await companion.newPort();
     expect(companion.configEpoch()).toBe(2);
     rotation = { ok: false, code: 'write-failed' };
-    expect(companion.rotateToken()).toEqual({ ok: false, code: 'write-failed' });
+    expect(await companion.rotateToken()).toEqual({ ok: false, code: 'write-failed' });
     expect(companion.configEpoch()).toBe(2);
   });
 

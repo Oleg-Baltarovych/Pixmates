@@ -221,6 +221,21 @@ type Target =
 type ReadyTarget = Extract<Target, { kind: 'ready' }>;
 type LlmPlan = Extract<TurnPlan, { kind: 'llm' }>;
 
+/** A planned model turn, waiting for its key (`#send`) and then posted (`#post`). */
+interface SendRequest {
+  readonly requestId: string;
+  readonly character: BuiltinCharacter;
+  readonly target: ReadyTarget;
+  readonly plan: LlmPlan;
+  readonly prompt: Prompt;
+  readonly text: string;
+  readonly day: number;
+  readonly now: number;
+  readonly estimate: TurnEstimate;
+  /** The `explain-ci` failure attached to this turn (null otherwise): a key read failure still names its job / step. */
+  readonly ciFailure: CiFailureText | null;
+}
+
 /** Without a dev port: every dev feature off. */
 const DEV_OFF: DevOffer = { ciFailure: false, handoff: false, status: false };
 
@@ -254,7 +269,7 @@ interface LiveTurn {
   traces: number;
 }
 
-/** «Explain» reading the clipboard (async) before the plan; an abort meanwhile drops it. */
+/** An async read before the plan (the clipboard, the CI failure) or before the post (the key); an abort drops it. */
 interface Reading {
   readonly kind: 'reading';
   readonly requestId: string;
@@ -497,13 +512,13 @@ export class ChatTurns {
   }
 
   /** `ai:test` through the worker's `probeProvider`: the stored preset, its key (keyless for a custom endpoint without one). */
-  probe(): Promise<ProbeAnswer> {
+  async probe(): Promise<ProbeAnswer> {
     const { ai } = this.#deps.settings.get();
     const target = targetOf(ai);
-    if (target.kind === 'none') return Promise.resolve({ ok: false, code: 'no-provider' });
-    const key = this.#readKey(target);
-    if (key.kind === 'no-secrets') return Promise.resolve({ ok: false, code: 'no-secrets' });
-    if (key.kind === 'none' && target.cloud) return Promise.resolve({ ok: false, code: 'no-key' });
+    if (target.kind === 'none') return { ok: false, code: 'no-provider' };
+    const key = await this.#readKey(target);
+    if (key.kind === 'no-secrets') return { ok: false, code: 'no-secrets' };
+    if (key.kind === 'none' && target.cloud) return { ok: false, code: 'no-key' };
     const id = this.#deps.newId();
     const message = parseMainToWorker({
       type: 'probe',
@@ -513,7 +528,7 @@ export class ChatTurns {
       ...(target.baseUrl === undefined ? {} : { baseUrl: target.baseUrl }),
       ...(key.kind === 'key' ? { key: key.key } : {}),
     });
-    if (message === undefined) return Promise.resolve({ ok: false, code: 'provider' });
+    if (message === undefined) return { ok: false, code: 'provider' };
     const hold: WorkerHold = `probe:${id}`;
     return new Promise<ProbeAnswer>((resolve) => {
       const settle = (answer: ProbeAnswer): void => {
@@ -593,9 +608,12 @@ export class ChatTurns {
   // --- planning ---
 
   /** The target's key for one message: cloud = its slot, custom = bound to its origin, local = none (no slot). */
-  #readKey(target: ReadyTarget): KeyRead {
-    if (PROVIDER_PRESETS[target.preset].kind === 'local') return { kind: 'none' };
-    return this.#deps.secrets.getKey(target.preset, target.cloud ? undefined : target.destination);
+  #readKey(target: ReadyTarget): Promise<KeyRead> {
+    if (PROVIDER_PRESETS[target.preset].kind === 'local') return Promise.resolve({ kind: 'none' });
+    // A rejected read (none expected: the store catches its own errors) counts as unreadable keys, never a wedge.
+    return this.#deps.secrets
+      .getKey(target.preset, target.cloud ? undefined : target.destination)
+      .catch((): KeyRead => ({ kind: 'no-secrets' }));
   }
 
   /**
@@ -697,17 +715,22 @@ export class ChatTurns {
       this.#plan(requestId, trigger, character, attachment);
     } catch (error: unknown) {
       this.#deps.log(`[chat] turn not planned: ${error instanceof Error ? error.name : 'unknown'}`);
-      try {
-        const current = this.#current;
-        if (current?.kind === 'llm' && current.requestId === requestId) {
-          this.#finish(current, { kind: 'stopped', code: 'provider' });
-          return;
-        }
-        if (current?.requestId === requestId) this.#current = undefined;
-        this.#endTemplate(requestId, 'provider', 'error', character.id);
-      } catch (again: unknown) {
-        this.#deps.log(`[chat] failed turn not ended: ${again instanceof Error ? again.name : 'unknown'}`);
+      this.#endFailed(requestId, character.id);
+    }
+  }
+
+  /** A throw while planning or posting `requestId`: it ends as `provider` (the `error` line), never wedged. */
+  #endFailed(requestId: string, character: BuiltinCharacter): void {
+    try {
+      const current = this.#current;
+      if (current?.kind === 'llm' && current.requestId === requestId) {
+        this.#finish(current, { kind: 'stopped', code: 'provider' });
+        return;
       }
+      if (current?.requestId === requestId) this.#current = undefined;
+      this.#endTemplate(requestId, 'provider', 'error', character);
+    } catch (again: unknown) {
+      this.#deps.log(`[chat] failed turn not ended: ${again instanceof Error ? again.name : 'unknown'}`);
     }
   }
 
@@ -858,23 +881,29 @@ export class ChatTurns {
     }
   }
 
-  /** Posts a planned model turn: the secret is decrypted here, into the `turn` message only. */
-  #send(request: {
-    readonly requestId: string;
-    readonly character: BuiltinCharacter;
-    readonly target: ReadyTarget;
-    readonly plan: LlmPlan;
-    readonly prompt: Prompt;
-    readonly text: string;
-    readonly day: number;
-    readonly now: number;
-    readonly estimate: TurnEstimate;
-    /** The `explain-ci` failure attached to this turn (null otherwise): a key read failure still names its job / step. */
-    readonly ciFailure: CiFailureText | null;
-  }): void {
+  /**
+   * A planned model turn: the secret is decrypted (async `safeStorage`) while the request is `reading`, so an abort,
+   * a close or a second request in that gap is handled like any other; then it is posted.
+   */
+  #send(request: SendRequest): void {
+    const reading: Reading = { kind: 'reading', requestId: request.requestId };
+    this.#current = reading;
+    void this.#readKey(request.target).then((secret) => {
+      if (this.#current !== reading) return;
+      this.#current = undefined;
+      try {
+        this.#post(request, secret);
+      } catch (error: unknown) {
+        this.#deps.log(`[chat] turn not posted: ${error instanceof Error ? error.name : 'unknown'}`);
+        this.#endFailed(request.requestId, request.character);
+      }
+    });
+  }
+
+  /** Posts a planned model turn: the secret goes into the `turn` message only. */
+  #post(request: SendRequest, secret: KeyRead): void {
     const deps = this.#deps;
     const { requestId, character, target, plan, prompt, ciFailure } = request;
-    const secret = this.#readKey(target);
     const unreadable: CiTemplateReason | null =
       secret.kind === 'no-secrets' ? 'noSecrets' : secret.kind === 'none' && target.cloud ? 'noProvider' : null;
     if (unreadable !== null) {

@@ -241,8 +241,8 @@ export function createDevSettings(deps: DevSettingsDeps): DevSettings {
     );
     ipc.handle(
       CHANNEL.devRotateToken,
-      (): ResponseOf<'dev:rotate-token'> => {
-        const rotated = companion.rotateToken();
+      async (): Promise<ResponseOf<'dev:rotate-token'>> => {
+        const rotated = await companion.rotateToken();
         return rotated.ok ? { ok: true, view: answer() } : rotated;
       },
       writes,

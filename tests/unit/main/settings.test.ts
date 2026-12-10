@@ -460,23 +460,25 @@ describe('settings v2: the AI section (plan M2-11)', () => {
     expect(settings.get().ai).toEqual(ai);
   });
 
-  it('an API key never reaches settings.json: a key field in the file is dropped, the saved key stays in secrets', () => {
+  it('an API key never reaches settings.json: a key field in the file is dropped, the saved key stays in secrets', async () => {
     const KEY = 'sk-test-FAKE-settings-scan-42';
     writeRaw(JSON.stringify({ version: SETTINGS_VERSION, apiKey: KEY, ai: { ...ai, key: KEY, apiKey: KEY } }));
     const { settings } = open();
     const fake = {
-      isEncryptionAvailable: () => true,
-      encryptString: (plain: string) => Buffer.from(Buffer.from(plain, 'utf8').map((b) => b ^ 0x5a)),
-      decryptString: (blob: Buffer) => Buffer.from(blob.map((b) => b ^ 0x5a)).toString('utf8'),
+      isAsyncEncryptionAvailable: () => Promise.resolve(true),
+      encryptStringAsync: (plain: string) =>
+        Promise.resolve(Buffer.from(Buffer.from(plain, 'utf8').map((b) => b ^ 0x5a))),
+      decryptStringAsync: (blob: Buffer) =>
+        Promise.resolve({ shouldReEncrypt: false, result: Buffer.from(blob.map((b) => b ^ 0x5a)).toString('utf8') }),
     };
     const secrets = openSecrets({ dir, log: newLog(), safeStorage: fake });
-    expect(secrets.setKey('openai-compatible', KEY, 'https://llm.example.test')).toEqual({ ok: true });
+    expect(await secrets.setKey('openai-compatible', KEY, 'https://llm.example.test')).toEqual({ ok: true });
     settings.set({ ai: { ...settings.get().ai, preset: 'haiku' } });
     const serialized = readFileSync(file(), 'utf8');
     expect(serialized).not.toContain(KEY);
     expect(JSON.stringify(settings.get())).not.toContain(KEY);
     expect(readFileSync(join(dir, 'secrets.json'), 'utf8')).not.toContain(KEY);
-    expect(secrets.getKey('openai-compatible', 'https://llm.example.test')).toEqual({ kind: 'key', key: KEY });
+    expect(await secrets.getKey('openai-compatible', 'https://llm.example.test')).toEqual({ kind: 'key', key: KEY });
   });
 });
 

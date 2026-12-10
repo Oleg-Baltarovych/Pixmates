@@ -222,7 +222,7 @@ function devDepsFor(dev: DevScenario = {}): DevSettingsDeps {
       status: () => server,
       sync: () => Promise.resolve(server),
       newPort: () => Promise.resolve(server),
-      rotateToken: () => ({ ok: true }),
+      rotateToken: () => Promise.resolve({ ok: true }),
       // The capture never copies; the mask stands in for the token (the page gets masked snippets anyway).
       config: () => (server.kind === 'listening' ? { port: server.port, token: 'capture-token' } : null),
       configEpoch: () => (dev.copyAgain === true ? 1 : 0),
@@ -310,10 +310,10 @@ function depsFor(scenario: Scenario): AiSettingsDeps {
         preset === 'openai-compatible'
           ? scenario.customKey === true && destination !== undefined && destination === customOrigin
           : preset !== 'ollama' && scenario.anthropicKey === true,
-      setKey: () => ({ ok: true }),
-      clearKey: () => ({ ok: true }),
+      setKey: () => Promise.resolve({ ok: true }),
+      clearKey: () => Promise.resolve({ ok: true }),
       locked: () => scenario.locked === true,
-      reset: () => ({ ok: true }),
+      reset: () => Promise.resolve({ ok: true }),
     },
     db: {
       loadMemoryFacts: (limit) => facts.slice(0, limit),

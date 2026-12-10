@@ -32,8 +32,11 @@ export interface CompanionServer {
    * it. A failed rotation binds nothing: `no-secrets` while enabled (`off` otherwise).
    */
   newPort(): Promise<CompanionStatus>;
-  /** Replaces the stored token; a running listener accepts only the new one from the next request. */
-  rotateToken(): RotateResult;
+  /**
+   * Replaces the stored token (queued after any start / stop in flight); a running listener accepts only the new one
+   * from the next request.
+   */
+  rotateToken(): Promise<RotateResult>;
   /** Quit: closes the listener and its connections; later calls do nothing. */
   close(): Promise<void>;
   /**
@@ -115,7 +118,7 @@ export function createCompanionServer({
     }
     // Already up: the new route list applies from the next request, on the same port.
     if (server !== undefined) return status;
-    const read = secrets.getOrCreateDevToken();
+    const read = await secrets.getOrCreateDevToken();
     if (!read.ok) {
       log(`[companion] not started: no token (${read.code})`);
       status = { kind: 'no-secrets' };
@@ -154,7 +157,7 @@ export function createCompanionServer({
         await stop();
         if (closed) return apply();
         setPort(null);
-        const rotated = secrets.rotateDevToken();
+        const rotated = await secrets.rotateDevToken();
         if (!rotated.ok) {
           log(`[companion] new port: token not rotated (${rotated.code})`);
           const { dev } = settings.get();
@@ -165,14 +168,15 @@ export function createCompanionServer({
         // `apply` reads the rotated token back from the store.
         return apply();
       }),
-    rotateToken() {
-      const rotated = secrets.rotateDevToken();
-      if (!rotated.ok) return { ok: false, code: rotated.code };
-      epoch += 1;
-      // Held only while a listener is up or starting; otherwise the next start reads the stored one.
-      if (token !== null) token = rotated.token;
-      return { ok: true };
-    },
+    rotateToken: () =>
+      serial(async (): Promise<RotateResult> => {
+        const rotated = await secrets.rotateDevToken();
+        if (!rotated.ok) return { ok: false, code: rotated.code };
+        epoch += 1;
+        // Held only while a listener is up; otherwise the next start reads the stored one.
+        if (token !== null) token = rotated.token;
+        return { ok: true };
+      }),
     close: () =>
       serial(async () => {
         closed = true;

@@ -169,7 +169,7 @@ export function registerAiSettingsIpc(ipc: IpcRouter, deps: AiSettingsDeps): voi
   );
   ipc.handle(
     CHANNEL.aiSetKey,
-    (request): ResponseOf<'ai:set-key'> => {
+    async (request): Promise<ResponseOf<'ai:set-key'>> => {
       if (request.preset !== 'openai-compatible') return secrets.setKey(request.preset, request.key);
       const stored = customDestination(settings.get().ai);
       if (stored === undefined || request.destination !== stored) return { ok: false, code: 'stale-destination' };
@@ -180,8 +180,8 @@ export function registerAiSettingsIpc(ipc: IpcRouter, deps: AiSettingsDeps): voi
   ipc.handle(CHANNEL.aiClearKey, ({ preset }) => secrets.clearKey(preset), writes);
   ipc.handle(
     CHANNEL.aiResetKeys,
-    (): ResponseOf<'ai:reset-keys'> => {
-      const result = secrets.reset();
+    async (): Promise<ResponseOf<'ai:reset-keys'>> => {
+      const result = await secrets.reset();
       // The chat's «cannot chat» state may change (no key any more).
       if (result.ok) deps.changed();
       return result;

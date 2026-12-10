@@ -66,9 +66,11 @@ function fakeIpcMain() {
 function fakeSafeStorage(): SafeStorageLike & { available: boolean } {
   const fake = {
     available: true,
-    isEncryptionAvailable: () => fake.available,
-    encryptString: (plain: string) => Buffer.from(Buffer.from(plain, 'utf8').map((b) => b ^ 0x5a)),
-    decryptString: (blob: Buffer) => Buffer.from(blob.map((b) => b ^ 0x5a)).toString('utf8'),
+    isAsyncEncryptionAvailable: () => Promise.resolve(fake.available),
+    encryptStringAsync: (plain: string) =>
+      Promise.resolve(Buffer.from(Buffer.from(plain, 'utf8').map((b) => b ^ 0x5a))),
+    decryptStringAsync: (blob: Buffer) =>
+      Promise.resolve({ shouldReEncrypt: false, result: Buffer.from(blob.map((b) => b ^ 0x5a)).toString('utf8') }),
   };
   return fake;
 }
@@ -146,10 +148,17 @@ let secrets: SecretsStore;
 let safe: ReturnType<typeof fakeSafeStorage>;
 let ms: number;
 
-beforeEach(() => {
+/** A store over `dir`, availability known (`ready`). */
+const openReady = async (): Promise<SecretsStore> => {
+  const store = openSecrets({ dir, log: () => undefined, safeStorage: safe });
+  await store.ready;
+  return store;
+};
+
+beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'pixmates-ai-ipc-'));
   safe = fakeSafeStorage();
-  secrets = openSecrets({ dir, log: () => undefined, safeStorage: safe });
+  secrets = await openReady();
   ms = 0;
 });
 
@@ -365,7 +374,7 @@ describe('keys never leave main [security]', () => {
       ok: true,
       data: { ok: true },
     });
-    expect(secrets.getKey('opus')).toEqual({ kind: 'key', key: KEY });
+    expect(await secrets.getKey('opus')).toEqual({ kind: 'key', key: KEY });
   });
 
   it('the custom key is bound to the endpoint the user sees: refused unless it is still the stored one', async () => {
@@ -416,9 +425,11 @@ describe('keys never leave main [security]', () => {
   });
 
   it('ai:get reports the secrets state and saved flags, and ai:clear-key clears', async () => {
-    const { call } = rig();
-    await call(CHANNEL.aiSetKey, { preset: 'opus', key: KEY });
+    await rig().call(CHANNEL.aiSetKey, { preset: 'opus', key: KEY });
+    // Availability is read at open (and before each encrypt / decrypt): the next launch sees it gone.
     safe.available = false;
+    secrets = await openReady();
+    const { call } = rig();
     expect(await call(CHANNEL.aiGet, {})).toMatchObject({
       ok: true,
       data: { secrets: 'no-secrets', keySaved: { haiku: true, opus: true, 'openai-compatible': false } },
@@ -431,7 +442,7 @@ describe('keys never leave main [security]', () => {
 describe('ai:reset-keys (M2-23: «Reset keys» for a keys file this version cannot use)', () => {
   it('a locked file shows as keysLocked; reset moves it aside, tells the chat, and keys save again', async () => {
     writeFileSync(join(dir, 'secrets.json'), '{ not json');
-    secrets = openSecrets({ dir, log: () => undefined, safeStorage: safe });
+    secrets = await openReady();
     const changed = vi.fn();
     const { call } = rig({ changed });
     expect(await call(CHANNEL.aiGet, {})).toMatchObject({ ok: true, data: { keysLocked: true } });
@@ -449,7 +460,7 @@ describe('ai:reset-keys (M2-23: «Reset keys» for a keys file this version cann
   it('a file that cannot be moved → write-failed, the chat is not told', async () => {
     mkdirSync(join(dir, 'secrets.json'));
     mkdirSync(join(dir, 'secrets.json.bak', 'inner'), { recursive: true });
-    secrets = openSecrets({ dir, log: () => undefined, safeStorage: safe });
+    secrets = await openReady();
     const changed = vi.fn();
     expect(await rig({ changed }).call(CHANNEL.aiResetKeys, {})).toEqual({
       ok: true,
@@ -459,7 +470,7 @@ describe('ai:reset-keys (M2-23: «Reset keys» for a keys file this version cann
   });
 
   it('is a settings write: refused from the chat window, under SETTINGS_WRITE_RATE', async () => {
-    secrets.setKey('haiku', KEY);
+    await secrets.setKey('haiku', KEY);
     const { call } = rig();
     expect(await call(CHANNEL.aiResetKeys, {}, 'chat')).toEqual({ ok: false, code: 'forbidden' });
     expect(secrets.hasKey('haiku')).toBe(true);
@@ -604,6 +615,7 @@ describe('ai:test (main preconditions, then the worker probe)', () => {
 
   it('unreadable keys → no-secrets; Ollama needs no key and goes to the probe', async () => {
     safe.available = false;
+    secrets = await openReady();
     expect(await rig({}, fakeSettings({ preset: 'opus' })).call(CHANNEL.aiTest, {})).toEqual({
       ok: true,
       data: { ok: false, code: 'no-secrets' },

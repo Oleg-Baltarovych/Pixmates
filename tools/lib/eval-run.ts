@@ -443,7 +443,7 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
       secrets: {
         state: () => (c.setup.provider === 'no-secrets' ? 'no-secrets' : 'available'),
         hasKey: () => c.setup.provider !== 'no-key',
-        getKey: keyRead,
+        getKey: () => Promise.resolve(keyRead()),
       },
       db,
       tools: {

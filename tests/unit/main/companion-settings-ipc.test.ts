@@ -107,10 +107,10 @@ function rig(dev: Partial<Settings['dev']> = {}, over: Partial<DevSettingsDeps> 
       token = 'b'.repeat(43);
       return Promise.resolve(server);
     }),
-    rotateToken: vi.fn((): RotateResult => {
+    rotateToken: vi.fn((): Promise<RotateResult> => {
       epoch += 1;
       token = 'c'.repeat(43);
-      return { ok: true };
+      return Promise.resolve({ ok: true });
     }),
     config: () => (server.kind === 'listening' ? { port: server.port, token } : null),
     configEpoch: () => epoch,
@@ -395,7 +395,7 @@ describe('features', () => {
 
   it('rotate refusals pass the code on; no view', async () => {
     const r = rig({ hooks: true });
-    r.companion.rotateToken.mockReturnValueOnce({ ok: false, code: 'locked' });
+    r.companion.rotateToken.mockResolvedValueOnce({ ok: false, code: 'locked' });
     expect(await r.data(CHANNEL.devRotateToken)).toEqual({ ok: false, code: 'locked' });
   });
 

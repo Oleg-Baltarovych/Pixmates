@@ -26,6 +26,15 @@
 // the clipboard writer in main only, never over IPC (the settings page shows masked snippets) and never into a log.
 // «Reset keys» of a readable file removes the API keys and keeps the token (it is not an AI key; rotating is its own
 // action); a locked file moves aside whole. A v2 file is read as v3 with no token.
+// Async API (M4-25 finding 4, Electron 45 typings): the sync `encryptString` / `decryptString` /
+// `isEncryptionAvailable` are deprecated (the first prints a console warning), so only `encryptStringAsync`,
+// `decryptStringAsync` and `isAsyncEncryptionAvailable` are used. Per the typings, data encrypted with the sync API
+// decrypts with `decryptStringAsync`, so existing files need no migration step; a blob it flags `shouldReEncrypt`
+// (old key or security level) is re-encrypted in the background, only if it is still the stored one. Every write
+// (keys, token, «Reset keys», a re-encryption) runs through one promise queue: two writes never interleave, so an
+// encrypt awaited by one can never drop another's change. Availability is checked once at open (`ready`, which
+// also decrypts the stored dev token for the sync `storedDevToken` mask) and again before each encrypt / decrypt;
+// `state()` / `devTokenState()` read that cache (fail closed: `no-secrets` until `ready`).
 import { randomBytes } from 'node:crypto';
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
@@ -66,11 +75,12 @@ const SLOT_OF: Readonly<Record<PresetId, KeySlot | null>> = {
 /** The key slot a preset reads; null for a preset that takes no key (Ollama). */
 export const keySlotOf = (preset: PresetId): KeySlot | null => SLOT_OF[preset];
 
-/** The slice of Electron `safeStorage` used here. */
+/** The slice of Electron `safeStorage` used here: the async API only (the sync one is deprecated in Electron 45). */
 export interface SafeStorageLike {
-  isEncryptionAvailable(): boolean;
-  encryptString(plainText: string): Buffer;
-  decryptString(encrypted: Buffer): string;
+  isAsyncEncryptionAvailable(): Promise<boolean>;
+  encryptStringAsync(plainText: string): Promise<Buffer>;
+  /** `shouldReEncrypt`: the blob used an old key or security level; encrypt `result` again to refresh it. */
+  decryptStringAsync(encrypted: Buffer): Promise<{ readonly shouldReEncrypt: boolean; readonly result: string }>;
 }
 
 /** `available`: keys can be saved and read; `no-secrets`: `safeStorage` cannot encrypt (cloud presets disabled). */
@@ -119,6 +129,12 @@ export type ResetResult = { readonly ok: true } | { readonly ok: false; readonly
  * (compared with `===`); the Anthropic slot ignores it (the SDK's own endpoint).
  */
 export interface SecretsStore {
+  /**
+   * Settles (never rejects) once availability is known and the stored dev token is decrypted; until then `state()` /
+   * `devTokenState()` say `no-secrets` and `storedDevToken()` null. The async methods wait for it themselves.
+   */
+  readonly ready: Promise<void>;
+  /** From the availability cache (refreshed by every async call). */
   state(): SecretsState;
   /**
    * A key is saved for the preset's slot (and, for the custom endpoint, for this destination), readable or not. Never
@@ -126,14 +142,14 @@ export interface SecretsStore {
    */
   hasKey(preset: PresetId, destination?: string): boolean;
   /** Decrypts the slot's key for one turn; the caller must not keep it. */
-  getKey(preset: PresetId, destination?: string): KeyRead;
+  getKey(preset: PresetId, destination?: string): Promise<KeyRead>;
   /**
    * Trims and validates the pasted key, then stores it encrypted, replacing the slot's key. The custom endpoint's key
    * needs an `https:` destination (`invalid-destination` otherwise).
    */
-  setKey(preset: PresetId, pasted: string, destination?: string): SetKeyResult;
+  setKey(preset: PresetId, pasted: string, destination?: string): Promise<SetKeyResult>;
   /** Removes the slot's key (ok when there is none). A disk error is logged. */
-  clearKey(preset: PresetId): ClearKeyResult;
+  clearKey(preset: PresetId): Promise<ClearKeyResult>;
   /** The file is there but this version cannot use it (`setKey` / `clearKey` refuse): «Reset keys» is the way out. */
   locked(): boolean;
   /**
@@ -142,14 +158,17 @@ export interface SecretsStore {
    * and the store starts empty; a readable file has every API key removed (a readable key is never copied aside) and
    * keeps the dev token.
    */
-  reset(): ResetResult;
+  reset(): Promise<ResetResult>;
   /** Whether the dev token can be made or read now (the dev servers' enable check, ADR 018 §5). */
   devTokenState(): DevTokenState;
   /** The stored dev token, or a new one saved first (none yet, or the stored one is unreadable). */
-  getOrCreateDevToken(): DevTokenResult;
+  getOrCreateDevToken(): Promise<DevTokenResult>;
   /** «Rotate token»: a new token replaces the stored one (saved before it is returned). */
-  rotateDevToken(): DevTokenResult;
-  /** The stored dev token if it is there and readable, else null; never makes one (M4-18: the clipboard mask). */
+  rotateDevToken(): Promise<DevTokenResult>;
+  /**
+   * The stored dev token if it is there and readable, else null; never makes one (M4-18: the clipboard mask). Sync
+   * for the prompt mask: the last token decrypted (at `ready`) or saved by this store.
+   */
   storedDevToken(): string | null;
 }
 
@@ -188,6 +207,9 @@ interface Entries {
   readonly devToken?: string | undefined;
 }
 
+/** Where a blob is stored: an API key slot or the dev token. */
+type Entry = KeySlot | 'devToken';
+
 type StoredToken =
   { readonly kind: 'token'; readonly token: string } | { readonly kind: 'none' } | { readonly kind: 'unreadable' };
 
@@ -206,14 +228,43 @@ export function openSecrets({ dir, log, safeStorage, renameSync: rename = rename
   let locked: WriteRefusal | undefined = read.kind === 'locked' ? read.refusal : undefined;
   /** Slots whose blob did not decrypt, reported once each per session. */
   const reported = new Set<KeySlot>();
+  /** The last availability answer; false until `ready` (fail closed). */
+  let canEncrypt = false;
+  /** The stored dev token as last decrypted or saved here (`storedDevToken`); null when none or unreadable. */
+  let cachedToken: string | null = null;
 
-  const available = (): boolean => {
+  /** Asks `safeStorage` again and updates the cache; a rejection counts as unavailable. */
+  const checkAvailable = async (): Promise<boolean> => {
     try {
-      return safeStorage.isEncryptionAvailable();
+      canEncrypt = await safeStorage.isAsyncEncryptionAvailable();
     } catch {
-      return false;
+      canEncrypt = false;
+    }
+    return canEncrypt;
+  };
+
+  /** The blob's plain text, or undefined when it does not decrypt (the error may quote input: never logged). */
+  const decrypt = async (blob: string): Promise<{ readonly plain: string; readonly stale: boolean } | undefined> => {
+    try {
+      const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(Buffer.from(blob, 'base64'));
+      return { plain: result, stale: shouldReEncrypt };
+    } catch {
+      return undefined;
     }
   };
+
+  /** The base64 blob of `plain`, or undefined when encryption failed (the error may quote input: never logged). */
+  const encrypt = async (plain: string): Promise<string | undefined> => {
+    try {
+      return (await safeStorage.encryptStringAsync(plain)).toString('base64');
+    } catch {
+      return undefined;
+    }
+  };
+
+  /** The blob stored for `entry`, whatever its destination. */
+  const storedBlob = (entry: Entry): string | undefined =>
+    entry === 'openai-compatible' ? entries['openai-compatible']?.blob : entries[entry];
 
   /** The slot's blob for this destination (the custom slot only for its own origin). */
   const blobFor = (slot: KeySlot, destination: string | undefined): string | undefined => {
@@ -222,7 +273,7 @@ export function openSecrets({ dir, log, safeStorage, renameSync: rename = rename
     return entry !== undefined && destination !== undefined && entry.origin === destination ? entry.blob : undefined;
   };
 
-  /** Writes `next` durably (temp file, fsync, rename); false when it did not reach the disk. */
+  /** Writes `next` durably (temp file, fsync, rename); false when it did not reach the disk. Only inside `serial`. */
   const save = (next: Entries): boolean => {
     const tmp = `${path}.tmp`;
     let fd: number | undefined;
@@ -247,167 +298,206 @@ export function openSecrets({ dir, log, safeStorage, renameSync: rename = rename
     }
   };
 
-  const devTokenState = (): DevTokenState => {
-    if (locked !== undefined) return 'locked';
-    return available() ? 'available' : 'no-secrets';
-  };
-
   /** The stored token, or why there is none to use (`unreadable`: it is there but does not decrypt to a token). */
-  const readDevToken = (): StoredToken => {
+  const readDevToken = async (): Promise<StoredToken> => {
     const blob = entries.devToken;
     if (blob === undefined) return { kind: 'none' };
-    let plain: string;
-    try {
-      plain = safeStorage.decryptString(Buffer.from(blob, 'base64'));
-    } catch {
-      return { kind: 'unreadable' };
-    }
-    return DEV_TOKEN_PATTERN.test(plain) ? { kind: 'token', token: plain } : { kind: 'unreadable' };
+    const decrypted = await decrypt(blob);
+    if (decrypted === undefined || !DEV_TOKEN_PATTERN.test(decrypted.plain)) return { kind: 'unreadable' };
+    if (decrypted.stale) refreshLater('devToken', blob, decrypted.plain);
+    return { kind: 'token', token: decrypted.plain };
   };
 
-  /** A new token, encrypted and saved before it is returned. */
-  const createDevToken = (why: string, replaced: boolean): DevTokenResult => {
+  const ready: Promise<void> = (async () => {
+    if (locked !== undefined || !(await checkAvailable())) return;
+    const stored = await readDevToken();
+    cachedToken = stored.kind === 'token' ? stored.token : null;
+  })().catch(() => undefined);
+
+  let tail: Promise<unknown> = ready;
+  /** Runs `run` after every earlier write has settled: one write at a time, in call order. */
+  const serial = <T>(run: () => T | Promise<T>): Promise<T> => {
+    const next = tail.then(run);
+    tail = next.catch(() => undefined);
+    return next;
+  };
+
+  /**
+   * `decryptStringAsync` flagged the blob (old key or security level): it is encrypted again and saved, after the
+   * writes already queued and only if `entry` still holds that blob (a newer key or token is never overwritten).
+   */
+  function refreshLater(entry: Entry, blob: string, plain: string): void {
+    void serial(async () => {
+      if (locked !== undefined || storedBlob(entry) !== blob) return;
+      // Inside the queue: no other write can change the file while this encrypt is awaited.
+      const fresh = await encrypt(plain);
+      if (fresh === undefined) {
+        report(`${entry} not re-encrypted`);
+        return;
+      }
+      const custom = entries['openai-compatible'];
+      const next: Entries =
+        entry === 'openai-compatible' && custom !== undefined
+          ? { ...entries, 'openai-compatible': { ...custom, blob: fresh } }
+          : { ...entries, [entry]: fresh };
+      if (save(next)) report(`${entry} re-encrypted`);
+    });
+  }
+
+  const devTokenState = (): DevTokenState => {
+    if (locked !== undefined) return 'locked';
+    return canEncrypt ? 'available' : 'no-secrets';
+  };
+
+  /** A new token, encrypted and saved before it is returned. Only inside `serial`. */
+  const createDevToken = async (why: string, replaced: boolean): Promise<DevTokenResult> => {
     const token = randomBytes(DEV_TOKEN_BYTES).toString('base64url');
-    let blob: string;
-    try {
-      blob = safeStorage.encryptString(token).toString('base64');
-    } catch {
+    const blob = await encrypt(token);
+    if (blob === undefined) {
       report('devToken not encrypted');
       return { ok: false, code: 'write-failed' };
     }
     if (!save({ ...entries, devToken: blob })) return { ok: false, code: 'write-failed' };
+    cachedToken = token;
     report(`devToken ${why}`);
     return { ok: true, token, replaced };
   };
 
   return {
-    state: () => (available() ? 'available' : 'no-secrets'),
+    ready,
+    state: () => (canEncrypt ? 'available' : 'no-secrets'),
     devTokenState,
-    getOrCreateDevToken() {
-      const state = devTokenState();
-      if (state !== 'available') return { ok: false, code: state };
-      const stored = readDevToken();
-      if (stored.kind === 'none') return createDevToken('created', false);
-      if (stored.kind === 'unreadable') {
-        return createDevToken('could not be read: replaced (copy the configs again)', true);
-      }
-      return { ok: true, token: stored.token, replaced: false };
-    },
-    rotateDevToken() {
-      const state = devTokenState();
-      if (state !== 'available') return { ok: false, code: state };
-      return createDevToken('rotated', false);
-    },
-    storedDevToken() {
-      if (devTokenState() !== 'available') return null;
-      const stored = readDevToken();
-      return stored.kind === 'token' ? stored.token : null;
-    },
+    getOrCreateDevToken: () =>
+      serial(async () => {
+        await checkAvailable();
+        const state = devTokenState();
+        if (state !== 'available') return { ok: false, code: state };
+        const stored = await readDevToken();
+        if (stored.kind === 'none') return createDevToken('created', false);
+        if (stored.kind === 'unreadable') {
+          return createDevToken('could not be read: replaced (copy the configs again)', true);
+        }
+        cachedToken = stored.token;
+        return { ok: true, token: stored.token, replaced: false };
+      }),
+    rotateDevToken: () =>
+      serial(async () => {
+        await checkAvailable();
+        const state = devTokenState();
+        if (state !== 'available') return { ok: false, code: state };
+        return createDevToken('rotated', false);
+      }),
+    storedDevToken: () => (devTokenState() === 'available' ? cachedToken : null),
     hasKey(preset, destination) {
       const slot = keySlotOf(preset);
       return slot !== null && blobFor(slot, destination) !== undefined;
     },
-    getKey(preset, destination) {
+    async getKey(preset, destination) {
       const slot = keySlotOf(preset);
       const blob = slot === null ? undefined : blobFor(slot, destination);
       if (slot === null || blob === undefined) return { kind: 'none' };
-      if (!available()) return { kind: 'no-secrets' };
-      let plain: string;
-      try {
-        plain = safeStorage.decryptString(Buffer.from(blob, 'base64'));
-      } catch {
+      if (!(await checkAvailable())) return { kind: 'no-secrets' };
+      const decrypted = await decrypt(blob);
+      if (decrypted === undefined) {
         if (!reported.has(slot)) report(`${slot} key cannot be decrypted: treated as no-secrets`);
         reported.add(slot);
         return { kind: 'no-secrets' };
       }
-      const key = apiKeySchema.safeParse(plain);
+      const key = apiKeySchema.safeParse(decrypted.plain);
       if (!key.success) {
         if (!reported.has(slot)) report(`${slot} key is not a valid key: treated as no-secrets`);
         reported.add(slot);
         return { kind: 'no-secrets' };
       }
+      if (decrypted.stale) refreshLater(slot, blob, key.data);
       return { kind: 'key', key: key.data };
     },
-    setKey(preset, pasted, destination) {
+    async setKey(preset, pasted, destination) {
       const slot = keySlotOf(preset);
       if (slot === null) return { ok: false, code: 'no-slot' };
       const key = apiKeySchema.safeParse(pasted.trim());
       if (!key.success) return { ok: false, code: 'invalid' };
       const origin = slot === 'openai-compatible' ? keyOriginSchema.safeParse(destination) : undefined;
       if (origin?.success === false) return { ok: false, code: 'invalid-destination' };
-      if (locked !== undefined) return { ok: false, code: locked };
-      if (!available()) return { ok: false, code: 'no-secrets' };
-      let blob: string;
-      try {
-        blob = safeStorage.encryptString(key.data).toString('base64');
-      } catch {
-        // The error text may quote the input: only the fact is logged.
-        report(`${slot} key not encrypted`);
-        return { ok: false, code: 'write-failed' };
-      }
-      const next: Entries =
-        origin === undefined
-          ? { ...entries, anthropic: blob }
-          : { ...entries, 'openai-compatible': { blob, origin: origin.data } };
-      if (!save(next)) return { ok: false, code: 'write-failed' };
-      reported.delete(slot);
-      return { ok: true };
+      return serial(async (): Promise<SetKeyResult> => {
+        if (locked !== undefined) return { ok: false, code: locked };
+        if (!(await checkAvailable())) return { ok: false, code: 'no-secrets' };
+        const blob = await encrypt(key.data);
+        if (blob === undefined) {
+          // The error text may quote the input: only the fact is logged.
+          report(`${slot} key not encrypted`);
+          return { ok: false, code: 'write-failed' };
+        }
+        const next: Entries =
+          origin === undefined
+            ? { ...entries, anthropic: blob }
+            : { ...entries, 'openai-compatible': { blob, origin: origin.data } };
+        if (!save(next)) return { ok: false, code: 'write-failed' };
+        reported.delete(slot);
+        return { ok: true };
+      });
     },
     clearKey(preset) {
       const slot = keySlotOf(preset);
-      if (slot === null) return { ok: true };
-      // A locked file may hold this slot in a shape this version cannot read: never reported as cleared.
-      if (locked !== undefined) return { ok: false, code: locked };
-      if (entries[slot] === undefined) return { ok: true };
-      return save({ ...entries, [slot]: undefined }) ? { ok: true } : { ok: false, code: 'write-failed' };
+      if (slot === null) return Promise.resolve({ ok: true });
+      return serial((): ClearKeyResult => {
+        // A locked file may hold this slot in a shape this version cannot read: never reported as cleared.
+        if (locked !== undefined) return { ok: false, code: locked };
+        if (entries[slot] === undefined) return { ok: true };
+        return save({ ...entries, [slot]: undefined }) ? { ok: true } : { ok: false, code: 'write-failed' };
+      });
     },
     locked: () => locked !== undefined,
-    reset() {
-      if (locked === undefined) {
-        if (KEY_SLOTS.every((slot) => entries[slot] === undefined)) return { ok: true };
-        if (!save({ devToken: entries.devToken })) return { ok: false, code: 'write-failed' };
-        reported.clear();
-        report('reset: every key removed');
-        return { ok: true };
+    reset: () => serial(resetNow),
+  };
+
+  /** «Reset keys», inside `serial`. */
+  function resetNow(): ResetResult {
+    if (locked === undefined) {
+      if (KEY_SLOTS.every((slot) => entries[slot] === undefined)) return { ok: true };
+      if (!save({ devToken: entries.devToken })) return { ok: false, code: 'write-failed' };
+      reported.clear();
+      report('reset: every key removed');
+      return { ok: true };
+    }
+    // The older backup is moved aside (never deleted first), the locked file takes its name, then the aside copy
+    // goes; a failed main move puts the older backup back. Only a file is replaced: a directory as the backup fails.
+    const backup = join(dir, SECRETS_BACKUP_FILE);
+    const aside = `${backup}.old`;
+    let movedAside = false;
+    try {
+      if (exists(backup)) {
+        if (!statSync(backup).isFile()) throw Object.assign(new Error('backup is not a file'), { code: 'EISDIR' });
+        rmSync(aside, { force: true });
+        rename(backup, aside);
+        movedAside = true;
       }
-      // The older backup is moved aside (never deleted first), the locked file takes its name, then the aside copy
-      // goes; a failed main move puts the older backup back. Only a file is replaced: a directory as the backup fails.
-      const backup = join(dir, SECRETS_BACKUP_FILE);
-      const aside = `${backup}.old`;
-      let movedAside = false;
-      try {
-        if (exists(backup)) {
-          if (!statSync(backup).isFile()) throw Object.assign(new Error('backup is not a file'), { code: 'EISDIR' });
-          rmSync(aside, { force: true });
-          rename(backup, aside);
-          movedAside = true;
-        }
-        rename(path, backup);
-      } catch (error) {
-        if (movedAside) {
-          try {
-            rename(aside, backup);
-          } catch (restore) {
-            report(`older backup left as ${SECRETS_BACKUP_FILE}.old (${errorCode(restore)})`);
-          }
-        }
-        report(`not reset (${errorCode(error)}): kept as it is`);
-        return { ok: false, code: 'write-failed' };
-      }
+      rename(path, backup);
+    } catch (error) {
       if (movedAside) {
         try {
-          rmSync(aside, { force: true });
-        } catch (error) {
-          report(`older backup not removed (${errorCode(error)})`);
+          rename(aside, backup);
+        } catch (restore) {
+          report(`older backup left as ${SECRETS_BACKUP_FILE}.old (${errorCode(restore)})`);
         }
       }
-      entries = {};
-      locked = undefined;
-      reported.clear();
-      report(`reset: moved to ${SECRETS_BACKUP_FILE}, starting with no keys`);
-      return { ok: true };
-    },
-  };
+      report(`not reset (${errorCode(error)}): kept as it is`);
+      return { ok: false, code: 'write-failed' };
+    }
+    if (movedAside) {
+      try {
+        rmSync(aside, { force: true });
+      } catch (error) {
+        report(`older backup not removed (${errorCode(error)})`);
+      }
+    }
+    entries = {};
+    locked = undefined;
+    cachedToken = null;
+    reported.clear();
+    report(`reset: moved to ${SECRETS_BACKUP_FILE}, starting with no keys`);
+    return { ok: true };
+  }
 }
 
 /** Something (a file or not) is at `target`. */

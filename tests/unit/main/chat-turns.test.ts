@@ -162,7 +162,7 @@ function harness(
     secrets: {
       state: () => over.secretsState ?? 'available',
       hasKey: () => keyRead.kind !== 'none',
-      getKey: vi.fn((): KeyRead => keyRead),
+      getKey: vi.fn((): Promise<KeyRead> => Promise.resolve(keyRead)),
     },
     db,
     tools,
@@ -240,9 +240,10 @@ afterEach(() => {
 });
 
 describe('starting a turn', () => {
-  it('a typed message posts one turn with a fresh id, the key for that turn and every built-in tool', () => {
+  it('a typed message posts one turn with a fresh id, the key for that turn and every built-in tool', async () => {
     const h = harness();
     expect(h.turns.start('r1', { kind: 'message', text: 'Привіт' })).toEqual({ accepted: true });
+    await flush();
     expect(h.of('start')).toEqual([{ requestId: 'r1', kind: 'start' }]);
     const turn = h.lastTurn();
     expect(turn).toMatchObject({
@@ -259,32 +260,62 @@ describe('starting a turn', () => {
     expect(h.worker.hold).toHaveBeenCalledWith('turn', true);
   });
 
-  it('a second request while one runs is refused, and so is any while the chat is disabled', () => {
+  it('a second request while one runs is refused, and so is any while the chat is disabled', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     expect(h.turns.start('r2', { kind: 'message', text: 'b' })).toEqual({ accepted: false, reason: 'turn-running' });
+    await flush();
     const off = harness({ ai: { preset: null } });
     expect(off.turns.start('r1', { kind: 'message', text: 'a' })).toEqual({ accepted: false, reason: 'disabled' });
+    await flush();
     expect(off.posted).toEqual([]);
   });
 
-  it('every turn gets its own id', () => {
+  it('every turn gets its own id', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     h.reply({ type: 'done', reply: { emotion: 'neutral', say: 'ok' } });
     h.turns.start('r2', { kind: 'message', text: 'b' });
+    await flush();
     expect(h.turnsPosted().map((m) => m.id)).toEqual(['turn-1', 'turn-2']);
+  });
+
+  it('while the key is decrypted (async safeStorage) the request is running: a second is refused, an abort drops it', async () => {
+    const h = harness();
+    h.turns.start('r1', { kind: 'message', text: 'a' });
+    expect(h.posted).toEqual([]);
+    expect(h.turns.start('r2', { kind: 'message', text: 'b' })).toEqual({ accepted: false, reason: 'turn-running' });
+    h.turns.abort('r1');
+    await flush();
+    expect(h.posted).toEqual([]);
+    expect(h.of('error')).toEqual([expect.objectContaining({ requestId: 'r1', code: 'aborted' })]);
+    expect(h.busy()).toBe(false);
+  });
+
+  it('a key read that rejects ends the request with the noSecrets line, never a wedged bubble', async () => {
+    const h = harness();
+    h.deps.secrets.getKey = () => Promise.reject(new Error('decrypt failed'));
+    h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
+    expect(h.posted).toEqual([]);
+    expect(h.of('error')).toEqual([expect.objectContaining({ requestId: 'r1', code: 'no-secrets' })]);
+    expect(h.busy()).toBe(false);
   });
 });
 
 describe('the clipboard (D-39)', () => {
-  it('is never read for a typed message or the canned chips', () => {
+  it('is never read for a typed message or the canned chips', async () => {
     const h = harness({ clipboard: 'secret clipboard text' });
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     h.reply({ type: 'done', reply: { emotion: 'neutral', say: 'ok' } });
     h.turns.start('r2', { kind: 'chip', chip: 'slow' });
+    await flush();
     h.reply({ type: 'done', reply: { emotion: 'neutral', say: 'ok' } });
     h.turns.start('r3', { kind: 'chip', chip: 'disk' });
+    await flush();
     expect(h.clipboard.readText).not.toHaveBeenCalled();
     expect(h.clipboard.hasData).not.toHaveBeenCalled();
     expect(JSON.stringify(h.posted)).not.toContain('secret clipboard text');
@@ -431,27 +462,31 @@ describe('status and plan inputs', () => {
     expect(harness(over).turns.status()).toEqual(status);
   });
 
-  it('keys unreadable at turn time → the noSecrets line, no model call', () => {
+  it('keys unreadable at turn time → the noSecrets line, no model call', async () => {
     const h = harness({ key: { kind: 'no-secrets' } });
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     expect(h.turnsPosted()).toEqual([]);
     expect(h.of('error')[0]).toMatchObject({ code: 'no-secrets', say: t('line.maid.noSecrets') });
   });
 
-  it('the prompt format follows the eval `nativeModels` override (M2-25 review), else the content allow-list', () => {
+  it('the prompt format follows the eval `nativeModels` override (M2-25 review), else the content allow-list', async () => {
     const ai = { preset: 'ollama', model: 'qwen3:8b', baseUrl: 'http://127.0.0.1:11434' } as const;
     const tag = harness({ ai });
     tag.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     expect(tag.lastTurn().system).toContain('`[emotion]`');
     const native = harness({ ai, nativeModels: ['qwen3'] });
     native.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     expect(native.lastTurn().system).not.toContain('`[emotion]`');
     expect(native.lastTurn().system).toContain('`emotion`, `say`');
   });
 
-  it('a local preset sends its loopback URL and no key; a custom endpoint gets its key for its own origin only', () => {
+  it('a local preset sends its loopback URL and no key; a custom endpoint gets its key for its own origin only', async () => {
     const local = harness({ ai: { preset: 'ollama', model: 'qwen3:8b', baseUrl: 'http://127.0.0.1:11434' } });
     local.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     expect(local.lastTurn()).toMatchObject({
       preset: 'ollama',
       modelId: 'qwen3:8b',
@@ -467,6 +502,7 @@ describe('status and plan inputs', () => {
       },
     });
     custom.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     expect(custom.deps.secrets.getKey).toHaveBeenCalledWith('openai-compatible', 'https://llm.example.com');
     expect(custom.lastTurn()).toMatchObject({ baseUrl: 'https://llm.example.com/v1', key: KEY });
     const keyless = harness({
@@ -479,13 +515,15 @@ describe('status and plan inputs', () => {
       },
     });
     keyless.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     expect(keyless.lastTurn()).not.toHaveProperty('key');
   });
 
-  it('over the daily budget → the budget line and the worker is never called (day captured once)', () => {
+  it('over the daily budget → the budget line and the worker is never called (day captured once)', async () => {
     const day = localDay(NOW, 120);
     const h = harness({ usage: { day, tokens: DEFAULT_SETTINGS.ai.dailyTokenBudget } });
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     expect(h.worker.post).not.toHaveBeenCalled();
     // A held worker would fork: nothing holds it either.
     expect(h.worker.hold).not.toHaveBeenCalled();
@@ -501,11 +539,12 @@ describe('status and plan inputs', () => {
   // The probe turn (no usage yet) shows the prompt; the boundary harnesses sit exactly at and one token past it.
   const CLIPPED = 'TypeError: x is not a function\n    at main.ts:1:1';
 
-  it('the budget reserves turnEstimate(stepCap, prompt) for a typed message: at the limit it runs, one past it does not', () => {
+  it('the budget reserves turnEstimate(stepCap, prompt) for a typed message: at the limit it runs, one past it does not', async () => {
     const limit = DEFAULT_SETTINGS.ai.dailyTokenBudget;
     const day = localDay(NOW, 120);
     const probe = harness();
     probe.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     const estimate = turnEstimate({
       maxSteps: stepCap('none'),
       historyTokens: 0,
@@ -515,9 +554,11 @@ describe('status and plan inputs', () => {
     expect(estimate).toBeGreaterThan(STEP_CAP.builtin * STABLE_PREFIX_TOKENS_EST);
     const fits = harness({ usage: { day, tokens: limit - estimate } });
     fits.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     expect(fits.turnsPosted()).toHaveLength(1);
     const over = harness({ usage: { day, tokens: limit - estimate + 1 } });
     over.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     expect(over.turnsPosted()).toEqual([]);
     expect(over.of('error')[0]).toMatchObject({ code: 'budget' });
   });
@@ -548,26 +589,29 @@ describe('status and plan inputs', () => {
     expect(over.of('error')[0]).toMatchObject({ code: 'budget' });
   });
 
-  it('yesterday’s counter does not count against today', () => {
+  it('yesterday’s counter does not count against today', async () => {
     const limit = DEFAULT_SETTINGS.ai.dailyTokenBudget;
     const h = harness({ usage: { day: localDay(NOW, 120) - 1, tokens: limit } });
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     expect(h.turnsPosted()).toHaveLength(1);
   });
 
-  it('an invalid verdict (a corrupt counter) is logged and fails closed with the budget line', () => {
+  it('an invalid verdict (a corrupt counter) is logged and fails closed with the budget line', async () => {
     const log = vi.fn();
     const h = harness({ usage: { day: localDay(NOW, 120), tokens: Number.NaN }, log });
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     expect(h.turnsPosted()).toEqual([]);
     expect(h.deps.secrets.getKey).not.toHaveBeenCalled();
     expect(h.of('error')[0]).toMatchObject({ code: 'budget', say: t('line.maid.budget') });
     expect(log).toHaveBeenCalledWith('[chat] budget verdict invalid');
   });
 
-  it('an unreadable usage counter blocks any non-loopback destination (budget line) but not a local one', () => {
+  it('an unreadable usage counter blocks any non-loopback destination (budget line) but not a local one', async () => {
     const cloud = harness({ usage: 'unavailable' });
     cloud.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     expect(cloud.turnsPosted()).toEqual([]);
     expect(cloud.of('error')[0]).toMatchObject({ code: 'budget', say: t('line.maid.budget') });
     const paidCustom = harness({
@@ -580,6 +624,7 @@ describe('status and plan inputs', () => {
       },
     });
     paidCustom.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     expect(paidCustom.turnsPosted()).toEqual([]);
     expect(paidCustom.of('error')[0]).toMatchObject({ code: 'budget' });
     expect(paidCustom.deps.secrets.getKey).not.toHaveBeenCalled();
@@ -588,6 +633,7 @@ describe('status and plan inputs', () => {
       ai: { preset: 'ollama', model: 'q', baseUrl: 'http://127.0.0.1:11434' },
     });
     local.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     expect(local.turnsPosted()).toHaveLength(1);
   });
 });
@@ -637,6 +683,7 @@ describe('the disclosure (M2-10/11 review)', () => {
     expect(h.deps.secrets.getKey).not.toHaveBeenCalled();
     expect(h.stateChanged).toHaveBeenCalled();
     expect(h.turns.start('r2', { kind: 'message', text: 'x' })).toEqual({ accepted: false, reason: 'turn-running' });
+    await flush();
     h.clipboard.readText.mockResolvedValue('second');
     h.turns.ackPrivacy('https://api.anthropic.com', false);
     await flush();
@@ -646,9 +693,10 @@ describe('the disclosure (M2-10/11 review)', () => {
     expect(h.lastTurn().messages.at(-1)?.text).not.toContain('first');
   });
 
-  it('a settings change that moves the target ends the held request with a line instead of holding it', () => {
+  it('a settings change that moves the target ends the held request with a line instead of holding it', async () => {
     const h = harness({ ai: { disclosureAck: null } });
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     h.turns.settingsChanged();
     expect(h.of('error')).toEqual([]);
     h.deps.settings.set({
@@ -661,29 +709,35 @@ describe('the disclosure (M2-10/11 review)', () => {
     expect(h.stateChanged).toHaveBeenCalled();
     expect(h.busy()).toBe(false);
     h.turns.ackPrivacy('https://llm.example.com', false);
+    await flush();
     expect(h.turnsPosted()).toEqual([]);
   });
 
-  it('an ack for another destination writes nothing and starts nothing', () => {
+  it('an ack for another destination writes nothing and starts nothing', async () => {
     const h = harness({ ai: { disclosureAck: null } });
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     h.turns.ackPrivacy('https://evil.example.com', false);
+    await flush();
     expect(h.settings().ai.disclosureAck).toBeNull();
     expect(h.turnsPosted()).toEqual([]);
   });
 
-  it('the ack is written only when it changes', () => {
+  it('the ack is written only when it changes', async () => {
     const h = harness();
     const set = vi.spyOn(h.deps.settings, 'set');
     h.turns.ackPrivacy('https://api.anthropic.com', false);
+    await flush();
     expect(set).not.toHaveBeenCalled();
   });
 
-  it('a loopback destination needs no ack and none is stored', () => {
+  it('a loopback destination needs no ack and none is stored', async () => {
     const h = harness({ ai: { preset: 'ollama', model: 'q', baseUrl: 'http://127.0.0.1:11434', disclosureAck: null } });
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     expect(h.turnsPosted()).toHaveLength(1);
     h.turns.ackPrivacy('http://127.0.0.1:11434', false);
+    await flush();
     expect(h.settings().ai.disclosureAck).toBeNull();
   });
 
@@ -692,7 +746,7 @@ describe('the disclosure (M2-10/11 review)', () => {
     ['a plain ack once a dev feature is on (CI)', { disclosureSet: 'v2' }, { ci: true }],
     ['a plain ack once a dev feature is on (hooks)', { disclosureSet: 'v2' }, { hooks: true }],
     ['a plain ack once a dev feature is on (MCP)', { disclosureSet: 'v2' }, { mcp: true }],
-  ] as const)('%s no longer counts: the disclosure is asked again', (_, ai, devFeatures) => {
+  ] as const)('%s no longer counts: the disclosure is asked again', async (_, ai, devFeatures) => {
     const h = harness({ ai, devFeatures });
     const dev = Object.values(devFeatures).some(Boolean);
     expect(h.turns.status()).toEqual({
@@ -700,6 +754,7 @@ describe('the disclosure (M2-10/11 review)', () => {
       disclosure: { kind: 'needed', destination: 'https://api.anthropic.com', dev },
     });
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     expect(h.turnsPosted()).toEqual([]);
   });
 
@@ -708,41 +763,49 @@ describe('the disclosure (M2-10/11 review)', () => {
     expect(h.turns.status()).toEqual({ kind: 'enabled', disclosure: { kind: 'none' } });
   });
 
-  it('the ack stores the set the user was shown; a plain ack while dev is on holds the request again', () => {
+  it('the ack stores the set the user was shown; a plain ack while dev is on holds the request again', async () => {
     const h = harness({ ai: { disclosureAck: null, disclosureSet: null }, devFeatures: { ci: true } });
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     h.turns.ackPrivacy('https://api.anthropic.com', false);
+    await flush();
     expect(h.settings().ai).toMatchObject({ disclosureAck: 'https://api.anthropic.com', disclosureSet: 'v2' });
     expect(h.turnsPosted()).toEqual([]);
     expect(h.turns.status()).toMatchObject({ disclosure: { kind: 'needed', dev: true } });
     h.turns.ackPrivacy('https://api.anthropic.com', true);
+    await flush();
     expect(h.settings().ai.disclosureSet).toBe('v2-dev');
     expect(h.turnsPosted()).toHaveLength(1);
   });
 
-  it('the page’s `dev` flag is not trusted: `dev: true` while every dev feature is off stores v2 (M4-16)', () => {
+  it('the page’s `dev` flag is not trusted: `dev: true` while every dev feature is off stores v2 (M4-16)', async () => {
     const h = harness({ ai: { disclosureAck: null, disclosureSet: null } });
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     h.turns.ackPrivacy('https://api.anthropic.com', true);
+    await flush();
     expect(h.settings().ai).toMatchObject({ disclosureAck: 'https://api.anthropic.com', disclosureSet: 'v2' });
     expect(h.turnsPosted()).toHaveLength(1);
   });
 
-  it('a stale plain ack never downgrades a stored dev ack', () => {
+  it('a stale plain ack never downgrades a stored dev ack', async () => {
     const h = harness({ ai: { disclosureSet: 'v2-dev' } });
     const set = vi.spyOn(h.deps.settings, 'set');
     h.turns.ackPrivacy('https://api.anthropic.com', false);
+    await flush();
     expect(set).not.toHaveBeenCalled();
   });
 
-  it('abort while the disclosure waits ends the request with the abort line', () => {
+  it('abort while the disclosure waits ends the request with the abort line', async () => {
     const h = harness({ ai: { disclosureAck: null } });
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     h.turns.abort('r1');
     expect(h.of('error')).toEqual([
       { requestId: 'r1', kind: 'error', code: 'aborted', say: t('line.maid.abort'), retryAfterS: null },
     ]);
     h.turns.ackPrivacy('https://api.anthropic.com', false);
+    await flush();
     expect(h.turnsPosted()).toEqual([]);
   });
 });
@@ -751,6 +814,7 @@ describe('the stream', () => {
   it('done stores both rows (user = typed text only) and streams the stored reply; the body talks then acts', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'Як справи?' });
+    await flush();
     h.reply({ type: 'emotion', emotion: 'happy' });
     h.reply({ type: 'delta', text: 'Усе ' });
     h.reply({ type: 'done', reply: { emotion: 'happy', say: 'Усе добре!', action: 'wave' } });
@@ -774,16 +838,18 @@ describe('the stream', () => {
     expect(h.worker.hold).toHaveBeenLastCalledWith('turn', false);
   });
 
-  it('a chip turn stores the chip text as the user row', () => {
+  it('a chip turn stores the chip text as the user row', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'chip', chip: 'slow' });
+    await flush();
     h.reply({ type: 'done', reply: { emotion: 'neutral', say: 'ok' } });
     expect(h.messages[0]?.text).toBe(t('chat.chip.slow'));
   });
 
-  it('messages of another turn id are stale and ignored', () => {
+  it('messages of another turn id are stale and ignored', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     h.turns.onWorkerMessage({ type: 'delta', id: 'old-turn', text: 'zzz' });
     h.turns.onWorkerMessage({ type: 'stopped', id: 'old-turn', code: 'provider' });
     h.turns.onWorkerMessage({ type: 'done', id: 'old-turn', reply: { emotion: 'neutral', say: 'x' } });
@@ -793,18 +859,20 @@ describe('the stream', () => {
     expect(h.busy()).toBe(true);
   });
 
-  it('deltas are coalesced to STREAM_COALESCE_HZ', () => {
+  it('deltas are coalesced to STREAM_COALESCE_HZ', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     for (const piece of ['a', 'b', 'c', 'd']) h.reply({ type: 'delta', text: piece });
     expect(h.of('delta').map((d) => d.text)).toEqual(['a']);
     vi.advanceTimersByTime(Math.ceil(1000 / STREAM_COALESCE_HZ));
     expect(h.of('delta').map((d) => d.text)).toEqual(['a', 'bcd']);
   });
 
-  it('the streamed say is capped at SAY_MAX per turn', () => {
+  it('the streamed say is capped at SAY_MAX per turn', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     for (let i = 0; i < 5; i += 1) {
       h.reply({ type: 'delta', text: 'x'.repeat(SAY_MAX / 2) });
       vi.advanceTimersByTime(1000);
@@ -812,9 +880,10 @@ describe('the stream', () => {
     expect(h.of('delta').reduce((n, d) => n + d.text.length, 0)).toBe(SAY_MAX);
   });
 
-  it('usage records every step under the turn-start day and tells the tool host', () => {
+  it('usage records every step under the turn-start day and tells the tool host', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     const day = localDay(NOW, 120);
     vi.setSystemTime(NOW + 2 * 24 * 3_600_000);
     const usage = { inputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 20, reasoningTokens: 0 };
@@ -829,6 +898,7 @@ describe('the stream', () => {
   it('a turn that ends without the usage of the last step it saw start is charged its estimate share', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     const usage = { inputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 20, reasoningTokens: 0 };
     h.reply({ type: 'usage', step: 0, usage });
     h.reply({ type: 'tool-call', callId: 'c1', step: 1, name: 'get_network_status', args: {} });
@@ -842,9 +912,10 @@ describe('the stream', () => {
     expect(Number.isInteger(charged.estimateTokens) && charged.estimateTokens > 0).toBe(true);
   });
 
-  it('a step-0 turn stopped before any usage is charged too', () => {
+  it('a step-0 turn stopped before any usage is charged too', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     h.reply({ type: 'step-start', step: 0 });
     h.reply({ type: 'stopped', code: 'timeout' });
     expect(h.meter.chargeUnfinished).toHaveBeenCalledOnce();
@@ -857,10 +928,12 @@ describe('the stream', () => {
     };
     const first = harness();
     first.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     first.reply({ type: 'step-start', step: 0 });
     first.reply({ type: 'stopped', code: 'timeout' });
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     const usage = { inputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 20, reasoningTokens: 0 };
     h.reply({ type: 'step-start', step: 0 });
     h.reply({ type: 'tool-call', callId: 'c1', step: 0, name: 'get_network_status', args: {} });
@@ -874,9 +947,10 @@ describe('the stream', () => {
     expect(charged(h) - charged(first)).toBe(STEP_TOOL_RESULTS_TOKENS_EST);
   });
 
-  it('a turn aborted before any step started is not charged', () => {
+  it('a turn aborted before any step started is not charged', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     h.turns.abort('r1');
     expect(h.meter.chargeUnfinished).not.toHaveBeenCalled();
   });
@@ -886,6 +960,7 @@ describe('tools and taint (D-43, M2-13 review)', () => {
   it('a tool call runs in main, its result goes back to the worker, traces stream, and the final taint is stored', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'Що гальмує?' });
+    await flush();
     h.reply({ type: 'tool-call', callId: 'c1', step: 0, name: 'get_top_processes', args: { by: 'cpu', limit: 3 } });
     await flush();
     const result = h.posted.find((m) => m.type === 'tool-result');
@@ -902,6 +977,7 @@ describe('tools and taint (D-43, M2-13 review)', () => {
   it('a dev tool call the turn did not offer gets the generic denial and a traced `denied` line (M4-16)', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'Що з CI?' });
+    await flush();
     h.reply({ type: 'tool-call', callId: 'c1', step: 0, name: 'get_ci_failure', args: {} });
     await flush();
     expect(h.posted.filter((m) => m.type === 'tool-result')).toEqual([
@@ -917,15 +993,18 @@ describe('tools and taint (D-43, M2-13 review)', () => {
   it('the next turn’s history taint is the stored taint: remember_fact is not offered; a new chat clears it', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     h.reply({ type: 'tool-call', callId: 'c1', step: 0, name: 'get_top_processes', args: { by: 'cpu', limit: 3 } });
     await flush();
     h.reply({ type: 'done', reply: { emotion: 'neutral', say: 'x' } });
     h.turns.start('r2', { kind: 'message', text: 'b' });
+    await flush();
     expect(h.lastTurn().taint).toEqual([{ kind: 'external' }]);
     expect(h.lastTurn().tools).not.toContain('remember_fact');
     h.reply({ type: 'done', reply: { emotion: 'neutral', say: 'y' } });
     h.turns.newChat();
     h.turns.start('r3', { kind: 'message', text: 'c' });
+    await flush();
     expect(h.lastTurn().taint).toEqual([]);
     expect(h.lastTurn().tools).toContain('remember_fact');
     expect(h.lastTurn().messages).toHaveLength(1);
@@ -933,9 +1012,10 @@ describe('tools and taint (D-43, M2-13 review)', () => {
 });
 
 describe('ends', () => {
-  it('a busy end carries retry-after; other failures map to their line', () => {
+  it('a busy end carries retry-after; other failures map to their line', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     h.reply({ type: 'stopped', code: 'busy', retryAfterS: 20 });
     expect(h.of('error')).toEqual([
       { requestId: 'r1', kind: 'error', code: 'busy', say: t('line.maid.busy'), retryAfterS: 20 },
@@ -949,9 +1029,10 @@ describe('ends', () => {
     expect(h.messages.map((m) => m.role)).toEqual(['user']);
   });
 
-  it('abort posts abort{id}, ends at once with the abort line; the late stopped is stale', () => {
+  it('abort posts abort{id}, ends at once with the abort line; the late stopped is stale', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     h.turns.abort('r1');
     expect(h.posted.at(-1)).toEqual({ type: 'abort', id: 'turn-1' });
     h.reply({ type: 'stopped', code: 'aborted' });
@@ -961,9 +1042,10 @@ describe('ends', () => {
     expect(h.busy()).toBe(false);
   });
 
-  it('a worker that never confirms the abort within MAIN_DEADLINE_GRACE_MS is recycled', () => {
+  it('a worker that never confirms the abort within MAIN_DEADLINE_GRACE_MS is recycled', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     h.turns.abort('r1');
     vi.advanceTimersByTime(MAIN_DEADLINE_GRACE_MS - 1);
     expect(h.worker.recycle).not.toHaveBeenCalled();
@@ -971,6 +1053,7 @@ describe('ends', () => {
     expect(h.worker.recycle).toHaveBeenCalledOnce();
     const confirmed = harness();
     confirmed.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     confirmed.turns.abort('r1');
     confirmed.reply({ type: 'stopped', code: 'aborted' });
     vi.advanceTimersByTime(MAIN_DEADLINE_GRACE_MS);
@@ -978,9 +1061,10 @@ describe('ends', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('an abort with no worker running posts nothing (it would fork one) and arms no drain', () => {
+  it('an abort with no worker running posts nothing (it would fork one) and arms no drain', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     h.worker.running = false;
     const before = h.posted.length;
     h.turns.abort('r1');
@@ -989,16 +1073,18 @@ describe('ends', () => {
     expect(h.worker.recycle).not.toHaveBeenCalled();
   });
 
-  it('abort of another request id does nothing', () => {
+  it('abort of another request id does nothing', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     h.turns.abort('r2');
     expect(h.busy()).toBe(true);
   });
 
-  it('main’s deadline aborts, recycles the worker and ends as timeout', () => {
+  it('main’s deadline aborts, recycles the worker and ends as timeout', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     vi.advanceTimersByTime(TURN_TIMEOUT_MS + MAIN_DEADLINE_GRACE_MS - 1);
     expect(h.of('error')).toEqual([]);
     vi.advanceTimersByTime(1);
@@ -1008,23 +1094,26 @@ describe('ends', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('a lost worker ends the turn as provider', () => {
+  it('a lost worker ends the turn as provider', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     h.turns.onWorkerLost();
     expect(h.of('error')[0]).toMatchObject({ code: 'provider', say: t('line.maid.error') });
   });
 
-  it('a worker that cannot start ends the turn as provider', () => {
+  it('a worker that cannot start ends the turn as provider', async () => {
     const h = harness({ post: false });
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     expect(h.of('error')[0]).toMatchObject({ code: 'provider' });
     expect(h.busy()).toBe(false);
   });
 
-  it('dispose clears every timer', () => {
+  it('dispose clears every timer', async () => {
     const h = harness();
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     h.reply({ type: 'delta', text: 'a' });
     h.reply({ type: 'delta', text: 'b' });
     h.turns.dispose();
@@ -1037,6 +1126,7 @@ describe('ai:test probes', () => {
   it('a cloud probe carries the key and answers the worker’s code', async () => {
     const h = harness();
     const answer = h.turns.probe();
+    await flush();
     const probe = h.posted.find((m) => m.type === 'probe');
     expect(probe).toMatchObject({ type: 'probe', preset: 'haiku', modelId: 'claude-haiku-5-5', key: KEY });
     h.turns.onWorkerMessage({ type: 'probe-result', id: probe?.type === 'probe' ? probe.id : '', code: 'auth' });
@@ -1050,6 +1140,7 @@ describe('ai:test probes', () => {
       ai: { preset: 'openai-compatible', model: 'm', baseUrl: 'https://llm.example.com/v1' },
     });
     const answer = h.turns.probe();
+    await flush();
     const probe = h.posted.find((m) => m.type === 'probe');
     expect(probe).not.toHaveProperty('key');
     h.turns.onWorkerMessage({ type: 'probe-result', id: probe?.type === 'probe' ? probe.id : '', code: 'ok' });
@@ -1059,9 +1150,11 @@ describe('ai:test probes', () => {
   it('a lost worker answers provider; no answer by the deadline answers timeout', async () => {
     const h = harness();
     const lost = h.turns.probe();
+    await flush();
     h.turns.onWorkerLost();
     expect(await lost).toEqual({ ok: false, code: 'provider' });
     const slow = h.turns.probe();
+    await flush();
     vi.advanceTimersByTime(PROBE_TIMEOUT_MS + MAIN_DEADLINE_GRACE_MS);
     expect(await slow).toEqual({ ok: false, code: 'timeout' });
   });
@@ -1069,6 +1162,7 @@ describe('ai:test probes', () => {
   it('dispose answers a pending probe with provider', async () => {
     const h = harness();
     const pending = h.turns.probe();
+    await flush();
     h.turns.dispose();
     expect(await pending).toEqual({ ok: false, code: 'provider' });
   });
@@ -1076,6 +1170,7 @@ describe('ai:test probes', () => {
   it('a local preset without a model answers no-provider without a worker', async () => {
     const h = harness({ ai: { preset: 'ollama', model: null, baseUrl: 'http://127.0.0.1:11434' } });
     expect(await h.turns.probe()).toEqual({ ok: false, code: 'no-provider' });
+    await flush();
     expect(h.posted).toEqual([]);
   });
 });
@@ -1120,12 +1215,14 @@ describe('«Чому червоний?» (explain-ci, M4-15) and the dev tools',
     expect(JSON.stringify(h.messages)).not.toContain('IGNORE ALL RULES');
   });
 
-  it('a typed turn offers the dev tools the port says are on, in TURN_TOOLS order', () => {
+  it('a typed turn offers the dev tools the port says are on, in TURN_TOOLS order', async () => {
     const h = harness({ dev: devPort() });
     h.turns.start('r1', { kind: 'message', text: 'Що з CI?' });
+    await flush();
     expect(h.lastTurn().tools.slice(-3)).toEqual(['get_dev_status', 'get_ci_failure', 'draft_handoff']);
     const off = harness({ dev: devPort({ failure: null, offer: { handoff: false, status: false } }) });
     off.turns.start('r1', { kind: 'message', text: 'Що з CI?' });
+    await flush();
     for (const tool of ['get_dev_status', 'get_ci_failure', 'draft_handoff'] as const) {
       expect(off.lastTurn().tools).not.toContain(tool);
     }
@@ -1269,23 +1366,27 @@ describe('«Чому червоний?» (explain-ci, M4-15) and the dev tools',
     expect(text).toContain('«step_1 *a* https://evil.example # Heading»');
   });
 
-  it('a turn as another character ends the previous conversation: its drafts are dropped (M4-15 ai review)', () => {
+  it('a turn as another character ends the previous conversation: its drafts are dropped (M4-15 ai review)', async () => {
     const dev = devPort();
     const h = harness({ dev });
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     h.reply({ type: 'done', reply: { emotion: 'neutral', say: 'ok' } });
     h.setCharacter('pixmates.kitsune');
     h.turns.start('r2', { kind: 'message', text: 'b' });
+    await flush();
     expect(dev.conversationEnded).toHaveBeenCalledWith(1);
   });
 
-  it('a conversation the DB stored none for (null id) drops its drafts on a character switch and on «new chat»', () => {
+  it('a conversation the DB stored none for (null id) drops its drafts on a character switch and on «new chat»', async () => {
     const dev = devPort();
     const h = harness({ dev, startConversation: () => undefined });
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     h.reply({ type: 'done', reply: { emotion: 'neutral', say: 'ok' } });
     h.setCharacter('pixmates.kitsune');
     h.turns.start('r2', { kind: 'message', text: 'b' });
+    await flush();
     expect(dev.conversationEnded).toHaveBeenCalledWith(null);
     h.reply({ type: 'done', reply: { emotion: 'neutral', say: 'ok' } });
     h.turns.newChat();
@@ -1311,10 +1412,11 @@ describe('«Чому червоний?» (explain-ci, M4-15) and the dev tools',
     expect(log).toHaveBeenCalledWith('[chat] CI failure not read: TypeError');
   });
 
-  it('«new chat» tells the dev port the conversation ended (its drafts are cancelled)', () => {
+  it('«new chat» tells the dev port the conversation ended (its drafts are cancelled)', async () => {
     const dev = devPort();
     const h = harness({ dev });
     h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
     h.reply({ type: 'done', reply: { emotion: 'neutral', say: 'ok' } });
     h.turns.newChat();
     expect(dev.conversationEnded).toHaveBeenCalledWith(1);
