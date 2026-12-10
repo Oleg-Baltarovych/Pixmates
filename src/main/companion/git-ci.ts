@@ -201,7 +201,7 @@ export function ciPollLine({ input, next }: CiPollTrace): string {
   const run = input.kind === 'run' ? String(input.row.id) : '-';
   const status = input.kind === 'run' ? input.row.status : input.kind === 'error' ? input.reason : '-';
   const conclusion = input.kind === 'run' ? (input.row.conclusion ?? '-') : '-';
-  return `[dev] ci poll ${input.kind} run=${run} ${status}/${conclusion} next=${next === null ? 'none' : String(next)}`;
+  return `[dev] ci poll ${input.kind} run=${run} ${status}/${conclusion} next=${next === null ? 'none' : String(Math.round(next))}`;
 }
 
 export interface GitCi extends RepoPicker {

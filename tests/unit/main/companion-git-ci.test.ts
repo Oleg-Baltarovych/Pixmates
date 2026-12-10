@@ -604,6 +604,15 @@ describe('watcher: dev diagnostic line', () => {
       expect(line).not.toMatch(/octo|work|repo|main/iu);
     }
   });
+
+  it('prints the next delay as whole ms (a float sum like 300000.00000000006 is rounded, M4-25)', () => {
+    expect(ciPollLine({ input: { kind: 'none', branch: 'main' }, next: 300_000.000_000_000_06 })).toBe(
+      '[dev] ci poll none run=- -/- next=300000',
+    );
+    expect(ciPollLine({ input: { kind: 'none', branch: 'main' }, next: null })).toBe(
+      '[dev] ci poll none run=- -/- next=none',
+    );
+  });
 });
 
 describe('watcher: cadence and presence', () => {
