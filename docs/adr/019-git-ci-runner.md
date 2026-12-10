@@ -1,6 +1,6 @@
 # 019. Git / CI awareness: a fixed-argv `git`/`gh` runner and a pure CI tracker
 
-- Status: Accepted (owner, 2026-12-04, D-50; M4 plan `docs/plans/2026-12-04-m4.md`)
+- Status: Accepted (owner, 2026-12-04, D-50; M4 plan `docs/plans/2026-12-04-m4.md`); §3 amended by D-59 (2026-12-10)
 - Date: 2026-12-04
 - Refines: ADR 006 («Optional: git state, last Actions run via `gh`»); D-24 («Why is CI red?» via `gh`).
 - SPEC: §6.4 (`get_dev_status`, `get_ci_failure`), §7, §10, §12 (M4)
@@ -122,3 +122,19 @@ ignored while a higher id was seen.
   computed module name passes it (code review is the backstop).
 - Any other tool running `git status` in such a folder (IDE git panel, shell prompt) has the same exposure: the guard
   protects only Pixmates' own git calls.
+
+## Amendment D-59 + M4-25 fixes (2026-12-10)
+Owner session M4-25 (plan § «M4-25 owner session results»). Commits 5bd0176, 3430c88, 1abcd03.
+- **§3 changed (D-59): asleep is no longer away.** Tracker presence `here | asleep | away`. Asleep (user idle) → polls
+  at `CI_POLL_IDLE_MS`, results kept, and `ci.red` wakes the character (`wakes: true`). Away = session locked · PC
+  suspended → no poll (a result landing while away is dropped). CI off → no poll.
+- **First look at a branch (finding 1).** Still a silent baseline, except a settled red whose run was created after the
+  tracker's last good look (any branch; the enable time before the first), ± `CI_RUN_CLOCK_SKEW_MS` 30 s; `run list`
+  `createdAt` → an age computed in main (core stays clock-free). Old reds at launch / enable / pick stay silent. The last
+  `CI_TOLD_REDS_MAX` 16 red run ids (told or baseline, any branch) are kept → no re-tell on branch switches.
+- **Known limit (accepted, tested):** a PC clock behind GitHub by more than the skew makes reds created within that lag
+  before the enable look new → told at launch / enable / pick.
+- **Poll loop:** the loop never loses its timer (every path re-arms); a poll stuck past `CI_POLL_STUCK_MS` is abandoned
+  by a watchdog and the loop goes on; a stuck / stale result is dropped cleanly. Dev builds log one `[dev] ci poll` line
+  per poll (`[dev] ci poll <kind> run=<id> <status>/<conclusion> next=<ms>`; dropped from production, `DEV_MARKERS`) — retest aid for finding 2 (later reds silent live, not
+  reproduced in tests).

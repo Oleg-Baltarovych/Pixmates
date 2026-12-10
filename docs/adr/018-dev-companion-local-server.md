@@ -141,3 +141,12 @@ the dev companion on after the first MCP call** (ADR 007 note); idle 280 unchang
 - `maskTokens` misses a token piece shorter than 24 characters (by design: shorter runs could match by chance; 24
   base64url chars = 144 bits) and a base64url run < 24 after `Bearer`.
 - Before M3, notices can appear over a fullscreen app (D-50 Q6).
+
+**M4-25 fixes (2026-12-10; commits 05f39d2, 666bf9a)**
+- A dev toggle's listener stop is bounded by `LOCAL_SERVER_CLOSE_MAX_MS` (as the quit is): an in-flight MCP call no
+  longer hangs the settings page after a toggle-off (finding 5).
+- The Node ↔ web-response bridge always settles, also when the response closed before it started listening.
+- Known gap (follow-up): a `get_handoff` whose response is lost after the take is consumed — the task is `taken` but
+  Claude Code never saw it.
+- Rotate / new port needs a manual re-add of the MCP line + hooks and a Claude Code restart (finding 3) → solved by
+  M4b (ADR 021).
