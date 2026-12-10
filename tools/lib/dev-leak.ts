@@ -56,6 +56,8 @@ export const DEV_MARKERS = [
   'capture-scenario',
   'capture-chat',
   'capture-settings',
+  // The CI watcher's dev diagnostic line (src/main/companion/git-ci.ts `trace`, M4-25).
+  '[dev] ci poll',
   // Exported names of src/main/dev/capture.ts.
   'captureStageForDev',
   'captureSwitchesForDev',

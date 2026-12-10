@@ -9,6 +9,7 @@ import {
   CI_NAME_MAX,
   CI_POLL_ACTIVE_MS,
   CI_POLL_IDLE_MS,
+  CI_POLL_STUCK_MS,
   DEV_REPO_CONFIRM_TTL_MS,
 } from '../../../src/content/dev.ts';
 import type { DevSignal } from '../../../src/core/dev/signals.ts';
@@ -24,7 +25,7 @@ import {
   type OutputOf,
   RUN_LIST_FIELDS,
 } from '../../../src/main/companion/exec.ts';
-import { createGitCi, failedNames, type GitCi, startGitCi } from '../../../src/main/companion/git-ci.ts';
+import { ciPollLine, createGitCi, failedNames, type GitCi, startGitCi } from '../../../src/main/companion/git-ci.ts';
 import type { RepoFs } from '../../../src/main/companion/repo-guard.ts';
 import { DEFAULT_SETTINGS, type Settings } from '../../../src/main/storage/settings.ts';
 
@@ -248,6 +249,7 @@ function rig(dev: Partial<Settings['dev']> = {}) {
   let clock = 1_000_000;
   const signals: DevSignal[] = [];
   const logs: string[] = [];
+  const devLogs: string[] = [];
   /** Runs inside the signal call (what the stage would do synchronously, e.g. the notice reading the names). */
   const during: { fn?: (signal: DevSignal) => void } = {};
   const ci: GitCi = createGitCi({
@@ -259,6 +261,7 @@ function rig(dev: Partial<Settings['dev']> = {}) {
       during.fn?.(signal);
     },
     log: (line) => logs.push(line),
+    devTrace: (trace) => devLogs.push(ciPollLine(trace)),
     schedule: timers.schedule,
     repoFs: repoFs.fs,
   });
@@ -275,6 +278,7 @@ function rig(dev: Partial<Settings['dev']> = {}) {
     timers,
     signals,
     logs,
+    devLogs,
     settings,
     poll,
     onSignal: (fn: (signal: DevSignal) => void) => {
@@ -470,6 +474,73 @@ describe('watcher: signals (driven by ciStep)', () => {
     await r.poll();
     await expect(r.ci.failure()).resolves.toMatchObject({ job: null, step: null });
     expect(r.logs).toEqual(['[companion] ci jobs invalid']);
+  });
+});
+
+describe('watcher: a poll or read that never ends (M4-25 live session, finding 2)', () => {
+  it('a failure read that never ends never blocks polling: the next red is still told', async () => {
+    const r = await watching();
+    r.fake.gate('gh-run-log');
+    r.fake.replies.set('gh-run-list', list(row(21, 'failure')));
+    await r.poll();
+    r.fake.replies.set('gh-run-list', list(row(22, 'failure')));
+    await r.poll();
+    expect(r.signals).toEqual([
+      { source: 'ci', kind: 'red', runId: 21 },
+      { source: 'ci', kind: 'red', runId: 22 },
+    ]);
+  });
+
+  it('a timer that fires while a poll runs is not lost: the loop stays armed', async () => {
+    const r = await watching();
+    const open = r.fake.gate('gh-run-list');
+    await r.poll();
+    r.ci.agent();
+    await r.poll();
+    expect(r.timers.delay()).not.toBeNull();
+    open();
+    await settle();
+    expect(r.timers.delay()).not.toBeNull();
+  });
+
+  it('a poll that never ends is abandoned after CI_POLL_STUCK_MS; its late result is dropped; polling goes on', async () => {
+    const r = await watching();
+    const open = r.fake.gate('gh-run-list');
+    r.fake.replies.set('gh-run-list', list(row(23, 'failure')));
+    await r.poll();
+    // Nothing else (no hook event) arms a timer: the watchdog must.
+    expect(r.timers.delay()).toBe(CI_POLL_STUCK_MS);
+    await r.poll();
+    expect(r.logs).toContain('[companion] ci poll stuck');
+    expect(r.ci.status().issue).toBe('timeout');
+    expect(r.timers.delay()).toBe(CI_POLL_IDLE_MS);
+    open();
+    await settle();
+    expect(r.signals).toEqual([]);
+    await r.poll();
+    expect(r.signals).toEqual([{ source: 'ci', kind: 'red', runId: 23 }]);
+    expect(r.ci.status().issue).toBeNull();
+  });
+});
+
+describe('watcher: dev diagnostic line', () => {
+  it('one fixed line per poll: kind, run id, status / conclusion, next delay; no slug, path or branch', async () => {
+    const r = rig(WATCHING);
+    r.ci.sync();
+    await r.poll();
+    r.fake.replies.set('gh-run-list', list(row(24, 'failure', { headBranch: 'main' })));
+    r.ci.agent();
+    await r.poll();
+    r.fake.replies.set('gh-run-list', fail('rate-limited'));
+    await r.poll();
+    expect(r.devLogs).toEqual([
+      `[dev] ci poll none run=- -/- next=${String(CI_POLL_IDLE_MS)}`,
+      `[dev] ci poll run run=24 completed/failure next=${String(CI_POLL_ACTIVE_MS)}`,
+      `[dev] ci poll error run=- rate-limited/- next=${String(CI_POLL_IDLE_MS)}`,
+    ]);
+    for (const line of r.devLogs) {
+      expect(line).not.toMatch(/octo|work|repo|main/iu);
+    }
   });
 });
 

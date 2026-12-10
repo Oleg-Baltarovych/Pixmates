@@ -6,7 +6,9 @@
 //   parses the row with zod and steps the tracker; its `ci` signals go to the stage like hook signals
 //   (`StageController.devEvent`). Claude Code hook signals reach the tracker as `agent` (active cadence). A restart
 //   on the repo polled last (CI toggled off and on) waits until `CI_POLL_ACTIVE_MS` after that poll's start (M4-24:
-//   no `gh` call per toggle); another repo is polled at once.
+//   no `gh` call per toggle); another repo is polled at once. While a poll runs the loop still holds a timer (M4-25
+//   live session): a watchdog armed at the poll's start, or a timer that fired meanwhile re-armed; a poll still running
+//   `CI_POLL_STUCK_MS` after its start is abandoned as an error `timeout` and its late result dropped.
 // - Failure reader: once per red run id, `gh run view --json jobs` (first failed job + step, `cleanName` ≤
 //   `CI_NAME_MAX`), then the red signal (so the notice can name them), then `--log-failed` through `ci-log-tail.ts` `ciLogTail`
 //   (ADR 019 §4). Kept in memory for that run only; a green, a repo / setting change or quit forgets it.
@@ -25,6 +27,7 @@ import {
   CI_JOBS_MAX,
   CI_NAME_MAX,
   CI_POLL_ACTIVE_MS,
+  CI_POLL_STUCK_MS,
   CI_RAW_TEXT_MAX,
   CI_STEPS_MAX,
   GIT_BRANCH_MAX,
@@ -170,6 +173,27 @@ export interface GitCiOptions {
   readonly repoFs?: RepoFs;
   /** After a poll or a `gh` check settled: `status()` may have changed (the settings' `dev:status`, M4-16). */
   readonly onChange?: () => void;
+  /** Each poll's outcome (dev build only: `wire.ts` passes it behind `import.meta.env.DEV`, logged as `ciPollLine`). */
+  readonly devTrace?: (trace: CiPollTrace) => void;
+}
+
+/** A poll's outcome for the dev diagnostic: no slug, path or branch. */
+export interface CiPollTrace {
+  readonly input: CiInput;
+  /** The timer's wait after it; null = none armed (off or away). */
+  readonly next: number | null;
+}
+
+/**
+ * The dev diagnostic line, `[dev] ci poll <kind> run=<id> <status>/<conclusion> next=<ms>` (an error's reason in the
+ * status slot). Used only inside `wire.ts`'s `import.meta.env.DEV` branch, so a production bundle drops it
+ * (`DEV_MARKERS`).
+ */
+export function ciPollLine({ input, next }: CiPollTrace): string {
+  const run = input.kind === 'run' ? String(input.row.id) : '-';
+  const status = input.kind === 'run' ? input.row.status : input.kind === 'error' ? input.reason : '-';
+  const conclusion = input.kind === 'run' ? (input.row.conclusion ?? '-') : '-';
+  return `[dev] ci poll ${input.kind} run=${run} ${status}/${conclusion} next=${next === null ? 'none' : String(next)}`;
 }
 
 export interface GitCi extends RepoPicker {
@@ -233,6 +257,7 @@ export function createGitCi({
   schedule = timerSchedule,
   repoFs = nodeRepoFs,
   onChange = () => undefined,
+  devTrace,
 }: GitCiOptions): GitCi {
   let state: CiState = CI_OFF;
   let cancel: (() => void) | null = null;
@@ -240,6 +265,8 @@ export function createGitCi({
   /** Bumped on every watcher restart: a poll or read that started before it is dropped. */
   let epoch = 0;
   let polling = false;
+  /** Bumped by every poll start and by abandoning a stuck poll: a poll whose number is stale drops its result. */
+  let pollSeq = 0;
   /** The repo and clock of the last poll's start: a restart on the same repo keeps the shortest cadence after it. */
   let lastPollStart: { readonly repo: Watched; readonly at: number } | null = null;
   let away = false;
@@ -255,10 +282,11 @@ export function createGitCi({
   const isClosed = (): boolean => closed;
   const isOn = (): boolean => state.kind === 'on';
 
-  const arm = (ms: number | null): void => {
+  /** The one timer, at `ms` (stretched to `CI_POLL_ACTIVE_MS` after the last poll start on the same repo); the wait. */
+  const arm = (ms: number | null): number | null => {
     cancel?.();
     cancel = null;
-    if (ms === null || closed) return;
+    if (ms === null || closed) return null;
     const last = lastPollStart;
     // Case-folded: Windows paths and GitHub slugs are case-insensitive, a re-spelled repo is the same repo (M4-24).
     const same =
@@ -270,13 +298,20 @@ export function createGitCi({
       cancel = null;
       void poll();
     }, wait);
+    return wait;
   };
 
-  const step = (input: CiInput): void => {
+  /** Steps the tracker; the timer's wait (null: none armed). */
+  const step = (input: CiInput): number | null => {
     const result = ciStep(state, input, now());
     state = result.state;
-    arm(result.pollInMs);
+    const next = arm(result.pollInMs);
     if (result.signal !== null) onSignal(result.signal);
+    return next;
+  };
+
+  const trace = (input: CiInput, next: number | null): void => {
+    devTrace?.({ input, next });
   };
 
   const noteGh = (code: ExecFailure | null): void => {
@@ -339,18 +374,28 @@ export function createGitCi({
 
   async function poll(): Promise<void> {
     const repo = watched;
-    if (polling || closed || state.kind === 'off' || repo === null) return;
+    if (closed || state.kind === 'off' || repo === null) return;
+    if (polling) {
+      busy();
+      return;
+    }
     polling = true;
-    lastPollStart = { repo, at: now() };
+    pollSeq += 1;
+    const seq = pollSeq;
+    const startedAt = now();
+    lastPollStart = { repo, at: startedAt };
     const at = epoch;
+    // The watchdog: a poll that never ends still leaves the loop a timer; its result re-arms as usual.
+    arm(CI_POLL_STUCK_MS);
     let input: CiInput;
     try {
       input = await pollOnce(repo);
     } catch {
       input = { kind: 'error', reason: 'failed' };
-    } finally {
-      polling = false;
     }
+    // Abandoned as stuck (`busy`): the tracker already took a `timeout` for it.
+    if (seq !== pollSeq) return;
+    polling = false;
     if (isClosed()) return;
     // A restart while this poll ran: its result belongs to the old tracker; the new one (whose first timer may have
     // found this poll still running) is re-armed as it stands (`enable` while on changes nothing).
@@ -360,7 +405,26 @@ export function createGitCi({
     }
     // The red run's failure belongs to its branch: a poll that reports another one forgets it.
     if ((input.kind === 'run' || input.kind === 'none') && held !== null && held.branch !== input.branch) held = null;
-    step(input);
+    trace(input, step(input));
+    onChange();
+  }
+
+  /**
+   * The timer fired while a poll runs: wait for it until `CI_POLL_STUCK_MS` after its start, then abandon it (an
+   * error `timeout`; its late result is dropped) so the loop goes on.
+   */
+  function busy(): void {
+    const startedAt = lastPollStart?.at ?? now();
+    const left = startedAt + CI_POLL_STUCK_MS - now();
+    if (left > 0) {
+      arm(left);
+      return;
+    }
+    pollSeq += 1;
+    polling = false;
+    log('[companion] ci poll stuck');
+    const input = failed('timeout');
+    trace(input, step(input));
     onChange();
   }
 

@@ -350,6 +350,11 @@ export const CI_POLL_ACTIVE_MS = 60 * SEC;
 export const CI_POLL_IDLE_MS = 5 * MIN;
 /** A Claude Code event within this window keeps the active cadence. */
 export const CI_ACTIVE_WINDOW_MS = 30 * MIN;
+/**
+ * A poll still running this long after its start is abandoned (an error `timeout`, its late result dropped): above
+ * its worst bounded case, four runner calls of `EXEC_TIMEOUT_MS` each plus the repo guard's file reads (M4-25).
+ */
+export const CI_POLL_STUCK_MS = 2 * MIN;
 
 // ---- Exec runner (ADR 019 §2) ----
 export const EXEC_TIMEOUT_MS = 15 * SEC;

@@ -2,7 +2,7 @@
 // validation, executables only from absolute PATH entries, the allow-listed env, spawn options, the git version gate,
 // timeouts that kill, bounded / tail / line-count stdout, stderr classification, and nothing from either stream in the
 // logs. The last block spawns the real git.exe (skipped where none is on PATH, e.g. Linux CI) against a temp repo.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn as nodeSpawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -641,6 +641,32 @@ describe('runner', () => {
     expect(await pending).toEqual({ ok: false, code: 'failed' });
     expect(await runner.run(ghAuthStatus())).toEqual({ ok: false, code: 'failed' });
     expect(calls).toHaveLength(1);
+  });
+});
+
+// ---- A real child (node itself, never gh) that exits while a grandchild keeps its stdout (M4-25 finding 2) ----
+describe('runner: a real child whose grandchild outlives it', () => {
+  it('settles with the child’s own output once it exits, long before the timeout', async () => {
+    // The child prints, starts an unref'd grandchild on the same stdout / stderr that writes 3 s later, and exits.
+    const child = [
+      "const { spawn } = require('node:child_process');",
+      "spawn(process.execPath, ['-e', 'setTimeout(() => process.stdout.write(\\'late\\\\n\\'), 3000)'],",
+      "  { stdio: ['ignore', 'inherit', 'inherit'] }).unref();",
+      'process.stdout.write(\'{"ok":1}\');',
+    ].join('\n');
+    const runner = createExecRunner({
+      env: { Path: 'C:\\gh', SystemRoot: process.env['SystemRoot'] },
+      cwd: 'C:\\Program Files\\Pixmates',
+      log: () => undefined,
+      isFile: (file) => file === 'C:\\gh\\gh.exe',
+      spawn: (_file, _args, options) =>
+        nodeSpawn(process.execPath, ['-e', child], { ...options, cwd: tmpdir(), stdio: [...options.stdio] }),
+    });
+    const started = performance.now();
+    const result = await runner.run(ghRunList(SLUG, BRANCH));
+    expect(result).toEqual({ ok: true, value: Buffer.from('{"ok":1}') });
+    expect(performance.now() - started).toBeLessThan(2_500);
+    runner.close();
   });
 });
 

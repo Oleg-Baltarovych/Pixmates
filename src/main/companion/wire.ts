@@ -31,7 +31,7 @@ import type { WindowManager } from '../windows/manager.ts';
 import { createDevEvents } from './dev-events.ts';
 import type { LastAgentEvent } from './dev-status.ts';
 import { createExecRunner } from './exec.ts';
-import { createGitCi, type GitCi, startGitCi } from './git-ci.ts';
+import { type CiPollTrace, ciPollLine, createGitCi, type GitCi, startGitCi } from './git-ci.ts';
 import { createHookSink } from './hook-signals.ts';
 import { createHookRoutes } from './hooks-route.ts';
 import { createCompanionServer } from './lifecycle.ts';
@@ -104,6 +104,14 @@ export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
           stage.devEvent(signal);
         },
         log,
+        // Dev build only: one `[dev] ci poll …` line per poll (M4-25); a production build drops it.
+        ...(import.meta.env.DEV
+          ? {
+              devTrace: (trace: CiPollTrace) => {
+                log(ciPollLine(trace));
+              },
+            }
+          : {}),
         onChange: () => {
           devSettings?.changed();
           // The CI card's chip follows the held failure (`chat:state.ciFailure`).
