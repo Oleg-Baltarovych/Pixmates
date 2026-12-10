@@ -624,9 +624,13 @@ function main(): void {
       });
       // `safeStorage` availability is async (M4-25): the store says `no-secrets` until it is known, so the chat's
       // «cannot chat» state is pushed again once it is (`chat` is assigned below, before this settles).
-      void secrets.ready.then(() => {
-        chat?.stateChanged();
-      });
+      void secrets.ready
+        .then(() => {
+          chat?.stateChanged();
+        })
+        .catch(() => {
+          log('[secrets] chat state not pushed after ready');
+        });
       /** `--perf-ai-load` / `--perf-ai-unload` only (M2-20, M2-28): times the bubble's first show. */
       let perfChat: PerfChatOpen | undefined;
       // Dev `--dev-handoff-seed` (D-50 Q7): a sample draft through the real draft store on each chat open. The

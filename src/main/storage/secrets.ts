@@ -32,9 +32,10 @@
 // decrypts with `decryptStringAsync`, so existing files need no migration step; a blob it flags `shouldReEncrypt`
 // (old key or security level) is re-encrypted in the background, only if it is still the stored one. Every write
 // (keys, token, «Reset keys», a re-encryption) runs through one promise queue: two writes never interleave, so an
-// encrypt awaited by one can never drop another's change. Availability is checked once at open (`ready`, which
-// also decrypts the stored dev token for the sync `storedDevToken` mask) and again before each encrypt / decrypt;
-// `state()` / `devTokenState()` read that cache (fail closed: `no-secrets` until `ready`).
+// encrypt awaited by one can never drop another's change. Availability is checked once at open (`ready`, also for a
+// locked file; it decrypts the stored dev token for the sync `storedDevToken` mask), after «Reset keys» and before
+// each encrypt / decrypt; `state()` / `devTokenState()` read that cache (fail closed: `no-secrets` until `ready`).
+// `getKey` answers `none` when a write replaced the blob during its decrypt (a turn never gets a cleared key).
 import { randomBytes } from 'node:crypto';
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
@@ -167,7 +168,8 @@ export interface SecretsStore {
   rotateDevToken(): Promise<DevTokenResult>;
   /**
    * The stored dev token if it is there and readable, else null; never makes one (M4-18: the clipboard mask). Sync
-   * for the prompt mask: the last token decrypted (at `ready`) or saved by this store.
+   * for the prompt mask: the last token decrypted (at `ready`) or saved by this store, whatever a later availability
+   * check says (masking needs no encryption).
    */
   storedDevToken(): string | null;
 }
@@ -308,13 +310,17 @@ export function openSecrets({ dir, log, safeStorage, renameSync: rename = rename
     return { kind: 'token', token: decrypted.plain };
   };
 
+  /** The write queue's last link (declared before `ready`, which may queue a re-encryption). */
+  let tail: Promise<unknown> = Promise.resolve();
+  // Availability is learnt even for a locked file: `state()` must say `available` there, and «Reset keys» starts from it.
   const ready: Promise<void> = (async () => {
-    if (locked !== undefined || !(await checkAvailable())) return;
+    const available = await checkAvailable();
+    if (locked !== undefined || !available) return;
     const stored = await readDevToken();
     cachedToken = stored.kind === 'token' ? stored.token : null;
   })().catch(() => undefined);
-
-  let tail: Promise<unknown> = ready;
+  // Every write waits for `ready` (and for anything queued while it ran).
+  tail = Promise.all([tail, ready]);
   /** Runs `run` after every earlier write has settled: one write at a time, in call order. */
   const serial = <T>(run: () => T | Promise<T>): Promise<T> => {
     const next = tail.then(run);
@@ -341,7 +347,7 @@ export function openSecrets({ dir, log, safeStorage, renameSync: rename = rename
           ? { ...entries, 'openai-compatible': { ...custom, blob: fresh } }
           : { ...entries, [entry]: fresh };
       if (save(next)) report(`${entry} re-encrypted`);
-    });
+    }).catch(() => undefined);
   }
 
   const devTokenState = (): DevTokenState => {
@@ -387,7 +393,8 @@ export function openSecrets({ dir, log, safeStorage, renameSync: rename = rename
         if (state !== 'available') return { ok: false, code: state };
         return createDevToken('rotated', false);
       }),
-    storedDevToken: () => (devTokenState() === 'available' ? cachedToken : null),
+    // Masking never needs encryption: a failed availability check must not drop the token out of the prompt mask.
+    storedDevToken: () => cachedToken,
     hasKey(preset, destination) {
       const slot = keySlotOf(preset);
       return slot !== null && blobFor(slot, destination) !== undefined;
@@ -398,6 +405,8 @@ export function openSecrets({ dir, log, safeStorage, renameSync: rename = rename
       if (slot === null || blob === undefined) return { kind: 'none' };
       if (!(await checkAvailable())) return { kind: 'no-secrets' };
       const decrypted = await decrypt(blob);
+      // A clear / set / reset landed during the decrypt: the old key is never handed to a turn.
+      if (blobFor(slot, destination) !== blob) return { kind: 'none' };
       if (decrypted === undefined) {
         if (!reported.has(slot)) report(`${slot} key cannot be decrypted: treated as no-secrets`);
         reported.add(slot);
@@ -448,7 +457,14 @@ export function openSecrets({ dir, log, safeStorage, renameSync: rename = rename
       });
     },
     locked: () => locked !== undefined,
-    reset: () => serial(resetNow),
+    // Availability is asked again after a reset (a locked file at open may have met a transient failure): the
+    // caller's `changed` then pushes the real state, nothing else re-checks while `no-secrets`.
+    reset: () =>
+      serial(async () => {
+        const result = resetNow();
+        await checkAvailable();
+        return result;
+      }),
   };
 
   /** «Reset keys», inside `serial`. */

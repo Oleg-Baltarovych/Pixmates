@@ -45,6 +45,8 @@ interface FakeSafeStorage extends SafeStorageLike {
   failEncrypt: boolean;
   failDecrypt: boolean;
   hold: boolean;
+  /** Parks every decrypt until `release()` (to overlap a read with a write). */
+  holdDecrypt: boolean;
   release(): void;
 }
 
@@ -55,6 +57,7 @@ function fakeSafeStorage(): FakeSafeStorage {
     failEncrypt: false,
     failDecrypt: false,
     hold: false,
+    holdDecrypt: false,
     release() {
       const run = parked;
       parked = [];
@@ -66,15 +69,14 @@ function fakeSafeStorage(): FakeSafeStorage {
       if (fake.failEncrypt) throw new Error(`encrypt failed for ${plain}`);
       return fakeCipher(CURRENT, plain);
     },
-    decryptStringAsync(blob: Buffer) {
+    async decryptStringAsync(blob: Buffer) {
+      if (fake.holdDecrypt) await new Promise<void>((resolve) => parked.push(resolve));
       const marker = blob.subarray(0, 5).toString('latin1');
       if (fake.failDecrypt || (marker !== CURRENT && marker !== LEGACY)) {
-        return Promise.reject(
-          new Error('Error while decrypting the ciphertext provided to safeStorage.decryptStringAsync.'),
-        );
+        throw new Error('Error while decrypting the ciphertext provided to safeStorage.decryptStringAsync.');
       }
       const result = Buffer.from(blob.subarray(5).map((b) => b ^ 0x5a)).toString('utf8');
-      return Promise.resolve({ shouldReEncrypt: marker === LEGACY, result });
+      return { shouldReEncrypt: marker === LEGACY, result };
     },
   };
   return fake;
@@ -772,5 +774,68 @@ describe('the async safeStorage API (M4-25 finding 4)', () => {
     const rotated = await secrets.rotateDevToken();
     expect(rotated.ok && old.ok && rotated.token !== old.token).toBe(true);
     expect(secrets.storedDevToken()).toBe(rotated.ok ? rotated.token : 'none');
+  });
+  it('a locked file still learns availability at ready (state available, not no-secrets)', async () => {
+    writeFileSync(file(), 'not json');
+    const { secrets } = await open();
+    expect(secrets.locked()).toBe(true);
+    expect(secrets.state()).toBe('available');
+  });
+
+  it('«Reset keys» of a locked file checks availability again: a transient failure at open does not stick', async () => {
+    writeFileSync(file(), 'not json');
+    safe.available = false;
+    const { secrets } = await open();
+    expect(secrets.state()).toBe('no-secrets');
+    safe.available = true;
+    expect(await secrets.reset()).toEqual({ ok: true });
+    expect(secrets.state()).toBe('available');
+    expect(secrets.devTokenState()).toBe('available');
+    expect(await secrets.setKey('haiku', KEY)).toEqual({ ok: true });
+  });
+
+  it.each([
+    ['clearKey', (s: Awaited<ReturnType<typeof open>>['secrets']) => s.clearKey('haiku')],
+    ['setKey', (s: Awaited<ReturnType<typeof open>>['secrets']) => s.setKey('haiku', OTHER_KEY)],
+    ['reset', (s: Awaited<ReturnType<typeof open>>['secrets']) => s.reset()],
+  ])('a %s during a getKey decrypt: the turn never gets the old key', async (_, write) => {
+    const { secrets } = await open();
+    expect(await secrets.setKey('haiku', KEY)).toEqual({ ok: true });
+    safe.holdDecrypt = true;
+    const reading = secrets.getKey('haiku');
+    expect((await write(secrets)).ok).toBe(true);
+    safe.holdDecrypt = false;
+    safe.release();
+    expect(await reading).not.toEqual({ kind: 'key', key: KEY });
+  });
+
+  it('a background re-encryption whose log throws is never an unhandled rejection', async () => {
+    writeFileSync(file(), JSON.stringify({ version: 3, keys: { anthropic: legacyBlobOf(KEY) } }));
+    const log = vi.fn<(message: string) => void>((line) => {
+      if (line.includes('re-encrypted')) throw new Error('log sink down');
+    });
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const secrets = openSecrets({ dir, log, safeStorage: safe });
+      await secrets.ready;
+      expect(await secrets.getKey('haiku')).toEqual({ kind: 'key', key: KEY });
+      await settle();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(log).toHaveBeenCalledWith('[secrets] secrets.json anthropic re-encrypted');
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
+  it('storedDevToken keeps masking the token when an availability check fails later', async () => {
+    writeFileSync(file(), JSON.stringify({ version: 3, keys: { anthropic: blobOf(KEY), devToken: blobOf(TOKEN) } }));
+    const { secrets } = await open();
+    expect(secrets.storedDevToken()).toBe(TOKEN);
+    safe.available = false;
+    expect(await secrets.getKey('haiku')).toEqual({ kind: 'no-secrets' });
+    expect(secrets.state()).toBe('no-secrets');
+    expect(secrets.storedDevToken()).toBe(TOKEN);
   });
 });
