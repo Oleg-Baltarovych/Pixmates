@@ -167,19 +167,43 @@ The order becomes **M1 → M2 → M4 → M-MCP → M3 → M5 → M6**:
 - **M4 moves before M3.** The Dev companion is the differentiator, and its reactions need only the M1 core priorities and anti-spam. Fullscreen-hide and quiet mode stay in M3, and they are a hard part of §14 before release.
 - **M-MCP is its own milestone, not folded into M4.** It is a different trust boundary (outbound and code execution, where M4 is inbound localhost). It needs its own security review and evals, and folding it in would make M4 too large to accept.
 
-## Proposed amendments (M-MCP plan, 2026-12-10; pending the owner with plan `docs/plans/2026-12-10-m-mcp.md`)
-- **§1 approval:** the gate is main (the worker proxies MCP calls like built-ins), not AI SDK `toolApproval` (ADR 022 §4).
-- **§2 stdio:** our own launcher `main/mcp-host/launch.ts` (second `child_process` user), not the SDK's
-  `StdioClientTransport` / `cross-spawn`; `.cmd`/`.bat` only via `cmd.exe /d /s /c` with a safe argument charset
-  (ADR 022 §3). OAuth stays step 2.
-- **§3 results:** the block is the existing `dataBlock('mcp', …)` with a `server="<namespace>"` attribute (as-built
-  M2 format), not a new `<tool_result … untrusted>` tag. Schemas: allow-listed JSON Schema keywords, nested
-  descriptions sanitised; `$ref`/`$defs` → «schema not supported» in v1. New caps: `argsMax`, `toolDefsMax`
-  (all offered defs per turn), `toolsListedMax` per server. A denied call repeated in the same turn is auto-denied.
-- **§4 lifecycle:** a lazy `mcp-host` utility process in a Job Object (`KILL_ON_JOB_CLOSE`, per-process memory limit)
-  replaces RSS sampling and per-PID tree kill (ADR 022 §1–2).
-- **§5 core:** `decideBriefCall` (brief: `ask` → silent `deny`); `planTurn` falls back to a built-in turn when the
-  budget cannot cover the MCP turn.
+## Proposed amendments (M-MCP plan, 2026-12-10, rev. 2 after the AI + security reviews; pending the owner with plan `docs/plans/2026-12-10-m-mcp.md`)
+- **§1 approval:** the gate is main (the worker proxies MCP calls like built-ins), not AI SDK `toolApproval` (ADR 022 §5).
+- **§2 stdio:** our own spawner `main/mcp-host/launch.ts` (second `child_process` user) runs only main's launch plan,
+  not the SDK's `StdioClientTransport` / `cross-spawn`; npm shims as `node.exe <entry.js>`, other `.cmd`/`.bat` via
+  `cmd.exe /d /v:off /s /c` verbatim with an ASCII-safe charset; execution-affecting env keys refused; the
+  confirmation is a **main-owned modal dialog**, the ack an HMAC over exe + args + cwd + env keys and values, never
+  sent over IPC; exe re-resolved per launch (ADR 022 §3–4). **HTTP:** `http:` only for the literal `127.0.0.1` /
+  `[::1]` (not `localhost`), never our own port; byte cap after decompression; server-push GET answered 405 locally.
+  OAuth stays step 2.
+- **§3 trust model:**
+  - **Descriptions are taint.** New `TaintSource` `{kind: 'mcp-defs', serverId}`, one per offered server from step 0:
+    it makes other servers' open-world `auto` tools ask and spares the same server's tools (plan Q10). A turn that
+    offers MCP tools therefore never offers `remember_fact`; its stored reply carries `history{serverId}`.
+  - **No `draft_handoff` with MCP text:** not offered (and `deny{tainted-handoff}`) when the taint holds `mcp-defs`,
+    `mcp-result` or `history`; `external` keeps D-50 Q5.
+  - **Names:** namespace `[a-z0-9]` (no `_`), tool part ASCII `[A-Za-z0-9_-]`, ≤ 64 total, else refused; case-
+    insensitive duplicates refused; main maps names through a table; the UI shows the user's server name, never
+    `serverInfo.name`.
+  - **Text channels:** descriptions, schema `title`/`description` and enum values go through one sanitiser
+    (`untrustedText`, the `dataBlock` pipeline); `examples`/`default` dropped; property keys and enum values that a
+    sanitiser would change → tool not supported; `$ref`/`$defs` not supported in v1.
+  - **Results:** `dataBlock('mcp', text, {source: namespace})` — a **new** optional `source` attribute (today
+    `dataBlock(kind, text)` has none), replacing the planned `<tool_result … untrusted>` tag. `isError` text is
+    wrapped the same way; transport errors become fixed text.
+  - **Calls:** one repeat rule — a tool whose call ended in anything but a result (denied, expired, too large,
+    timeout, error) is not called again in the turn, whatever the args; after 2 denials no further `ask` in the turn.
+    The card shows top-level keys + sizes and flags mixed-script words; the args text shown is the value sent. MCP
+    turns get their own timeout (`turnTimeoutMs`), each call capped by the time left. New caps: `argsMax`,
+    `toolDefsMax`, `toolsListedMax`.
+  - **Max steps:** the «brief needs list → detail across two servers» basis is withdrawn — cross-server chaining always
+    asks under the taint rule. The brief runs one turn per server (step cap 3).
+- **§4 lifecycle:** a lazy `mcp-host` utility process in a Job Object (`KILL_ON_JOB_CLOSE`, committed-memory and
+  active-process limits, no breakaway) replaces RSS sampling and per-PID tree kill; the Job is lifecycle, not
+  containment (ADR 022 §1–2).
+- **§5 core:** `TaintSource` + `mcp-defs`; `DenyReason` + `tainted-handoff`; `decideBriefCall` = `decideToolCall`
+  then `ask` → silent `deny` (taint applied); `turnEstimate` counts offered defs and `turnResultsMax`; `planTurn`
+  falls back to a built-in turn when the budget cannot cover the MCP turn.
 
 ## Candidate "wow" features (not scope; owner picks)
 Ranked by value/effort. Each fits §0 and §10: read tools, in-app actions, everything opt-in.
