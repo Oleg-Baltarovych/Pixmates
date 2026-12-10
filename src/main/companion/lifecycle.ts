@@ -5,7 +5,8 @@
 // copied again either way). The token comes from `secrets.ts`; without `safeStorage` (or with a locked secrets file)
 // the listener never starts (`no-secrets`).
 // Calls are serialized, so a toggle during a start never leaves two listeners. M4-16 drives it from the settings IPC.
-import type { LocalServerLimits } from '../../content/dev.ts';
+import { LOCAL_SERVER_CLOSE_MAX_MS, type LocalServerLimits } from '../../content/dev.ts';
+import { settledWithin } from '../app/lifecycle.ts';
 import type { SecretsStore } from '../storage/secrets.ts';
 import type { SettingsStore } from '../storage/settings.ts';
 import { type HookRoute, type LocalServer, startLocalServer, type WebRoute } from './server.ts';
@@ -85,11 +86,19 @@ export function createCompanionServer({
     return next;
   };
 
+  /**
+   * Bounded (M4-25 finding 5): the listener stops accepting at once, but its `close` also waits for in-flight handlers;
+   * one that never settles must not hold the serialized queue (every later toggle, «new port», the quit) or leave the
+   * status claiming a listener that is gone. Past the bound the handler is left to end on its own.
+   */
   const stop = async (): Promise<void> => {
     const running = server;
     server = undefined;
     token = null;
-    await running?.close();
+    if (running === undefined) return;
+    if ((await settledWithin(running.close(), LOCAL_SERVER_CLOSE_MAX_MS)) === 'timed-out') {
+      log('[companion] close timed out');
+    }
   };
 
   const setPort = (port: number | null): void => {

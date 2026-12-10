@@ -4,13 +4,13 @@
 // token applies at once; close on quit.
 import { createServer, type Server } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { LOCAL_SERVER } from '../../../src/content/dev.ts';
+import { LOCAL_SERVER, LOCAL_SERVER_CLOSE_MAX_MS } from '../../../src/content/dev.ts';
 import { createHookRoutes } from '../../../src/main/companion/hooks-route.ts';
 import { type CompanionServer, createCompanionServer } from '../../../src/main/companion/lifecycle.ts';
 import { mcpRoute } from '../../../src/main/companion/mcp-route.ts';
 import type { DevTokenResult } from '../../../src/main/storage/secrets.ts';
 import { DEFAULT_SETTINGS, type Settings } from '../../../src/main/storage/settings.ts';
-import { goodHeaders, mcpDeps, type Outcome, raw, TEST_TOKEN } from './companion-client.ts';
+import { goodHeaders, mcpDeps, type Outcome, raw, settlesWithin, TEST_TOKEN } from './companion-client.ts';
 
 const OTHER_TOKEN = 'b'.repeat(43);
 
@@ -283,6 +283,52 @@ describe('companion lifecycle', () => {
     await companion.sync();
     expect(companion.configEpoch()).toBe(1);
   });
+
+  // M4-25 finding 5: a close that never settled held the serialized queue, so the toggle's `dev:set` (and every later
+  // one) never answered while nothing listened any more. The toggle's stop is bounded and the status follows the toggle.
+  it(
+    'a toggle off settles within LOCAL_SERVER_CLOSE_MAX_MS while an MCP call never settles; later toggles still apply',
+    async () => {
+      let entered = (): void => undefined;
+      const inside = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      const stuck = createCompanionServer({
+        settings: fakeSettings,
+        secrets: fakeSecrets,
+        hookRoutes: createHookRoutes(() => undefined),
+        mcpRoute: {
+          ...mcpRoute(mcpDeps()),
+          handle: () => {
+            entered();
+            return new Promise<Response>(() => undefined);
+          },
+        },
+        limits: LOCAL_SERVER,
+        now: () => 0,
+        log: (line) => logs.push(line),
+      });
+      try {
+        enable({ hooks: true, mcp: true });
+        const port = portOf(await stuck.sync());
+        void mcp(port);
+        await inside;
+        enable({ hooks: false, mcp: false });
+        expect(await settlesWithin(stuck.sync(), LOCAL_SERVER_CLOSE_MAX_MS + 1_000)).toBe(true);
+        expect(stuck.status()).toEqual({ kind: 'off' });
+        expect(stuck.config()).toBeNull();
+        expect(logs).toContain('[companion] close timed out');
+        expect(await hook(port)).toEqual({ closed: true });
+        enable({ hooks: true });
+        expect(await settlesWithin(stuck.sync(), 1_000)).toBe(true);
+        expect(stuck.status()).toEqual({ kind: 'listening', port });
+        expect(await hook(port)).toEqual({ status: 204, body: '' });
+      } finally {
+        await settlesWithin(stuck.close(), LOCAL_SERVER_CLOSE_MAX_MS + 1_000);
+      }
+    },
+    (LOCAL_SERVER_CLOSE_MAX_MS + 1_000) * 3,
+  );
 
   it('close stops the listener and later syncs stay off', async () => {
     enable({ hooks: true });

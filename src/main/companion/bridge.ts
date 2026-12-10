@@ -3,8 +3,6 @@
 // `bodyMax`, M4-09), so the SDK never reads past our cap; the response body is piped through as it comes, because the
 // SDK answers 2025-era clients with a short SSE stream (one event, then close; M4-00), not a JSON body.
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 
 /**
  * Credentials the listener already checked; the SDK never needs them, so they stay in the listener (the Bearer token
@@ -44,8 +42,11 @@ export function toWebRequest(
 }
 
 /**
- * Writes a web `Response` to a Node response: status, headers, then the body streamed to the end. A client that goes
- * away mid-stream cancels the source (`pipeline`); that is not an error worth reporting, so it resolves either way.
+ * Writes a web `Response` to a Node response: status, headers, then the body streamed to the end. A response that
+ * closes first (the client went away, or the listener's `close` dropped the socket) cancels the body's reader, which
+ * also ends a read still pending, so this always settles; that is not an error worth reporting.
+ * Not `pipeline(Readable.from(body), res)`: its teardown waits for the pending read, so with a body that had nothing
+ * more to send it never settled and held the listener's `close` (M4-25 finding 5).
  */
 export async function sendWebResponse(res: ServerResponse, response: Response): Promise<void> {
   res.statusCode = response.status;
@@ -56,10 +57,33 @@ export async function sendWebResponse(res: ServerResponse, response: Response): 
     res.end();
     return;
   }
+  const reader: ReadableStreamDefaultReader<Uint8Array> = response.body.getReader();
+  const onClose = (): void => {
+    reader.cancel().catch(() => undefined);
+  };
+  res.once('close', onClose);
   try {
-    await pipeline(Readable.from(response.body), res);
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done || res.destroyed) break;
+      if (!res.write(value)) await drained(res);
+    }
+    if (!res.destroyed) res.end();
   } catch {
-    // The peer closed the connection before the end of the stream; nothing is left to answer.
+    // The source failed mid-stream; nothing is left to answer.
     res.destroy();
+  } finally {
+    res.off('close', onClose);
   }
+}
+
+/** Resolves on `drain`, or on `close` (the reader is cancelled then, so the next read ends). */
+function drained(res: ServerResponse): Promise<void> {
+  return new Promise((resolve) => {
+    const done = (): void => {
+      res.off('drain', done).off('close', done);
+      resolve();
+    };
+    res.once('drain', done).once('close', done);
+  });
 }

@@ -674,6 +674,54 @@ describe('listener (M4-01 review)', () => {
     expect(finished).toBe(true);
   });
 
+  // M4-25 finding 5: `pipeline(Readable.from(body), res)` never settled once the socket was gone while the body still
+  // had a read pending, so `close()` (and every toggle queued behind it) hung with the listener already closed.
+  it('close settles while a web response body is still streaming, and cancels that body', async () => {
+    let cancelled = false;
+    const route: WebRoute = {
+      ...probeRoute().route,
+      handle: () =>
+        Promise.resolve(
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode('event: message\n\n'));
+              },
+              cancel() {
+                cancelled = true;
+              },
+            }),
+            { headers: { 'Content-Type': 'text/event-stream' } },
+          ),
+        ),
+    };
+    const server = await startLocalServer({
+      port: 0,
+      token: () => TEST_TOKEN,
+      routes: () => [route],
+      limits: LOCAL_SERVER,
+      now: () => clock,
+      log: () => undefined,
+    });
+    const { port } = server;
+    const started = new Promise<void>((resolve) => {
+      void import('node:http').then(({ request }) => {
+        const req = request({ host: '127.0.0.1', port, method: 'POST', path: '/x', headers: goodHeaders(port) });
+        req.on('error', () => undefined);
+        req.on('response', (res) => {
+          res.once('data', () => {
+            resolve();
+          });
+          res.on('error', () => undefined);
+        });
+        req.end('{}');
+      });
+    });
+    await started;
+    expect(await settlesWithin(server.close(), 1_000)).toBe(true);
+    expect(cancelled).toBe(true);
+  });
+
   it('answers a route that throws synchronously with an empty 500 and keeps serving', async () => {
     let calls = 0;
     const route: WebRoute = {
