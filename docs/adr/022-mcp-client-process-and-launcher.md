@@ -1,7 +1,7 @@
 # 022. MCP client process and stdio launcher: a lazy `mcp-host` utility process in a Job Object, own launcher, main-owned launch consent
 
-- Status: Proposed (architect, 2026-12-10; rev. 2 after the AI and security design reviews; plan
-  `docs/plans/2026-12-10-m-mcp.md`)
+- Status: Accepted (D-58, owner 2026-12-10; proposed by architect 2026-12-10, rev. 2 after the AI and security
+  design reviews; plan `docs/plans/2026-12-10-m-mcp.md`)
 - Date: 2026-12-10
 - Amends: ADR 013 §1 (approval mechanism), §2 (stdio spawn path, launch confirmation), §4 (lifecycle, RSS cap);
   ADR 017 follow-up («MCP attaches to the worker lifecycle»); ADR 019 §2 / `rules/security.md` «Processes» (a second
@@ -92,4 +92,5 @@ ADR 013 (D-24) accepted stdio and Streamable HTTP servers but left open where th
   custom transport to maintain across SDK pins; some valid configs are refused (non-ASCII args, `%` in args,
   execution-affecting env keys); a native dialog, not the styled settings UI, for consent.
 - Follow-ups: MM-00 spike confirms nested Job + `ACTIVE_PROCESS`, the npm shim layout and the synthetic 405; owner
-  approves the `rules/security.md` «Processes» wording (plan «Rule proposals»); status → Accepted with the plan.
+  approves the `rules/security.md` «Processes» wording (plan «Rule proposals»; still pending after D-58); status
+  Accepted with the plan (D-58).

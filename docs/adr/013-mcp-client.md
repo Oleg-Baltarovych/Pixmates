@@ -1,6 +1,6 @@
 # 013. MCP client: user-connected tools for the in-character agent
 
-- Status: Accepted (owner, 2026-11-28)
+- Status: Accepted (owner, 2026-11-28); M-MCP amendments accepted (D-58, owner 2026-12-10)
 - Date: 2026-11-28
 - Owner decision: D-24 (`docs/SPEC-REVIEW.md`); amended 2026-12-01 by D-43 (tool-call policy tightening after the M2-05 review: §3 taint rule, hints, limits; §5 signature)
 - SPEC: §1, §2, §6.4, §6.8 (new), §9, §10, §11, §12 (milestone M-MCP), §13, §14
@@ -167,7 +167,7 @@ The order becomes **M1 → M2 → M4 → M-MCP → M3 → M5 → M6**:
 - **M4 moves before M3.** The Dev companion is the differentiator, and its reactions need only the M1 core priorities and anti-spam. Fullscreen-hide and quiet mode stay in M3, and they are a hard part of §14 before release.
 - **M-MCP is its own milestone, not folded into M4.** It is a different trust boundary (outbound and code execution, where M4 is inbound localhost). It needs its own security review and evals, and folding it in would make M4 too large to accept.
 
-## Proposed amendments (M-MCP plan, 2026-12-10, rev. 2 after the AI + security reviews; pending the owner with plan `docs/plans/2026-12-10-m-mcp.md`)
+## Proposed amendments (M-MCP plan, 2026-12-10, rev. 2 after the AI + security reviews; accepted by the owner with plan `docs/plans/2026-12-10-m-mcp.md`, D-58)
 - **§1 approval:** the gate is main (the worker proxies MCP calls like built-ins), not AI SDK `toolApproval` (ADR 022 §5).
 - **§2 stdio:** our own spawner `main/mcp-host/launch.ts` (second `child_process` user) runs only main's launch plan,
   not the SDK's `StdioClientTransport` / `cross-spawn`; npm shims as `node.exe <entry.js>`, other `.cmd`/`.bat` via
@@ -245,4 +245,4 @@ Ranked by value/effort. Each fits §0 and §10: read tools, in-app actions, ever
   - the owner approves the CLAUDE.md wording (§6);
   - update `.claude/rules/` for `src/main/ai/mcp/`;
   - `electron-security-reviewer` and `ai-reviewer` review the M-MCP plan;
-  - set this ADR to Accepted after the owner's OK.
+  - set this ADR to Accepted after the owner's OK (done 2026-11-28; M-MCP amendments accepted D-58).
