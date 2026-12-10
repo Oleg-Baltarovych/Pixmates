@@ -217,10 +217,21 @@ export const disclosureNeeded = (view: ChatView): string | undefined =>
 /**
  * The CI card's «Чому червоний?» (`explain-ci`) can be pressed: no turn runs, main's state has come, and no disclosure
  * waits. Unlike `canSend` a disabled chat allows it: main answers it with the CI template without a provider (M4-25
- * finding 6). With a provider on, the ack still comes first, as for every request that may call it.
+ * finding 6). A provider whose disclosure is not acknowledged yet blocks it like any other request: this turn may
+ * send the CI log to that provider, so the ack comes first.
  */
 export const canSendCi = (view: ChatView): boolean =>
   view.info !== undefined && disclosureNeeded(view) === undefined && runningTurn(view) === undefined;
+
+/** Whether `chip` can be pressed now: the CI chip by `canSendCi`, every other chip by `canSend`. */
+export const canSendChip = (view: ChatView, chip: ChatChip): boolean =>
+  chip === 'explain-ci' ? canSendCi(view) : canSend(view);
+
+/**
+ * The CI chip will get a template answer, no AI: the chat is disabled (no provider, no key, unreadable keys), so the
+ * card says so beside the chip. A budget spent today is only found once the turn is planned, so it is not shown here.
+ */
+export const ciChipTemplate = (view: ChatView): boolean => view.info?.status.kind === 'disabled';
 
 /** The disclosure shown carries the dev line (a dev feature is on: `chat.disclosure.dev`). */
 export const disclosureDev = (view: ChatView): boolean =>

@@ -754,6 +754,27 @@ describe('chat bubble: tool trace', () => {
   });
 });
 
+describe('chat store: chips in a disabled chat (M4-25 finding 6)', () => {
+  it('chip(explain-ci) reaches main; any other chip is not sent', async () => {
+    const fake = fakeApi(makeState({ ciFailure: true, status: { kind: 'disabled', reason: 'no-provider' } }));
+    const chat = createChat({
+      api: fake.api,
+      newId: () => 'r1',
+      schedule: (f) => {
+        f();
+      },
+    });
+    const off = chat.actions.connect();
+    await Promise.resolve();
+    chat.actions.chip('slow');
+    chat.actions.chip('explain-clipboard');
+    expect(fake.named('chip')).toEqual([]);
+    chat.actions.chip('explain-ci');
+    expect(fake.named('chip')).toEqual([['chip', 'r1', 'explain-ci']]);
+    off();
+  });
+});
+
 describe('chat store: stream batching', () => {
   it('applies stream messages once per frame, and a state push first applies what is queued', async () => {
     const fake = fakeApi();
@@ -958,17 +979,70 @@ describe('chat bubble: notice cards (M4-18)', () => {
     h.pushNotice(CI('a', 'CI'));
     const chip = screen.getByRole('button', { name: t('chat.chip.explainCi') });
     expect(chip.getAttribute('aria-disabled')).toBeNull();
-    for (const other of within(screen.getByRole('group', { name: 'Швидкі питання' })).getAllByRole('button'))
+    for (const other of within(screen.getByRole('group', { name: 'Швидкі питання' })).getAllByRole('button')) {
       expect(other.getAttribute('aria-disabled')).toBe('true');
+      await h.user.click(other);
+    }
+    expect(h.named('chip')).toEqual([]);
     await h.user.click(chip);
     expect(h.named('chip')).toEqual([['chip', expect.any(String), 'explain-ci']]);
-    // Main's template answer shows in the log of the disabled chat.
+  });
+
+  it('in a disabled chat the CI chip says it answers without AI (described by, its name unchanged)', async () => {
+    const h = await setup(makeState({ ciFailure: true, status: { kind: 'disabled', reason: 'no-secrets' } }));
+    h.pushNotice(CI('a', 'CI'));
+    const chip = screen.getByRole('button', { name: t('chat.chip.explainCi') });
+    const hint = screen.getByText(t('chat.chip.explainCiTemplate'));
+    const describedBy = chip.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(hint.id).toBe(describedBy);
+    expect(chip.textContent).toBe(t('chat.chip.explainCi'));
+  });
+
+  it('an enabled chat shows no «no AI» hint on the CI chip', async () => {
+    const h = await setup(makeState({ ciFailure: true }));
+    h.pushNotice(CI('a', 'CI'));
+    expect(screen.queryByText(t('chat.chip.explainCiTemplate'))).toBeNull();
+    const chip = screen.getByRole('button', { name: t('chat.chip.explainCi') });
+    expect(chip.getAttribute('aria-describedby')).toBeNull();
+  });
+
+  it.each([
+    ['no-provider', 'chat.end.no-provider'],
+    ['no-secrets', 'chat.end.no-secrets'],
+    ['budget', 'chat.end.budget'],
+  ] as const)('the ciRed template ending %s: the say, its end line and «Settings», no retry', async (code, label) => {
+    const h = await setup(makeState({ ciFailure: true, status: { kind: 'disabled', reason: 'no-provider' } }));
+    h.pushNotice(CI('a', 'CI'));
+    await h.user.click(screen.getByRole('button', { name: t('chat.chip.explainCi') }));
     const id = String(h.named('chip')[0]?.[1]);
     h.pushStream(
       { requestId: id, kind: 'start' },
-      { requestId: id, kind: 'error', code: 'no-provider', say: 'Впав «check».', retryAfterS: null },
+      { requestId: id, kind: 'error', code, say: 'Впав «check».', retryAfterS: null },
     );
     expect(within(log()).getByText('Впав «check».')).toBeTruthy();
+    const end = within(log()).getByText(t(label)).parentElement as HTMLElement;
+    expect(
+      within(end)
+        .getAllByRole('button')
+        .map((b) => b.textContent),
+    ).toEqual([t('chat.openSettings')]);
+    // The chip is free again (no turn runs): pressing it asks main again, nothing replays on its own.
+    expect(h.named('chip')).toHaveLength(1);
+  });
+
+  it('the ciNone template is a plain answer: no end line, no buttons', async () => {
+    const h = await setup(makeState({ ciFailure: true, status: { kind: 'disabled', reason: 'no-provider' } }));
+    h.pushNotice(CI('a', 'CI'));
+    await h.user.click(screen.getByRole('button', { name: t('chat.chip.explainCi') }));
+    const id = String(h.named('chip')[0]?.[1]);
+    h.pushStream(
+      { requestId: id, kind: 'start' },
+      { requestId: id, kind: 'done', messageId: null, say: t('line.maid.ciNone'), emotion: 'neutral', action: null },
+    );
+    const answer = within(log()).getByText(t('line.maid.ciNone'));
+    expect(answer).toBeTruthy();
+    expect(within(log()).queryByRole('button', { name: t('chat.openSettings') })).toBeNull();
   });
 
   it('the chip shows only while main holds the failure (a green run or a restart clears it, M4-24)', async () => {

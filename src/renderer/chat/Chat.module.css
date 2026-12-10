@@ -866,6 +866,13 @@ ol.list {
   margin: var(--sp-2) 0 0 2px;
 }
 
+.devNoticeChipHint {
+  margin: var(--sp-1) 0 0 2px;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
 .devNoticeLine {
   margin: 0;
   font-style: italic;

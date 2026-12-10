@@ -19,7 +19,17 @@
 // window without focus) the newest card alone under the header (`NoticeView`: fitted to the card, line-clamped past the
 // cap), plain text (an agent's words are a quote tagged «Claude Code», never Markdown), and every hover / focus change
 // reported to main (`holdNotice`), which keeps the bubble while it is held. Nothing takes focus in notice mode.
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import {
+  memo,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { useStore } from 'zustand';
 import { USER_MESSAGE_MAX } from '../../content/ai.ts';
 import { HANDOFF_BODY_MAX, HANDOFF_TITLE_MAX } from '../../content/dev.ts';
@@ -41,6 +51,7 @@ import type { Chat, ChatActions } from './store.ts';
 import {
   canSend,
   canSendCi,
+  ciChipTemplate,
   disclosureDev,
   disclosureNeeded,
   heldForDisclosure,
@@ -214,6 +225,8 @@ function noticeSource(notice: ChatNotice, speaker: string, t: Translate): string
 /** The CI card's «Чому червоний?»: a busy chip (`aria-disabled` while nothing can be sent, like the chip row). */
 export interface CiChip {
   readonly sendable: boolean;
+  /** No AI will answer (a disabled chat): a hint beside the chip says it is a template (`ciChipTemplate`). */
+  readonly template: boolean;
   readonly onPress: () => void;
 }
 
@@ -245,6 +258,7 @@ function DevNoticeCard({
   t: Translate;
 }) {
   const fit = fitProps(clamp);
+  const hintId = useId();
   const clamped = clamp === undefined ? undefined : styles.clamped;
   const tone =
     notice.kind === 'ci-red' || (notice.kind === 'notify' && notice.level !== 'info')
@@ -271,16 +285,24 @@ function DevNoticeCard({
             {ciFactsText(t, notice)}
           </p>
           {ciChip === undefined ? null : (
-            <button
-              type="button"
-              className={cx(styles.chip, styles.devNoticeChip)}
-              aria-disabled={ciChip.sendable ? undefined : true}
-              onClick={() => {
-                if (ciChip.sendable) ciChip.onPress();
-              }}
-            >
-              {t('chat.chip.explainCi')}
-            </button>
+            <>
+              <button
+                type="button"
+                className={cx(styles.chip, styles.devNoticeChip)}
+                aria-disabled={ciChip.sendable ? undefined : true}
+                aria-describedby={ciChip.template ? hintId : undefined}
+                onClick={() => {
+                  if (ciChip.sendable) ciChip.onPress();
+                }}
+              >
+                {t('chat.chip.explainCi')}
+              </button>
+              {ciChip.template ? (
+                <p id={hintId} className={styles.devNoticeChipHint}>
+                  {t('chat.chip.explainCiTemplate')}
+                </p>
+              ) : null}
+            </>
           )}
         </>
       ) : null}
@@ -784,6 +806,7 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
   const draft = useStore(store, (v) => v.draft);
   const sendable = useStore(store, canSend);
   const ciSendable = useStore(store, canSendCi);
+  const ciTemplate = useStore(store, ciChipTemplate);
   const running = useStore(store, runningTurn);
   const destination = useStore(store, disclosureNeeded);
   const disclosesDev = useStore(store, disclosureDev);
@@ -1070,6 +1093,7 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
                         entry.notice.id === latestCi
                           ? {
                               sendable: ciSendable,
+                              template: ciTemplate,
                               onPress: () => {
                                 actions.chip('explain-ci');
                               },

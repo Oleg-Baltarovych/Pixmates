@@ -3,7 +3,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   canSend,
+  canSendChip,
   canSendCi,
+  ciChipTemplate,
   emptyView,
   heldForDisclosure,
   reduce,
@@ -206,6 +208,28 @@ describe('chat view: the CI chip (M4-25 finding 6)', () => {
   it('waits for the disclosure ack when a provider is on (the turn may call it), and for main’s first state', () => {
     expect(canSendCi(run([{ type: 'state', state: needed }]))).toBe(false);
     expect(canSendCi(emptyView())).toBe(false);
+  });
+
+  it('canSendChip: the CI chip follows canSendCi, every other chip canSend', () => {
+    const disabled = run([{ type: 'state', state: state({ status: { kind: 'disabled', reason: 'no-provider' } }) }]);
+    expect(canSendChip(disabled, 'explain-ci')).toBe(true);
+    for (const chip of ['slow', 'disk', 'explain-clipboard'] as const) {
+      expect(canSendChip(disabled, chip), chip).toBe(false);
+      expect(canSendChip(run([ready]), chip), chip).toBe(true);
+    }
+    expect(canSendChip(run([{ type: 'state', state: needed }]), 'explain-ci')).toBe(false);
+  });
+
+  it('ciChipTemplate: a disabled chat answers the CI chip with a template (no AI); an enabled one may call it', () => {
+    for (const reason of ['no-provider', 'no-key', 'no-secrets'] as const) {
+      expect(
+        ciChipTemplate(run([{ type: 'state', state: state({ status: { kind: 'disabled', reason } }) }])),
+        reason,
+      ).toBe(true);
+    }
+    expect(ciChipTemplate(run([ready]))).toBe(false);
+    expect(ciChipTemplate(run([{ type: 'state', state: needed }]))).toBe(false);
+    expect(ciChipTemplate(emptyView())).toBe(false);
   });
 
   it('is busy while any turn runs, in a disabled chat too', () => {
