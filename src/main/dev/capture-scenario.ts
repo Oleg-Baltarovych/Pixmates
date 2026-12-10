@@ -499,7 +499,7 @@ const devScript: Script = async (run, deps) => {
   await run.shot('start');
   // Each on its own fresh session slot, so no slot cooldown hides one (the rows differ, so no global floor does). The
   // first, a fact-only hook, greets its new session (M4-25 finding 7); the greeting's global cooldown then keeps the
-  // later first sightings to their own reactions (the others outrank it anyway).
+  // later first sightings to their own reactions (no wave queued behind them).
   const agent = (
     kind: 'needs-you' | 'done' | 'failed' | 'helpers-start' | 'helpers-stop',
     slot: string,

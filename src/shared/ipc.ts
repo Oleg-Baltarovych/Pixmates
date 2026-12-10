@@ -101,7 +101,7 @@ export const LIMITS = {
 export const LIMITS_DEV = {
   repoPathMax: 1_024,
   repoSlugMax: 140,
-  /** A masked snippet: the hooks block for 9 events is ≈ 2.5 KB. */
+  /** A masked snippet: the hooks block for 8 events is ≈ 2.2 KB. */
   snippetMax: 8_192,
 } as const;
 

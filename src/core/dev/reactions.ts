@@ -247,33 +247,52 @@ function show(state: CoreState, reacting: Reacting, now: number): StepResult {
   return { state: { ...state, dev: enqueueDev(state.dev, reacting, now) }, effects: NOTHING };
 }
 
-/**
- * The session start an agent signal implies (M4-25 finding 7): Claude Code runs no http `SessionStart` hook, so the
- * first sighting of a slot (new, or pruned / evicted / ended before) by any signal but `session-start` itself or
- * `session-end` is the session's start — unless the signal's own reaction outranks the greeting (needs-you 90,
- * done / failed 65 over 50), which then plays alone. A fact-only signal (no row) never outranks it. The greeting is
- * the `agent.session-start` row with its own rules (global cooldown, never wakes a sleeper), so restarts and rotating
- * slots cannot spam it.
- */
-function impliedStart(dev: DevState, signal: DevSignal, now: number): DevSignal | null {
-  if (signal.source !== 'agent' || signal.kind === 'session-start' || signal.kind === 'session-end') return null;
-  const seen = dev.slots.some((slot) => slot.id === signal.slot && runsAt(now, slot.seenAt, DEV_SLOT_TTL_MS));
-  if (seen) return null;
-  const key = reactionKeyOf(signal);
-  if (key !== null && DEV_REACTIONS[key].priority > DEV_REACTIONS['agent.session-start'].priority) return null;
-  return { source: 'agent', kind: 'session-start', slot: signal.slot };
+/** The greeting a first sighting implies, and whether the signal's own reaction outranks it (then plays first). */
+interface ImpliedStart {
+  readonly start: Reacting;
+  readonly after: boolean;
 }
 
 /**
- * A `dev` event (plan M4 Design → Core). A signal that first sights its session slot is handled as that session's
- * start followed by the signal (`impliedStart`): the greeting reacts, the signal's own reaction queues behind it.
+ * The session start an agent signal implies (M4-25 finding 7): Claude Code runs no http `SessionStart` hook, so the
+ * first sighting of a slot (new, or pruned / evicted / ended before) by any signal but `session-start` itself or
+ * `session-end` is the session's start. The greeting is the `agent.session-start` row with its own rules (global
+ * cooldown, never wakes a sleeper), so restarts and rotating slots cannot spam it. It comes first, unless the
+ * signal's own reaction outranks it (needs-you 90, done / failed 65 over 50; a fact-only signal never does): then the
+ * signal plays first and the greeting waits in the dev queue right behind it.
+ */
+function impliedStart(dev: DevState, signal: DevSignal, now: number): ImpliedStart | null {
+  if (signal.source !== 'agent' || signal.kind === 'session-start' || signal.kind === 'session-end') return null;
+  const seen = dev.slots.some((slot) => slot.id === signal.slot && runsAt(now, slot.seenAt, DEV_SLOT_TTL_MS));
+  if (seen) return null;
+  const start: Reacting = {
+    signal: { source: 'agent', kind: 'session-start', slot: signal.slot },
+    key: 'agent.session-start',
+  };
+  const key = reactionKeyOf(signal);
+  return { start, after: key !== null && DEV_REACTIONS[key].priority > rowOf(start).priority };
+}
+
+/**
+ * A `dev` event (plan M4 Design → Core). A signal that first sights its session slot is handled together with that
+ * session's start (`impliedStart`): the greeting, then the signal (queued behind it); or, when the signal outranks
+ * it, the signal, then the greeting (queued behind it). A greeting after a signal that woke a user-idle sleeper is
+ * dropped: the greeting never wakes one.
  */
 export function onDev(state: CoreState, signal: DevSignal, now: number): StepResult {
-  const start = impliedStart(state.dev, signal, now);
-  if (start === null) return onSignal(state, signal, now);
-  const greeted = onSignal(state, start, now);
-  const own = onSignal(greeted.state, signal, now);
-  return { state: own.state, effects: [...greeted.effects, ...own.effects] };
+  const implied = impliedStart(state.dev, signal, now);
+  if (implied === null) return onSignal(state, signal, now);
+  const greeting = implied.start.signal;
+  if (!implied.after) return both(onSignal(state, greeting, now), (greeted) => onSignal(greeted, signal, now));
+  const own = onSignal(state, signal, now);
+  if (keepsSleeping(state, implied.start)) return own;
+  return both(own, (after) => onSignal(after, greeting, now));
+}
+
+/** One step's result followed by another taken from its state: the second's state, both effects in order. */
+function both(first: StepResult, then: (state: CoreState) => StepResult): StepResult {
+  const second = then(first.state);
+  return { state: second.state, effects: [...first.effects, ...second.effects] };
 }
 
 /**

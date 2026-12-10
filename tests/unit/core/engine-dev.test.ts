@@ -64,7 +64,7 @@ const reactionOf = (state: CoreState): string | null =>
 describe('dev reaction → Show + Fx', () => {
   it('agent done from idle: its anim and mark for its hold, then back to rest', () => {
     const row = DEV_REACTIONS['agent.done'];
-    const start = calm();
+    const start = known('s1');
     const result = step(start, agent('done'), 2_000);
     expect(shows(result.effects)).toEqual([
       {
@@ -185,7 +185,7 @@ describe('priority against current behaviours', () => {
 
   it("equal priority queues: a second session failing while the first session's done shows plays after it", () => {
     const row = DEV_REACTIONS['agent.done'];
-    const run = drive(calm(), [
+    const run = drive(known('a', 'b'), [
       [1_000, agent('done', 'a')],
       [1_500, agent('failed', 'b')],
     ]);
@@ -198,7 +198,7 @@ describe('priority against current behaviours', () => {
   });
 
   it('drag beats everything: needs-you during a drag longer than the cursor queue age still plays after it', () => {
-    const dragged = step(calm(), input({ kind: 'drag-start' }), 1_000).state;
+    const dragged = step(known('s1'), input({ kind: 'drag-start' }), 1_000).state;
     const during = step(dragged, agent('needs-you'), 1_100);
     expect(during.state.behavior.kind).toBe('drag');
     expect(shows(during.effects)).toEqual([]);
@@ -426,14 +426,82 @@ describe('a new session greets on its first hook', () => {
     expect(shownAnims(first.effects)).toEqual([greet.anim]);
   });
 
-  it('a first hook that outranks the greeting plays alone: no wave before or after it', () => {
+  /** The distinct reactions a run showed, in the order they started. */
+  const reactionsIn = (run: Run): string[] => {
+    const out: string[] = [];
+    let last: string | null = null;
+    for (const { result } of run.log) {
+      const now = reactionOf(result.state);
+      const since = result.state.behavior.kind === 'react' ? result.state.behavior.since : null;
+      const tag = now === null ? null : `${now}@${String(since)}`;
+      if (tag !== null && tag !== last && now !== null) out.push(now);
+      last = tag;
+    }
+    return out;
+  };
+
+  it('a first hook that outranks the greeting plays first; the wave follows right after it', () => {
     for (const kind of ['needs-you', 'done', 'failed'] as const) {
-      expect(DEV_REACTIONS[`agent.${kind}`].priority, kind).toBeGreaterThan(greet.priority);
+      const own = DEV_REACTIONS[`agent.${kind}`];
+      expect(own.priority, kind).toBeGreaterThan(greet.priority);
       const run = drive(calm(), [[1_000, agent(kind, 'a')]], 1_000 + 60_000);
       expect(reactionOf(run.log[0]?.result.state ?? run.state), kind).toBe(`agent.${kind}`);
-      expect(greetsAt(run), kind).toEqual([]);
-      expect(run.state.dev.firedAt['agent.session-start'], kind).toBeUndefined();
+      expect(reactionsIn(run), kind).toEqual([`agent.${kind}`, 'agent.session-start']);
+      expect(greetsAt(run), kind).toEqual([1_000 + own.holdMs]);
     }
+  });
+
+  it('needs-you first, then done: the wave plays once, between them as the queue orders it', () => {
+    const needs = DEV_REACTIONS['agent.needs-you'];
+    const run = drive(
+      calm(),
+      [
+        [1_000, agent('needs-you', 'a')],
+        [1_000 + needs.holdMs + greet.holdMs + 500, agent('done', 'a')],
+      ],
+      1_000 + 60_000,
+    );
+    expect(reactionsIn(run)).toEqual(['agent.needs-you', 'agent.session-start', 'agent.done']);
+  });
+
+  it('done first, then needs-you while the done shows: needs-you preempts, the wave still plays once after', () => {
+    const run = drive(
+      calm(),
+      [
+        [1_000, agent('done', 'a')],
+        [1_500, agent('needs-you', 'a')],
+      ],
+      1_000 + 60_000,
+    );
+    const shown = reactionsIn(run);
+    expect(shown.slice(0, 2)).toEqual(['agent.done', 'agent.needs-you']);
+    expect(shown.filter((key) => key === 'agent.session-start')).toHaveLength(1);
+    expect(shown.at(-1)).toBe('agent.session-start');
+  });
+
+  it('an outranking first hook followed quickly by more hooks (this and other new sessions) greets once', () => {
+    const run = drive(
+      calm(),
+      [
+        [1_000, agent('needs-you', 'a')],
+        [1_200, agent('helpers-start', 'a')],
+        [1_400, agent('failed', 'b')],
+        [1_600, agent('helpers-stop', 'c')],
+        [1_800, agent('done', 'a')],
+      ],
+      1_000 + 120_000,
+    );
+    expect(greetsAt(run)).toHaveLength(1);
+  });
+
+  it('an outranking first hook that wakes a user-idle sleeper does not bring the wave along', () => {
+    const sleeping = step(calm(), { type: 'user-idle', idleMs: USER_IDLE_SLEEP_MS }, 1_000).state;
+    const run = driveFrom(
+      { state: sleeping, wakeAt: sleeping.wakeAt, clock: 1_000 },
+      [[2_000, agent('needs-you', 'a')]],
+      60_000,
+    );
+    expect(reactionsIn(run)).toEqual(['agent.needs-you']);
   });
 
   it('an explicit session-start greets once; the hooks after it in that slot do not greet again', () => {
