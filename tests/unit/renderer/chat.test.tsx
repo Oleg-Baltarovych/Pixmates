@@ -953,6 +953,24 @@ describe('chat bubble: notice cards (M4-18)', () => {
     expect(h.named('chip')).toHaveLength(1);
   });
 
+  it('without a provider the chip still sends (main answers with its template), the other chips stay off (M4-25)', async () => {
+    const h = await setup(makeState({ ciFailure: true, status: { kind: 'disabled', reason: 'no-provider' } }));
+    h.pushNotice(CI('a', 'CI'));
+    const chip = screen.getByRole('button', { name: t('chat.chip.explainCi') });
+    expect(chip.getAttribute('aria-disabled')).toBeNull();
+    for (const other of within(screen.getByRole('group', { name: 'Швидкі питання' })).getAllByRole('button'))
+      expect(other.getAttribute('aria-disabled')).toBe('true');
+    await h.user.click(chip);
+    expect(h.named('chip')).toEqual([['chip', expect.any(String), 'explain-ci']]);
+    // Main's template answer shows in the log of the disabled chat.
+    const id = String(h.named('chip')[0]?.[1]);
+    h.pushStream(
+      { requestId: id, kind: 'start' },
+      { requestId: id, kind: 'error', code: 'no-provider', say: 'Впав «check».', retryAfterS: null },
+    );
+    expect(within(log()).getByText('Впав «check».')).toBeTruthy();
+  });
+
   it('the chip shows only while main holds the failure (a green run or a restart clears it, M4-24)', async () => {
     const h = await setup(makeState({ ciFailure: false }));
     h.pushNotice(CI('a', 'CI'));

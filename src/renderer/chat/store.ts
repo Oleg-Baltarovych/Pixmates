@@ -7,6 +7,7 @@ import type { ChatApi, ChatChip, ChatState, PayloadOf, SettingsSection } from '.
 import type { MessageActions } from './MessageText.tsx';
 import {
   canSend,
+  canSendCi,
   disclosureDev,
   disclosureNeeded,
   emptyView,
@@ -142,7 +143,7 @@ export function createChat({ api, newId, schedule }: ChatStoreDeps): Chat {
       start(requestId, api.sendMessage(requestId, text));
     },
     chip(chip) {
-      if (!canSend(store.getState())) return;
+      if (!(chip === 'explain-ci' ? canSendCi : canSend)(store.getState())) return;
       const requestId = newId();
       dispatch({ type: 'sent', requestId, prompt: { kind: 'chip', chip } });
       start(requestId, api.chip(requestId, chip));

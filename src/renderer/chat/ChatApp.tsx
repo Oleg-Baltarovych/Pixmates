@@ -40,6 +40,7 @@ import { MessageText, PlainText } from './MessageText.tsx';
 import type { Chat, ChatActions } from './store.ts';
 import {
   canSend,
+  canSendCi,
   disclosureDev,
   disclosureNeeded,
   heldForDisclosure,
@@ -782,6 +783,7 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
   const notice = useStore(store, (v) => v.notice);
   const draft = useStore(store, (v) => v.draft);
   const sendable = useStore(store, canSend);
+  const ciSendable = useStore(store, canSendCi);
   const running = useStore(store, runningTurn);
   const destination = useStore(store, disclosureNeeded);
   const disclosesDev = useStore(store, disclosureDev);
@@ -1067,7 +1069,7 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
                       ciChip={
                         entry.notice.id === latestCi
                           ? {
-                              sendable,
+                              sendable: ciSendable,
                               onPress: () => {
                                 actions.chip('explain-ci');
                               },

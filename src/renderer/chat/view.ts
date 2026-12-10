@@ -214,6 +214,14 @@ export const disclosureNeeded = (view: ChatView): string | undefined =>
     ? view.info.status.disclosure.destination
     : undefined;
 
+/**
+ * The CI card's «Чому червоний?» (`explain-ci`) can be pressed: no turn runs, main's state has come, and no disclosure
+ * waits. Unlike `canSend` a disabled chat allows it: main answers it with the CI template without a provider (M4-25
+ * finding 6). With a provider on, the ack still comes first, as for every request that may call it.
+ */
+export const canSendCi = (view: ChatView): boolean =>
+  view.info !== undefined && disclosureNeeded(view) === undefined && runningTurn(view) === undefined;
+
 /** The disclosure shown carries the dev line (a dev feature is on: `chat.disclosure.dev`). */
 export const disclosureDev = (view: ChatView): boolean =>
   view.info?.status.kind === 'enabled' &&

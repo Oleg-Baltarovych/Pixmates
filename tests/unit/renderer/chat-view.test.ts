@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   canSend,
+  canSendCi,
   emptyView,
   heldForDisclosure,
   reduce,
@@ -182,6 +183,35 @@ describe('chat view: disclosure', () => {
       ),
     ).toBe(true);
     expect(acked.turns[0]?.status).toEqual({ kind: 'streaming' });
+  });
+});
+
+describe('chat view: the CI chip (M4-25 finding 6)', () => {
+  const needed = state({
+    status: { kind: 'enabled', disclosure: { kind: 'needed', destination: 'https://api.anthropic.com', dev: false } },
+  });
+
+  it('is sendable in a disabled chat: main answers «Чому червоний?» with its template without a provider', () => {
+    for (const reason of ['no-provider', 'no-key', 'no-secrets'] as const) {
+      const view = run([{ type: 'state', state: state({ status: { kind: 'disabled', reason } }) }]);
+      expect(canSend(view), reason).toBe(false);
+      expect(canSendCi(view), reason).toBe(true);
+    }
+  });
+
+  it('is sendable in an enabled, acknowledged chat', () => {
+    expect(canSendCi(run([ready]))).toBe(true);
+  });
+
+  it('waits for the disclosure ack when a provider is on (the turn may call it), and for main’s first state', () => {
+    expect(canSendCi(run([{ type: 'state', state: needed }]))).toBe(false);
+    expect(canSendCi(emptyView())).toBe(false);
+  });
+
+  it('is busy while any turn runs, in a disabled chat too', () => {
+    const disabled = state({ status: { kind: 'disabled', reason: 'no-provider' } });
+    expect(canSendCi(run([{ type: 'state', state: disabled }, sent('r1')]))).toBe(false);
+    expect(canSendCi(run([ready, sent('r1')]))).toBe(false);
   });
 });
 
