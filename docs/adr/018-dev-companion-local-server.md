@@ -150,3 +150,19 @@ the dev companion on after the first MCP call** (ADR 007 note); idle 280 unchang
   Claude Code never saw it.
 - Rotate / new port needs a manual re-add of the MCP line + hooks and a Claude Code restart (finding 3) → solved by
   M4b (ADR 021).
+
+**M4-25 retest fixes (2026-12-11, D-60; commits 35f0b88, 7843f7b, f783539)**
+- **No http `SessionStart` (amends §2):** Claude Code runs only `command` / `mcp_tool` hooks on `SessionStart`, so
+  the start wave never played (finding 7). The hooks snippet registers **8 events** without it; `/hook/session-start`
+  stays served (`204`) for old snippets. Hook → signal: `SessionStart` (legacy, old snippets) → `session-start`.
+- **Implied start:** the first hook of a session slot the core has not seen (new, or pruned after `DEV_SLOT_TTL_MS`,
+  evicted past `DEV_SLOTS_MAX`, or ended before), other than `SessionEnd`, also counts as the session's start: the
+  `agent.session-start` greeting (wave) comes with it under its own rules — global cooldown 10 min, never wakes a
+  user-idle sleeper, dropped while hidden or away. If the hook's own reaction outranks the greeting (needs-you 90,
+  done / failed 65 > 50), that reaction plays first and the greeting waits in the dev queue right behind it (up to
+  `DEV_PENDING_MAX_AGE_MS`; none if that reaction woke a user-idle sleeper). Otherwise the greeting plays first and the
+  hook's own reaction queues behind it. An explicit `session-start` never greets twice.
+- Rejected: a `command` hook for `SessionStart` (spawns `curl` with the token on a command line); dropping the start
+  wave. M4b's command hooks (ADR 021) could carry `SessionStart` — decided there.
+- **CI chip (finding 6):** `explain-ci` is available without a provider (template answer); the chip is sendable
+  whatever the provider status, gated only by a running turn and an unacknowledged disclosure while a provider is on.
