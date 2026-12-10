@@ -13,7 +13,8 @@
 // together with the cooldown stamp, so a reaction queued twice moves mood once. The `ci` signals come only from `ciStep`
 // (`ci.ts`, M4-05), which mints their `WatchedRunId` and owns the dedup: red once per run, green only after a red it
 // saw — including one at its silent baseline, which this memory never saw, so a green is not gated here. The red
-// once-per-run check stays as the backstop.
+// once-per-run check stays as the backstop. The first agent hook of a slot not live (`impliedStart`, M4-25 finding 7)
+// also brings the session greeting, since Claude Code sends no http `SessionStart`.
 import { NEUTRAL } from '../../content/ai-actions.ts';
 import { PRIORITY } from '../../content/behavior.ts';
 import {
@@ -73,8 +74,11 @@ interface Recorded {
  * the least recently seen dropping out past `DEV_SLOTS_MAX`. A slot that goes (ended, pruned, evicted) takes its
  * per-slot cooldown memory with it. Helpers count up and down, never below 0; only the 0 → 1 start is news.
  */
+/** A slot seen within `DEV_SLOT_TTL_MS` (one stamped after `now`, the clock stepped back, is not). */
+const isLive = (slot: DevSlot, now: number): boolean => runsAt(now, slot.seenAt, DEV_SLOT_TTL_MS);
+
 function recordAgent(dev: DevState, signal: Extract<DevSignal, { source: 'agent' }>, now: number): Recorded {
-  const live = dev.slots.filter((slot) => runsAt(now, slot.seenAt, DEV_SLOT_TTL_MS));
+  const live = dev.slots.filter((slot) => isLive(slot, now));
   const others = live.filter((slot) => slot.id !== signal.slot);
   if (signal.kind === 'session-end') return { dev: { ...dev, slots: others }, news: true };
   const known = live.find((slot) => slot.id === signal.slot);
@@ -263,7 +267,7 @@ interface ImpliedStart {
  */
 function impliedStart(dev: DevState, signal: DevSignal, now: number): ImpliedStart | null {
   if (signal.source !== 'agent' || signal.kind === 'session-start' || signal.kind === 'session-end') return null;
-  const seen = dev.slots.some((slot) => slot.id === signal.slot && runsAt(now, slot.seenAt, DEV_SLOT_TTL_MS));
+  const seen = dev.slots.some((slot) => slot.id === signal.slot && isLive(slot, now));
   if (seen) return null;
   const start: Reacting = {
     signal: { source: 'agent', kind: 'session-start', slot: signal.slot },

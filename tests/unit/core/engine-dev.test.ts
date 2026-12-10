@@ -434,7 +434,7 @@ describe('a new session greets on its first hook', () => {
       const now = reactionOf(result.state);
       const since = result.state.behavior.kind === 'react' ? result.state.behavior.since : null;
       const tag = now === null ? null : `${now}@${String(since)}`;
-      if (tag !== null && tag !== last && now !== null) out.push(now);
+      if (now !== null && tag !== last) out.push(now);
       last = tag;
     }
     return out;
@@ -549,11 +549,47 @@ describe('a new session greets on its first hook', () => {
     expect(reactionOf(run.log[0]?.result.state ?? run.state)).toBe('agent.session-end');
   });
 
-  it('the greeting keeps its own rules: it does not wake a user-idle sleeper (the first hook still counts)', () => {
+  it('the greeting keeps its own rules: it does not wake a user-idle sleeper, yet the first hook claims the slot', () => {
     const sleeping = step(calm(), { type: 'user-idle', idleMs: USER_IDLE_SLEEP_MS }, 1_000).state;
     const result = step(sleeping, agent('helpers-stop', 'a'), 2_000);
     expect(result.effects).toEqual([]);
     expect(result.state.dev.slots.map((slot) => slot.id)).toEqual(['a']);
+    // Awake again: `a` is known (no greeting), while a new session greets — the dropped wave stamped no cooldown.
+    const awake = step(result.state, { type: 'user-idle', idleMs: 0 }, 3_000);
+    const run = driveFrom(at(awake, 3_000), [
+      [4_000, agent('helpers-stop', 'a')],
+      [5_000, agent('helpers-stop', 'b')],
+    ]);
+    expect(greetsAt(run)).toEqual([5_000]);
+  });
+
+  it('an evicted slot (past DEV_SLOTS_MAX) greets again once the greeting has cooled down', () => {
+    const others = Array.from({ length: DEV_SLOTS_MAX }, (_, i) => `o${String(i)}`);
+    const run = drive(calm(), [
+      [1_000, agent('helpers-stop', 'a')],
+      ...others.map((slot, i): readonly [number, CoreEvent] => [5_000 + i * 100, agent('helpers-stop', slot)]),
+    ]);
+    expect(greetsAt(run)).toEqual([1_000]);
+    expect(run.state.dev.slots.map((slot) => slot.id)).not.toContain('a');
+    const back = driveFrom(run, [[1_000 + greet.cooldownMs, agent('helpers-stop', 'a')]]);
+    expect(greetsAt(back)).toEqual([1_000 + greet.cooldownMs]);
+  });
+
+  it.each([
+    ['hidden', { type: 'visibility', shown: false }, { type: 'visibility', shown: true }],
+    ['away', { type: 'power', state: 'lock' }, { type: 'power', state: 'unlock' }],
+  ] as const)('a first hook while %s records the slot: no greeting then, none for it on return', (_name, off, on) => {
+    const gone = step(calm(), off, 1_000).state;
+    const during = step(gone, agent('helpers-stop', 'a'), 2_000);
+    expect(during.effects).toEqual([]);
+    expect(during.state.dev.slots.map((slot) => slot.id)).toEqual(['a']);
+    const run = driveFrom(at(during, 2_000), [
+      [3_000, on],
+      [3_000 + greet.cooldownMs, agent('helpers-stop', 'a')],
+      [3_000 + greet.cooldownMs + greet.holdMs + 100, agent('helpers-stop', 'b')],
+    ]);
+    // `a` was seen while hidden / away, so it never greets; a new session after the return does.
+    expect(greetsAt(run)).toEqual([3_000 + greet.cooldownMs + greet.holdMs + 100]);
   });
 });
 
