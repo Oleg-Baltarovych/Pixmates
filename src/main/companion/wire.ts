@@ -17,7 +17,7 @@
 import { dirname } from 'node:path';
 import { clipboard, dialog } from 'electron';
 import { LOCAL_SERVER, LOCAL_SERVER_CLOSE_MAX_MS } from '../../content/dev.ts';
-import { ciAwayOf } from '../../core/dev/ci.ts';
+import { ciPresenceOf } from '../../core/dev/ci.ts';
 import type { DevSignal, Notice } from '../../core/dev/signals.ts';
 import { CHANNEL } from '../../shared/ipc.ts';
 import { settledWithin } from '../app/lifecycle.ts';
@@ -100,6 +100,7 @@ export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
         runner: createExecRunner({ env: deps.env, cwd: dirname(process.execPath), log }),
         settings: perfCiSettings ?? settings,
         now: clock,
+        wallNow,
         signal: (signal) => {
           stage.devEvent(signal);
         },
@@ -118,7 +119,7 @@ export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
           chat.ciChanged();
         },
       }),
-    core === undefined ? null : ciAwayOf(core),
+    core === undefined ? null : ciPresenceOf(core),
   );
   if (gitCi === undefined) log('[companion] git/CI runner unavailable');
 

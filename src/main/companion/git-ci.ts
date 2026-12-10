@@ -1,9 +1,10 @@
 // The git / GitHub Actions service (ADR 019, plan M4-14) around the pure tracker `core/dev/ci.ts` and the runner
 // `exec.ts` (the only spawn site):
 // - Watcher: one timer at most, armed only from `ciStep`'s `pollInMs` (none while CI is off, no repo is picked, or the
-//   user is away: the character asleep, the session locked, the PC suspended — `ciAwayOf`, fed after every stage
-//   dispatch). A poll reads the branch (`rev-parse`; detached → no branch, no `gh` call), then `gh run list` for it,
-//   parses the row with zod and steps the tracker; its `ci` signals go to the stage like hook signals
+//   user is away: the session locked, the PC suspended — `ciPresenceOf`, fed after every stage dispatch; the character
+//   asleep keeps the idle cadence, D-59). A poll reads the branch (`rev-parse`; detached → no branch, no `gh` call), then `gh run list` for it,
+//   parses the row with zod (gh's `createdAt` becomes the run's age by the wall clock, for the tracker's first look at
+//   a branch) and steps the tracker; its `ci` signals go to the stage like hook signals
 //   (`StageController.devEvent`). Claude Code hook signals reach the tracker as `agent` (active cadence). A restart
 //   on the repo polled last (CI toggled off and on) waits until `CI_POLL_ACTIVE_MS` after that poll's start (M4-24:
 //   no `gh` call per toggle); another repo is polled at once. While a poll runs the loop still holds a timer (M4-25
@@ -38,6 +39,7 @@ import {
   CI_RUN_STATUSES,
   type CiErrorReason,
   type CiInput,
+  type CiPresence,
   type CiSignal,
   type CiState,
   ciStep,
@@ -85,7 +87,11 @@ const runRowSchema = z
     workflowName: rawText,
     headBranch: z.string().max(GIT_BRANCH_MAX),
     event: rawText,
-    createdAt: rawText,
+    // ISO 8601 UTC (`…Z`), as ms; only compared with the wall clock (D-59).
+    createdAt: z.iso
+      .datetime()
+      .transform((value) => Date.parse(value))
+      .pipe(z.number()),
     url: rawText,
   })
   .strict();
@@ -164,6 +170,8 @@ export interface GitCiOptions {
   readonly settings: Pick<SettingsStore, 'get' | 'set'>;
   /** The core's clock (`ciStep` `now`). */
   readonly now: () => number;
+  /** Wall-clock ms: a run's age from gh's `createdAt`. */
+  readonly wallNow: () => number;
   /** A tracker `ci` signal for the stage (`StageController.devEvent`). */
   readonly signal: (signal: DevSignal) => void;
   /** Fixed text and codes only. */
@@ -201,8 +209,8 @@ export interface GitCi extends RepoPicker {
   sync(): void;
   /** A Claude Code hook signal arrived: the active cadence for `CI_ACTIVE_WINDOW_MS`. */
   agent(): void;
-  /** Away (asleep / locked / suspended, `ciAwayOf`) or back; only a change steps the tracker. */
-  presence(away: boolean): void;
+  /** Here, asleep (idle polling) or away (locked / suspended: no poll), `ciPresenceOf`; only a change steps it. */
+  presence(next: CiPresence): void;
   status(): GitCiStatus;
   /** `gh auth status` now (also refreshed by every poll's outcome). */
   checkGh(): Promise<GhState>;
@@ -252,6 +260,7 @@ export function createGitCi({
   runner,
   settings,
   now,
+  wallNow,
   signal,
   log,
   schedule = timerSchedule,
@@ -269,7 +278,7 @@ export function createGitCi({
   let pollSeq = 0;
   /** The repo and clock of the last poll's start: a restart on the same repo keeps the shortest cadence after it. */
   let lastPollStart: { readonly repo: Watched; readonly at: number } | null = null;
-  let away = false;
+  let presence: CiPresence = 'here';
   let closed = false;
   let gh: GhState = 'unknown';
   let issue: WatchIssue = null;
@@ -368,7 +377,13 @@ export function createGitCi({
     return {
       kind: 'run',
       branch,
-      row: { id: row.databaseId, branch: row.headBranch, status: row.status, conclusion: row.conclusion },
+      row: {
+        id: row.databaseId,
+        branch: row.headBranch,
+        status: row.status,
+        conclusion: row.conclusion,
+        ageMs: wallNow() - row.createdAt,
+      },
     };
   }
 
@@ -479,7 +494,7 @@ export function createGitCi({
     step({ kind: 'disable' });
     if (next === null) return;
     step({ kind: 'enable' });
-    if (away) step({ kind: 'away' });
+    if (presence !== 'here') step({ kind: 'presence', presence });
   }
 
   function sync(): void {
@@ -554,9 +569,9 @@ export function createGitCi({
       if (!closed) step({ kind: 'agent' });
     },
     presence(next) {
-      if (closed || next === away) return;
-      away = next;
-      step({ kind: next ? 'away' : 'back' });
+      if (closed || next === presence) return;
+      presence = next;
+      step({ kind: 'presence', presence: next });
     },
     status: () => ({ watching: !closed && state.kind === 'on', gh, issue }),
     checkGh,
@@ -590,12 +605,12 @@ export function createGitCi({
  * a non drive-absolute install path; a settings read) closes what was built and gives undefined, so main never holds a
  * half-started watcher (M4-13/14 security review).
  */
-export function startGitCi(make: () => GitCi, away: boolean | null): GitCi | undefined {
+export function startGitCi(make: () => GitCi, presence: CiPresence | null): GitCi | undefined {
   let made: GitCi | undefined;
   try {
     made = make();
     made.sync();
-    if (away !== null) made.presence(away);
+    if (presence !== null) made.presence(presence);
     return made;
   } catch {
     made?.close();

@@ -4,16 +4,19 @@
 // - Signals: `running` when a run enters progress (a re-run too), `red` once per run id, `green` only after a red on
 //   the same branch. The only source of `ci` signals: the engine does not re-gate green (its `CiMemory` never saw a
 //   baseline red) and keeps red once per run as a backstop. The first poll on a branch is a baseline: a settled run
-//   there is remembered, not told (no old red announced on every launch or branch switch); a run in progress is. A
-//   branch change forgets the red (memory is per branch). A row older than the one seen is stale (a newer run was
-//   deleted) and ignored.
+//   there is remembered, not told (no old red announced on every launch or branch switch), unless it was created after
+//   the last good look (on any branch; the enable time before the first), give or take `CI_RUN_CLOCK_SKEW_MS` (D-59:
+//   a branch created, pushed and failed between two polls); a run in progress is told. A branch change forgets the red
+//   (memory is per branch) but keeps the last told red's id, so a branch watched again never re-tells it. A row older
+//   than the one seen is stale (a newer run was deleted) and ignored.
 // - Cadence: `CI_POLL_ACTIVE_MS` while the seen run is in progress or a Claude Code event came within
 //   `CI_ACTIVE_WINDOW_MS`, else `CI_POLL_IDLE_MS`; always counted from the last poll, so polls stay ≥ the active
-//   period apart. A failed or invalid poll keeps the memory and backs off to idle until a good poll. Away (asleep,
-//   locked, suspended) or off: no poll; a result that lands while away is dropped (it still counts for the rate).
+//   period apart. A failed or invalid poll keeps the memory and backs off to idle until a good poll. Asleep: always
+//   `CI_POLL_IDLE_MS`, results kept (a red wakes the character, D-59). Away (locked, suspended) or off: no poll; a
+//   result that lands while away is dropped (it still counts for the rate, not as a look).
 // - `WatchedRunId` is minted only here, from a row whose id is a positive safe integer (real ids ≈ 4.7e10, above
 //   int32). It is the only run id `gh run view` accepts (ADR 019 §2); no tool argument or IPC field carries one.
-import { CI_ACTIVE_WINDOW_MS, CI_POLL_ACTIVE_MS, CI_POLL_IDLE_MS } from '../../content/dev.ts';
+import { CI_ACTIVE_WINDOW_MS, CI_POLL_ACTIVE_MS, CI_POLL_IDLE_MS, CI_RUN_CLOCK_SKEW_MS } from '../../content/dev.ts';
 import type { CoreState } from '../types.ts';
 import type { DevSignal } from './signals.ts';
 
@@ -48,7 +51,15 @@ export interface CiRunRow {
   readonly branch: string;
   readonly status: CiRunStatus;
   readonly conclusion: CiRunConclusion | null;
+  /**
+   * How long before the poll the run was created (main: its wall clock minus gh's `createdAt`; on the tracker's clock
+   * the run was created at `now - ageMs`). Only compared, never trusted further; negative when the clocks disagree.
+   */
+  readonly ageMs: number;
 }
+
+/** The user as the watcher sees them: asleep keeps polling (idle cadence), away (locked / suspended) pauses it. */
+export type CiPresence = 'here' | 'asleep' | 'away';
 
 /** What the watcher tells the tracker: a poll result for `branch`, or a change in its context. */
 export type CiInput =
@@ -56,8 +67,7 @@ export type CiInput =
   | { readonly kind: 'none'; readonly branch: string }
   | { readonly kind: 'error'; readonly reason: CiErrorReason }
   | { readonly kind: 'agent' }
-  | { readonly kind: 'away' }
-  | { readonly kind: 'back' }
+  | { readonly kind: 'presence'; readonly presence: CiPresence }
   | { readonly kind: 'enable' }
   | { readonly kind: 'disable' };
 
@@ -101,8 +111,10 @@ export type CiState =
   | { readonly kind: 'off' }
   | {
       readonly kind: 'on';
-      readonly presence: 'here' | 'away';
+      readonly presence: CiPresence;
       readonly lastPoll: CiLastPoll | null;
+      /** The last good look (a valid row or none, not dropped), or the enable time before the first. */
+      readonly lookedAt: number;
       readonly lastAgentAt: number | null;
       readonly branch: CiBranch | null;
     };
@@ -120,10 +132,17 @@ export const CI_OFF: CiState = { kind: 'off' };
 
 type OnState = Extract<CiState, { kind: 'on' }>;
 
-const ON_FRESH: OnState = { kind: 'on', presence: 'here', lastPoll: null, lastAgentAt: null, branch: null };
+const onFresh = (now: number): OnState => ({
+  kind: 'on',
+  presence: 'here',
+  lastPoll: null,
+  lookedAt: now,
+  lastAgentAt: null,
+  branch: null,
+});
 
 function cadenceOf(state: OnState, now: number): number {
-  if (state.lastPoll?.outcome === 'error') return CI_POLL_IDLE_MS;
+  if (state.lastPoll?.outcome === 'error' || state.presence === 'asleep') return CI_POLL_IDLE_MS;
   const running = state.branch?.seen?.phase === 'in-progress';
   const agentRecent = state.lastAgentAt !== null && now - state.lastAgentAt < CI_ACTIVE_WINDOW_MS;
   return running || agentRecent ? CI_POLL_ACTIVE_MS : CI_POLL_IDLE_MS;
@@ -143,6 +162,8 @@ function mint(id: number): WatchedRunId | null {
 
 /** A valid row as the run it shows; null when invalid (bad id, other branch, completed without a conclusion). */
 function seenOf(row: CiRunRow, branch: string): SeenRun | null {
+  // The age is only compared; a NaN one would compare false either way, so it is refused here instead.
+  if (Number.isNaN(row.ageMs)) return null;
   const id = mint(row.id);
   if (id === null || row.branch !== branch) return null;
   if (row.status !== 'completed') return { id, phase: 'in-progress' };
@@ -152,8 +173,8 @@ function seenOf(row: CiRunRow, branch: string): SeenRun | null {
 const lastRedOf = (red: CiRedMemory): WatchedRunId | null => (red.kind === 'red' ? red.runId : red.lastRedRun);
 
 /**
- * The red memory after `run` and the signal it earns. `baseline` = the first poll on the branch: a settled run there
- * is remembered, not told (a run in progress is live, so it is).
+ * The red memory after `run` and the signal it earns. `baseline` = the first poll on the branch with a settled run
+ * created before the last good look: remembered, not told (a run in progress is live, so it is).
  */
 function observe(
   branch: CiBranch,
@@ -182,8 +203,6 @@ function observe(
   }
 }
 
-const QUIET: CiRedMemory = { kind: 'quiet', lastRedRun: null };
-
 function polled(state: OnState, input: Extract<CiInput, { kind: 'run' | 'none' | 'error' }>, now: number): CiStep {
   // A result that lands while away is dropped; it still counts for the rate.
   if (state.presence === 'away') {
@@ -191,22 +210,26 @@ function polled(state: OnState, input: Extract<CiInput, { kind: 'run' | 'none' |
   }
   const failed = (): CiStep => settle({ ...state, lastPoll: { at: now, outcome: 'error' } }, now);
   const ok = (branch: CiBranch, signal: CiSignal | null = null): CiStep =>
-    settle({ ...state, lastPoll: { at: now, outcome: 'ok' }, branch }, now, signal);
+    settle({ ...state, lastPoll: { at: now, outcome: 'ok' }, lookedAt: now, branch }, now, signal);
   if (input.kind === 'error') return failed();
-  const baseline = state.branch?.name !== input.branch;
+  const switched = state.branch?.name !== input.branch;
+  // A new branch starts quiet but keeps the last told red's id (run ids are unique across branches).
+  const quiet: CiRedMemory = { kind: 'quiet', lastRedRun: state.branch === null ? null : lastRedOf(state.branch.red) };
   const branch: CiBranch =
-    state.branch !== null && !baseline ? state.branch : { name: input.branch, seen: null, red: QUIET };
+    state.branch !== null && !switched ? state.branch : { name: input.branch, seen: null, red: quiet };
   if (input.kind === 'none') return ok(branch);
   const run = seenOf(input.row, input.branch);
   if (run === null) return failed();
   if (branch.seen !== null && run.id < branch.seen.id) return ok(branch);
+  const createdAt = now - input.row.ageMs;
+  const baseline = switched && createdAt < state.lookedAt - CI_RUN_CLOCK_SKEW_MS;
   const { red, signal } = observe(branch, run, baseline);
   return ok({ ...branch, seen: run, red }, signal);
 }
 
 /** One tracker step: the next state, at most one `ci` signal, and when to poll next. */
 export function ciStep(state: CiState, input: CiInput, now: number): CiStep {
-  if (state.kind === 'off') return settle(input.kind === 'enable' ? ON_FRESH : state, now);
+  if (state.kind === 'off') return settle(input.kind === 'enable' ? onFresh(now) : state, now);
   switch (input.kind) {
     case 'run':
     case 'none':
@@ -214,9 +237,8 @@ export function ciStep(state: CiState, input: CiInput, now: number): CiStep {
       return polled(state, input, now);
     case 'agent':
       return settle({ ...state, lastAgentAt: now }, now);
-    case 'away':
-    case 'back':
-      return settle({ ...state, presence: input.kind === 'away' ? 'away' : 'here' }, now);
+    case 'presence':
+      return settle({ ...state, presence: input.presence }, now);
     case 'enable':
       return settle(state, now);
     case 'disable':
@@ -225,8 +247,9 @@ export function ciStep(state: CiState, input: CiInput, now: number): CiStep {
 }
 
 /**
- * Whether the watcher feeds `away` (no poll): the character asleep, the session locked or the PC suspended (ADR 019
- * §3). Hidden is not away: the core drops the reaction itself, and the tracker's memory stays current.
+ * The presence the watcher feeds (ADR 019 §3, D-59): `away` while the session is locked or the PC suspended (no poll),
+ * `asleep` while the character sleeps (idle polling: a red wakes it), else `here`. Hidden is here: the core drops the
+ * reaction itself, and the tracker's memory stays current.
  */
-export const ciAwayOf = ({ behavior, presence }: CoreState): boolean =>
-  behavior.kind === 'sleep' || presence.away !== null;
+export const ciPresenceOf = ({ behavior, presence }: CoreState): CiPresence =>
+  presence.away !== null ? 'away' : behavior.kind === 'sleep' ? 'asleep' : 'here';

@@ -421,10 +421,12 @@ describe('CI dedup', () => {
 
 describe('CI end to end: ciStep signals through step', () => {
   const MAIN = 'main';
+  const OLD_MS = 100 * CI_POLL_IDLE_MS;
   const done = (id: number, conclusion: CiRunConclusion, branch = MAIN): CiInput => ({
     kind: 'run',
     branch,
-    row: { id, branch, status: 'completed', conclusion },
+    // Created long before the enable (older than the whole replay): a first look stays a silent baseline.
+    row: { id, branch, status: 'completed', conclusion, ageMs: OLD_MS },
   });
   const t = (i: number): number => 1_000 + i * CI_POLL_IDLE_MS;
 

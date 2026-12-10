@@ -452,7 +452,8 @@ const chat: Script = async (run, deps) => {
 
 /** A settled run row through the tracker: the next state and the `ci` signal it minted, if any. */
 function ciRun(state: CiState, id: number, conclusion: CiRunConclusion, now: number): [CiState, CiSignal | null] {
-  const row = { id, branch: DEV_CI_BRANCH, status: 'completed', conclusion } as const;
+  // Created a poll period before it is seen: older than the enable, so the first look stays a silent baseline (D-59).
+  const row = { id, branch: DEV_CI_BRANCH, status: 'completed', conclusion, ageMs: CI_POLL_IDLE_MS } as const;
   const next = ciStep(state, { kind: 'run', branch: DEV_CI_BRANCH, row }, now);
   return [next.state, next.signal];
 }

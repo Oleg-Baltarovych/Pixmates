@@ -351,6 +351,12 @@ export const CI_POLL_IDLE_MS = 5 * MIN;
 /** A Claude Code event within this window keeps the active cadence. */
 export const CI_ACTIVE_WINDOW_MS = 30 * MIN;
 /**
+ * A settled run first seen on a branch is told when gh's `createdAt` is after the tracker's last good look, give or
+ * take this much clock difference between the PC and GitHub (D-59). Below the shortest poll period, so a red told
+ * once is never new again; a red created this long before CI is enabled may be told at the enable.
+ */
+export const CI_RUN_CLOCK_SKEW_MS = 30 * SEC;
+/**
  * A poll still running this long after its start is abandoned (an error `timeout`, its late result dropped): above
  * its worst bounded case, four runner calls of `EXEC_TIMEOUT_MS` each plus the repo guard's file reads (M4-25).
  */

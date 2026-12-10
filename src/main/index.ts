@@ -20,7 +20,7 @@ import {
 } from 'electron';
 import { HOTKEY_REPEAT_QUIET_MS } from '../content/behavior.ts';
 import { BUILTIN_CHARACTERS } from '../content/characters/index.ts';
-import { ciAwayOf } from '../core/dev/ci.ts';
+import { ciPresenceOf } from '../core/dev/ci.ts';
 import { bandOf } from '../core/mood.ts';
 import { APP_ID } from '../shared/app.ts';
 import { APP_ORIGIN } from '../shared/app-scheme.ts';
@@ -228,7 +228,7 @@ function main(): void {
     },
     syncDev: () => {
       const core = stage.core;
-      if (core !== undefined) devCompanion?.gitCi?.presence(ciAwayOf(core));
+      if (core !== undefined) devCompanion?.gitCi?.presence(ciPresenceOf(core));
     },
     notice: (notice) => {
       devCompanion?.notice(notice);

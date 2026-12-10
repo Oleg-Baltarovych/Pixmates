@@ -5,10 +5,15 @@
 // red. Cadence: active while a run is in progress or within `CI_ACTIVE_WINDOW_MS` of a Claude Code event, else idle;
 // a failed poll backs off to idle; nothing while away or off. Replayed with explicit `now` through the public API.
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { CI_ACTIVE_WINDOW_MS, CI_POLL_ACTIVE_MS, CI_POLL_IDLE_MS } from '../../../src/content/dev.ts';
+import {
+  CI_ACTIVE_WINDOW_MS,
+  CI_POLL_ACTIVE_MS,
+  CI_POLL_IDLE_MS,
+  CI_RUN_CLOCK_SKEW_MS,
+} from '../../../src/content/dev.ts';
 import {
   CI_OFF,
-  ciAwayOf,
+  ciPresenceOf,
   ciStep,
   type CiInput,
   type CiRunConclusion,
@@ -23,16 +28,28 @@ import { makeCoreState } from '../../fixtures/core-state.ts';
 const MAIN = 'main';
 const T0 = 1_000_000;
 
-const done = (id: number, conclusion: CiRunConclusion, branch = MAIN): CiRunRow => ({
+/** A run created long before any look (its age at the poll): a baseline keeps it silent. */
+const OLD = 24 * 60 * CI_POLL_ACTIVE_MS;
+const done = (id: number, conclusion: CiRunConclusion, branch = MAIN, ageMs = OLD): CiRunRow => ({
   id,
   branch,
   status: 'completed',
   conclusion,
+  ageMs,
 });
-const going = (id: number, branch = MAIN): CiRunRow => ({ id, branch, status: 'in_progress', conclusion: null });
+const going = (id: number, branch = MAIN): CiRunRow => ({
+  id,
+  branch,
+  status: 'in_progress',
+  conclusion: null,
+  ageMs: OLD,
+});
 const run = (row: CiRunRow, branch = MAIN): CiInput => ({ kind: 'run', branch, row });
 const none = (branch = MAIN): CiInput => ({ kind: 'none', branch });
 const failed: CiInput = { kind: 'error', reason: 'failed' };
+const away: CiInput = { kind: 'presence', presence: 'away' };
+const asleep: CiInput = { kind: 'presence', presence: 'asleep' };
+const back: CiInput = { kind: 'presence', presence: 'here' };
 
 /** Steps `inputs` from `state`, each `gap` ms after the previous one; returns every step's result. */
 function replay(inputs: readonly CiInput[], state: CiState = on(), from = T0, gap = CI_POLL_ACTIVE_MS): CiStep[] {
@@ -154,8 +171,9 @@ describe('ciStep invalid rows', () => {
     ['a fractional id', { ...done(10, 'failure'), id: 1.5 }],
     ['an unsafe id', { ...done(10, 'failure'), id: Number.MAX_SAFE_INTEGER + 1 }],
     ['a NaN id', { ...done(10, 'failure'), id: Number.NaN }],
+    ['a NaN age', { ...done(10, 'failure'), ageMs: Number.NaN }],
     ['a row from another branch', done(10, 'failure', 'other')],
-    ['a completed run without a conclusion', { id: 10, branch: MAIN, status: 'completed', conclusion: null }],
+    ['a completed run without a conclusion', { id: 10, branch: MAIN, status: 'completed', conclusion: null, ageMs: 0 }],
   ] satisfies [string, CiRunRow][])('treats %s as a failed poll: no signal, memory kept, idle cadence', (_, row) => {
     const before = replay([none(), run(done(9, 'failure'))]);
     const base = last(before).state;
@@ -237,23 +255,23 @@ describe('ciStep errors', () => {
 describe('ciStep away and off', () => {
   it('does not poll while away; back, it polls when the cadence is due (at once if overdue)', () => {
     const polled = ciStep(on(), run(going(10)), T0);
-    const away = ciStep(polled.state, { kind: 'away' }, T0 + 1_000);
-    expect(away.pollInMs).toBeNull();
-    expect(ciStep(away.state, { kind: 'agent' }, T0 + 2_000).pollInMs).toBeNull();
-    expect(ciStep(away.state, { kind: 'back' }, T0 + 10_000).pollInMs).toBe(CI_POLL_ACTIVE_MS - 10_000);
-    expect(ciStep(away.state, { kind: 'back' }, T0 + CI_POLL_IDLE_MS).pollInMs).toBe(0);
+    const paused = ciStep(polled.state, away, T0 + 1_000);
+    expect(paused.pollInMs).toBeNull();
+    expect(ciStep(paused.state, { kind: 'agent' }, T0 + 2_000).pollInMs).toBeNull();
+    expect(ciStep(paused.state, back, T0 + 10_000).pollInMs).toBe(CI_POLL_ACTIVE_MS - 10_000);
+    expect(ciStep(paused.state, back, T0 + CI_POLL_IDLE_MS).pollInMs).toBe(0);
   });
 
   it('drops a poll result that lands while away, so the change is signalled after coming back', () => {
     const base = ciStep(ciStep(on(), none(), T0).state, run(going(10)), T0 + 1_000).state;
-    const away = ciStep(base, { kind: 'away' }, T0 + 2_000);
-    const landed = ciStep(away.state, run(done(10, 'failure')), T0 + 3_000);
+    const paused = ciStep(base, away, T0 + 2_000);
+    const landed = ciStep(paused.state, run(done(10, 'failure')), T0 + 3_000);
     expect(landed.signal).toBeNull();
     expect(landed.pollInMs).toBeNull();
-    const back = ciStep(landed.state, { kind: 'back' }, T0 + 4_000);
+    const returned = ciStep(landed.state, back, T0 + 4_000);
     // The dropped poll still counts for the rate: the next one waits a full active period from it.
-    expect(back.pollInMs).toBe(CI_POLL_ACTIVE_MS - 1_000);
-    expect(ciStep(back.state, run(done(10, 'failure')), T0 + 3_000 + CI_POLL_ACTIVE_MS).signal).toEqual({
+    expect(returned.pollInMs).toBe(CI_POLL_ACTIVE_MS - 1_000);
+    expect(ciStep(returned.state, run(done(10, 'failure')), T0 + 3_000 + CI_POLL_ACTIVE_MS).signal).toEqual({
       source: 'ci',
       kind: 'red',
       runId: 10,
@@ -262,29 +280,29 @@ describe('ciStep away and off', () => {
 
   it('a failed poll that lands while away is dropped too: the last good outcome and its cadence stay', () => {
     const polled = ciStep(on(), run(going(10)), T0);
-    const away = ciStep(polled.state, { kind: 'away' }, T0 + 1_000);
-    const landed = ciStep(away.state, failed, T0 + 2_000);
+    const paused = ciStep(polled.state, away, T0 + 1_000);
+    const landed = ciStep(paused.state, failed, T0 + 2_000);
     // Not backed off: the in-progress run still polls actively, counted from the dropped poll.
-    expect(ciStep(landed.state, { kind: 'back' }, T0 + 3_000).pollInMs).toBe(CI_POLL_ACTIVE_MS - 1_000);
+    expect(ciStep(landed.state, back, T0 + 3_000).pollInMs).toBe(CI_POLL_ACTIVE_MS - 1_000);
   });
 
   it('a failed poll that lands while away before any poll counts as a good one: no back-off', () => {
     const agent = ciStep(on(), { kind: 'agent' }, T0);
-    const away = ciStep(agent.state, { kind: 'away' }, T0 + 500);
-    const landed = ciStep(away.state, failed, T0 + 1_000);
+    const paused = ciStep(agent.state, away, T0 + 500);
+    const landed = ciStep(paused.state, failed, T0 + 1_000);
     // A recent Claude Code event keeps the active cadence; a back-off would make it idle.
-    expect(ciStep(landed.state, { kind: 'back' }, T0 + 2_000).pollInMs).toBe(CI_POLL_ACTIVE_MS - 1_000);
+    expect(ciStep(landed.state, back, T0 + 2_000).pollInMs).toBe(CI_POLL_ACTIVE_MS - 1_000);
   });
 
   it('a failed poll stays backed off across away and back', () => {
     const errored = ciStep(on(), failed, T0);
-    const away = ciStep(errored.state, { kind: 'away' }, T0 + 1_000);
-    const landed = ciStep(away.state, none(), T0 + 2_000);
-    expect(ciStep(landed.state, { kind: 'back' }, T0 + 3_000).pollInMs).toBe(CI_POLL_IDLE_MS - 1_000);
+    const paused = ciStep(errored.state, away, T0 + 1_000);
+    const landed = ciStep(paused.state, none(), T0 + 2_000);
+    expect(ciStep(landed.state, back, T0 + 3_000).pollInMs).toBe(CI_POLL_IDLE_MS - 1_000);
   });
 
   it('off: no polling, every input but enable ignored', () => {
-    const inputs: CiInput[] = [run(done(10, 'failure')), none(), failed, { kind: 'agent' }, { kind: 'back' }];
+    const inputs: CiInput[] = [run(done(10, 'failure')), none(), failed, { kind: 'agent' }, back];
     for (const input of inputs) {
       expect(ciStep(CI_OFF, input, T0)).toEqual({ state: CI_OFF, signal: null, pollInMs: null });
     }
@@ -303,7 +321,7 @@ describe('ciStep away and off', () => {
     const enable = ciStep(polled.state, { kind: 'enable' }, T0 + 1_000);
     expect(enable.state).toEqual(polled.state);
     expect(enable.pollInMs).toBe(CI_POLL_ACTIVE_MS - 1_000);
-    expect(ciStep(polled.state, { kind: 'back' }, T0 + 1_000).state).toEqual(polled.state);
+    expect(ciStep(polled.state, back, T0 + 1_000).state).toEqual(polled.state);
   });
 });
 
@@ -316,17 +334,139 @@ describe('WatchedRunId', () => {
   });
 });
 
-describe('ciAwayOf: the watcher pauses while the character sleeps or the user is away (M4-14)', () => {
+describe('ciStep asleep (D-59): the watcher keeps polling at the idle cadence, a red is told', () => {
+  it('polls idle while asleep, even with a run in progress and a recent Claude Code event', () => {
+    const polled = ciStep(on(), run(going(10)), T0);
+    const agent = ciStep(polled.state, { kind: 'agent' }, T0 + 500);
+    const sleeping = ciStep(agent.state, asleep, T0 + 1_000);
+    expect(sleeping.pollInMs).toBe(CI_POLL_IDLE_MS - 1_000);
+    expect(ciStep(sleeping.state, run(going(10)), T0 + CI_POLL_IDLE_MS).pollInMs).toBe(CI_POLL_IDLE_MS);
+  });
+
+  it('a red that lands while asleep is signalled (it wakes the character, `ci.red` wakes)', () => {
+    const polled = ciStep(on(), run(going(10)), T0);
+    const sleeping = ciStep(polled.state, asleep, T0 + 1_000);
+    expect(ciStep(sleeping.state, run(done(10, 'failure')), T0 + CI_POLL_IDLE_MS).signal).toEqual({
+      source: 'ci',
+      kind: 'red',
+      runId: 10,
+    });
+  });
+
+  it('awake again: the cadence is the active one again, counted from the last poll', () => {
+    const polled = ciStep(on(), run(going(10)), T0);
+    const sleeping = ciStep(polled.state, asleep, T0 + 1_000);
+    expect(ciStep(sleeping.state, back, T0 + 2_000).pollInMs).toBe(CI_POLL_ACTIVE_MS - 2_000);
+  });
+
+  it('locked while asleep: no poll; unlocked but still asleep: idle polling again', () => {
+    const sleeping = ciStep(ciStep(on(), none(), T0).state, asleep, T0 + 1_000);
+    const locked = ciStep(sleeping.state, away, T0 + 2_000);
+    expect(locked.pollInMs).toBeNull();
+    expect(ciStep(locked.state, asleep, T0 + 3_000).pollInMs).toBe(CI_POLL_IDLE_MS - 3_000);
+  });
+});
+
+describe('ciStep new runs first seen settled (D-59): told when created after the last good look', () => {
+  const FEAT = 'feat/x';
+  /** Watching main (a good look at T0), then a poll on a new branch `at`, its run `ageMs` old by then. */
+  const onNewBranch = (conclusion: CiRunConclusion, at: number, ageMs: number, state = on()): CiStep => {
+    const watching = ciStep(state, run(done(10, 'success')), T0).state;
+    return ciStep(watching, run(done(20, conclusion, FEAT, ageMs), FEAT), at);
+  };
+
+  it('a red on a branch created and pushed between two polls is told on the first look', () => {
+    // The owner's M4-25 case: CI failed 8 s after the push, before the next poll.
+    const at = T0 + CI_POLL_IDLE_MS;
+    expect(onNewBranch('failure', at, CI_POLL_IDLE_MS - 10_000).signal).toEqual({
+      source: 'ci',
+      kind: 'red',
+      runId: 20,
+    });
+  });
+
+  it('a red created before the last look (an old branch checked out) stays a silent baseline', () => {
+    const at = T0 + CI_POLL_IDLE_MS;
+    expect(onNewBranch('failure', at, CI_POLL_IDLE_MS + CI_RUN_CLOCK_SKEW_MS + 1).signal).toBeNull();
+  });
+
+  it('tolerates clock skew: created up to `CI_RUN_CLOCK_SKEW_MS` before the last look is still new', () => {
+    const at = T0 + CI_POLL_IDLE_MS;
+    expect(onNewBranch('failure', at, CI_POLL_IDLE_MS + CI_RUN_CLOCK_SKEW_MS - 1).signal?.kind).toBe('red');
+  });
+
+  it('a green or neutral new run first seen settled says nothing (no red before it)', () => {
+    const at = T0 + CI_POLL_IDLE_MS;
+    expect(onNewBranch('success', at, 1_000).signal).toBeNull();
+    expect(onNewBranch('cancelled', at, 1_000).signal).toBeNull();
+  });
+
+  it('at enable (launch, CI on, repo pick) an old red is not told; one created after the enable is', () => {
+    const enabled = ciStep(CI_OFF, { kind: 'enable' }, T0).state;
+    const first = T0 + 5_000;
+    expect(ciStep(enabled, run(done(10, 'failure', MAIN, 5_000 + CI_RUN_CLOCK_SKEW_MS + 1)), first).signal).toBeNull();
+    expect(ciStep(enabled, run(done(10, 'failure', MAIN, 4_000)), first).signal?.kind).toBe('red');
+  });
+
+  it('failed polls do not count as looks: a red created after the last good one is told', () => {
+    const watching = ciStep(ciStep(CI_OFF, { kind: 'enable' }, T0).state, none(), T0).state;
+    const errored = ciStep(watching, failed, T0 + CI_POLL_IDLE_MS).state;
+    const at = T0 + 2 * CI_POLL_IDLE_MS;
+    // Created between the good look and the failed poll.
+    const row = done(20, 'failure', FEAT, CI_POLL_IDLE_MS + CI_POLL_IDLE_MS / 2);
+    expect(ciStep(errored, run(row, FEAT), at).signal?.kind).toBe('red');
+  });
+
+  it('results dropped while away are not looks either', () => {
+    const watching = ciStep(ciStep(CI_OFF, { kind: 'enable' }, T0).state, none(), T0).state;
+    const locked = ciStep(watching, away, T0 + 1_000).state;
+    const dropped = ciStep(locked, none(FEAT), T0 + 2_000).state;
+    const unlocked = ciStep(dropped, back, T0 + 3_000).state;
+    const at = T0 + CI_POLL_IDLE_MS;
+    expect(ciStep(unlocked, run(done(20, 'failure', FEAT, at - T0 - 1_500), FEAT), at).signal?.kind).toBe('red');
+  });
+
+  it('a told red is not told again on its branch watched again even if the PC clock jumped back (it looks new)', () => {
+    const at = T0 + CI_POLL_IDLE_MS;
+    const told = onNewBranch('failure', at, 1_000);
+    const onMain = ciStep(told.state, run(done(10, 'success')), at + CI_POLL_ACTIVE_MS);
+    const again = ciStep(onMain.state, run(done(20, 'failure', FEAT, 0), FEAT), at + 2 * CI_POLL_ACTIVE_MS);
+    expect(again.signal).toBeNull();
+  });
+
+  it('a told red is not told again when its branch is watched again, however soon', () => {
+    const at = T0 + CI_POLL_IDLE_MS;
+    const told = onNewBranch('failure', at, 1_000);
+    expect(told.signal?.kind).toBe('red');
+    const onMain = ciStep(told.state, run(done(10, 'success')), at + CI_POLL_ACTIVE_MS);
+    // Same run back on feat/x: its age grew with the clock.
+    const again = ciStep(
+      onMain.state,
+      run(done(20, 'failure', FEAT, 1_000 + 2 * CI_POLL_ACTIVE_MS), FEAT),
+      at + 2 * CI_POLL_ACTIVE_MS,
+    );
+    expect(again.signal).toBeNull();
+    const later = ciStep(again.state, run(done(10, 'success')), at + CI_POLL_IDLE_MS);
+    expect(
+      ciStep(later.state, run(done(20, 'failure', FEAT, 1_000 + 2 * CI_POLL_IDLE_MS), FEAT), at + 2 * CI_POLL_IDLE_MS)
+        .signal,
+    ).toBeNull();
+  });
+});
+
+describe('ciPresenceOf: what the watcher feeds the tracker (D-59)', () => {
   const idleNow = makeCoreState();
-  it('is false for a present user with the character awake', () => {
-    expect(ciAwayOf(idleNow)).toBe(false);
+  it('is here for a present user with the character awake, and while only hidden', () => {
+    expect(ciPresenceOf(idleNow)).toBe('here');
+    expect(ciPresenceOf({ ...idleNow, behavior: { kind: 'hidden', since: 0, until: null } })).toBe('here');
   });
-  it('is true while asleep, locked or suspended', () => {
-    expect(ciAwayOf({ ...idleNow, behavior: { kind: 'sleep', since: 0, until: null } })).toBe(true);
-    expect(ciAwayOf({ ...idleNow, presence: { ...idleNow.presence, away: 'lock' } })).toBe(true);
-    expect(ciAwayOf({ ...idleNow, presence: { ...idleNow.presence, away: 'suspend' } })).toBe(true);
+  it('is asleep while the character sleeps', () => {
+    expect(ciPresenceOf({ ...idleNow, behavior: { kind: 'sleep', since: 0, until: null } })).toBe('asleep');
   });
-  it('is false while only hidden (the core drops the reaction; the watcher keeps its memory current)', () => {
-    expect(ciAwayOf({ ...idleNow, behavior: { kind: 'hidden', since: 0, until: null } })).toBe(false);
+  it('is away while locked or suspended, asleep or not', () => {
+    expect(ciPresenceOf({ ...idleNow, presence: { ...idleNow.presence, away: 'lock' } })).toBe('away');
+    expect(ciPresenceOf({ ...idleNow, presence: { ...idleNow.presence, away: 'suspend' } })).toBe('away');
+    const sleeping = { ...idleNow, behavior: { kind: 'sleep', since: 0, until: null } } as const;
+    expect(ciPresenceOf({ ...sleeping, presence: { ...idleNow.presence, away: 'lock' } })).toBe('away');
   });
 });

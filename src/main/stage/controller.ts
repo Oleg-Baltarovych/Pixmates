@@ -142,7 +142,7 @@ export interface StageControllerDeps {
   readonly endChat?: (reason: EndChatReason) => void;
   /** After every dispatch, like `syncMenu`: the chat side moves the bubble once the character rests somewhere new. */
   readonly syncChat?: () => void;
-  /** After every dispatch, like `syncMenu`: the git/CI watcher reads whether the user is away (M4-14, `ciAwayOf`). */
+  /** After every dispatch, like `syncMenu`: the git/CI watcher reads the user's presence (M4-14, D-59, `ciPresenceOf`). */
   readonly syncDev?: () => void;
   /** `Notice` (M4-17): the core lets a dev notice be told now; `companion/notices.ts` fills the text and shows it. */
   readonly notice?: (notice: NoticeEffect['notice']) => void;

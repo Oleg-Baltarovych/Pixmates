@@ -80,6 +80,7 @@ interface Row {
   readonly createdAt: string;
   readonly url: string;
 }
+const WALL_START = '2026-12-07T12:00:00Z';
 const row = (id: number, conclusion: string, overrides: Partial<Row> = {}): Row => ({
   databaseId: id,
   status: conclusion === '' ? 'in_progress' : 'completed',
@@ -247,6 +248,8 @@ function rig(dev: Partial<Settings['dev']> = {}) {
   const repoFs = fakeRepoFs();
   const timers = fakeSchedule();
   let clock = 1_000_000;
+  /** The PC's wall clock: rows default to two hours before it (an old run). */
+  let wall = Date.parse(WALL_START);
   const signals: DevSignal[] = [];
   const logs: string[] = [];
   const devLogs: string[] = [];
@@ -256,6 +259,7 @@ function rig(dev: Partial<Settings['dev']> = {}) {
     runner: fake.runner,
     settings,
     now: () => clock,
+    wallNow: () => wall,
     signal: (signal) => {
       signals.push(signal);
       during.fn?.(signal);
@@ -267,7 +271,9 @@ function rig(dev: Partial<Settings['dev']> = {}) {
   });
   /** Moves the clock to the live timer's due time, fires it and lets the poll finish. */
   const poll = async (): Promise<void> => {
-    clock += timers.delay() ?? 0;
+    const due = timers.delay() ?? 0;
+    clock += due;
+    wall += due;
     timers.fire();
     await settle();
   };
@@ -286,7 +292,10 @@ function rig(dev: Partial<Settings['dev']> = {}) {
     },
     advance: (ms: number) => {
       clock += ms;
+      wall += ms;
     },
+    /** gh's `createdAt` for a run created `ms` before the wall clock now. */
+    createdAgo: (ms: number) => new Date(wall - ms).toISOString(),
   };
 }
 
@@ -307,8 +316,8 @@ describe('watcher: on / off', () => {
       const r = rig(dev);
       r.ci.sync();
       r.ci.agent();
-      r.ci.presence(true);
-      r.ci.presence(false);
+      r.ci.presence('away');
+      r.ci.presence('here');
       expect(r.timers.delay()).toBeNull();
       expect(r.fake.calls).toEqual([]);
       expect(r.ci.status()).toEqual({ watching: false, gh: 'unknown', issue: null });
@@ -558,21 +567,35 @@ describe('watcher: cadence and presence', () => {
 
   it('away (asleep / locked / suspended) clears the timer; back re-arms it from the last poll', async () => {
     const r = await watching();
-    r.ci.presence(true);
+    r.ci.presence('away');
     expect(r.timers.delay()).toBeNull();
     r.ci.agent();
     expect(r.timers.delay()).toBeNull();
     r.advance(CI_POLL_IDLE_MS * 2);
-    r.ci.presence(false);
+    r.ci.presence('here');
     expect(r.timers.delay()).toBe(0);
+  });
+
+  it('asleep (D-59): keeps polling at the idle cadence, even with a hook signal; a red is told', async () => {
+    const r = await watching();
+    r.ci.agent();
+    r.ci.presence('asleep');
+    expect(r.timers.delay()).toBe(CI_POLL_IDLE_MS);
+    r.fake.replies.set('gh-run-list', list(row(30, 'failure')));
+    await r.poll();
+    expect(r.fake.names()).toEqual(['git-dirs', 'git-branch', 'gh-run-list', 'gh-run-jobs', 'gh-run-log']);
+    expect(r.signals).toEqual([{ source: 'ci', kind: 'red', runId: 30 }]);
+    expect(r.timers.delay()).toBe(CI_POLL_IDLE_MS);
+    r.ci.presence('here');
+    expect(r.timers.delay()).toBe(CI_POLL_ACTIVE_MS);
   });
 
   it('enabled while away: no poll until back', async () => {
     const r = rig(WATCHING);
-    r.ci.presence(true);
+    r.ci.presence('away');
     r.ci.sync();
     expect(r.timers.delay()).toBeNull();
-    r.ci.presence(false);
+    r.ci.presence('here');
     expect(r.timers.delay()).toBe(0);
     await r.poll();
     expect(r.fake.names()).toEqual(['git-dirs', 'git-branch', 'gh-run-list']);
@@ -585,6 +608,32 @@ describe('watcher: cadence and presence', () => {
     await r.poll();
     expect(r.timers.delay()).toBe(CI_POLL_IDLE_MS);
     expect(r.ci.status().issue).toBe('rate-limited');
+  });
+});
+
+describe('watcher: a run first seen settled (D-59, gh createdAt)', () => {
+  it('a red on a branch created, pushed and failed between two polls is told on the first look', async () => {
+    const r = await watching();
+    r.advance(CI_POLL_IDLE_MS - 10_000);
+    r.fake.replies.set('git-branch', ok('feat/new\n'));
+    // CI failed 8 s after the push, 10 s before the next poll.
+    r.fake.replies.set(
+      'gh-run-list',
+      list(row(40, 'failure', { headBranch: 'feat/new', createdAt: r.createdAgo(10_000) })),
+    );
+    await r.poll();
+    expect(r.signals).toEqual([{ source: 'ci', kind: 'red', runId: 40 }]);
+  });
+
+  it('an old red on a branch checked out later, or seen at the first poll, stays silent', async () => {
+    const r = rig(WATCHING);
+    r.fake.replies.set('gh-run-list', list(row(30, 'failure', { createdAt: r.createdAgo(CI_POLL_IDLE_MS) })));
+    r.ci.sync();
+    await r.poll();
+    r.fake.replies.set('git-branch', ok('feat/old\n'));
+    r.fake.replies.set('gh-run-list', list(row(20, 'failure', { headBranch: 'feat/old' })));
+    await r.poll();
+    expect(r.signals).toEqual([]);
   });
 });
 
@@ -625,6 +674,8 @@ describe('watcher: repo states', () => {
     ['an unknown status', list(row(1, 'success', { status: 'exploded' }))],
     ['an id that is not a positive safe integer', list(row(2 ** 53, 'success'))],
     ['an over-long name', list(row(1, 'success', { workflowName: 'x'.repeat(2_000) }))],
+    ['a createdAt that is not an ISO time', list(row(1, 'success', { createdAt: 'yesterday' }))],
+    ['a createdAt with an offset', list(row(1, 'success', { createdAt: '2026-12-07T10:00:00+02:00' }))],
     ['not JSON', ok('{')],
     ['not UTF-8', ok(Buffer.from([0x5b, 0xff, 0x5d]))],
   ])('a run list with %s is refused (invalid, no signal)', async (_, reply) => {
@@ -797,8 +848,8 @@ describe('quit', () => {
     expect(r.fake.closed()).toBe(1);
     r.ci.sync();
     r.ci.agent();
-    r.ci.presence(true);
-    r.ci.presence(false);
+    r.ci.presence('away');
+    r.ci.presence('here');
     expect(r.timers.delay()).toBeNull();
     expect(r.ci.status().watching).toBe(false);
     await expect(r.ci.pickRepo(REPO_PATH)).resolves.toEqual({ ok: false, code: 'failed' });
@@ -1048,10 +1099,11 @@ describe('security review: start', () => {
         set: () => undefined,
       },
       now: () => 0,
+      wallNow: () => 0,
       signal: () => undefined,
       log: () => undefined,
     });
-    expect(startGitCi(() => broken, false)).toBeUndefined();
+    expect(startGitCi(() => broken, 'here')).toBeUndefined();
     // Closed: its runner too.
     expect(fake.closed()).toBe(1);
     expect(
@@ -1063,11 +1115,11 @@ describe('security review: start', () => {
 
   it('a watcher that starts is returned, synced and told the presence', async () => {
     const r = rig(WATCHING);
-    expect(startGitCi(() => r.ci, true)).toBe(r.ci);
+    expect(startGitCi(() => r.ci, 'away')).toBe(r.ci);
     expect(r.ci.status().watching).toBe(true);
     // Away: the first poll waits for «back».
     expect(r.timers.delay()).toBeNull();
-    r.ci.presence(false);
+    r.ci.presence('here');
     await r.poll();
     expect(r.fake.names()).toEqual(['git-dirs', 'git-branch', 'gh-run-list']);
   });
