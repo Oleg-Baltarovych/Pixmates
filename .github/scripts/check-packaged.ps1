@@ -8,24 +8,29 @@
      section MD-00 fix 2: measured + 10 %).
   2. Layout: exe, app.asar, the default pack, FX atlas; only pixmates.* packs, as folders. Run on win-unpacked, the
      extracted zip and the installed folder; app.asar has the same SHA-256 in all three.
-  3. Fuses, probed on the extracted zip (each probe was checked to fail on a copy with that fuse flipped back on):
+  3. Fuses. Static: the fuse wire in Pixmates.exe (after sentinel dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX: version byte,
+     length byte, one byte per fuse) must hold every value electron-builder.yml `electronFuses` sets, on win-unpacked,
+     the zip and the installed exe (indexes = @electron/fuses 1.8.0 FuseV1Options). Behavioural, on the extracted zip
+     (each probe was checked to fail on a copy with that fuse flipped back on):
      - RunAsNode off: with ELECTRON_RUN_AS_NODE=1 the exe does not evaluate -e and starts the app instead;
      - EnableNodeCliInspectArguments off: `--inspect=127.0.0.1:<free port>` never prints "Debugger listening on" and
        the port is never in Listen (the app's own launch guard then exits 1; that exit alone proves nothing);
-     - EnableNodeOptionsEnvironmentVariable off: NODE_OPTIONS=--require <probe.js> never runs the probe and Electron
-       never logs that it read NODE_OPTIONS;
+     - EnableNodeOptionsEnvironmentVariable off: NODE_OPTIONS=--require <probe.js> with ELECTRON_ENABLE_LOGGING=1
+       never runs the probe, and Electron logs "NODE_OPTIONS ignored due to disabled nodeOptions fuse" (required),
+       never "Most NODE_OPTIONs are not supported" (the fuse-on line);
      - EnableEmbeddedAsarIntegrityValidation on: a copy whose app.asar has one byte flipped inside package.json's body
        (header untouched, JSON still valid) exits non-zero and never writes pixmates.db.
   4. Smoke (criterion 3) on the extracted zip and the installed app: --user-data-dir with spaces + Cyrillic; alive at
-     25 s; pixmates.db on disk; no [characters] / [fx] / [storage] / [db] line; nothing left after `taskkill /T`.
+     25 s; pixmates.db on disk; no [characters] / [fx] / [storage] / [db] line; nothing of it left after the kill.
   5. Silent per-user install (/S; /D= only with -InstallDir), shortcuts, HKCU uninstall key; then the quiet uninstall
      (only an uninstaller inside the install folder) removes folder, key and shortcuts. A sentinel file put into
      %APPDATA%\Pixmates before the uninstall must survive it; the folder's other entries must be the same as before
      the install (also catches an app start on the real profile).
 
-  Every exe starts with an allow-listed environment (no CI secrets; PATH = System32). Touches only what it starts:
-  final cleanup kills a tracked process only if it has not exited and its StartTime still matches, plus leftovers
-  that match the app's PID tree (PID + CreationDate) AND carry its temp-profile path. Refuses to run when Pixmates is
+  Every exe starts with an allow-listed environment (no CI secrets; PATH = System32); installer / uninstaller waits
+  are bounded (300 s). Touches only what it starts: a tree is built only while the tracked process still runs (handle
+  held, StartTime matches) and killed PID by PID, each PID re-checked against its CreationDate; leftovers of an app
+  that already exited are found only by its unique temp-profile path on the command line. Refuses to run when Pixmates is
   already installed for this user. Compatible with Windows PowerShell 5.1 and pwsh 7; ASCII only (the Cyrillic path
   parts are built from code points).
 
@@ -52,6 +57,8 @@ function Cyr([int[]]$codes) { -join ($codes | ForEach-Object { [char]$_ }) }
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $release = if ([IO.Path]::IsPathRooted($ReleaseDir)) { $ReleaseDir } else { Join-Path $repo $ReleaseDir }
 $version = (Get-Content -Raw -Encoding UTF8 (Join-Path $repo 'package.json') | ConvertFrom-Json).version
+# Same SemVer gate as ci.yml "Artifact paths": the version is checked before it becomes a path.
+if ("$version" -cnotmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?\z') { Fail "unexpected package.json version '$version'" }
 $installerName = "Pixmates-Setup-$version.exe"
 $zipName = "Pixmates-$version-win-x64.zip"
 $installer = Join-Path $release $installerName
@@ -110,10 +117,15 @@ function Start-Tracked([string]$file, [string]$arguments, [hashtable]$extraEnv, 
   $entry
 }
 
-# Runs an installer / uninstaller to its exit; NSIS wants its switches as one string with /D= last and unquoted.
+$exeTimeoutSeconds = 300
+
+# Runs an installer / uninstaller to its exit (at most $exeTimeoutSeconds; a hung one fails the run and the finally
+# block kills it); NSIS wants its switches as one string with /D= last and unquoted.
 function Invoke-Exe([string]$file, [string]$arguments) {
   $entry = Start-Tracked $file $arguments @{} '' $false
-  $entry.Process.WaitForExit()
+  if (-not $entry.Process.WaitForExit($exeTimeoutSeconds * 1000)) {
+    Fail "$([IO.Path]::GetFileName($file)) $arguments did not exit within $exeTimeoutSeconds s"
+  }
   $entry.Process.ExitCode
 }
 
@@ -153,13 +165,12 @@ function Get-ProcessTree([int]$rootId) {
   $tree
 }
 
-# Live processes of the app: in its tree map (PID + CreationDate), or (-requireBoth: and) carrying its marker.
-function Get-Survivors([hashtable]$tree, [string]$marker, [switch]$requireBoth) {
+# Live processes of the app: in its tree map (PID + the same CreationDate) or carrying its marker (a per-run temp path).
+function Get-Survivors([hashtable]$tree, [string]$marker) {
   $live = @(Get-CimInstance Win32_Process | Select-Object ProcessId, CreationDate, CommandLine)
   @($live | Where-Object {
-      $inTree = $tree.ContainsKey([int]$_.ProcessId) -and $tree[[int]$_.ProcessId] -eq $_.CreationDate
-      $marked = $marker -and $_.CommandLine -and $_.CommandLine.Contains($marker)
-      if ($requireBoth) { $inTree -and $marked } else { $inTree -or $marked }
+      ($tree.ContainsKey([int]$_.ProcessId) -and $tree[[int]$_.ProcessId] -eq $_.CreationDate) -or
+      ($marker -and $_.CommandLine -and $_.CommandLine.Contains($marker))
     })
 }
 
@@ -170,6 +181,18 @@ function Test-OwnLive($entry) {
   $p -and $p.StartTime -eq $entry.StartTime
 }
 
+# If $entry's own process still runs: snapshots its tree (PID + CreationDate) into $entry.Tree and kills it PID by PID,
+# root first, each PID only while its CreationDate still matches. An exited process gets no tree (its PID may be
+# reused); its leftovers are found by the marker only.
+function Stop-Tree($entry) {
+  if (-not (Test-OwnLive $entry)) { return }
+  $entry.Tree = Get-ProcessTree $entry.Id
+  foreach ($id in @($entry.Id) + @($entry.Tree.Keys | Where-Object { $_ -ne $entry.Id })) {
+    $now = Get-CimInstance Win32_Process -Filter "ProcessId = $id" | Select-Object -First 1
+    if ($now -and $now.CreationDate -eq $entry.Tree[$id]) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+  }
+}
+
 function Start-App([string]$exe, [string]$arguments, [string]$marker, [hashtable]$extraEnv = @{}) {
   $app = Start-Tracked $exe $arguments $extraEnv $marker $true
   $app | Add-Member Out $app.Process.StandardOutput.ReadToEndAsync()
@@ -177,10 +200,9 @@ function Start-App([string]$exe, [string]$arguments, [string]$marker, [hashtable
   $app
 }
 
-# Kills the app's tree (own process only), then returns its captured output; fails if anything of it survives.
+# Kills the app's tree (Stop-Tree), then returns its captured output; fails if anything of it survives.
 function Stop-App($app, [string]$label) {
-  $app.Tree = Get-ProcessTree $app.Id
-  if (Test-OwnLive $app) { & "$env:SystemRoot\System32\taskkill.exe" /PID $app.Id /T /F | Out-Null }
+  Stop-Tree $app
   $deadline = (Get-Date).AddSeconds(15)
   do {
     $survivors = @(Get-Survivors $app.Tree $app.Marker)
@@ -190,7 +212,7 @@ function Stop-App($app, [string]$label) {
   [void]$app.Process.WaitForExit(5000)
   $null = [System.Threading.Tasks.Task]::WaitAll(@($app.Out, $app.Err), 10000)
   $output = $app.Out.Result + $app.Err.Result
-  if ($survivors.Count -gt 0) { Fail "$label`: processes left after taskkill /T: $($survivors.ProcessId -join ', ')" }
+  if ($survivors.Count -gt 0) { Fail "$label`: processes left after the kill: $($survivors.ProcessId -join ', ')" }
   $output
 }
 
@@ -249,6 +271,90 @@ function Set-AsarTamper([string]$asarPath) {
   }
 }
 
+# electron-builder.yml `electronFuses` key -> index in the fuse wire, from @electron/fuses 1.8.0 FuseV1Options
+# (dist/config.js; the version app-builder-lib 26.18.0 flips with). A key missing here fails the check.
+$fuseIndex = @{
+  runAsNode = 0; enableCookieEncryption = 1; enableNodeOptionsEnvironmentVariable = 2; enableNodeCliInspectArguments = 3
+  enableEmbeddedAsarIntegrityValidation = 4; onlyLoadAppFromAsar = 5; loadBrowserProcessSpecificV8Snapshot = 6
+  grantFileProtocolExtraPrivileges = 7
+}
+$fuseSentinel = 'dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX'
+
+# The `electronFuses:` block of electron-builder.yml as name -> bool (two-space keys, true / false, comments skipped).
+function Get-ConfiguredFuses {
+  $fuses = [ordered]@{}
+  $inBlock = $false
+  foreach ($line in Get-Content -Encoding UTF8 -LiteralPath (Join-Path $repo 'electron-builder.yml')) {
+    if ($line -cmatch '^electronFuses:\s*$') { $inBlock = $true; continue }
+    if (-not $inBlock -or $line -match '^\s*(#|$)') { continue }
+    if ($line -notmatch '^\s') { break }
+    if ($line -cnotmatch '^  ([A-Za-z0-9]+):\s*(true|false)\s*(#.*)?$') { Fail "electron-builder.yml electronFuses: unreadable line '$line'" }
+    if (-not $fuseIndex.Contains($Matches[1])) { Fail "electron-builder.yml electronFuses: no wire index known for '$($Matches[1])'" }
+    $fuses[$Matches[1]] = $Matches[2] -eq 'true'
+  }
+  if ($fuses.Count -eq 0) { Fail 'electron-builder.yml: no electronFuses block' }
+  $fuses
+}
+
+# Byte offsets of every $fuseSentinel in $path, read in 16 MiB chunks (ISO-8859-1 maps bytes 1:1 to chars).
+function Find-Sentinel([string]$path) {
+  $latin1 = [Text.Encoding]::GetEncoding(28591)
+  $hits = New-Object System.Collections.Generic.List[long]
+  $keepMax = $fuseSentinel.Length - 1
+  $buffer = New-Object byte[] (16MB + $keepMax)
+  $fs = [IO.File]::OpenRead($path)
+  try {
+    $kept = 0
+    $base = [long]0 # file offset of $buffer[0]
+    while (($read = $fs.Read($buffer, $kept, 16MB)) -gt 0) {
+      $count = $kept + $read
+      $text = $latin1.GetString($buffer, 0, $count)
+      $at = $text.IndexOf($fuseSentinel, [StringComparison]::Ordinal)
+      while ($at -ge 0) {
+        $hits.Add($base + $at)
+        $at = $text.IndexOf($fuseSentinel, $at + 1, [StringComparison]::Ordinal)
+      }
+      # Keep the last length-1 bytes: a sentinel across the boundary is found next round, never twice.
+      $kept = [Math]::Min($keepMax, $count)
+      [Array]::Copy($buffer, $count - $kept, $buffer, 0, $kept)
+      $base += $count - $kept
+    }
+  } finally {
+    $fs.Dispose()
+  }
+  , $hits.ToArray()
+}
+
+# Static fuse check: the exe's fuse wire holds every value electron-builder.yml configures. Covers the fuses with no
+# behavioural probe (onlyLoadAppFromAsar, cookie encryption, grantFileProtocolExtraPrivileges) too.
+function Test-FuseWire([string]$root, [string]$label) {
+  $exe = Join-Path $root 'Pixmates.exe'
+  $hits = Find-Sentinel $exe
+  if ($hits.Count -ne 1) { Fail "$label`: expected one fuse sentinel in Pixmates.exe, found $($hits.Count)" }
+  $fs = [IO.File]::OpenRead($exe)
+  try {
+    $fs.Position = $hits[0] + $fuseSentinel.Length
+    $head = New-Object byte[] 2
+    if ($fs.Read($head, 0, 2) -ne 2) { Fail "$label`: fuse wire truncated" }
+    $wire = New-Object byte[] $head[1]
+    if ($fs.Read($wire, 0, $wire.Length) -ne $wire.Length) { Fail "$label`: fuse wire truncated" }
+  } finally {
+    $fs.Dispose()
+  }
+  if ($head[0] -ne 1) { Fail "$label`: fuse wire version $($head[0]), expected 1" }
+  $states = @()
+  foreach ($name in $configuredFuses.Keys) {
+    $index = $fuseIndex[$name]
+    if ($index -ge $wire.Length) { Fail "$label`: fuse wire has $($wire.Length) fuses, no index $index ($name)" }
+    $want = if ($configuredFuses[$name]) { 0x31 } else { 0x30 } # '1' enabled, '0' disabled ('r' = removed)
+    if ($wire[$index] -ne $want) {
+      Fail ("$label`: fuse $name (index $index) is 0x{0:X2}, electron-builder.yml wants {1}" -f $wire[$index], $configuredFuses[$name])
+    }
+    $states += "$name=$([char]$wire[$index])"
+  }
+  Say "$label`: fuse wire v1 ($($wire.Length) fuses) = electron-builder.yml ($($states -join ', '))"
+}
+
 function Test-Fuses([string]$exe, [string]$label) {
   # RunAsNode fuse off: the exe ignores ELECTRON_RUN_AS_NODE and starts the app (here on a temp profile) instead of
   # evaluating -e. The profile switch goes after `--`: Electron's Node rejects an unknown option even after -e, while
@@ -281,22 +387,27 @@ function Test-Fuses([string]$exe, [string]$label) {
   if (-not $exited) { Fail "$label`: --inspect did not exit within 20 s (launch guard)" }
   Say "$label`: --inspect=127.0.0.1:$port opened no inspector (no banner, port never in Listen); launch guard exit $($app.Process.ExitCode)"
 
-  # EnableNodeOptionsEnvironmentVariable off: Electron drops NODE_OPTIONS unread. With the fuse on, a packaged app
-  # still refuses --require but logs "Most NODE_OPTIONs are not supported in packaged apps" (node_bindings.cc), so
-  # that line fails the probe as well as the marker (an unpackaged electron.exe runs the probe and writes it).
+  # EnableNodeOptionsEnvironmentVariable off: Electron drops NODE_OPTIONS unread and, with ELECTRON_ENABLE_LOGGING
+  # (set here; the env allow-list would strip it), logs "NODE_OPTIONS ignored due to disabled nodeOptions fuse"
+  # (node_bindings.cc). That line is required, so the probe cannot pass on silence. With the fuse on, a packaged app
+  # still refuses --require but logs "Most NODE_OPTIONs are not supported in packaged apps" instead, which fails it,
+  # as does the marker (an unpackaged electron.exe runs the probe and writes it).
   # Forward slashes: NODE_OPTIONS treats a backslash inside quotes as an escape. The app must reach main
   # (pixmates.db) so the probe had its chance to run.
   $userData = New-Profile "$label node-options-probe"
   $probe = (Join-Path $work 'probe.js').Replace('\', '/')
   $probeMarker = Join-Path $work 'node-options-ran.txt'
   Set-Content -LiteralPath $probe -Encoding ASCII -Value "require('fs').writeFileSync('$($probeMarker.Replace('\', '/'))', 'ran');"
-  $app = Start-App $exe "`"--user-data-dir=$userData`"" $userData @{ NODE_OPTIONS = "--require `"$probe`"" }
+  $app = Start-App $exe "`"--user-data-dir=$userData`"" $userData @{ NODE_OPTIONS = "--require `"$probe`""; ELECTRON_ENABLE_LOGGING = '1' }
   $db = Wait-Until { Test-Path -LiteralPath (Join-Path $userData 'pixmates.db') } 20
   $output = Stop-App $app "$label node-options-probe"
   if (Test-Path -LiteralPath $probeMarker) { Fail "$label`: NODE_OPTIONS --require ran (fuse enableNodeOptionsEnvironmentVariable on)" }
-  if ($output -match 'NODE_OPTION') { Fail "$label`: Electron read NODE_OPTIONS (fuse enableNodeOptionsEnvironmentVariable on)" }
+  if ($output.Contains('Most NODE_OPTIONs are not supported')) { Fail "$label`: Electron read NODE_OPTIONS (fuse enableNodeOptionsEnvironmentVariable on)" }
+  if (-not $output.Contains('NODE_OPTIONS ignored due to disabled nodeOptions fuse')) {
+    Fail "$label`: no 'NODE_OPTIONS ignored due to disabled nodeOptions fuse' log under ELECTRON_ENABLE_LOGGING=1"
+  }
   if (-not $db) { Fail "$label`: no pixmates.db within 20 s under NODE_OPTIONS (expected the app to run)" }
-  Say "$label`: NODE_OPTIONS --require ignored (app ran, probe did not)"
+  Say "$label`: NODE_OPTIONS --require ignored (app ran, probe did not, Electron logged the disabled fuse)"
 }
 
 # EnableEmbeddedAsarIntegrityValidation on: a copy with a tampered app.asar must not start.
@@ -369,12 +480,15 @@ try {
   if ($zipMB -gt $MaxZipMB) { Fail "zip over the size gate" }
 
   New-Item -ItemType Directory -Force -Path $work | Out-Null
+  $configuredFuses = Get-ConfiguredFuses
 
   # 2. Layout: win-unpacked, then the zip (files at the archive root) extracted into a Cyrillic folder.
   Test-Layout $unpacked 'win-unpacked'
+  Test-FuseWire $unpacked 'win-unpacked'
   $asar = Get-AsarHash $unpacked
   Expand-Archive -LiteralPath $zip -DestinationPath $zipFolder
   Test-Layout $zipFolder 'zip'
+  Test-FuseWire $zipFolder 'zip'
   if ((Get-AsarHash $zipFolder) -ne $asar) { Fail 'zip: app.asar differs from win-unpacked' }
   Say "zip: app.asar SHA-256 = win-unpacked ($($asar.Substring(0, 12).ToLower())...)"
 
@@ -400,6 +514,7 @@ try {
     if (-not (Test-Path -LiteralPath $link)) { Fail "missing shortcut $link" }
   }
   Test-Layout $expectedInstall 'installed'
+  Test-FuseWire $expectedInstall 'installed'
   if ((Get-AsarHash $expectedInstall) -ne $asar) { Fail 'installed: app.asar differs from win-unpacked' }
   Say "installed: $expectedInstall, HKCU key, desktop + Start menu shortcuts, same app.asar"
   Test-Smoke (Join-Path $expectedInstall 'Pixmates.exe') 'installed'
@@ -429,17 +544,13 @@ try {
   $failed = $true
   Write-Host $_.Exception.Message
 } finally {
+  # Still-running tracked processes: their tree, PID by PID. Then every leftover of a tree snapshot (PID +
+  # CreationDate) or with the entry's temp-profile marker, including entries Stop-App never reached.
   foreach ($entry in $tracked) {
     try {
-      $tree = $entry.Tree
-      if (Test-OwnLive $entry) {
-        if ($entry.Marker) { $tree = Get-ProcessTree $entry.Id }
-        & "$env:SystemRoot\System32\taskkill.exe" /PID $entry.Id /T /F 2>$null | Out-Null
-      }
-      if ($entry.Marker -and $tree.Count -gt 0) {
-        foreach ($left in @(Get-Survivors $tree $entry.Marker -requireBoth)) {
-          Stop-Process -Id $left.ProcessId -Force -ErrorAction SilentlyContinue
-        }
+      Stop-Tree $entry
+      foreach ($left in @(Get-Survivors $entry.Tree $entry.Marker)) {
+        Stop-Process -Id $left.ProcessId -Force -ErrorAction SilentlyContinue
       }
     } catch { Write-Host "cleanup: $($_.Exception.Message)" }
   }

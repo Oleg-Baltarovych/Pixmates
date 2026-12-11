@@ -59,7 +59,9 @@ jobs:
     name: Build (Windows, installer + zip)
     runs-on: windows-latest
     timeout-minutes: 45
-    # No secrets reach this job (and check-packaged.ps1 starts every exe with an allow-listed environment anyway).
+    # Must stay secret-free: it runs the packaged app (plan docs/plans/2026-12-10-m-dist.md section "Release workflow":
+    # the only secret is GITHUB_TOKEN, release job only; .claude/rules/security.md "Secrets"). check-packaged.ps1 also
+    # starts every exe with an allow-listed environment.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,7 +90,7 @@ jobs:
         shell: pwsh
         run: |
           $v = (Get-Content -Raw package.json | ConvertFrom-Json).version
-          if ($v -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') { Write-Error "unexpected version '$v'"; exit 1 }
+          if ($v -cnotmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?\z') { Write-Error "unexpected version '$v'"; exit 1 }
           Add-Content -Path $env:GITHUB_OUTPUT -Value "installer=release/Pixmates-Setup-$v.exe"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "zip=release/Pixmates-$v-win-x64.zip"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
