@@ -20,7 +20,8 @@ concurrency:
 jobs:
   build:
     name: Build (Windows, installer + zip)
-    runs-on: windows-latest
+    # Pinned image (the one windows-latest resolved to on the green CI run): a release never moves image unseen.
+    runs-on: windows-2025-vs2026
     timeout-minutes: 45
     permissions:
       contents: read
@@ -36,10 +37,12 @@ jobs:
       # No `version` input: the action reads `packageManager` (pnpm@12.21.0) from package.json.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      # Exact minor (plan § Risks, reproducibility). No `cache`: a store cache is shared with PR runs.
+      # Exact minor (plan § Risks, reproducibility). No cache of any kind: a store cache is shared with PR runs, and
+      # package-manager-cache: false stops the automatic one setup-node turns on from `packageManager`.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.24'
+          package-manager-cache: false
 
       # Fail fast: vX.Y.Z or vX.Y.Z-rc.N, X.Y.Z = package.json version, CHANGELOG section present (MD-04).
       - name: Check the tag
@@ -102,14 +105,14 @@ jobs:
           compression-level: 0
 
   # Build provenance for the two downloads (plan Q4, § MD-00 results fix 5): `gh attestation verify <file> -R <repo>`.
-  # Own job so the OIDC token never sits next to `contents: write`. No checkout.
+  # Own job so the OIDC token never sits next to `contents: write`. No checkout, so no `contents` scope: a same-run
+  # download-artifact uses the runner's ACTIONS_RUNTIME_TOKEN, and actions/attest documents only these three.
   attest:
     name: Attest provenance
     needs: build
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
-      contents: read
       id-token: write
       attestations: write
       artifact-metadata: write
@@ -161,8 +164,35 @@ jobs:
             exit 1
           fi
           sha256sum --check --strict SHA256SUMS.txt
-          [[ "$(wc -l < SHA256SUMS.txt)" -eq 2 ]] || { echo "::error title=Release::SHA256SUMS.txt must list 2 files"; exit 1; }
+          # Exactly the two downloads, each once, every line `<64 hex>  <name>`.
+          sums_expected="$(printf '%s\n' "Pixmates-$version-win-x64.zip" "Pixmates-Setup-$version.exe" | LC_ALL=C sort)"
+          sums_actual="$(sed -nE 's/^[0-9a-f]{64}  (.+)$/\1/p' SHA256SUMS.txt | LC_ALL=C sort)"
+          if [[ "$(wc -l < SHA256SUMS.txt)" -ne 2 || "$sums_actual" != "$sums_expected" ]]; then
+            echo "::error title=Release::SHA256SUMS.txt must list exactly the installer and the zip"
+            printf 'expected:\n%s\nactual:\n%s\n' "$sums_expected" "$sums_actual"
+            exit 1
+          fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      # The tag must still point at the commit this run built: a tag moved after the push would otherwise get a draft
+      # holding files built from another commit. Annotated tags are followed to their commit.
+      - name: Tag still points at the built commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # A failed `gh api` stops the step (bash -e covers the assignment).
+          obj="$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"')"
+          for _ in 1 2 3 4 5; do
+            [[ "${obj% *}" == "tag" ]] || break
+            obj="$(gh api "repos/$GH_REPO/git/tags/${obj#* }" --jq '"\(.object.type) \(.object.sha)"')"
+          done
+          type="${obj% *}"
+          sha="${obj#* }"
+          if [[ "$type" != "commit" || "$sha" != "$GITHUB_SHA" ]]; then
+            echo "::error title=Release::$TAG now points at $type $sha, not the built commit $GITHUB_SHA"
+            exit 1
+          fi
 
       - name: Create the draft release
         working-directory: dist
