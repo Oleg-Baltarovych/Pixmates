@@ -8,9 +8,10 @@
 // - `spawn(abs, argv, {shell: false, windowsHide: true, cwd: <app's own dir>, env: <allow-list>})`, a per-call
 //   timeout that kills the child, stdout bounded (refused over the cap, or the last N bytes for the log, or only a
 //   line count for `status`), stderr read only to classify a failure. Neither stream is ever logged;
-// - a call settles on the child's `close`, or `EXEC_EXIT_DRAIN_MS` after its `exit` when the pipes stay open (a
-//   grandchild that inherited them: on Linux `close` waits for it, on Windows it does not), then both pipes are
-//   destroyed. Same result on every platform; the timeout still bounds a child that never exits.
+// - a call settles on the child's `close`, or once its pipes have been silent `EXEC_EXIT_DRAIN_MS` after its `exit`
+//   (a grandchild that inherited them: on Linux `close` waits for it, on Windows it does not; every chunk read after
+//   `exit` restarts the wait), then both pipes are destroyed. Same result on every platform; the per-call timeout
+//   still bounds it all.
 // Git hardening (M4-08 results, beyond ADR 019 §2): every repo call carries `-c core.fsmonitor=false -c
 // core.hooksPath=NUL --no-optional-locks --attr-source=<empty tree>` (`status` also `--ignore-submodules=all`), so
 // a repo's `.git/config` fsmonitor, a `post-index-change` hook, an in-tree `.gitattributes` filter and submodule
@@ -518,7 +519,8 @@ export function createExecRunner({
   let scanned: Executables | null = null;
   const executables = (): Executables => (scanned ??= resolveExecutables(pathValue, isFile));
   const childEnv = execEnv(env);
-  const live = new Set<ExecChild>();
+  /** Running calls: each entry kills its child and settles its call as `failed` (quit). */
+  const live = new Set<() => void>();
   let closed = false;
   /** git ≥ 2.42, checked once; a failed check is not cached (the next call asks again). */
   let gitChecked: boolean | null = null;
@@ -536,12 +538,14 @@ export function createExecRunner({
       let settled = false;
       let child: ExecChild;
       let drain: ReturnType<typeof setTimeout> | undefined;
+      /** The child's exit code once `exit` came; the drain waits for its pipes to go quiet. */
+      let exited: { readonly code: number | null } | null = null;
       const settle = (result: ExecResult<OutputOf<K>>): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         clearTimeout(drain);
-        live.delete(child);
+        live.delete(abort);
         // A grandchild may still hold the pipes: nothing more is read from them.
         child.stdout?.destroy();
         child.stderr?.destroy();
@@ -551,6 +555,9 @@ export function createExecRunner({
         if (settled) return;
         child.kill();
         settle(fail(cmd.name, code));
+      };
+      const abort = (): void => {
+        stop('failed');
       };
       const timer = setTimeout(() => {
         stop('timeout');
@@ -568,11 +575,27 @@ export function createExecRunner({
         resolve(fail(cmd.name, 'failed'));
         return;
       }
-      live.add(child);
+      live.add(abort);
+      /** After `exit`: (re)starts the quiet wait, so a pipe buffer read late (a stalled loop) is never cut off. */
+      const armDrain = (): void => {
+        if (settled || exited === null) return;
+        const { code } = exited;
+        clearTimeout(drain);
+        drain = setTimeout(() => {
+          finish(code);
+        }, EXEC_EXIT_DRAIN_MS);
+      };
       child.stdout?.on('data', (chunk: Buffer) => {
-        if (!settled && !sink.push(chunk)) stop('too-large');
+        if (settled) return;
+        if (!sink.push(chunk)) {
+          stop('too-large');
+          return;
+        }
+        armDrain();
       });
       child.stderr?.on('data', (chunk: Buffer) => {
+        if (settled) return;
+        armDrain();
         if (stderrSize >= EXEC_STDERR_SCAN_MAX) return;
         const kept = chunk.subarray(0, EXEC_STDERR_SCAN_MAX - stderrSize);
         stderr.push(kept);
@@ -596,10 +619,9 @@ export function createExecRunner({
         settle(fail(cmd.name, code));
       };
       child.on('exit', (exitCode: number | null) => {
-        if (settled || drain !== undefined) return;
-        drain = setTimeout(() => {
-          finish(exitCode);
-        }, EXEC_EXIT_DRAIN_MS);
+        if (exited !== null) return;
+        exited = { code: exitCode };
+        armDrain();
       });
       child.on('close', finish);
     });
@@ -629,7 +651,7 @@ export function createExecRunner({
     },
     close() {
       closed = true;
-      for (const child of live) child.kill();
+      for (const abort of [...live]) abort();
       live.clear();
     },
   };

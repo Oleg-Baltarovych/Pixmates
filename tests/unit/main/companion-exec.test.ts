@@ -551,21 +551,95 @@ describe('runner', () => {
     expect(calls[0]?.child.kills).toBe(1);
   });
 
-  it('a child that exits while its pipes stay open settles after the drain, with its own output only', async () => {
+  it('a child that exits while its pipes stay open settles after EXEC_EXIT_DRAIN_MS of silence', async () => {
     vi.useFakeTimers();
     const { runner, calls } = harness((call) => call.child.exitOnly({ stdout: [Buffer.from('{"ok":1}')], code: 0 }));
     let result: unknown = null;
     const pending = runner.run(ghRunList(SLUG, BRANCH)).then((value) => (result = value));
     await vi.advanceTimersByTimeAsync(EXEC_EXIT_DRAIN_MS - 1);
     expect(result).toBeNull();
-    // Output still in the pipe after `exit` is kept until the drain ends.
-    calls[0]?.child.stdout.emit('data', Buffer.from('\n'));
     await vi.advanceTimersByTimeAsync(1);
     await pending;
-    expect(result).toEqual({ ok: true, value: Buffer.from('{"ok":1}\n') });
+    expect(result).toEqual({ ok: true, value: Buffer.from('{"ok":1}') });
     expect(calls[0]?.child.stdout.destroyed).toBe(true);
     expect(calls[0]?.child.stderr.destroyed).toBe(true);
     expect(calls[0]?.child.kills).toBe(0);
+  });
+
+  it('a chunk read after `exit` restarts the drain: a late pipe buffer is never cut off', async () => {
+    vi.useFakeTimers();
+    const { runner, calls } = harness((call) => call.child.exitOnly({ stdout: [Buffer.from('a\n')], code: 0 }));
+    let result: unknown = null;
+    const pending = runner.run(gitDirtyCount(REPO)).then((value) => (result = value));
+    await vi.advanceTimersByTimeAsync(400);
+    calls.at(-1)?.child.stdout.emit('data', Buffer.from('b\n'));
+    await vi.advanceTimersByTimeAsync(EXEC_EXIT_DRAIN_MS - 1);
+    expect(result).toBeNull();
+    calls.at(-1)?.child.stderr.emit('data', Buffer.from('warning'));
+    await vi.advanceTimersByTimeAsync(EXEC_EXIT_DRAIN_MS - 1);
+    expect(result).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(result).toEqual({ ok: true, value: 2 });
+  });
+
+  it('output over the cap that arrives after `exit` is still refused', async () => {
+    vi.useFakeTimers();
+    const half = Buffer.alloc(EXEC_JSON_MAX / 2, 0x20);
+    const { runner, calls } = harness((call) => call.child.exitOnly({ stdout: [half, half], code: 0 }));
+    const pending = runner.run(ghRunJobs(SLUG, runId(7)));
+    await vi.advanceTimersByTimeAsync(100);
+    calls[0]?.child.stdout.emit('data', Buffer.from('x'));
+    expect(await pending).toEqual({ ok: false, code: 'too-large' });
+  });
+
+  it('pipes that never go quiet after `exit` are bounded by the call timeout', async () => {
+    vi.useFakeTimers();
+    const { runner, calls } = harness((call) => call.child.exitOnly({ code: 0 }));
+    let result: unknown = null;
+    const pending = runner.run(ghRunList(SLUG, BRANCH)).then((value) => (result = value));
+    const step = EXEC_EXIT_DRAIN_MS - 100;
+    for (let at = 0; at + step < EXEC_TIMEOUT_MS; at += step) {
+      await vi.advanceTimersByTimeAsync(step);
+      expect(result).toBeNull();
+      calls[0]?.child.stdout.emit('data', Buffer.from(' '));
+    }
+    await vi.advanceTimersByTimeAsync(step);
+    await pending;
+    expect(result).toEqual({ ok: false, code: 'timeout' });
+  });
+
+  it('closing the runner while a drain is pending settles the call as failed at once', async () => {
+    vi.useFakeTimers();
+    const { runner, calls } = harness((call) => call.child.exitOnly({ stdout: [Buffer.from('{}')], code: 0 }));
+    let result: unknown = null;
+    const pending = runner.run(ghRunList(SLUG, BRANCH)).then((value) => (result = value));
+    await vi.advanceTimersByTimeAsync(100);
+    runner.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(result).toEqual({ ok: false, code: 'failed' });
+    expect(calls[0]?.child.stdout.destroyed).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    await pending;
+  });
+
+  it('data on the pipes after the call settled changes nothing: no kill, no log, same result', async () => {
+    vi.useFakeTimers();
+    const { runner, calls, logs } = harness((call) =>
+      call.child.exitOnly({ stdout: [Buffer.from('{"ok":1}')], code: 0 }),
+    );
+    const pending = runner.run(ghRunList(SLUG, BRANCH));
+    await vi.advanceTimersByTimeAsync(EXEC_EXIT_DRAIN_MS);
+    const result = await pending;
+    // The fake keeps emitting after destroy (worse than a real Readable): the runner must ignore it.
+    calls[0]?.child.stdout.emit('data', Buffer.alloc(EXEC_JSON_MAX + 1, 0x41));
+    calls[0]?.child.stderr.emit('data', Buffer.from('HTTP 404'));
+    calls[0]?.child.emit('close', 1);
+    await vi.advanceTimersByTimeAsync(EXEC_TIMEOUT_MS);
+    expect(result).toEqual({ ok: true, value: Buffer.from('{"ok":1}') });
+    expect(calls[0]?.child.kills).toBe(0);
+    expect(logs).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('a non-zero exit while the pipes stay open is classified from the stderr read so far', async () => {

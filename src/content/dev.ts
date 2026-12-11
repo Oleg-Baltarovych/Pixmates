@@ -371,9 +371,10 @@ export const CI_POLL_STUCK_MS = 2 * MIN;
 export const EXEC_TIMEOUT_MS = 15 * SEC;
 export const CI_LOG_TIMEOUT_MS = 30 * SEC;
 /**
- * After a child exits, how long its pipes may stay open before the runner settles with what it has read: a grandchild
- * that inherited stdout (a gh / git helper) must not hold a call until the timeout. Output the child itself wrote is
- * already in the pipe at exit, so this only bounds the read of that remainder (M4-25 finding 2, Linux CI).
+ * After a child exits, how long its pipes may stay silent before the runner settles with what it has read (each chunk
+ * read after the exit restarts the wait; the call timeout still bounds it): a grandchild that inherited stdout (a gh /
+ * git helper) must not hold a call until the timeout, and a stalled loop must not cut off the child's last pipe buffer
+ * (M4-25 finding 2, Linux CI).
  */
 export const EXEC_EXIT_DRAIN_MS = 500;
 /** JSON and short text calls (branch, origin URL) over this are refused. */
