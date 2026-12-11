@@ -138,3 +138,9 @@ Owner session M4-25 (plan § «M4-25 owner session results»). Commits 5bd0176, 
   by a watchdog and the loop goes on; a stuck / stale result is dropped cleanly. Dev builds log one `[dev] ci poll` line
   per poll (`[dev] ci poll <kind> run=<id> <status>/<conclusion> next=<ms>`; dropped from production, `DEV_MARKERS`) — retest aid for finding 2 (later reds silent live, not
   reproduced in tests).
+- **Runner exit drain (0e5b2cc, eeb39e0; Ubuntu CI).** A call settled only on the child's `close`, so a grandchild
+  holding the inherited pipes (Linux event order: `exit` before `close`) held the call until it ended or the timeout.
+  Now a call settles on `close`, or once the pipes stay quiet for `EXEC_EXIT_DRAIN_MS` 500 ms after `exit` (each chunk
+  restarts it; the per-call timeout and output caps still bound it); both pipes are destroyed on every settle, data
+  after settle is ignored, and `close()` settles pending calls `failed` at once. Grandchildren are not killed (no
+  process-tree kill), as before.
