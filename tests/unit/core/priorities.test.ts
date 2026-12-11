@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PRIORITY } from '../../../src/content/behavior.ts';
 import { arbitrate, priorityOf, queueAfterEnter } from '../../../src/core/behavior/priorities.ts';
-import type { Behavior, Interrupt, ThrottleState } from '../../../src/core/types.ts';
+import type { Behavior, FixedRow, ThrottleState } from '../../../src/core/types.ts';
 
 type Pending = ThrottleState['pending'];
 
@@ -74,7 +74,7 @@ describe('priorityOf (SPEC §4.1 table)', () => {
   });
 
   it('orders the rows drag > hidden > switch > chat > menu > cursor > sleep > activity', () => {
-    const order: Interrupt[] = ['drag', 'hidden', 'switch', 'chat', 'menu', 'cursor', 'sleep', 'activity'];
+    const order: FixedRow[] = ['drag', 'hidden', 'switch', 'chat', 'menu', 'cursor', 'sleep', 'activity'];
     const values = order.map((row) => PRIORITY[row]);
     expect([...values].sort((a, b) => b - a)).toEqual(values);
     expect(new Set(values).size).toBe(values.length);

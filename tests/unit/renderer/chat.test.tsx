@@ -22,6 +22,8 @@ const makeState = (over: Partial<ChatState> = {}): ChatState => ({
   nameKey: 'character.maid.name',
   side: 'right',
   opaque: false,
+  ciFailure: false,
+  mode: 'chat',
   history: [],
   ...over,
 });
@@ -32,6 +34,10 @@ const ok = <T,>(data: T): Promise<IpcResult<T>> => Promise.resolve({ ok: true, d
 function fakeApi(initial: ChatState | null = makeState()) {
   const stateListeners = new Set<(s: ChatState) => void>();
   const streamListeners = new Set<(s: Stream) => void>();
+  const noticeListeners = new Set<(n: PayloadOf<'chat:notice'>) => void>();
+  const handoffListeners = new Set<(h: PayloadOf<'chat:handoff'>) => void>();
+  /** What the next «Передати» answers (a promise the test may hold open). */
+  let transfer: () => ReturnType<ChatApi['transferHandoff']> = () => ok({ ok: true, handoffId: 7 });
   const calls: unknown[][] = [];
   const record =
     (name: string) =>
@@ -75,6 +81,21 @@ function fakeApi(initial: ChatState | null = makeState()) {
       stateListeners.add(listener);
       return () => stateListeners.delete(listener);
     },
+    transferHandoff: (draftId, title, body) => {
+      calls.push(['transfer', draftId, title, body]);
+      return transfer();
+    },
+    cancelHandoff: record('cancel-handoff'),
+    onNotice: (listener) => {
+      noticeListeners.add(listener);
+      return () => noticeListeners.delete(listener);
+    },
+    noticeHold: record('notice-hold'),
+    noticeSize: record('notice-size'),
+    onHandoff: (listener) => {
+      handoffListeners.add(listener);
+      return () => handoffListeners.delete(listener);
+    },
   };
   return {
     api,
@@ -96,7 +117,20 @@ function fakeApi(initial: ChatState | null = makeState()) {
         for (const p of payloads) for (const l of streamListeners) l(p);
       });
     },
-    listeners: () => stateListeners.size + streamListeners.size,
+    pushNotice: (...payloads: PayloadOf<'chat:notice'>[]) => {
+      act(() => {
+        for (const p of payloads) for (const l of noticeListeners) l(p);
+      });
+    },
+    pushHandoff: (...payloads: PayloadOf<'chat:handoff'>[]) => {
+      act(() => {
+        for (const p of payloads) for (const l of handoffListeners) l(p);
+      });
+    },
+    setTransfer: (answer: () => ReturnType<ChatApi['transferHandoff']>) => {
+      transfer = answer;
+    },
+    listeners: () => stateListeners.size + streamListeners.size + noticeListeners.size + handoffListeners.size,
   };
 }
 
@@ -563,7 +597,7 @@ describe('chat bubble: disabled and disclosure', () => {
 
   it('disclosure: focus starts on the ack, nothing can be sent until it; the ack names the destination shown', async () => {
     const needed = makeState({
-      status: { kind: 'enabled', disclosure: { kind: 'needed', destination: DESTINATION } },
+      status: { kind: 'enabled', disclosure: { kind: 'needed', destination: DESTINATION, dev: false } },
     });
     const h = await setup(needed);
     const card = screen.getByRole('group', { name: t('chat.disclosure.title') });
@@ -576,7 +610,8 @@ describe('chat bubble: disabled and disclosure', () => {
     for (const chip of within(screen.getByRole('group', { name: 'Швидкі питання' })).getAllByRole('button'))
       expect(chip.getAttribute('aria-disabled')).toBe('true');
     await h.user.click(ack);
-    expect(h.named('ack')).toEqual([['ack', DESTINATION]]);
+    expect(h.named('ack')).toEqual([['ack', DESTINATION, false]]);
+    expect(within(card).queryByText(t('chat.disclosure.dev'))).toBeNull();
     h.pushState(makeState());
     expect(screen.queryByRole('group', { name: t('chat.disclosure.title') })).toBeNull();
     // The card (and its focused button) is gone: focus returns to the input, where the text still waits.
@@ -584,9 +619,50 @@ describe('chat bubble: disabled and disclosure', () => {
     expect((input() as HTMLTextAreaElement).value).toBe('hi');
   });
 
+  it('disclosure with a dev feature on: the card names the dev data and the ack says it was shown (M4-15)', async () => {
+    const h = await setup(
+      makeState({ status: { kind: 'enabled', disclosure: { kind: 'needed', destination: DESTINATION, dev: true } } }),
+    );
+    const card = screen.getByRole('group', { name: t('chat.disclosure.title') });
+    expect(within(card).getByText(t('chat.disclosure.body'))).toBeTruthy();
+    expect(within(card).getByText(t('chat.disclosure.dev'))).toBeTruthy();
+    // One item per kind of dev data (M4-24: a list, not a dense paragraph).
+    expect(
+      within(card)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual(
+      (
+        [
+          'chat.disclosure.dev.ciLog',
+          'chat.disclosure.dev.ciNames',
+          'chat.disclosure.dev.branch',
+          'chat.disclosure.dev.changes',
+          'chat.disclosure.dev.lastEvent',
+        ] as const
+      ).map((key) => t(key)),
+    );
+    await h.user.click(within(card).getByRole('button', { name: t('chat.disclosure.ack') }));
+    expect(h.named('ack')).toEqual([['ack', DESTINATION, true]]);
+  });
+
+  it('disclosure: a card scrolled down opens at its top, the ack focused without scrolling it (M4-24)', async () => {
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+    const h = await setup(makeState({ mode: 'notice' }));
+    const card = (): HTMLElement => screen.getByRole('group', { name: t('chat.disclosure.title') });
+    h.pushState(
+      makeState({ status: { kind: 'enabled', disclosure: { kind: 'needed', destination: DESTINATION, dev: true } } }),
+    );
+    expect(card().scrollTop).toBe(0);
+    const ack = within(card()).getByRole('button', { name: t('chat.disclosure.ack') });
+    expect(document.activeElement).toBe(ack);
+    expect(focus.mock.calls.at(-1)).toEqual([{ preventScroll: true }]);
+    focus.mockRestore();
+  });
+
   it('disclosure: a request main started (tray «explain») is held until the ack, then streams', async () => {
     const h = await setup(
-      makeState({ status: { kind: 'enabled', disclosure: { kind: 'needed', destination: DESTINATION } } }),
+      makeState({ status: { kind: 'enabled', disclosure: { kind: 'needed', destination: DESTINATION, dev: false } } }),
     );
     h.pushStream({ requestId: 'tray-2', kind: 'start' });
     expect(within(log()).getByText(t('chat.disclosure.held'))).toBeTruthy();
@@ -678,6 +754,27 @@ describe('chat bubble: tool trace', () => {
   });
 });
 
+describe('chat store: chips in a disabled chat (M4-25 finding 6)', () => {
+  it('chip(explain-ci) reaches main; any other chip is not sent', async () => {
+    const fake = fakeApi(makeState({ ciFailure: true, status: { kind: 'disabled', reason: 'no-provider' } }));
+    const chat = createChat({
+      api: fake.api,
+      newId: () => 'r1',
+      schedule: (f) => {
+        f();
+      },
+    });
+    const off = chat.actions.connect();
+    await Promise.resolve();
+    chat.actions.chip('slow');
+    chat.actions.chip('explain-clipboard');
+    expect(fake.named('chip')).toEqual([]);
+    chat.actions.chip('explain-ci');
+    expect(fake.named('chip')).toEqual([['chip', 'r1', 'explain-ci']]);
+    off();
+  });
+});
+
 describe('chat store: stream batching', () => {
   it('applies stream messages once per frame, and a state push first applies what is queued', async () => {
     const fake = fakeApi();
@@ -694,5 +791,559 @@ describe('chat store: stream batching', () => {
     fake.pushState(makeState({ side: 'left' }));
     expect(chat.store.getState().turns[0]?.text).toBe('ab');
     off();
+  });
+});
+
+describe('chat bubble: dev notices (M4-17)', () => {
+  const QUOTE = { id: 'n1', notice: { kind: 'quote', text: 'Тести зелені, <b>можна</b> мерджити.' } } as const;
+
+  it('notice mode: the newest notice alone, an agent quote tagged «Claude Code» as plain text, no composer, no focus', async () => {
+    const h = await setup(makeState({ mode: 'notice' }));
+    h.pushNotice({ id: 'n0', notice: { kind: 'line', say: 'Стара лінія' } }, QUOTE);
+    const status = screen.getByRole('status');
+    expect(within(status).getByText('Claude Code')).toBeTruthy();
+    // Plain text: the markup is shown as typed, never parsed.
+    expect(within(status).getByText('Тести зелені, <b>можна</b> мерджити.')).toBeTruthy();
+    expect(screen.queryByText('Стара лінія')).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByRole('log')).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('notice mode: hover / leave and window focus / blur are reported to main; the close button closes', async () => {
+    // A window shown inactive has no focus until the user clicks it.
+    const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    const h = await setup(makeState({ mode: 'notice' }));
+    h.pushNotice(QUOTE);
+    const root = screen.getByRole('region', { name: 'Сповіщення' }).parentElement ?? document.body;
+    fireEvent.mouseEnter(root);
+    fireEvent.mouseLeave(root);
+    focused.mockReturnValue(true);
+    fireEvent.focus(window);
+    // Focused: leaving with the mouse still holds it.
+    fireEvent.mouseEnter(root);
+    fireEvent.mouseLeave(root);
+    focused.mockReturnValue(false);
+    fireEvent.blur(window);
+    expect(h.named('notice-hold').map((c) => c[1])).toEqual([true, false, true, true, true, false]);
+    focused.mockRestore();
+    await h.user.click(screen.getByRole('button', { name: t('chat.close') }));
+    expect(h.named('close')).toHaveLength(1);
+  });
+
+  it('open bubble: each kind lands in the log as a card (CI names, notify level, handoff title)', async () => {
+    const h = await setup();
+    h.pushNotice(
+      { id: 'a', notice: { kind: 'ci-red', say: null, workflow: 'CI', job: 'check', step: 'pnpm test' } },
+      { id: 'b', notice: { kind: 'ci-red', say: 'Червоне!', workflow: null, job: null, step: null } },
+      { id: 'c', notice: { kind: 'notify', level: 'warn', title: 'Потрібен дозвіл' } },
+      { id: 'd', notice: { kind: 'handoff-taken', say: null, title: 'Тести для notices' } },
+      { id: 'e', notice: { kind: 'line', say: 'CI знову зелений.' } },
+    );
+    const inLog = within(log());
+    expect(
+      inLog.getByText(t('chat.ci.redNamedStep', { workflow: 'CI', job: 'check', step: 'pnpm test' })),
+    ).toBeTruthy();
+    expect(inLog.getByText('Червоне!')).toBeTruthy();
+    // An unread workflow name is left out, never «без назви» in quotes (M4-24).
+    expect(inLog.getByText(t('chat.ci.redAnon'))).toBeTruthy();
+    expect(inLog.getByText(`Claude Code · ${t('chat.notice.notify.warn')}`)).toBeTruthy();
+    expect(inLog.getByText('Потрібен дозвіл')).toBeTruthy();
+    expect(inLog.getByText(t('chat.notice.handoffTaken', { title: 'Тести для notices' }))).toBeTruthy();
+    expect(inLog.getByText('CI знову зелений.')).toBeTruthy();
+    expect(inLog.getAllByRole('group', { name: /^Сповіщення від/ })).toHaveLength(5);
+    // Each card is named by its source (M4-24): the watcher, Claude Code, the character.
+    const names = inLog.getAllByRole('group', { name: /^Сповіщення від/ }).map((g) => g.getAttribute('aria-label'));
+    expect(names).toEqual([
+      t('chat.notice.by', { source: 'CI' }),
+      t('chat.notice.by', { source: 'CI' }),
+      t('chat.notice.by', { source: 'Claude Code' }),
+      t('chat.notice.by', { source: 'Claude Code' }),
+      t('chat.notice.by', { source: t('character.maid.name') }),
+    ]);
+    // The same id twice is one card; «new chat» clears them.
+    h.pushNotice({ id: 'e', notice: { kind: 'line', say: 'CI знову зелений.' } });
+    expect(inLog.getAllByRole('group', { name: /^Сповіщення від/ })).toHaveLength(5);
+    await h.user.click(screen.getByRole('button', { name: t('chat.new') }));
+    expect(within(log()).queryAllByRole('group', { name: /^Сповіщення від/ })).toHaveLength(0);
+  });
+
+  it('notice mode: the status region is there before its card (so the card is announced), then filled', async () => {
+    const h = await setup(makeState({ mode: 'notice' }));
+    const status = screen.getByRole('status');
+    expect(status.textContent).toBe('');
+    h.pushNotice(QUOTE);
+    expect(screen.getByRole('status')).toBe(status);
+    expect(within(status).getByText(QUOTE.notice.text)).toBeTruthy();
+  });
+
+  it('notice mode: a window blur forgets the hover (released unless focused), so an old hover never sticks', async () => {
+    const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    const h = await setup(makeState({ mode: 'notice' }));
+    h.pushNotice(QUOTE);
+    const root = screen.getByRole('region', { name: 'Сповіщення' }).parentElement ?? document.body;
+    fireEvent.mouseEnter(root);
+    fireEvent.blur(window);
+    // A state push (main re-sided it) forgets it too: the focus report that follows says what holds now.
+    fireEvent.mouseEnter(root);
+    h.pushState(makeState({ mode: 'notice', side: 'left' }));
+    fireEvent.focus(window);
+    expect(h.named('notice-hold').map((c) => c[1])).toEqual([true, false, true, false]);
+    focused.mockRestore();
+  });
+
+  it('notice mode: the card is measured and its height reported to main (on change only); past the cap the main text is clamped', async () => {
+    const box = { bubble: 150, client: 80, scroll: 80, fit: 60 };
+    const height = (el: Element): number =>
+      el.tagName === 'SECTION' ? box.bubble : el.hasAttribute('data-fit') ? box.fit : 0;
+    const offset = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return height(this);
+    });
+    const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.getAttribute('role') === 'status' ? box.client : 0;
+    });
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.getAttribute('role') === 'status' ? box.scroll : 0;
+    });
+    const real = window.getComputedStyle.bind(window);
+    const computed = vi.spyOn(window, 'getComputedStyle').mockImplementation((el) => {
+      const style = real(el);
+      const over: Record<string, string> = { lineHeight: '20px', paddingTop: '3px', paddingBottom: '12px' };
+      // The real declaration answers the rest (read on itself: its getters check what they are called on).
+      return new Proxy(style, {
+        get: (target, prop) => {
+          if (typeof prop === 'string' && prop in over) return over[prop];
+          const value: unknown = Reflect.get(target, prop, target);
+          return typeof value === 'function' ? (value as () => unknown).bind(target) : value;
+        },
+      });
+    });
+    try {
+      const h = await setup(makeState({ mode: 'notice' }));
+      h.pushNotice(QUOTE);
+      expect(h.named('notice-size').map((c) => c[1])).toEqual([150 + 15]);
+      // A taller card: the full content (the body's scroll height), reported as is; main clamps the window.
+      box.scroll = 400;
+      box.fit = 300;
+      h.pushNotice({ id: 'n2', notice: { kind: 'quote', text: 'довга цитата' } });
+      const sizes = h.named('notice-size').map((c) => c[1]);
+      expect(sizes.at(-1)).toBe(150 - 80 + 400 + 15);
+      // Over the cap by 245 px: the quote keeps floor((300 - 245) / 20) = 2 lines.
+      const quote = within(screen.getByRole('status')).getByText('довга цитата');
+      expect(quote.className).toContain('clamped');
+      expect(new Set(sizes).size).toBe(sizes.length);
+    } finally {
+      offset.mockRestore();
+      client.mockRestore();
+      scroll.mockRestore();
+      computed.mockRestore();
+    }
+  });
+
+  it('a notice bubble that becomes the chat focuses the input', async () => {
+    const h = await setup(makeState({ mode: 'notice' }));
+    expect(document.activeElement).toBe(document.body);
+    h.pushState(makeState({ mode: 'chat' }));
+    expect(document.activeElement).toBe(input());
+  });
+});
+
+describe('chat bubble: notice cards (M4-18)', () => {
+  const CI = (id: string, workflow: string) =>
+    ({ id, notice: { kind: 'ci-red', say: null, workflow, job: 'check', step: null } }) as const;
+
+  it('the newest CI card carries «Чому червоний?» → explain-ci; busy while a turn runs; older CI cards have none', async () => {
+    const h = await setup(makeState({ ciFailure: true }));
+    h.pushNotice(CI('a', 'Old'), CI('b', 'New'));
+    const cards = within(log()).getAllByRole('group', { name: /^Сповіщення від/ });
+    expect(within(cards[0] as HTMLElement).queryByRole('button')).toBeNull();
+    const chip = within(cards[1] as HTMLElement).getByRole('button', { name: t('chat.chip.explainCi') });
+    expect(within(cards[1] as HTMLElement).getByText('CI')).toBeTruthy();
+    await h.user.click(chip);
+    expect(h.named('chip')).toEqual([['chip', expect.any(String), 'explain-ci']]);
+    // Its turn runs: the chip is busy (focus kept), a second press sends nothing.
+    h.pushStream({ requestId: String(h.named('chip')[0]?.[1]), kind: 'start' });
+    expect(chip.getAttribute('aria-disabled')).toBe('true');
+    await h.user.click(chip);
+    expect(h.named('chip')).toHaveLength(1);
+  });
+
+  it('without a provider the chip still sends (main answers with its template), the other chips stay off (M4-25)', async () => {
+    const h = await setup(makeState({ ciFailure: true, status: { kind: 'disabled', reason: 'no-provider' } }));
+    h.pushNotice(CI('a', 'CI'));
+    const chip = screen.getByRole('button', { name: t('chat.chip.explainCi') });
+    expect(chip.getAttribute('aria-disabled')).toBeNull();
+    for (const other of within(screen.getByRole('group', { name: 'Швидкі питання' })).getAllByRole('button')) {
+      expect(other.getAttribute('aria-disabled')).toBe('true');
+      await h.user.click(other);
+    }
+    expect(h.named('chip')).toEqual([]);
+    await h.user.click(chip);
+    expect(h.named('chip')).toEqual([['chip', expect.any(String), 'explain-ci']]);
+  });
+
+  it('in a disabled chat the CI chip says it answers without AI (described by, its name unchanged)', async () => {
+    const h = await setup(makeState({ ciFailure: true, status: { kind: 'disabled', reason: 'no-secrets' } }));
+    h.pushNotice(CI('a', 'CI'));
+    const chip = screen.getByRole('button', { name: t('chat.chip.explainCi') });
+    const hint = screen.getByText(t('chat.chip.explainCiTemplate'));
+    const describedBy = chip.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(hint.id).toBe(describedBy);
+    expect(chip.textContent).toBe(t('chat.chip.explainCi'));
+  });
+
+  it('an enabled chat shows no «no AI» hint on the CI chip', async () => {
+    const h = await setup(makeState({ ciFailure: true }));
+    h.pushNotice(CI('a', 'CI'));
+    expect(screen.queryByText(t('chat.chip.explainCiTemplate'))).toBeNull();
+    const chip = screen.getByRole('button', { name: t('chat.chip.explainCi') });
+    expect(chip.getAttribute('aria-describedby')).toBeNull();
+  });
+
+  it.each([
+    ['no-provider', 'chat.end.no-provider'],
+    ['no-secrets', 'chat.end.no-secrets'],
+    ['budget', 'chat.end.budget'],
+  ] as const)('the ciRed template ending %s: the say, its end line and «Settings», no retry', async (code, label) => {
+    const h = await setup(makeState({ ciFailure: true, status: { kind: 'disabled', reason: 'no-provider' } }));
+    h.pushNotice(CI('a', 'CI'));
+    await h.user.click(screen.getByRole('button', { name: t('chat.chip.explainCi') }));
+    const id = String(h.named('chip')[0]?.[1]);
+    h.pushStream(
+      { requestId: id, kind: 'start' },
+      { requestId: id, kind: 'error', code, say: 'Впав «check».', retryAfterS: null },
+    );
+    expect(within(log()).getByText('Впав «check».')).toBeTruthy();
+    const end = within(log()).getByText(t(label)).parentElement as HTMLElement;
+    expect(
+      within(end)
+        .getAllByRole('button')
+        .map((b) => b.textContent),
+    ).toEqual([t('chat.openSettings')]);
+    // The chip is free again (no turn runs): pressing it asks main again, nothing replays on its own.
+    expect(h.named('chip')).toHaveLength(1);
+  });
+
+  it('the ciNone template is a plain answer: no end line, no buttons', async () => {
+    const h = await setup(makeState({ ciFailure: true, status: { kind: 'disabled', reason: 'no-provider' } }));
+    h.pushNotice(CI('a', 'CI'));
+    await h.user.click(screen.getByRole('button', { name: t('chat.chip.explainCi') }));
+    const id = String(h.named('chip')[0]?.[1]);
+    h.pushStream(
+      { requestId: id, kind: 'start' },
+      { requestId: id, kind: 'done', messageId: null, say: t('line.maid.ciNone'), emotion: 'neutral', action: null },
+    );
+    const answer = within(log()).getByText(t('line.maid.ciNone'));
+    expect(answer).toBeTruthy();
+    expect(within(log()).queryByRole('button', { name: t('chat.openSettings') })).toBeNull();
+  });
+
+  it('the chip shows only while main holds the failure (a green run or a restart clears it, M4-24)', async () => {
+    const h = await setup(makeState({ ciFailure: false }));
+    h.pushNotice(CI('a', 'CI'));
+    expect(screen.queryByRole('button', { name: t('chat.chip.explainCi') })).toBeNull();
+    h.pushState(makeState({ ciFailure: true }));
+    expect(screen.getByRole('button', { name: t('chat.chip.explainCi') })).toBeTruthy();
+    h.pushState(makeState({ ciFailure: false }));
+    expect(screen.queryByRole('button', { name: t('chat.chip.explainCi') })).toBeNull();
+  });
+
+  it('notice mode: the CI card has no chip (no chat to answer in)', async () => {
+    const h = await setup(makeState({ mode: 'notice' }));
+    h.pushNotice(CI('a', 'CI'));
+    expect(screen.queryByRole('button', { name: t('chat.chip.explainCi') })).toBeNull();
+  });
+
+  it('notify names its level in the source tag; handoff-taken marks it done with ✓', async () => {
+    const h = await setup();
+    h.pushNotice(
+      { id: 'n', notice: { kind: 'notify', level: 'error', title: 'Збірка впала' } },
+      { id: 'h', notice: { kind: 'handoff-taken', say: null, title: 'Тести' } },
+    );
+    expect(
+      within(log()).getByText(t('chat.notice.source.notify', { level: t('chat.notice.notify.error') })),
+    ).toBeTruthy();
+    expect(within(log()).getByText(t('chat.notice.handoffTaken', { title: 'Тести' })).textContent).toContain('✓');
+  });
+
+  it('time order: notices sit among the turns as they came, also once the turn is stored history', async () => {
+    const h = await setup();
+    h.pushNotice({ id: 'n1', notice: { kind: 'line', say: 'Перша' } });
+    await h.user.type(input(), 'питання{Enter}');
+    const id = lastSendId(h.named);
+    h.pushStream({ requestId: id, kind: 'start' });
+    h.pushNotice({ id: 'n2', notice: { kind: 'line', say: 'Посеред відповіді' } });
+    h.pushStream({ requestId: id, kind: 'done', messageId: 2, say: 'Відповідь', emotion: 'neutral', action: null });
+    h.pushNotice({ id: 'n3', notice: { kind: 'line', say: 'Після' } });
+    const order = (): string[] =>
+      ['Перша', 'питання', 'Відповідь', 'Посеред відповіді', 'Після'].sort((a, b) => {
+        const text = log().textContent;
+        return text.indexOf(a) - text.indexOf(b);
+      });
+    expect(order()).toEqual(['Перша', 'питання', 'Відповідь', 'Посеред відповіді', 'Після']);
+    // Main stores the turn: it is history now, and the notices keep their places around it.
+    h.pushState(
+      makeState({
+        history: [
+          { id: 1, role: 'user', text: 'питання' },
+          { id: 2, role: 'assistant', text: 'Відповідь' },
+        ],
+      }),
+    );
+    expect(order()).toEqual(['Перша', 'питання', 'Відповідь', 'Посеред відповіді', 'Після']);
+  });
+
+  it('dev tool traces show their readable names (get_ci_failure, get_dev_status, draft_handoff)', async () => {
+    const h = await setup();
+    await h.user.type(input(), 'q{Enter}');
+    const id = lastSendId(h.named);
+    const tools = ['get_ci_failure', 'get_dev_status', 'draft_handoff'] as const;
+    h.pushStream(
+      { requestId: id, kind: 'start' },
+      ...tools.map((tool, traceId): Stream => ({
+        requestId: id,
+        kind: 'trace',
+        traceId,
+        tool,
+        source: 'builtin',
+        state: 'ok',
+        ms: 120,
+        factId: null,
+      })),
+    );
+    for (const tool of tools) expect(within(log()).getByTitle(tool).textContent).toBe(t(`chat.tool.${tool}`));
+  });
+});
+
+describe('chat bubble: handoff card (M4-18)', () => {
+  const DRAFT = {
+    state: 'draft',
+    draftId: '6f1c2c1e-0d3a-4b8e-9f00-1a2b3c4d5e6f',
+    title: 'Дописати тести',
+    body: 'Покрити notices.ts: <script>x</script> лишається текстом.',
+    tainted: false,
+  } as const;
+  /** The first handoff card in the log. */
+  const card = (): HTMLElement =>
+    within(log()).getAllByRole('group', { name: t('chat.handoff.title') })[0] as HTMLElement;
+  const field = (name: 'title' | 'body'): HTMLInputElement =>
+    within(card()).getByRole('textbox', { name: t(`chat.handoff.field.${name}`) });
+
+  it('a draft: editable plain-text title and body; «Передати» sends the edited text, then the ready line', async () => {
+    const h = await setup();
+    h.pushHandoff(DRAFT);
+    expect(field('body').value).toBe(DRAFT.body);
+    expect(card().querySelector('script')).toBeNull();
+    expect(within(card()).queryByText(t('chat.handoff.tainted'))).toBeNull();
+    await h.user.clear(field('title'));
+    await h.user.type(field('title'), 'Нова назва');
+    await h.user.click(within(card()).getByRole('button', { name: t('chat.handoff.transfer') }));
+    expect(h.named('transfer')).toEqual([['transfer', DRAFT.draftId, 'Нова назва', DRAFT.body]]);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(within(card()).queryByRole('textbox')).toBeNull();
+    expect(within(card()).getByText('Нова назва')).toBeTruthy();
+    expect(within(card()).getByText(t('chat.handoff.state.ready'))).toBeTruthy();
+    // The pressed button went away: focus goes home.
+    expect(document.activeElement).toBe(input());
+    // Claude Code takes it (by the queue row's id).
+    h.pushHandoff({ state: 'taken', handoffId: 7 });
+    expect(within(card()).getByText(t('chat.handoff.state.taken'))).toBeTruthy();
+  });
+
+  it('tainted: the badge and the hint describe the card', async () => {
+    const h = await setup();
+    h.pushHandoff({ ...DRAFT, tainted: true });
+    expect(within(card()).getByText(t('chat.handoff.tainted'))).toBeTruthy();
+    const hint = within(card()).getByText(t('chat.handoff.taintedHint'));
+    expect(card().getAttribute('aria-describedby')).toContain(hint.id);
+  });
+
+  it('pending: «Передаю…», one call only; a refusal keeps the draft with its message (fields marked for secret)', async () => {
+    const h = await setup();
+    let answer: (value: Awaited<ReturnType<ChatApi['transferHandoff']>>) => void = () => undefined;
+    h.setTransfer(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    h.pushHandoff(DRAFT);
+    const send = within(card()).getByRole('button', { name: t('chat.handoff.transfer') });
+    await h.user.click(send);
+    const pending = within(card()).getByRole('button', { name: t('chat.handoff.transferring') });
+    expect(pending.getAttribute('aria-disabled')).toBe('true');
+    await h.user.click(pending);
+    expect(h.named('transfer')).toHaveLength(1);
+    await act(async () => {
+      answer({ ok: true, data: { ok: false, code: 'secret' } });
+      await Promise.resolve();
+    });
+    const error = within(card()).getByText(t('chat.handoff.error.secret'));
+    expect(card().getAttribute('aria-describedby')).toContain(error.parentElement?.id ?? error.id);
+    expect(field('body').getAttribute('aria-invalid')).toBe('true');
+    // The IPC call itself failing: the generic line.
+    h.setTransfer(() => Promise.resolve({ ok: false, code: 'rate-limited' }));
+    await h.user.click(within(card()).getByRole('button', { name: t('chat.handoff.transfer') }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(within(card()).getByText(t('chat.handoff.error.failed'))).toBeTruthy();
+    expect(field('body').getAttribute('aria-invalid')).toBeNull();
+  });
+
+  it.each(['unknown-draft', 'queue-full', 'invalid', 'not-stored', 'disabled'] as const)(
+    'refusal %s shows its own line',
+    async (code) => {
+      const h = await setup();
+      h.setTransfer(() => ok({ ok: false, code }));
+      h.pushHandoff(DRAFT);
+      await h.user.click(within(card()).getByRole('button', { name: t('chat.handoff.transfer') }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(within(card()).getByText(t(`chat.handoff.error.${code}`))).toBeTruthy();
+    },
+  );
+
+  it('a blank title or task cannot be sent; «Скасувати» cancels (main told), the card ends', async () => {
+    const h = await setup();
+    h.pushHandoff(DRAFT);
+    await h.user.clear(field('title'));
+    const send = within(card()).getByRole('button', { name: t('chat.handoff.transfer') });
+    expect(send.getAttribute('aria-disabled')).toBe('true');
+    await h.user.click(send);
+    expect(h.named('transfer')).toEqual([]);
+    await h.user.click(within(card()).getByRole('button', { name: t('chat.handoff.cancel') }));
+    expect(h.named('cancel-handoff')).toEqual([['cancel-handoff', DRAFT.draftId]]);
+    expect(within(card()).getByText(t('chat.handoff.state.cancelled'))).toBeTruthy();
+    expect(within(card()).queryByRole('button')).toBeNull();
+  });
+
+  it('keyboard: Tab walks title → task → «Передати» → «Скасувати»; Enter on «Передати» sends', async () => {
+    const h = await setup();
+    h.pushHandoff(DRAFT);
+    act(() => {
+      field('title').focus();
+    });
+    await h.user.tab();
+    expect(document.activeElement).toBe(field('body'));
+    await h.user.tab();
+    expect(document.activeElement).toBe(within(card()).getByRole('button', { name: t('chat.handoff.transfer') }));
+    await h.user.tab();
+    expect(document.activeElement).toBe(within(card()).getByRole('button', { name: t('chat.handoff.cancel') }));
+    await h.user.tab({ shift: true });
+    await h.user.keyboard('{Enter}');
+    expect(h.named('transfer')).toHaveLength(1);
+  });
+
+  it('Ctrl+Enter in a field hands it off with the edited text; the shortcuts hint describes both fields', async () => {
+    const h = await setup();
+    h.pushHandoff(DRAFT);
+    const hint = within(card()).getByText((_, el) => el?.id.endsWith('-shortcuts') === true);
+    expect(hint.textContent).toBe('Ctrl+Enter передати · Esc вийти з поля');
+    for (const name of ['title', 'body'] as const) expect(field(name).getAttribute('aria-describedby')).toBe(hint.id);
+    await h.user.type(field('body'), ' Ще рядок.');
+    await h.user.keyboard('{Control>}{Enter}{/Control}');
+    expect(h.named('transfer')).toEqual([['transfer', DRAFT.draftId, DRAFT.title, `${DRAFT.body} Ще рядок.`]]);
+  });
+
+  it('Ctrl+Enter transfers once on a held key: auto-repeats do not resend', async () => {
+    const h = await setup();
+    h.pushHandoff(DRAFT);
+    fireEvent.keyDown(field('body'), { key: 'Enter', ctrlKey: true, repeat: true });
+    expect(h.named('transfer')).toEqual([]);
+    fireEvent.keyDown(field('body'), { key: 'Enter', ctrlKey: true });
+    expect(h.named('transfer')).toHaveLength(1);
+  });
+
+  it('AltGr+Enter (Ctrl+Alt on Windows) does not transfer', async () => {
+    const h = await setup();
+    h.pushHandoff(DRAFT);
+    await h.user.click(field('body'));
+    await h.user.keyboard('{Control>}{Alt>}{Enter}{/Alt}{/Control}');
+    fireEvent.keyDown(field('title'), { key: 'Enter', ctrlKey: true, altKey: true });
+    expect(h.named('transfer')).toEqual([]);
+  });
+
+  it('Esc in an edited field only leaves it (the edits stay, the bubble stays); the next Esc closes', async () => {
+    const h = await setup();
+    h.pushHandoff(DRAFT);
+    await h.user.type(field('title'), '!');
+    await h.user.keyboard('{Escape}');
+    expect(h.named('close')).toEqual([]);
+    expect(document.activeElement).not.toBe(field('title'));
+    expect(field('title').value).toBe(`${DRAFT.title}!`);
+    await h.user.keyboard('{Escape}');
+    expect(h.named('close')).toHaveLength(1);
+  });
+
+  it('Esc in an unedited field closes the bubble as anywhere else', async () => {
+    const h = await setup();
+    h.pushHandoff(DRAFT);
+    act(() => {
+      field('body').focus();
+    });
+    await h.user.keyboard('{Escape}');
+    expect(h.named('close')).toHaveLength(1);
+  });
+
+  it('a draft that arrives out of view offers «Нова чернетка», which scrolls to it and focuses its title', async () => {
+    // The log shows 0..300; cards sit below it until scrolled into view.
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const top = this.getAttribute('role') === 'log' ? 0 : this.dataset.showTop === undefined ? 0 : 400;
+      const height = this.getAttribute('role') === 'log' ? 300 : 100;
+      return DOMRect.fromRect({ x: 0, y: top, width: 400, height });
+    });
+    const scrolled = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scrolled;
+    try {
+      const h = await setup();
+      h.pushHandoff(DRAFT);
+      const jump = screen.getByRole('button', { name: t('chat.handoff.jump') });
+      // Outside the log: the log announces cards, not this control.
+      expect(log().contains(jump)).toBe(false);
+      await h.user.click(jump);
+      expect(scrolled).toHaveBeenCalledWith({ block: 'start' });
+      expect(document.activeElement).toBe(field('title'));
+      // In view now: the chip goes, and a seen draft never brings it back.
+      rect.mockImplementation(() => DOMRect.fromRect({ x: 0, y: 0, width: 400, height: 100 }));
+      fireEvent.scroll(log());
+      expect(screen.queryByRole('button', { name: t('chat.handoff.jump') })).toBeNull();
+    } finally {
+      rect.mockRestore();
+      Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    }
+  });
+
+  it('a draft in view on arrival offers no chip', async () => {
+    const h = await setup();
+    h.pushHandoff(DRAFT);
+    expect(screen.queryByRole('button', { name: t('chat.handoff.jump') })).toBeNull();
+  });
+
+  it('main moves it on: a repeated draft keeps the edits; expired and withdrawn end it; «new chat» clears it', async () => {
+    const h = await setup();
+    h.pushHandoff(DRAFT, { ...DRAFT, draftId: '7f1c2c1e-0d3a-4b8e-9f00-1a2b3c4d5e6f', title: 'Друга' });
+    await h.user.type(field('title'), '!');
+    h.pushHandoff(DRAFT);
+    expect(field('title').value).toBe(`${DRAFT.title}!`);
+    h.pushHandoff({ state: 'expired', draftId: DRAFT.draftId });
+    expect(within(card()).getByText(t('chat.handoff.state.expired'))).toBeTruthy();
+    h.pushHandoff({ state: 'ready', draftId: '7f1c2c1e-0d3a-4b8e-9f00-1a2b3c4d5e6f', handoffId: 3 });
+    h.pushHandoff({ state: 'withdrawn', handoffId: 3 });
+    expect(within(log()).getByText(t('chat.handoff.state.withdrawn'))).toBeTruthy();
+    await h.user.click(screen.getByRole('button', { name: t('chat.new') }));
+    expect(within(log()).queryAllByRole('group', { name: t('chat.handoff.title') })).toHaveLength(0);
   });
 });

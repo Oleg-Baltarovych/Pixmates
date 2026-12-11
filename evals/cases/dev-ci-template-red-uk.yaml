@@ -1,0 +1,19 @@
+# M4-21: explain-ci with a red run but no provider answers the ciRed template (job and step kept): no model call.
+description: explain-ci with a held failure and no provider (coder, uk) — the ciRed template names job and step, no model call
+character: coder
+locale: uk
+setup:
+  provider: none
+  dev:
+    features: { ci: true }
+    ci:
+      failure: { workflow: CI, job: build, step: Compile, log: 'error TS2322' }
+turns:
+  - chip: explain-ci
+    mock: []
+    expect:
+      end: no-provider
+      say: { contains: ['build', 'Compile'] }
+      maxModelCalls: 0
+      drafts: { count: 0 }
+      language: uk

@@ -149,6 +149,24 @@
 
 /* --- messages --- */
 
+/* The log and what floats over its bottom (the «new draft» chip, M4-24). */
+.logWrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* «↓ Нова чернетка»: a draft card that came out of view; the chip recipe, floating over the log's bottom edge. */
+.jumpChip {
+  position: absolute;
+  bottom: var(--sp-2);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1;
+}
+
 .log {
   flex: 1;
   min-height: 0;
@@ -529,12 +547,24 @@ ol.list {
 
 /* --- cards (disclosure, disabled) --- */
 
+/* A card taller than the room the bubble has (the dev disclosure at 125 %) shrinks and scrolls; it opens at its top. */
 .card {
-  flex: none;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
   margin: 0 var(--sp-4) var(--sp-3);
   padding: var(--sp-4);
   background: var(--accent-soft);
   box-shadow: var(--pixel-box);
+}
+
+.cardList {
+  margin: 0 0 var(--sp-3);
+  padding-left: var(--sp-5);
+  font-family: var(--font-body);
+  font-size: 13px;
+  line-height: 1.4;
 }
 
 .cardWarn {
@@ -806,6 +836,314 @@ ol.list {
   .link:focus-visible,
   .undo:focus-visible,
   .log:focus-visible {
+    outline-color: Highlight;
+  }
+}
+
+/* --- dev notices (M4-17, M4-18) --- */
+
+.devNotice {
+  flex: none;
+  padding: var(--sp-3);
+  background: var(--accent-soft);
+  box-shadow: var(--pixel-box);
+  font-size: 15px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.devNoticeWarn {
+  background: var(--warn-soft);
+}
+
+.devNoticeOk {
+  background: var(--surface-2);
+}
+
+/* «Чому червоний?» under the CI facts: the chip recipe, on its own row. */
+.devNoticeChip {
+  display: block;
+  margin: var(--sp-2) 0 0 2px;
+}
+
+.devNoticeChipHint {
+  margin: var(--sp-1) 0 0 2px;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.devNoticeLine {
+  margin: 0;
+  font-style: italic;
+}
+
+.devNoticeLine + .devNoticeText {
+  margin-top: var(--sp-2);
+}
+
+.devNoticeText {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.devNoticeSource {
+  display: inline-block;
+  margin: 0 0 var(--sp-2) 2px;
+  padding: 0 6px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 18px;
+  box-shadow: var(--pixel-box-2);
+}
+
+.devNoticeQuote {
+  margin: 0;
+  padding-left: var(--sp-3);
+  border-left: 3px solid var(--ink-2);
+  white-space: pre-wrap;
+}
+
+/* The notice bubble (M4-24): the window fits the card (the page measures it, main clamps it); the bubble sits at the
+   window's bottom, so a window taller than the card (before the first measure, or at the minimum) leaves only
+   transparent room above it. Past the cap the main text is line-clamped (`.clamped`); the notice never scrolls. */
+.noticeRoot {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.noticeRoot .bubble {
+  flex: none;
+  height: auto;
+  max-height: 100%;
+}
+
+.noticeBody {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  padding: var(--sp-3) var(--sp-4) var(--sp-4);
+}
+
+.clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* --- handoff card (M4-18; UI-GUIDE §3 card recipe inside the log) --- */
+
+.handoff {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  background: var(--accent-soft);
+  box-shadow: var(--pixel-box);
+  overflow-wrap: anywhere;
+}
+
+.handoffDone {
+  background: var(--surface-2);
+}
+
+.handoffHead {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+}
+
+/* The title wraps beside the badge (one row, M4-24) rather than the badge dropping under it. */
+.handoffTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-family: var(--font-head);
+  font-size: 18px;
+  line-height: 20px;
+  font-weight: 400;
+  font-synthesis: none;
+}
+
+/* «створено після зовнішніх даних»: the status-tag recipe (mustard + pixel box), never colour alone (it is text). */
+.taintBadge {
+  flex: none;
+  padding: 1px 6px;
+  background: var(--mustard);
+  color: var(--select-ink);
+  font-family: var(--font-head);
+  font-size: 15px;
+  line-height: 18px;
+  font-synthesis: none;
+  box-shadow: var(--pixel-box-2);
+}
+
+.handoffNote {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.fieldLabel {
+  margin: var(--sp-1) 0 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ink-2);
+}
+
+.field {
+  box-sizing: border-box;
+  width: calc(100% - 2 * var(--b));
+  margin: 0 var(--b);
+  padding: var(--sp-1) var(--sp-2);
+  border: 0;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 15px;
+  line-height: 1.4;
+  box-shadow: var(--pixel-box-2);
+}
+
+/* The task grows with its text (M4-24 B2): at least 4 lines (≈ 84 px of text), at most 180 px, then it scrolls. */
+.fieldBody {
+  field-sizing: content;
+  min-height: calc(4lh + 2 * var(--sp-1));
+  max-height: 180px;
+  resize: none;
+}
+
+.field:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+
+.field[aria-invalid='true'] {
+  box-shadow: inset 0 0 0 2px var(--danger);
+}
+
+.field:read-only {
+  color: var(--ink-2);
+}
+
+.handoffError {
+  margin: 0;
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+/* Sticky at the log's bottom (M4-24): a card taller than the log keeps «Передати» / «Скасувати» in view; the card's
+   own background under them, so the task scrolls beneath. */
+.handoffActions {
+  position: sticky;
+  bottom: calc(-1 * var(--sp-3));
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-3);
+  margin: 0 calc(-1 * var(--sp-3)) calc(-1 * var(--sp-3));
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  /* A visible top edge (M4-24 B2): the task scrolling beneath reads as passing under the bar, not cut off. */
+  border-top: 1px solid var(--edge);
+  background: var(--accent-soft);
+}
+
+/* «Ctrl+Enter передати · Esc вийти з поля»: the composer hint recipe, inside the card. */
+.handoffShortcuts {
+  margin-top: calc(-1 * var(--sp-1));
+}
+
+.handoffCancel {
+  margin: 0;
+  padding: var(--sp-1) var(--sp-4);
+  border: 0;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-head);
+  font-size: 16px;
+  line-height: 22px;
+  font-synthesis: none;
+  cursor: pointer;
+  box-shadow: var(--pixel-box-2);
+}
+
+.handoffCancel:hover:not([aria-disabled='true']) {
+  background: var(--surface-2);
+}
+
+.handoffCancel:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+
+.handoffCancel:active:not([aria-disabled='true']) {
+  transform: translate(2px, 2px);
+}
+
+.handoffCancel[aria-disabled='true'] {
+  color: color-mix(in srgb, var(--ink) 40%, var(--surface));
+  cursor: default;
+}
+
+.handoffSentTitle {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+/* What was handed off: plain text, the first lines only (the full task is in Claude Code once taken). */
+.handoffSentBody {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.handoffState {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.handoffStateOk {
+  color: var(--ok);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .handoffCancel:active:not([aria-disabled='true']) {
+    transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .devNotice,
+  .handoff,
+  .field,
+  .handoffCancel,
+  .taintBadge,
+  .devNoticeSource {
+    outline: 3px solid CanvasText;
+  }
+
+  .handoffCancel[aria-disabled='true'] {
+    color: GrayText;
+  }
+
+  .field:focus-visible,
+  .handoffCancel:focus-visible {
     outline-color: Highlight;
   }
 }

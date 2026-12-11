@@ -202,6 +202,15 @@ export class WindowManager {
     win.focus();
   }
 
+  /** Shows the chat bubble above the stage without focus (the notice bubble, M4-17): typing elsewhere goes on. */
+  showChatInactive(): void {
+    const win = this.windowOf('chat');
+    if (!win) return;
+    win.setAlwaysOnTop(true, 'screen-saver');
+    win.showInactive();
+    win.moveTop();
+  }
+
   /** Moves the chat bubble (screen DIP). */
   placeChat(bounds: MenuBounds): void {
     this.windowOf('chat')?.setBounds(bounds);

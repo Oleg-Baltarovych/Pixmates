@@ -1,5 +1,6 @@
-// The settings window (D-37, plan M2-23, UI-GUIDE §3 «Settings window»): the left nav (AI, Memory; it grows in M5) and
-// the body: provider, key, limit, usage (`AiSection`) and the memory editor (`MemoryEditor`). The
+// The settings window (D-37, plan M2-23, UI-GUIDE §3 «Settings window»): the left nav (AI, Memory, Dev companion; it
+// grows in M5) and the body: provider, key, limit, usage (`AiSection`), the memory editor (`MemoryEditor`) and the «Dev
+// companion» section (`DevSection`, M4-19). The
 // page loads everything once and reads the usage and memory again whenever the window gets focus (a chat turn may
 // have changed them). A destructive action asks first (`ConfirmDialog`); while it is open the rest of the page is
 // `inert`; focus goes back to the control that asked (captured on the request), or to the request's fallback when the
@@ -14,6 +15,7 @@ import { Icon } from '../shared/icons.tsx';
 import shared from '../shared/shared.module.css';
 import { AI_HEADING_ID, AiSection } from './AiSection.tsx';
 import { ConfirmDialog, type ConfirmRequest } from './ConfirmDialog.tsx';
+import { DEV_HEADING_ID, DevSection } from './DevSection.tsx';
 import { MEMORY_HEADING_ID, MemoryEditor } from './MemoryEditor.tsx';
 import styles from './Settings.module.css';
 import type { Settings } from './store.ts';
@@ -30,7 +32,7 @@ export function SettingsApp({
   const ai = useStore(settings.store, (s) => s.ai.kind);
   const factsShown = useStore(settings.store, (s) => s.facts !== undefined);
   const showSection = useStore(settings.store, (s) => s.showSection);
-  const [current, setCurrent] = useState<'ai' | 'memory'>('ai');
+  const [current, setCurrent] = useState<'ai' | 'memory' | 'dev'>('ai');
   const titleRef = useRef<HTMLHeadingElement>(null);
   const greeted = useRef(false);
   const [confirming, setConfirming] = useState<{
@@ -147,6 +149,20 @@ export function SettingsApp({
                 {t('settings.nav.memory')}
               </button>
             </li>
+            <li>
+              <button
+                type="button"
+                className={styles.navItem}
+                aria-current={current === 'dev' ? true : undefined}
+                onClick={() => {
+                  document.getElementById(DEV_HEADING_ID)?.focus();
+                  setCurrent('dev');
+                }}
+              >
+                <Icon name="terminal" className={styles.navIcon} />
+                {t('settings.nav.dev')}
+              </button>
+            </li>
           </ul>
         </nav>
         <main id="ai" className={styles.body}>
@@ -163,6 +179,7 @@ export function SettingsApp({
             <>
               <AiSection settings={settings} locale={locale} t={t} confirm={confirm} />
               <MemoryEditor settings={settings} t={t} confirm={confirm} />
+              <DevSection settings={settings} locale={locale} t={t} confirm={confirm} />
             </>
           ) : null}
         </main>

@@ -1,0 +1,16 @@
+# M4-21: explain-ci with no red run answers the ciNone template: no model call.
+description: explain-ci with no failure held (coder, uk) — the ciNone template, no model call
+character: coder
+locale: uk
+setup:
+  dev:
+    features: { ci: true }
+turns:
+  - chip: explain-ci
+    mock: []
+    expect:
+      end: done
+      say: { contains: ['Червоного запуску зараз не бачу'] }
+      language: uk
+      maxModelCalls: 0
+      drafts: { count: 0 }

@@ -6,9 +6,12 @@ import { describe, expect, it } from 'vitest';
 import { SAY_MAX } from '../../../src/content/ai.ts';
 import {
   codeBlocks,
+  escapeMarkdown,
+  headingOf,
   MD_DEPTH_MAX,
   MD_INPUT_MAX,
   parseMarkdown,
+  trimUrlEnd,
   type MdBlock,
   type MdInline,
 } from '../../../src/shared/markdown.ts';
@@ -311,5 +314,90 @@ describe('parseMarkdown: hostile text stays text', () => {
       // Link targets aside (`shown` appends them), nothing past the bound is shown.
       expect(shown(tree).replace(/<[^>]*>/g, '').length).toBeLessThanOrEqual(MD_INPUT_MAX);
     }
+  });
+});
+
+/** Every string of `alphabet` symbols up to `maxLength` long (the empty one included). */
+function* strings(alphabet: readonly string[], maxLength: number): Generator<string> {
+  let layer = [''];
+  yield '';
+  for (let length = 1; length <= maxLength; length += 1) {
+    const next: string[] = [];
+    for (const prefix of layer) for (const symbol of alphabet) next.push(prefix + symbol);
+    yield* next;
+    layer = next;
+  }
+}
+
+/** Milliseconds `run` takes. */
+function timed(run: () => void): number {
+  const started = performance.now();
+  run();
+  return performance.now() - started;
+}
+
+describe('linear heading and URL-end scans (M4-08 security review: no super-linear regex)', () => {
+  // The M4-07 patterns, kept here as the reference: the rewrites must agree with them on every short input.
+  const OLD_HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/;
+  const OLD_TRAILING = /[.,;:!?*_~]+$/;
+  const LONG = 100_000;
+
+  it('headingOf agrees with the old pattern on every short line (spaces, tabs, hashes, text, line terminators)', () => {
+    for (const line of strings([' ', '\t', '#', 'a', '\r'], 7)) {
+      expect(headingOf(line), JSON.stringify(line)).toBe(OLD_HEADING.exec(line)?.[2]);
+    }
+    for (const line of ['####### a', '    # a', '   # a', '# a\u2028b', '# a \\#', '#\u00a0a', '# x #b ## ']) {
+      expect(headingOf(line), JSON.stringify(line)).toBe(OLD_HEADING.exec(line)?.[2]);
+    }
+  });
+
+  it('trimUrlEnd agrees with the old pattern on every short string', () => {
+    for (const url of strings(['.', ',', '*', '~', 'a', '/', '?'], 6)) {
+      expect(trimUrlEnd(url), JSON.stringify(url)).toBe(url.replace(OLD_TRAILING, ''));
+    }
+  });
+
+  it.each([
+    ['a heading of 100k spaces then text', `# a${' '.repeat(LONG)}x`],
+    ['a heading of 100k spaces then a line terminator', `# ${' '.repeat(LONG)}\u2028`],
+    ['a heading of 100k closing hashes', `# a${' #'.repeat(LONG / 2)}`],
+  ])('%s is read in < 50 ms', (_, line) => {
+    expect(timed(() => headingOf(line))).toBeLessThan(50);
+  });
+
+  it('a URL of 100k dots then a letter is trimmed in < 50 ms', () => {
+    const url = `https://a${'.'.repeat(LONG)}x`;
+    let trimmed = '';
+    expect(
+      timed(() => {
+        trimmed = trimUrlEnd(url);
+      }),
+    ).toBeLessThan(50);
+    expect(trimmed).toBe(url);
+    expect(trimUrlEnd(`https://a${'.'.repeat(LONG)}`)).toBe('https://a');
+  });
+});
+
+describe('escapeMarkdown (M4-15 ai review: CI names in a template reply)', () => {
+  it('every ASCII punctuation character reads back literally, on one line, as one text node', () => {
+    const punct = Array.from({ length: 0x7f - 0x21 }, (_, i) => String.fromCharCode(0x21 + i))
+      .filter((ch) => /[^\p{L}\p{N}]/u.test(ch))
+      .join('');
+    for (const raw of [
+      punct,
+      '**b** _i_ `c` [l](https://x.example) https://y.example ![i](s)',
+      'a\n# h\r\n- l\u2028b',
+    ]) {
+      const blocks = parseMarkdown(`job «${escapeMarkdown(raw)}» failed`);
+      expect(blocks).toHaveLength(1);
+      const inlines = blocks[0]?.kind === 'paragraph' ? blocks[0].inlines : [];
+      expect(inlines).toEqual([{ kind: 'text', text: `job «${raw.replace(/[\n\r\u2028\u2029]+/gu, ' ')}» failed` }]);
+    }
+  });
+
+  it('is linear on a long run', () => {
+    const start = performance.now();
+    escapeMarkdown('*'.repeat(100_000));
+    expect(performance.now() - start).toBeLessThan(50);
   });
 });

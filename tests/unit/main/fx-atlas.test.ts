@@ -1,9 +1,10 @@
 // M1-29: main loads the FX marks atlas (resources/fx, M1-16) and validates it like a character pack — contained,
 // size-capped manifest, the shared zod schema, the one served file, strips inside the real PNG — before it goes out in
 // `stage:characters`; anything wrong → no FX (the stage draws no marks), never a crash.
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { makeTempDir } from '../../fixtures/temp-dirs.ts';
 import { describe, expect, it } from 'vitest';
 import { loadFxAtlas } from '../../../src/main/characters/fx-atlas.ts';
 import { FX_ATLAS_URL } from '../../../src/shared/app-scheme.ts';
@@ -28,7 +29,7 @@ const manifest = (over: Record<string, unknown> = {}) => ({
 });
 
 function fxRoot(m: unknown, atlas: Uint8Array | null = png(80, 56)): string {
-  const root = mkdtempSync(join(tmpdir(), 'pixmates-fx-'));
+  const root = makeTempDir('fx');
   writeFileSync(join(root, 'manifest.json'), typeof m === 'string' ? m : JSON.stringify(m));
   mkdirSync(join(root, 'sprites'));
   if (atlas) writeFileSync(join(root, 'sprites', 'fx.png'), atlas);
@@ -76,7 +77,7 @@ describe('loadFxAtlas (M1-29)', () => {
 
   it('refuses a manifest that is a link out of the folder', () => {
     const outside = fxRoot(manifest());
-    const root = mkdtempSync(join(tmpdir(), 'pixmates-fx-link-'));
+    const root = makeTempDir('fx-link');
     mkdirSync(join(root, 'sprites'));
     writeFileSync(join(root, 'sprites', 'fx.png'), png(80, 56));
     try {
@@ -120,7 +121,7 @@ describe('loadFxAtlas reasons carry no absolute path (M1-29 security review)', (
 
   it('an atlas folder that is a junction out of the root → "resolves outside", relative', () => {
     const outside = fxRoot(manifest());
-    const root = mkdtempSync(join(tmpdir(), 'pixmates-fx-junction-'));
+    const root = makeTempDir('fx-junction');
     writeFileSync(join(root, 'manifest.json'), JSON.stringify(manifest()));
     if (!tryJunction(join(outside, 'sprites'), join(root, 'sprites'))) return;
     const result = loadFxAtlas(root);

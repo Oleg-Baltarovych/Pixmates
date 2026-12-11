@@ -1,0 +1,135 @@
+# 021. One-click Claude Code connection: a `pixmates` plugin that reads a per-start connection file
+
+- Status: Accepted (D-57, owner 2026-12-10; proposed D-54; plan `docs/plans/2026-12-10-m4b.md`)
+- Date: 2026-12-10
+- Amends: ADR 018 §1 (port choice), §2 (hooks transport: command hooks via the plugin), §4 (two accepted
+  credentials), §5 (a second, per-start token in a plain file). ADR 018's manual config stays as the fallback.
+- SPEC: §7, §9, §10, §12 (M4b)
+- Evidence: spike `reports/spikes/2026-12-10-m4b-plugin.md` (Claude Code 2.1.331, Windows PowerShell 5.1).
+
+## Context
+M4 connects Claude Code by hand: paste a 9-event hooks block into `~/.claude/settings.json`, run a `claude mcp add`
+line, and paste both again after «Новий порт» / «Змінити токен». D-54: too hard for anyone but the developer.
+Facts measured by the spike and re-read in the docs (code.claude.com plugins reference, marketplaces, hooks;
+2026-12-10):
+- A plugin ships `hooks/hooks.json` and `.mcp.json`; a marketplace is a git repo with `.claude-plugin/marketplace.json`
+  (relative `source` from the repo root). Users run `claude plugin marketplace add <owner>/<repo>` and
+  `claude plugin install <plugin>@<marketplace>`. Auto-update is off by default for third-party marketplaces; a
+  `version` in `plugin.json` pins users until it changes.
+- **http hook `url` rejects `${VAR}`** (validator and runtime). So hooks that follow a changing port/token must be
+  `command` hooks.
+- **Exec-form command hooks** (`command: "powershell.exe"` + `args`) need no shell, work with and without Git Bash,
+  and substitute `${CLAUDE_PLUGIN_ROOT}` per argument (paths with spaces safe).
+- Per event: PowerShell start ≈ 180 ms + script ≈ 150 ms. **`async: true`** returns to Claude Code in 9–33 ms.
+  An async hook is **cancelled when the process exits** (`claude -p`: async `Stop` never arrived), so `Stop`
+  and `SessionEnd` stay sync. Sync hooks delay Claude Code: UserPromptSubmit ≈ 430 ms, Stop ≈ 343 ms.
+- A file read per event picks up a rotated port/token mid-session (proved in one stream-json session).
+- **MCP `headersHelper` runs for plugin servers with no trust prompt** (untrusted folder, `-p`). Its environment
+  strips credential-looking variables but keeps `APPDATA`, `CLAUDE_PLUGIN_ROOT` and `CLAUDE_CODE_MCP_SERVER_URL`. It
+  re-runs on (re)connect and, per the docs, after a 401/403 on a tool call. The MCP `url` is fixed at connect time;
+  `${VAR:-default}` works in it but only for processes started after the variable was set.
+- A stale file after a crash: a refused loopback connect costs ≈ 2.1 s on Windows (SYN retries), so ≈ 2.4 s per event.
+  With a 500 ms timeout it is ≈ 0.9 s.
+- `claude plugin validate` passes on the spike files. `userConfig` with `sensitive: true` is substituted into MCP
+  `headers` as `${user_config.KEY}` (stored in the OS credential store), but not into `headersHelper`.
+
+## Decision
+1. **Connection file** `%APPDATA%\Pixmates\claude-code.json`, written by main with a temp file + rename:
+   `{"v":1,"port":<int>,"token":"<43 base64url>","pid":<int>,"hooks":<bool>,"mcp":<bool>}`.
+   - The path is fixed: `app.getPath('appData')` + `Pixmates`, never `userData`. It is written **only with the
+     default profile** (not `isTempProfile`, not under perf / capture switches), so a perf or test run never clobbers
+     the real one.
+   - It exists **only while the listener runs with hooks or MCP on**. It is rewritten on a feature toggle, a token
+     rotation or a new port. It is deleted when both features go off, on `port-busy` / `no-secrets`, and at quit (only
+     if its `pid` is ours, so a second instance's file survives).
+   - **No custom ACL.** Node has no Windows ACL API. `fs` `mode` only toggles the read-only attribute, and
+     `icacls` would need a `child_process` (ADR 019 allows only git/gh). koffi + `SetNamedSecurityInfoW` would be
+     possible, but it buys nothing: `%APPDATA%` already inherits the profile ACL (the user, SYSTEM, Administrators),
+     the same boundary as `secrets.json`, and Administrators / SYSTEM can read anything anyway.
+2. **Two credentials, one listener.** The stored `devToken` (`safeStorage`, ADR 018 §5) stays for the manual
+   config. A **per-start plugin token** (32 random bytes, base64url, memory only, minted at each listener start) goes
+   only into the connection file. The guard compares the Bearer against both digests (SHA-256, `timingSafeEqual`, both
+   always compared). It tells the route which one matched (`via: plugin | manual`), for status only; both grant the
+   same access.
+   - Why per start: the plain file never holds the long-lived secret. A copied, backed-up or leaked file is dead after
+     a Pixmates restart. And when Pixmates is not running there is no live token anywhere on disk in plain text.
+   - «Змінити токен» rotates both tokens and rewrites the file. Manual users re-copy (M4 `copyAgain`, unchanged).
+     Plugin users do nothing: hooks re-read the file, and MCP gets a 401, re-runs the helper and retries.
+   - `setMaskedTokens` gets the plugin token too (ADR 018 «As built»: `dataBlock` masking).
+3. **Port.** `DEV_PLUGIN_PORT` = **47311** (content; mirrored in the plugin's `.mcp.json`, a test ties them).
+   - First enable (`dev.port` null) and «Новий порт» try 47311 first, then port 0. The result is stored as today.
+   - A stored port is never moved silently: if it is not 47311, settings say «MCP через плагін чекає порт 47311» and
+     offer «Використати порт 47311» (= «Новий порт», which also rotates the token, ADR 018 «As built»).
+   - Hooks follow any port (the file). Only plugin MCP needs 47311. Plugin `.mcp.json` url =
+     `http://127.0.0.1:${PIXMATES_MCP_PORT:-47311}/mcp`, so a user whose 47311 is taken can set a user variable to
+     the port settings show and restart Claude Code. The manual `claude mcp add` line also stays.
+4. **Plugin in this repo.** `.claude-plugin/marketplace.json` (marketplace `pixmates`) at the repo root, plugin at
+   `plugins/pixmates/`: `.claude-plugin/plugin.json`, `hooks/hooks.json`, `.mcp.json`, `scripts/send.ps1`,
+   `scripts/mcp-headers.ps1`, `README.md` (what is sent where, privacy, uninstall).
+   - Hooks: the same 9 events as ADR 018 §2, exec form `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy
+     Bypass -File ${CLAUDE_PLUGIN_ROOT}/scripts/send.ps1 <kebab path>`.
+     - **Async:** `SessionStart`, `PermissionRequest`, `Notification`, `SubagentStart`, `SubagentStop`,
+       `PostToolUseFailure`.
+     - **Sync, `timeout: 5`:** `Stop`, `StopFailure`, `SessionEnd`; these end a turn or a process, and an async hook
+       would be cancelled at exit. The script bounds itself to ≈ 1.3 s.
+   - Scripts:
+     - **Never evaluate input.** stdin bytes are forwarded unparsed (capped at `HOOK_DRAIN_MAX`, else nothing is
+       sent). The event argument must be one of the 9 fixed paths. No `Invoke-Expression`, no modules, no dot-source.
+     - **The file is validated:** ≤ 4 KiB, `v` = 1, port 1…65535, token `^[A-Za-z0-9_-]{43}$`, `hooks` / `mcp` true.
+     - **Liveness:** the pid is alive (`[Diagnostics.Process]::GetProcessById`), else nothing is sent.
+     - **Request:** `HttpWebRequest` to `127.0.0.1` only, `Proxy = $null`, no redirects, 1 s connect / IO
+       timeout.
+     - **Always exit 0 and print nothing.** Exit 2 or JSON on stdout could block `Stop` or decide a
+       `PermissionRequest`; the script must never do either.
+   - `mcp-headers.ps1`: returns `{"Authorization":"Bearer …"}` only when the file is valid and alive, `mcp` is true,
+     and the port in `CLAUDE_CODE_MCP_SERVER_URL` (host `127.0.0.1`) equals the file's port; otherwise no credential.
+     So a process squatting 47311 never receives the token.
+   - Versioning: `plugin.json` `version` = the app's `package.json` version (a test enforces it), bumped in each
+     release PR (ADR 020). Users update with `claude plugin marketplace update pixmates` + `claude plugin update
+     pixmates@pixmates`. The file's `v` is the app ↔ plugin contract: a plugin that does not know `v` sends nothing.
+5. **The app still never edits Claude Code's files** (`rules/dev.md`). Settings show the two install commands to copy,
+   a connection check and the status; installing the plugin is the user's consent step.
+
+## Security (amends ADR 018 §5)
+Threat model: other local Windows users, same-user processes, web pages (DNS rebinding), a port squatter, a future
+trust prompt.
+- **Same-user process.** It can read the file and call the endpoint. It could equally decrypt `safeStorage` (DPAPI
+  protects only against other users, SPEC §10), read the manual token from `~/.claude/settings.json`, or read the
+  transcripts directly. So the plain file adds no capability. Accepted.
+  - It can also **write** the file to point the hooks at its own port. It would receive hook payloads (prompts, last
+    messages, cwd), which it can already read from `~/.claude/projects/`. No new capability. Accepted and documented.
+- **Other users.** They cannot read or write `%APPDATA%` (profile ACL). They can bind `127.0.0.1:47311` while
+  Pixmates is not running. Then no file exists or the pid is dead, so the helper sends no token and the hooks send
+  nothing. Claude Code may still connect unauthenticated and list the squatter's tools; that is prompt injection
+  into the user's Claude Code, with MCP tool calls still behind Claude Code's own permission prompts.
+  - Mitigation: if M4B-00 confirms it, the helper exits non-zero with no output when not connected, so Claude Code
+    skips the server. Otherwise this stays a **residual**, the same as ADR 018's stored-port residual (less likely
+    there because the port was random).
+- **Web pages:** unchanged. Loopback only, exact `Host`, any `Origin` → 403, Bearer.
+- **Payload handling:** unchanged. Hook bodies reach the same zod path. Only enums, slots and capped names are kept,
+  the answer is always 204, and nothing goes into a prompt.
+- **Trust-prompt fallback.** If a future Claude Code gates plugin `headersHelper` or command hooks:
+  - MCP falls back to `userConfig.pixmates_token` (`sensitive: true`) with
+    `"headers": {"Authorization": "Bearer ${user_config.pixmates_token}"}`. The user pastes the **stored** token
+    once (copied by main, never over IPC). It loses one-click and live rotation.
+  - Hooks fall back to M4's http config.
+  - Both ship as a plugin version bump.
+
+## Consequences
+- Positive:
+  - Two commands, once.
+  - No re-paste after a token rotation or Pixmates restart.
+  - No «hook failed» notices while Pixmates is off (the script exits quietly).
+  - Settings can tell plugin events from manual ones, and see both configured at once.
+  - No `safeStorage` secret on disk in plain text.
+- Negative:
+  - One PowerShell process per hook event in the user's session (≈ 180 ms CPU, ≈ 3 per turn).
+  - Sync `Stop` / `StopFailure` / `SessionEnd` add ≈ 0.35 s each (≈ 0.9–1.3 s on a stale file after a crash).
+  - Group Policy that pins the execution policy, or an EDR that flags `-ExecutionPolicy Bypass`, can block the
+    script. The fallback is the manual config.
+  - MCP via the plugin needs port 47311 or a user variable.
+  - The marketplace clone is the whole app repo (needs `git`; size measured at M4B-00).
+  - Claude Code shows the `pixmates` MCP server as failed while Pixmates is off.
+- Pixmates idle cost: none measurable (a few small file writes on state changes, two digest compares per request).
+- Follow-ups: owner amends `.claude/rules/dev.md` (connection file, two credentials, plugin scripts);
+  `electron-security-reviewer` on the guard, file writer and scripts.

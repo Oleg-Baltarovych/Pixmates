@@ -18,8 +18,8 @@ const chat: ChatApi = {
   copy: (messageId, block) =>
     ipcRenderer.invoke(CHANNEL.chatCopy, block === undefined ? { messageId } : { messageId, block }),
   undoFact: (factId) => ipcRenderer.invoke(CHANNEL.chatUndoFact, { factId }),
-  ackPrivacy: (destination) => {
-    ipcRenderer.send(CHANNEL.chatPrivacyAck, { destination });
+  ackPrivacy: (destination, dev) => {
+    ipcRenderer.send(CHANNEL.chatPrivacyAck, { destination, dev });
   },
   openLink: (url) => {
     ipcRenderer.send(CHANNEL.openLink, { url });
@@ -33,6 +33,18 @@ const chat: ChatApi = {
   },
   onStream: (listener) => subscribe(CHANNEL.chatStream, listener),
   onState: (listener) => subscribe(CHANNEL.chatState, listener),
+  transferHandoff: (draftId, title, body) => ipcRenderer.invoke(CHANNEL.chatHandoffTransfer, { draftId, title, body }),
+  cancelHandoff: (draftId) => {
+    ipcRenderer.send(CHANNEL.chatHandoffCancel, { draftId });
+  },
+  onNotice: (listener) => subscribe(CHANNEL.chatNotice, listener),
+  noticeHold: (held) => {
+    ipcRenderer.send(CHANNEL.chatNoticeHold, { held });
+  },
+  noticeSize: (heightDip) => {
+    ipcRenderer.send(CHANNEL.chatNoticeSize, { heightDip });
+  },
+  onHandoff: (listener) => subscribe(CHANNEL.chatHandoff, listener),
 };
 
 const api: ChatWindowApi = {

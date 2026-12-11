@@ -65,6 +65,8 @@ function enterHidden(state: CoreState, now: number): StepResult {
     pos: { ...from.pos, x: travelX(from, now) },
     behavior,
     throttle: { ...from.throttle, pending: queueAfterEnter(behavior, from.throttle.pending) },
+    // Dev signals waiting in their queue are dropped too (M4-03).
+    dev: { ...from.dev, pending: [] },
     wakeAt: null,
   };
   return { state: next, effects: [...committed.effects, sensingEffect(next)] };

@@ -5,16 +5,23 @@
 import { AISDKError, APICallError } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it, vi } from 'vitest';
-import { BUILTIN_TOOLS, SAY_MAX, STEP_OUTPUT_TOKENS_MAX, type BuiltinToolId } from '../../../src/content/ai.ts';
+import {
+  BUILTIN_TOOLS,
+  SAY_MAX,
+  STEP_OUTPUT_TOKENS_MAX,
+  TURN_TOOLS,
+  type TurnToolId,
+} from '../../../src/content/ai.ts';
 import type { TaintSource } from '../../../src/core/tools/policy.ts';
 import { createToolHost, type ToolHandled } from '../../../src/main/ai-host/tools.ts';
 import { buildModel, type BuiltModel } from '../../../src/main/ai/providers.ts';
 import { createTurnRunner } from '../../../src/main/ai/service.ts';
-import { TOOL_DENIED_TEXT } from '../../../src/shared/tools.ts';
+import { TOOL_DENIED_TEXT, TURN_TOOL_DESCRIPTIONS } from '../../../src/shared/tools.ts';
 import { createWorkerLoop } from '../../../src/main/ai/worker.ts';
 import type { SystemRead, SystemReader, TopProcesses } from '../../../src/main/sensors/system.ts';
 import type { AddFactResult, NewFact } from '../../../src/main/storage/db.ts';
 import { parseWorkerToMain, type WorkerToMain } from '../../../src/shared/ai-worker.ts';
+import { devToolsOff } from './dev-tools-fake.ts';
 
 const KEY = 'sk-ant-test-key-0001';
 const SYSTEM = 'You are a test character.';
@@ -49,7 +56,7 @@ function textStep(text: string, reason: 'stop' | 'length' | 'content-filter' = '
 }
 
 /** A step that calls tools (in parallel when several). */
-function toolStep(...calls: [BuiltinToolId, unknown][]): LanguageModelV4StreamPart[] {
+function toolStep(...calls: [TurnToolId, unknown][]): LanguageModelV4StreamPart[] {
   return [
     { type: 'stream-start', warnings: [] },
     ...calls.map(([toolName, input], i): LanguageModelV4StreamPart => ({
@@ -133,7 +140,7 @@ interface Setup {
 
 interface TurnSpec {
   readonly id?: string;
-  readonly tools?: readonly BuiltinToolId[];
+  readonly tools?: readonly TurnToolId[];
   readonly taint?: readonly TaintSource[];
   readonly maxSteps?: number;
   readonly key?: string;
@@ -142,7 +149,7 @@ interface TurnSpec {
 function setup(options: Setup) {
   const model =
     options.model ?? new MockLanguageModelV4({ doStream: (options.steps ?? []).map((parts) => streamOf(parts)) });
-  const builds: { key: string | undefined; tools: readonly BuiltinToolId[] }[] = [];
+  const builds: { key: string | undefined; tools: readonly TurnToolId[] }[] = [];
   const runner = createTurnRunner({
     build:
       options.build ??
@@ -164,6 +171,7 @@ function setup(options: Setup) {
       }),
       deleteMemoryFact: vi.fn(() => true),
     },
+    dev: devToolsOff(),
     wallNow: () => 1_000,
     log,
   });
@@ -226,6 +234,36 @@ function setup(options: Setup) {
 }
 
 // --- Tests ---
+
+describe('dev tools (M4-15)', () => {
+  it('declares the offered dev tools in TURN_TOOLS order with their descriptions; a call goes to main', async () => {
+    const t = setup({
+      steps: [
+        toolStep(['draft_handoff', { title: 'Fix lint', body: 'Fix no-unused-vars in a.ts.' }]),
+        textStep(native({ emotion: 'happy', say: 'Card is ready.' })),
+      ],
+    });
+    await t.start({ tools: [...TURN_TOOLS] });
+    const call = t.model.doStreamCalls[0];
+    expect(offeredIn(call)).toEqual([...TURN_TOOLS]);
+    const declared = (call?.tools ?? []).find((tool) => tool.type === 'function' && tool.name === 'get_ci_failure');
+    expect(declared).toMatchObject({ description: TURN_TOOL_DESCRIPTIONS.get_ci_failure });
+    expect(t.of('tool-call').map((c) => c.name)).toEqual(['draft_handoff']);
+    expect(toolResultsIn(t.model.doStreamCalls[1])).toEqual([
+      { tool: 'draft_handoff', text: expect.stringMatching(/^drafted: /u) as unknown },
+    ]);
+  });
+
+  it('a get_ci_failure result taints the next step: remember_fact goes, draft_handoff stays (D-50 Q5)', async () => {
+    const t = setup({
+      steps: [toolStep(['get_ci_failure', {}]), textStep(native({ emotion: 'think', say: 'Lint.' }))],
+    });
+    await t.start({ tools: [...TURN_TOOLS] });
+    const next = offeredIn(t.model.doStreamCalls[1]);
+    expect(next).not.toContain('remember_fact');
+    expect(next).toContain('draft_handoff');
+  });
+});
 
 describe('a turn without tools', () => {
   it('native: the emotion streams first, then the growing say; done carries the safe reply; usage per step', async () => {

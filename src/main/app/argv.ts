@@ -31,6 +31,47 @@ export function userDataDirArg(argv: readonly string[]): UserDataDirArg {
   return { kind: 'dir', dir: win32.resolve(value) };
 }
 
+/** A path as compared for «same folder»: resolved (no trailing separator but a drive root's), case-folded. */
+const pathKey = (path: string): string => win32.resolve(path).toLowerCase();
+
+/**
+ * `path` through `real`, or, when it does not exist yet (first run: no default profile), its nearest existing
+ * ancestor through `real` with the remaining parts appended (an 8.3 name in an ancestor is still resolved, M4-24).
+ * Null when no ancestor resolves.
+ */
+function realOrAncestor(path: string, real: (path: string) => string | null): string | null {
+  const rest: string[] = [];
+  for (let at = win32.resolve(path); ;) {
+    const resolved = real(at);
+    if (resolved !== null) return win32.join(resolved, ...rest);
+    const parent = win32.dirname(at);
+    if (parent === at) return null;
+    rest.unshift(win32.basename(at));
+    at = parent;
+  }
+}
+
+/**
+ * Whether `--user-data-dir` names a temp profile (M4-24 security review): a `dir` that is not the default profile
+ * (`defaultDir` = `appData` + the app name; Electron has already applied the switch to `app.getPath('userData')`, so
+ * that value cannot be the default). Compared as given and through `real` (a `realpath`, null when it fails; a path
+ * that does not exist yet goes through its nearest existing ancestor): an 8.3 name or a junction onto the real profile
+ * is the real profile, also on first run. The perf switches run only on a temp profile.
+ */
+export function isTempProfile(
+  arg: UserDataDirArg,
+  defaultDir: string,
+  real: (path: string) => string | null = () => null,
+): boolean {
+  if (arg.kind !== 'dir') return false;
+  const forms = (path: string): string[] => {
+    const resolved = realOrAncestor(path, real);
+    return resolved === null ? [pathKey(path)] : [pathKey(path), pathKey(resolved)];
+  };
+  const defaults = new Set(forms(defaultDir));
+  return !forms(arg.dir).some((form) => defaults.has(form));
+}
+
 /** Largest seed `--perf-seed` takes (the fresh seed's range, `randomInt(0, 2 ** 31)`). */
 export const SEED_MAX = 2 ** 31 - 1;
 

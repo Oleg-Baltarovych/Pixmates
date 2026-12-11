@@ -55,7 +55,33 @@ export const MD_LANG_MAX = 24;
 
 /** A code fence line (CommonMark): ≤ 3 spaces, a run of ≥ 3 backticks or tildes, then the info string. */
 const FENCE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
-const HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/;
+/** An ATX heading's opener: ≤ 3 spaces, 1–6 `#`, blanks. Its content and optional closing `#`s: `headingOf`. */
+const HEADING_OPEN = /^ {0,3}#{1,6}[ \t]+/;
+/** What `.` does not match: a heading line holding one is text. */
+const LINE_TERMINATOR = /[\n\r\u2028\u2029]/;
+
+const isBlank = (ch: string | undefined): boolean => ch === ' ' || ch === '\t';
+
+/**
+ * A heading line's content (closing `#` run and blanks dropped), or undefined when the line is not a heading. Scans
+ * from the end instead of `/(.*?)(?:[ \t]+#+)?[ \t]*$/`, which retried the lazy content at every length (cubic on a
+ * blank run before a line terminator; M4-08 security review).
+ */
+export function headingOf(line: string): string | undefined {
+  const open = HEADING_OPEN.exec(line);
+  if (open === null || LINE_TERMINATOR.test(line)) return undefined;
+  const from = open[0].length;
+  let end = line.length;
+  while (end > from && isBlank(line[end - 1])) end -= 1;
+  let hashes = end;
+  while (hashes > from && line[hashes - 1] === '#') hashes -= 1;
+  // A closing run needs a blank before it, inside the content (`# #` is a heading of `#`).
+  if (hashes < end && hashes > from && isBlank(line[hashes - 1])) {
+    end = hashes;
+    while (end > from && isBlank(line[end - 1])) end -= 1;
+  }
+  return line.slice(from, end);
+}
 /** A list item: indent, marker (bullet or `1.` / `1)`), spaces, content (a bare marker is text). */
 const ITEM = /^( {0,3})([-*+]|\d{1,9}[.)])( +)(\S.*)$/;
 const BLANK = /^[ \t]*$/;
@@ -150,9 +176,9 @@ function parseBlocks(lines: readonly string[], depth: number, ctx: Ctx): MdBlock
       });
       continue;
     }
-    const heading = HEADING.exec(line);
-    if (heading !== null) {
-      blocks.push({ kind: 'heading', inlines: parseInline(heading[2] ?? '') });
+    const heading = headingOf(line);
+    if (heading !== undefined) {
+      blocks.push({ kind: 'heading', inlines: parseInline(heading) });
       i += 1;
       continue;
     }
@@ -177,7 +203,10 @@ function parseBlocks(lines: readonly string[], depth: number, ctx: Ctx): MdBlock
 }
 
 const startsBlock = (line: string, listsOn: boolean): boolean =>
-  BLANK.test(line) || fenceOf(line) !== undefined || HEADING.test(line) || (listsOn && itemOf(line) !== undefined);
+  BLANK.test(line) ||
+  fenceOf(line) !== undefined ||
+  headingOf(line) !== undefined ||
+  (listsOn && itemOf(line) !== undefined);
 
 /** A list starting at `lines[start]` (an item of its kind); returns it and the index of the first line after it. */
 function parseList(
@@ -238,11 +267,37 @@ function parseList(
 // --- inline ---
 
 const PUNCT = /[!-/:-@[-`{-~]/;
+/** Line terminators (and a run of them) inside a value that must stay on its line. */
+const LINE_BREAKS = /[\n\r\u2028\u2029]+/gu;
+/** `PUNCT`, every match. */
+const PUNCT_ALL = /[!-/:-@[-`{-~]/gu;
+
+/**
+ * `text` as literal inline text of this subset: every ASCII punctuation character backslash-escaped (the parser drops
+ * the backslash, so the text reads the same) and line breaks folded to a space (no heading, list or fence can start).
+ * For names someone else chose inserted into a reply main writes (CI job / step names, M4-15 ai review): no emphasis,
+ * code span, link or bare URL can form. Linear.
+ */
+export function escapeMarkdown(text: string): string {
+  return text.replace(LINE_BREAKS, ' ').replace(PUNCT_ALL, '\\$&');
+}
+
 /** What a bare URL may follow: a line start, whitespace or an opening parenthesis (not `src="https…`). */
 const AUTOLINK_AFTER = /[\s(]/;
 /** A bare `https://` URL; trailing sentence punctuation is not part of it. */
 const BARE_URL = /https:\/\/[^\s<>()[\]{}"'`]+/y;
-const TRAILING = /[.,;:!?*_~]+$/;
+/** Sentence punctuation a bare URL does not end in. */
+const URL_TRAILING = new Set('.,;:!?*_~');
+
+/**
+ * `url` without its trailing sentence punctuation. A scan from the end: `/[.,;:!?*_~]+$/` retried the run from every
+ * start (quadratic in a run of dots; M4-08 security review).
+ */
+export function trimUrlEnd(url: string): string {
+  let end = url.length;
+  while (end > 0 && URL_TRAILING.has(url.charAt(end - 1))) end -= 1;
+  return url.slice(0, end);
+}
 /** `(url)` after a link label: no spaces; one level of balanced parentheses (`…/Foo_(bar)`). */
 const LINK_TARGET = /\(([^\s()<>]*(?:\([^\s()<>]*\)[^\s()<>]*)*)\)/y;
 
@@ -397,7 +452,7 @@ export function parseInline(src: string, links = true, depth = 0): MdInline[] {
     if (ch === 'h' && links && AUTOLINK_AFTER.test(src.charAt(i - 1) || ' ')) {
       const bare = matchAt(BARE_URL, src, i);
       if (bare !== null) {
-        const url = bare[0].replace(TRAILING, '');
+        const url = trimUrlEnd(bare[0]);
         if (url.length > 'https://'.length) {
           push({ kind: 'link', url, children: [{ kind: 'text', text: url }] });
           i += url.length;

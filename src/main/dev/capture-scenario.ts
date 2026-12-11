@@ -1,5 +1,5 @@
-// Dev-only (unpackaged + `--capture-scenario=<walk|sit|fling|sleep|switch|chat>` + `--capture-stage=<dir>`, plan M1-33,
-// `chat` M2-30):
+// Dev-only (unpackaged + `--capture-scenario=<walk|sit|fling|sleep|switch|chat|dev>` + `--capture-stage=<dir>`, plan
+// M1-33, `chat` M2-30, `dev` M4-22):
 // runs one behaviour scenario on the real core for every switchable character in roster order and captures the stage
 // window at chosen moments, over a light and a dark backdrop (`composeShot`, never the desktop), into
 // `<dir>/<scenario>/<id>/`, with a contact sheet, a markdown index and `timings.json` (the core's behaviour timeline per
@@ -10,7 +10,10 @@
 // stroll entry of the character's own catalogue; a sit picked from its sit entry on a fake window top; a scripted
 // drag-start and drag-end with a fixed fling; a `user-idle` report past the sleep threshold, then a click; real switch
 // requests; for `chat`, one mock turn (`CHAT_TURN`) sent as the chat controller and turn runner send it (open, thinking,
-// talking with the emotion, done with the action, close: no worker, no model, no key). Nothing moves the OS cursor or synthesizes OS input. While a scenario runs, main mutes the real desktop and
+// talking with the emotion, done with the action, close: no worker, no model, no key); for `dev`, Claude Code hook
+// signals on fresh session slots and a CI green / red whose run ids the real tracker (`ciStep`) mints from fake run
+// rows, all through `StageController.devEvent` (no socket, git, gh or token), with the notice bubble the core's
+// `Notice` asks for captured too (main shows notices during this scenario whatever `dev.notices` says). Nothing moves the OS cursor or synthesizes OS input. While a scenario runs, main mutes the real desktop and
 // user-idle reports (index.ts), so the fake window (`SCENARIO_WINDOW_ID`, overlay DIP, never a real HWND) and the idle
 // override hold; power events still reach the core.
 import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
@@ -18,10 +21,13 @@ import { join } from 'node:path';
 import { nativeImage, type BrowserWindow } from 'electron';
 import { SHARED_ACTIVITIES } from '../../content/activities.ts';
 import { SWITCH_POOF, USER_IDLE_SLEEP_MS } from '../../content/behavior.ts';
+import { CI_POLL_IDLE_MS } from '../../content/dev.ts';
 import { COVER_PLAY } from '../../content/stage.ts';
 import { ACTIVITY_CATALOGUES } from '../../content/characters/index.ts';
 import { startActivity } from '../../core/activities.ts';
 import { step } from '../../core/behavior/engine.ts';
+import { CI_OFF, ciStep, type CiRunConclusion, type CiSignal, type CiState } from '../../core/dev/ci.ts';
+import type { DevSignal } from '../../core/dev/signals.ts';
 import { bandOf } from '../../core/mood.ts';
 import { supportOf } from '../../core/physics.ts';
 import { artPxDipOf } from '../../core/surfaces.ts';
@@ -40,6 +46,7 @@ import type { ChatCoreEvent, CoreTransition } from '../stage/controller.ts';
 import { CAPTURE_BACKDROPS, composeShot, type Composite, type Edge } from './capture.ts';
 import {
   CHAT_TURN,
+  DEV_SCENARIO_REACTIONS,
   scenarioFolderOf,
   scenarioPhaseOf,
   SCENARIO_SEED,
@@ -61,6 +68,8 @@ export interface ScenarioStage {
   chatEvent(event: ChatCoreEvent): void;
   requestSwitch(id: CharacterId): void;
   onWindows(windows: readonly DesktopWindow[]): void;
+  /** The dev companion's way into the core (M4-10). */
+  devEvent(signal: DevSignal): void;
 }
 
 export interface ScenarioDeps {
@@ -68,6 +77,10 @@ export interface ScenarioDeps {
   readonly controller: ScenarioStage;
   /** Characters in roster order (the switch targets). */
   readonly roster: readonly CharacterId[];
+  /** The chat window, shown as the notice bubble in the `dev` scenario. */
+  readonly chat: () => BrowserWindow | undefined;
+  /** Hides the notice bubble (`ChatController.close`). */
+  readonly closeNotice: () => void;
   /** Called once every character is done. */
   readonly quit: () => void;
 }
@@ -89,6 +102,12 @@ const FLING_ART_S = { vx: 400, vy: -700 } as const;
 const NEAR_SIDE_ART = 30;
 /** Zzz frames shot (3 fps strip): mid-frame 0, 2 and 4. */
 const ZZZ_SHOTS_MS = [167, 833, 1_500] as const;
+/** `dev`: longest wait for the notice bubble to show, and its page settling after it does (font, layout). */
+const NOTICE_TIMEOUT_MS = 3_000;
+const NOTICE_SETTLE_MS = 900;
+/** `dev`: the fake CI branch and run ids fed to the tracker (rows only it reads; ids grow, so none is stale). */
+const DEV_CI_BRANCH = 'main';
+const DEV_CI_RUNS = { baseline: 101, green: 102, red: 103 } as const;
 /** Contact sheet: gap between cells, device px. */
 const SHEET_GAP = 8;
 
@@ -132,6 +151,8 @@ const floorAt = (state: CoreState, x: number): Placement => ({
 /** A run of one scenario for one character: its shots and its behaviour timeline. */
 class Run {
   readonly shots: string[] = [];
+  /** `dev`: the notice bubble shots (beside `shots`, kept off the contact sheet). */
+  readonly notices: string[] = [];
   readonly composites: (Composite | undefined)[] = [];
   readonly timeline: Phase[] = [];
   readonly problems: string[] = [];
@@ -210,6 +231,23 @@ class Run {
     const full = edge === undefined ? undefined : { ...edge, scaleFactor: core.world.scaleFactor };
     this.shots.push(name);
     this.composites.push(composeShot(image, this.#dir, name, full));
+  }
+
+  /** The notice bubble once shown (not in the contact sheet: another window size); a problem if it never shows. */
+  async noticeShot(label: string): Promise<void> {
+    for (let waited = 0; waited < NOTICE_TIMEOUT_MS; waited += POLL_MS) {
+      const win = this.#deps.chat();
+      if (win?.isVisible() === true) {
+        await wait(NOTICE_SETTLE_MS);
+        // Numbered after the stage shot it follows.
+        const name = `${String(this.shots.length).padStart(2, '0')}n-${label}`;
+        this.notices.push(name);
+        composeShot(await win.webContents.capturePage(), this.#dir, name);
+        return;
+      }
+      await wait(POLL_MS);
+    }
+    this.problems.push(`no notice bubble for ${label}`);
   }
 }
 
@@ -412,7 +450,88 @@ const chat: Script = async (run, deps) => {
   await run.shot('end');
 };
 
-const SCRIPTS: Readonly<Record<Scenario, Script>> = { walk, sit, fling, sleep, switch: switching, chat };
+/** A settled run row through the tracker: the next state and the `ci` signal it minted, if any. */
+function ciRun(state: CiState, id: number, conclusion: CiRunConclusion, now: number): [CiState, CiSignal | null] {
+  // Created a poll period before it is seen: older than the enable, so the first look stays a silent baseline (D-59).
+  const row = { id, branch: DEV_CI_BRANCH, status: 'completed', conclusion, ageMs: CI_POLL_IDLE_MS } as const;
+  const next = ciStep(state, { kind: 'run', branch: DEV_CI_BRANCH, row }, now);
+  return [next.state, next.signal];
+}
+
+/**
+ * The CI signals as the watcher would send them (ADR 019 §3): on, a red baseline (remembered, not told), a green on a
+ * later run (told: green after a red), then a red on the next run. Tracker time is its own (one poll period apart).
+ */
+function devCiSignals(now: number): { readonly green: CiSignal | null; readonly red: CiSignal | null } {
+  const on = ciStep(CI_OFF, { kind: 'enable' }, now).state;
+  const [base] = ciRun(on, DEV_CI_RUNS.baseline, 'failure', now);
+  const [afterGreen, green] = ciRun(base, DEV_CI_RUNS.green, 'success', now + CI_POLL_IDLE_MS);
+  const [, red] = ciRun(afterGreen, DEV_CI_RUNS.red, 'failure', now + 2 * CI_POLL_IDLE_MS);
+  return { green, red };
+}
+
+const devScript: Script = async (run, deps) => {
+  const begin = (): boolean => run.begin((state) => floorAt(state, state.world.workArea.width / 2));
+  /** One signal, its reaction on stage (and the notice bubble when `notice`), then back at rest. */
+  const react = async (
+    signal: DevSignal | null,
+    key: (typeof DEV_SCENARIO_REACTIONS)[number],
+    notice: boolean,
+  ): Promise<boolean> => {
+    const label = key.replace('.', '-');
+    if (signal === null) {
+      run.problems.push(`the tracker minted no ${key} signal`);
+      return false;
+    }
+    deps.controller.devEvent(signal);
+    run.record();
+    if (!(await run.until(key, (c) => c.behavior.kind === 'react' && c.behavior.reaction === key))) return false;
+    await wait(BEAT_SHOT_MS);
+    await run.shot(label);
+    if (notice) {
+      await run.noticeShot(`notice-${label}`);
+      deps.closeNotice();
+    }
+    return run.until('rest', (c) => isResting(c.behavior.kind));
+  };
+  if (!begin()) return;
+  await wait(300);
+  await run.shot('start');
+  // Each on its own fresh session slot, so no slot cooldown hides one (the rows differ, so no global floor does). The
+  // first, a fact-only hook, greets its new session (M4-25 finding 7); the greeting's global cooldown then keeps the
+  // later first sightings to their own reactions (no wave queued behind them).
+  const agent = (
+    kind: 'needs-you' | 'done' | 'failed' | 'helpers-start' | 'helpers-stop',
+    slot: string,
+  ): DevSignal => ({
+    source: 'agent',
+    kind,
+    slot,
+  });
+  if (!(await react(agent('helpers-stop', 'cap-0'), 'agent.session-start', false))) return;
+  if (!(await react(agent('needs-you', 'cap-1'), 'agent.needs-you', false))) return;
+  if (!(await react(agent('done', 'cap-2'), 'agent.done', false))) return;
+  if (!(await react(agent('failed', 'cap-3'), 'agent.failed', false))) return;
+  if (!(await react(agent('helpers-start', 'cap-4'), 'agent.helpers-start', true))) return;
+  // A fresh start before each CI line: the helpers line (and then the green) stamped the global line gap.
+  const { green, red } = devCiSignals(Date.now());
+  if (!begin()) return;
+  if (!(await react(green, 'ci.green', true))) return;
+  if (!begin()) return;
+  if (!(await react(red, 'ci.red', true))) return;
+  await wait(300);
+  await run.shot('end');
+};
+
+const SCRIPTS: Readonly<Record<Scenario, Script>> = {
+  walk,
+  sit,
+  fling,
+  sleep,
+  switch: switching,
+  chat,
+  dev: devScript,
+};
 
 /** Rows light + dark per character, one column per shot; cells top-left aligned on their backdrop. */
 function writeSheet(path: string, rows: readonly (readonly (Composite | undefined)[])[]): void {
@@ -494,6 +613,7 @@ export function captureScenarioForDev(deps: ScenarioDeps, raw: string, root: str
       results.push({
         id,
         shots: one.shots,
+        ...(scenario === 'dev' ? { notices: one.notices } : {}),
         problems,
         timeline,
         ...(scenario === 'switch' ? { switches: switchHalves(one.timeline) } : {}),

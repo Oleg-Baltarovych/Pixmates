@@ -3,7 +3,15 @@
 // personas are short, free of instructions that would override system rules, and original (ADR 005).
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_CHARACTERS, PERSONAS } from '../../../src/content/characters/index.ts';
-import { AI_LINE_MOMENTS, aiLineKey, lineCharacterOf, PERSONA_LIMITS } from '../../../src/content/lines.ts';
+import { CI_NAME_MAX } from '../../../src/content/dev.ts';
+import {
+  AI_LINE_MOMENTS,
+  DEV_LINE_MOMENTS,
+  aiLineKey,
+  devLineKey,
+  lineCharacterOf,
+  PERSONA_LIMITS,
+} from '../../../src/content/lines.ts';
 import en from '../../../src/i18n/locales/en.json';
 import uk from '../../../src/i18n/locales/uk.json';
 
@@ -121,7 +129,10 @@ describe('personas (M2-04)', () => {
 
 describe('template lines (M2-04)', () => {
   it('both locales carry exactly the same `line.` keys, and exactly the roster × moments', () => {
-    const expected = LINE_CHARACTERS.flatMap((id) => AI_LINE_MOMENTS.map((m) => aiLineKey(id, m))).sort();
+    const expected = LINE_CHARACTERS.flatMap((id) => [
+      ...AI_LINE_MOMENTS.map((m) => aiLineKey(id, m)),
+      ...DEV_LINE_MOMENTS.map((m) => devLineKey(id, m)),
+    ]).sort();
     for (const [name, locale] of Object.entries(LOCALES)) {
       const keys = Object.keys(locale)
         .filter((k) => k.startsWith('line.'))
@@ -182,6 +193,66 @@ describe('template lines (M2-04)', () => {
         expect(lineOf(uk, k)).not.toBe(lineOf(en, k));
       }
     }
+  });
+});
+
+describe('dev companion lines (M4-20)', () => {
+  describe.each(['uk', 'en'] as const)('%s', (lang) => {
+    const locale: Readonly<Record<string, string>> = LOCALES[lang];
+    const lines = LINE_CHARACTERS.flatMap((id) =>
+      DEV_LINE_MOMENTS.map((m) => ({ id, m, text: lineOf(locale, devLineKey(id, m)) })),
+    );
+
+    it('only ciRedNamed has a placeholder, and it is exactly {{job}}', () => {
+      for (const { id, m, text } of lines) {
+        const found = text.match(/\{\{[^}]*\}\}/g) ?? [];
+        expect(found, `${id}.${m}`).toEqual(m === 'ciRedNamed' ? ['{{job}}'] : []);
+        expect(text, `${id}.${m}`).not.toMatch(/<[a-z]|\$t\(/i);
+      }
+    });
+
+    it('every line fits a bubble: the template ≤ 120, and filled with a worst-case job name ≤ 120 + CI_NAME_MAX', () => {
+      for (const { id, m, text } of lines) {
+        const bare = text.replace('{{job}}', '');
+        expect(text.trim().length, `${id}.${m}`).toBeGreaterThan(0);
+        expect(bare.length, `${id}.${m}`).toBeLessThanOrEqual(BUBBLE_MAX);
+        expect(text.replace('{{job}}', 'x'.repeat(CI_NAME_MAX)).length, `${id}.${m}`).toBeLessThanOrEqual(
+          BUBBLE_MAX + CI_NAME_MAX,
+        );
+      }
+    });
+
+    // Structural, not a word list: a "no red run" line may only state what is seen, so each carries the hedge that
+    // pins it to the present moment («зараз» / "right now"); "nothing red" without it would read as "CI is healthy".
+    it('every ciNone line is hedged to the present moment (no health claim)', () => {
+      const hedge = lang === 'uk' ? /зараз/i : /right now/i;
+      for (const id of LINE_CHARACTERS) expect(lineOf(locale, devLineKey(id, 'ciNone')), id).toMatch(hedge);
+    });
+
+    it('no two characters share a line for a moment', () => {
+      for (const m of DEV_LINE_MOMENTS) {
+        const texts = lines.filter((l) => l.m === m).map((l) => l.text);
+        expect(new Set(texts).size, m).toBe(texts.length);
+      }
+    });
+
+    it('no line shames the user or blames them for the failure', () => {
+      const bad =
+        lang === 'uk'
+          ? /(ти винен|ти винна|твоя провина|соромно|ліниву?|лінивий|дурн|тупи)/i
+          : /(your fault|your mistake|shame on|lazy|stupid|idiot|you should be ashamed)/i;
+      for (const { id, m, text } of lines) expect(bad.test(text), `${id}.${m}`).toBe(false);
+    });
+  });
+
+  it('the Ukrainian is not a copy of the English', () => {
+    for (const id of LINE_CHARACTERS)
+      for (const m of DEV_LINE_MOMENTS) expect(lineOf(uk, devLineKey(id, m))).not.toBe(lineOf(en, devLineKey(id, m)));
+  });
+
+  it('ciRedNamed reads differently from ciRed', () => {
+    for (const id of LINE_CHARACTERS)
+      expect(lineOf(en, devLineKey(id, 'ciRedNamed'))).not.toBe(lineOf(en, devLineKey(id, 'ciRed')));
   });
 });
 

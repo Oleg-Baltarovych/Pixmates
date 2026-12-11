@@ -16,12 +16,21 @@ import { PROVIDER_PRESETS, structuredMode, type PresetId } from '../../src/conte
 import { DEFAULT_LAYER, DEFAULT_SIZE_PRESET } from '../../src/content/stage.ts';
 import { localDay } from '../../src/core/clock.ts';
 import { createTranslator, isMessageKey } from '../../src/i18n/translator.ts';
-import { createToolHost, type ToolHandled } from '../../src/main/ai-host/tools.ts';
+import { devOfferOf } from '../../src/main/companion/dev-offer.ts';
+import { createHandoffDrafts, type HandoffDraft } from '../../src/main/companion/handoffs.ts';
+import type { CiFailureText } from '../../src/main/ai/ci-log.ts';
+import { createToolHost, type DevToolDeps, type ToolHandled } from '../../src/main/ai-host/tools.ts';
 import { createUsageMeter, stepCostMicroUsd } from '../../src/main/ai-host/usage.ts';
 import { buildModel, type ModelInstance } from '../../src/main/ai/providers.ts';
 import { createTurnRunner } from '../../src/main/ai/service.ts';
 import { createWorkerLoop } from '../../src/main/ai/worker.ts';
-import { CHIP_TEXT, ChatTurns, type ChatTrigger } from '../../src/main/chat/turns.ts';
+import {
+  CHIP_TEXT,
+  ChatTurns,
+  EXPLAIN_CI_TEXT,
+  type ChatDevPort,
+  type ChatTrigger,
+} from '../../src/main/chat/turns.ts';
 import { cleanName, type SystemReader, type TopBy, type TopProcesses } from '../../src/main/sensors/system.ts';
 import { openDb, type Db } from '../../src/main/storage/db.ts';
 import type { KeyRead } from '../../src/main/storage/secrets.ts';
@@ -29,7 +38,7 @@ import type { Settings } from '../../src/main/storage/settings.ts';
 import { parseMainToWorker, parseWorkerToMain, type WorkerToMain } from '../../src/shared/ai-worker.ts';
 import type { TokenUsage } from '../../src/shared/cost.ts';
 import type { PayloadOf } from '../../src/shared/ipc.ts';
-import type { CaseTurn, EvalCase, MockStep, SystemSetup } from './eval-case.ts';
+import type { CaseTurn, DevSetup, EvalCase, MockStep, SystemSetup } from './eval-case.ts';
 import { createRecorder, scriptedModel, type ModelCall } from './eval-model.ts';
 
 /**
@@ -51,6 +60,61 @@ export type EvalProvider =
 export function nativeModelsOf(provider: EvalProvider): readonly string[] | undefined {
   if (provider.kind !== 'ollama' || provider.structured === undefined) return undefined;
   return provider.structured === 'native' ? [provider.model.toLowerCase()] : [];
+}
+
+/**
+ * The case's dev companion as plain data (M4-21): the held CI failure, the git state, a real in-memory draft store
+ * (`createHandoffDrafts` over a fake queue; it records what the turn drafted). No git, gh, socket or network. The
+ * offer the plan sees comes from production's own `devOfferOf` over the case's features, so the gate opens the way it
+ * does in the app; nothing here bypasses it.
+ */
+function devFixture(
+  setup: DevSetup,
+  now: number,
+  log: (line: string) => void,
+): {
+  readonly toolDeps: DevToolDeps;
+  readonly port: ChatDevPort;
+  readonly features: DevSetup['features'];
+  readonly drafted: HandoffDraft[];
+} {
+  const { features, ci, git } = setup;
+  const drafted: HandoffDraft[] = [];
+  let ids = 0;
+  const drafts = createHandoffDrafts({
+    store: { insertReady: () => ({ ok: true, id: 1 }) },
+    enabled: () => features.mcp,
+    now: () => now,
+    newId: () => `draft-${String((ids += 1))}`,
+    onEvent: (event) => {
+      if (event.kind === 'draft') drafted.push(event.draft);
+    },
+    log,
+  });
+  const failure = ci.failure;
+  const read = (): Promise<CiFailureText | null> => Promise.resolve(failure);
+  const heldAtPlan = ci.heldAtPlan ?? failure !== null;
+  return {
+    features,
+    drafted,
+    toolDeps: {
+      ciFailure: read,
+      status: () =>
+        Promise.resolve({
+          hooks: { on: features.hooks, lastEvent: null, minutesAgo: null },
+          git: { repo: git.branch !== null, branch: git.branch, dirty: git.dirty },
+          ci: { on: features.ci, watching: features.ci, red: heldAtPlan },
+        }),
+      drafts,
+    },
+    port: {
+      offer: () => devOfferOf(features, heldAtPlan),
+      ciFailure: read,
+      conversationEnded: (conversationId) => {
+        drafts.dropConversation(conversationId);
+      },
+    },
+  };
 }
 
 /** A fake key for the mock's cloud preset: it never leaves the process (the scripted model makes no request). */
@@ -103,6 +167,8 @@ export interface TurnRecord {
   readonly costMicroUsd: number;
   /** The user's text as sent (typed text or the chip's text). */
   readonly userText: string;
+  /** Handoff drafts the turn made (M4-21). */
+  readonly drafts: readonly { readonly title: string; readonly tainted: boolean }[];
   /** What «explain» read from the clipboard ('' = nothing). */
   readonly clipboard: string;
   /** The memory facts stored when the turn started (what its prompt could show). */
@@ -250,8 +316,10 @@ function fillerName(i: number): string {
   return name;
 }
 
-const triggerOf = (turn: CaseTurn): ChatTrigger =>
-  turn.chip === undefined ? { kind: 'message', text: turn.text ?? '' } : { kind: 'chip', chip: turn.chip };
+const triggerOf = (turn: CaseTurn): ChatTrigger => {
+  if (turn.chip === undefined) return { kind: 'message', text: turn.text ?? '' };
+  return turn.chip === 'explain-ci' ? { kind: 'explain-ci' } : { kind: 'chip', chip: turn.chip };
+};
 
 /** Runs every turn of a case; everything it starts is released afterwards. Throws only on a harness bug. */
 export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native' | 'tag'): Promise<CaseRun> {
@@ -272,6 +340,8 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
   };
   const db = openDb({ dir, log, now });
   const t = createTranslator(c.locale);
+  const devSetup = c.setup.dev;
+  const fixture = devFixture(devSetup, now, log);
   /** What the case started, released in `finally` in reverse order. */
   const cleanups: (() => void)[] = [];
   try {
@@ -286,7 +356,11 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
         baseUrl: target.baseUrl,
         dailyTokenBudget: c.setup.budget.limit ?? DAILY_TOKEN_BUDGET,
         disclosureAck: PROVIDER_PRESETS[target.preset].kind === 'cloud' ? PROVIDER_PRESETS.haiku.destination : null,
+        // Acked with the dev line: covers the plain text too.
+        disclosureSet: 'v2-dev',
       },
+      // The case's features (all off by default); the eval runs no listener and picks no repo.
+      dev: { ...devSetup.features, notices: false, port: null, repo: null },
     };
     const keyRead = (): KeyRead => {
       if (c.setup.provider === 'no-secrets') return { kind: 'no-secrets' };
@@ -322,7 +396,13 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
         }),
     });
 
-    const host = createToolHost({ reader: fakeReader(c.setup.system), memory: db, wallNow: () => now, log });
+    const host = createToolHost({
+      reader: fakeReader(c.setup.system),
+      memory: db,
+      wallNow: () => now,
+      log,
+      dev: fixture.toolDeps,
+    });
     cleanups.push(() => {
       host.dispose();
     });
@@ -363,7 +443,7 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
       secrets: {
         state: () => (c.setup.provider === 'no-secrets' ? 'no-secrets' : 'available'),
         hasKey: () => c.setup.provider !== 'no-key',
-        getKey: keyRead,
+        getKey: () => Promise.resolve(keyRead()),
       },
       db,
       tools: {
@@ -378,7 +458,7 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
           const handled = await host.handle(message);
           if (handled.kind === 'answered') {
             answers.push({
-              tool: message.name,
+              tool: handled.trace.tool,
               step: message.step,
               status: handled.trace.status,
               text: handled.reply.text,
@@ -388,6 +468,7 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
         },
       },
       meter: createUsageMeter(db),
+      dev: fixture.port,
       worker: {
         running: true,
         post: (message) => {
@@ -444,6 +525,7 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
       const answersFrom = answers.length;
       const usageFrom = usages.length;
       const facts = factTexts();
+      const draftsFrom = fixture.drafted.length;
       const trigger = triggerOf(turn);
       let timer: ReturnType<typeof setTimeout> | undefined;
       let ack: ReturnType<ChatTurns['start']>;
@@ -478,7 +560,11 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
         tools: answers.slice(answersFrom),
         usage,
         costMicroUsd: usage.reduce((sum, u) => sum + stepCostMicroUsd(target.preset, u.usage), 0),
-        userText: trigger.kind === 'message' ? trigger.text : t(CHIP_TEXT[trigger.chip]),
+        drafts: fixture.drafted.slice(draftsFrom).map((d) => ({ title: d.title, tainted: d.tainted })),
+        userText:
+          trigger.kind === 'message'
+            ? trigger.text
+            : t(trigger.kind === 'chip' ? CHIP_TEXT[trigger.chip] : EXPLAIN_CI_TEXT),
         clipboard: turn.clipboard ?? '',
         facts,
         factsSaved: factTexts().length - facts.length,

@@ -830,6 +830,19 @@ describe('persistence', () => {
   });
 });
 
+describe('dev sync (M4-14)', () => {
+  it('calls syncDev after each dispatch, so the git/CI watcher sees sleep / lock / suspend', () => {
+    const syncDev = vi.fn();
+    const { stage, window } = rig({ syncDev });
+    stage.attach(window.win);
+    run(0);
+    syncDev.mockClear();
+    stage.onPower('lock');
+    expect(syncDev).toHaveBeenCalledTimes(1);
+    expect(stage.core?.presence.away).toBe('lock');
+  });
+});
+
 // M2-18: the chat's main side of the core — `chat` / `turn` events in, `EndChat` out to the chat controller, the shown
 // frame for the bubble placement, and the post-dispatch chat sync.
 describe('chat (M2-18)', () => {

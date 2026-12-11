@@ -49,11 +49,15 @@ export function parseCatFileBatch(out: Buffer): Buffer[] {
 /** Upper bound for one git command's output: a whole assets-src export is a few MB. */
 const GIT_MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 
+/** Upper bound for one git command's run time: a cold `cat-file --batch` of assets-src takes seconds, not minutes. */
+export const GIT_TIMEOUT_MS = 120_000;
+
 const git = (repo: string, args: readonly string[], input?: string): Buffer =>
   execFileSync('git', args, {
     cwd: repo,
     input,
     maxBuffer: GIT_MAX_OUTPUT_BYTES,
+    timeout: GIT_TIMEOUT_MS,
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   });

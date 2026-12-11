@@ -3,6 +3,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   canSend,
+  canSendChip,
+  canSendCi,
+  ciChipTemplate,
   emptyView,
   heldForDisclosure,
   reduce,
@@ -20,6 +23,8 @@ const state = (over: Partial<ChatState> = {}): ChatState => ({
   nameKey: 'character.maid.name',
   side: 'right',
   opaque: false,
+  ciFailure: false,
+  mode: 'chat',
   history: [],
   ...over,
 });
@@ -163,7 +168,7 @@ describe('chat view: requests main started', () => {
 describe('chat view: disclosure', () => {
   it('a started turn is held while the disclosure is needed; the ack (main re-plans) releases it', () => {
     const needed = state({
-      status: { kind: 'enabled', disclosure: { kind: 'needed', destination: 'https://api.anthropic.com' } },
+      status: { kind: 'enabled', disclosure: { kind: 'needed', destination: 'https://api.anthropic.com', dev: false } },
     });
     const view = run([{ type: 'state', state: needed }, sent('r1'), stream({ requestId: 'r1', kind: 'start' })]);
     expect(heldForDisclosure(view)).toBe(true);
@@ -180,6 +185,57 @@ describe('chat view: disclosure', () => {
       ),
     ).toBe(true);
     expect(acked.turns[0]?.status).toEqual({ kind: 'streaming' });
+  });
+});
+
+describe('chat view: the CI chip (M4-25 finding 6)', () => {
+  const needed = state({
+    status: { kind: 'enabled', disclosure: { kind: 'needed', destination: 'https://api.anthropic.com', dev: false } },
+  });
+
+  it('is sendable in a disabled chat: main answers «Чому червоний?» with its template without a provider', () => {
+    for (const reason of ['no-provider', 'no-key', 'no-secrets'] as const) {
+      const view = run([{ type: 'state', state: state({ status: { kind: 'disabled', reason } }) }]);
+      expect(canSend(view), reason).toBe(false);
+      expect(canSendCi(view), reason).toBe(true);
+    }
+  });
+
+  it('is sendable in an enabled, acknowledged chat', () => {
+    expect(canSendCi(run([ready]))).toBe(true);
+  });
+
+  it('waits for the disclosure ack when a provider is on (the turn may call it), and for main’s first state', () => {
+    expect(canSendCi(run([{ type: 'state', state: needed }]))).toBe(false);
+    expect(canSendCi(emptyView())).toBe(false);
+  });
+
+  it('canSendChip: the CI chip follows canSendCi, every other chip canSend', () => {
+    const disabled = run([{ type: 'state', state: state({ status: { kind: 'disabled', reason: 'no-provider' } }) }]);
+    expect(canSendChip(disabled, 'explain-ci')).toBe(true);
+    for (const chip of ['slow', 'disk', 'explain-clipboard'] as const) {
+      expect(canSendChip(disabled, chip), chip).toBe(false);
+      expect(canSendChip(run([ready]), chip), chip).toBe(true);
+    }
+    expect(canSendChip(run([{ type: 'state', state: needed }]), 'explain-ci')).toBe(false);
+  });
+
+  it('ciChipTemplate: a disabled chat answers the CI chip with a template (no AI); an enabled one may call it', () => {
+    for (const reason of ['no-provider', 'no-key', 'no-secrets'] as const) {
+      expect(
+        ciChipTemplate(run([{ type: 'state', state: state({ status: { kind: 'disabled', reason } }) }])),
+        reason,
+      ).toBe(true);
+    }
+    expect(ciChipTemplate(run([ready]))).toBe(false);
+    expect(ciChipTemplate(run([{ type: 'state', state: needed }]))).toBe(false);
+    expect(ciChipTemplate(emptyView())).toBe(false);
+  });
+
+  it('is busy while any turn runs, in a disabled chat too', () => {
+    const disabled = state({ status: { kind: 'disabled', reason: 'no-provider' } });
+    expect(canSendCi(run([{ type: 'state', state: disabled }, sent('r1')]))).toBe(false);
+    expect(canSendCi(run([ready, sent('r1')]))).toBe(false);
   });
 });
 

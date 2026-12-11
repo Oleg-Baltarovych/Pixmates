@@ -6,6 +6,8 @@
 // - text: rolldown keeps a `// src/main/<path>.ts` comment per bundled module, the dev switch names are string
 //   literals, and the dev modules' exported names survive in a chunk's export list.
 // Plus (D-41, ADR 017): only `ai-worker.js` may import the AI SDK packages; in `index.js` they could never be unloaded.
+// And (ADR 018 §3): only the lazy chunk `chunks/mcp-server.js` may import the MCP SDK, so main loads it on the first
+// `/mcp` request, never at startup.
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
@@ -18,6 +20,9 @@ export const MAIN_BUNDLE_FILES: readonly string[] = [
   // `ai/turn.ts` (the per-step tool rules both sides apply, M2-16) and `shared/cost.ts` (the worker's usage mapping,
   // main's usage meter, M2-16 review).
   'chunks/ai-contract.js',
+  // The MCP SDK side of `POST /mcp` (`src/main/companion/mcp-server.ts`), loaded by a dynamic `import()` on the first
+  // request (ADR 018 §3, M4-01).
+  'chunks/mcp-server.js',
 ];
 
 /** The one main-build file allowed to import the AI SDK (ADR 017 §2). */
@@ -26,6 +31,19 @@ const AI_WORKER_BUNDLE = 'ai-worker.js';
 /** A static or dynamic import of `ai`, `@ai-sdk/*` or `ai-sdk-ollama` (each with any subpath) in emitted ESM. */
 const AI_SDK_IMPORT =
   /(?:\bfrom|\bimport)\s*\(?\s*["'](?:ai(?:\/[^"']*)?|@ai-sdk\/[^"']+|ai-sdk-ollama(?:\/[^"']*)?)["']/;
+
+/** The one main-build file allowed to import the MCP SDK (ADR 018 §3). */
+const MCP_SERVER_CHUNK = 'chunks/mcp-server.js';
+
+/** A static or dynamic import, or a `require`, of any `@modelcontextprotocol/*` package in emitted code. */
+const MCP_SDK_IMPORT = /(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']@modelcontextprotocol\/[^"']+["']/;
+
+/**
+ * Text the MCP SDK itself carries, for a bundle that inlined it and so has no import string left (`ai-worker.js` is
+ * built with `externalizeDeps: false`): the `io.modelcontextprotocol/…` `_meta` keys are module-level constants of
+ * `@modelcontextprotocol/core`, which both the server and the client import (2.4.0).
+ */
+const MCP_SDK_MARKER = 'io.modelcontextprotocol/';
 
 /** Text that only dev-only code puts into a main bundle. */
 export const DEV_MARKERS = [
@@ -38,6 +56,8 @@ export const DEV_MARKERS = [
   'capture-scenario',
   'capture-chat',
   'capture-settings',
+  // The CI watcher's dev diagnostic line (src/main/companion/git-ci.ts `trace`, M4-25).
+  '[dev] ci poll',
   // Exported names of src/main/dev/capture.ts.
   'captureStageForDev',
   'captureSwitchesForDev',
@@ -68,12 +88,23 @@ export const DEV_MARKERS = [
   'switchHalves',
   'SCENARIO_SEED',
   'CHAT_TURN',
+  // The `dev` scenario (M4-22): its exported reaction list, the scenario deps main passes only to it, and the notice
+  // shot helper.
+  'DEV_SCENARIO_REACTIONS',
+  'closeNotice',
+  'noticeShot',
+  // `--dev-handoff-seed` (D-50 Q7): the switch and the exported names of src/main/dev/handoff-seed.ts.
+  'dev-handoff-seed',
+  'handoffSeedOn',
+  'HANDOFF_SEED_TEXT',
+  'createHandoffSeeder',
 ] as const;
 
 /**
  * Every problem under `dir` (recursively; paths relative to `dir`, `/`-separated): `<file>: not in the main bundle`
  * for a file outside {@link MAIN_BUNDLE_FILES}, `<file>: <marker>` for each dev marker it contains, and
- * `<file>: imports the AI SDK …` for an AI SDK import outside `ai-worker.js`.
+ * `<file>: imports the AI SDK …` for an AI SDK import outside `ai-worker.js`, and `<file>: imports the MCP SDK …` /
+ * `<file>: inlines the MCP SDK …` for an MCP SDK import or inlined SDK code outside `chunks/mcp-server.js`.
  */
 export function findDevLeaks(dir: string): string[] {
   const hits: string[] = [];
@@ -86,6 +117,12 @@ export function findDevLeaks(dir: string): string[] {
     for (const marker of DEV_MARKERS) if (text.includes(marker)) hits.push(`${file}: ${marker}`);
     if (file !== AI_WORKER_BUNDLE && AI_SDK_IMPORT.test(text)) {
       hits.push(`${file}: imports the AI SDK (only ${AI_WORKER_BUNDLE} may)`);
+    }
+    if (file !== MCP_SERVER_CHUNK && MCP_SDK_IMPORT.test(text)) {
+      hits.push(`${file}: imports the MCP SDK (only ${MCP_SERVER_CHUNK} may)`);
+    }
+    if (file !== MCP_SERVER_CHUNK && text.includes(MCP_SDK_MARKER)) {
+      hits.push(`${file}: inlines the MCP SDK (only ${MCP_SERVER_CHUNK} may load it)`);
     }
   }
   return hits;

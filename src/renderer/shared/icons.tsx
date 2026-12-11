@@ -147,6 +147,19 @@ const ICONS = {
     '.########.',
     '..........',
   ],
+  /** A terminal prompt `>_` (settings nav «Dev companion», M4-19). */
+  terminal: [
+    '##........',
+    '.##.......',
+    '..##......',
+    '...##.....',
+    '..##......',
+    '.##.......',
+    '##........',
+    '..........',
+    '....######',
+    '....######',
+  ],
 } as const;
 
 export type IconName = keyof typeof ICONS;

@@ -10,3 +10,15 @@ export const CHAT_BUBBLE = {
   heightDip: 520,
   gapDip: 4,
 } as const;
+
+/**
+ * The notice bubble (M4-17, ADR 017 §1 reuse): the same window, shown without focus and fitted to its card (M4-24: the
+ * page measures it, `chat:notice-size`, and main clamps the height to `minDip`..`maxDip`; past the cap the card's text
+ * is line-clamped, the notice never scrolls). It opens at `maxDip` until the page's first measure (the bubble is drawn
+ * at the window's bottom, so the transparent rest covers nothing), and an open bubble keeps `logMax` notices in its log.
+ */
+export const CHAT_NOTICE = {
+  minDip: 96,
+  maxDip: 240,
+  logMax: 20,
+} as const;

@@ -5,6 +5,7 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { CHAT_EMOTIONS } from '../../../src/content/ai-actions.ts';
 import {
+  CLEAN_RAW_FACTOR,
   DAILY_BUDGET_MIN,
   HISTORY_ROWS_MAX,
   MEMORY_FACTS,
@@ -54,10 +55,10 @@ describe('type parity with main (M2-17)', () => {
     expectTypeOf<(typeof CHAT_SIDE_VALUES)[number]>().toEqualTypeOf<ChatSide>();
   });
 
-  it('a trace carries the tool host trace statuses', () => {
+  it('a trace carries the tool host trace statuses; its tools are exactly the host tools (M4-16: the dev tools too)', () => {
     type Trace = Extract<PayloadOf<'chat:stream'>, { kind: 'trace' }>;
     expectTypeOf<ToolTrace['status']>().toExtend<Trace['state']>();
-    expectTypeOf<ToolTrace['tool']>().toEqualTypeOf<Trace['tool']>();
+    expectTypeOf<Trace['tool']>().toEqualTypeOf<ToolTrace['tool']>();
   });
 
   it('keyed presets are exactly the presets with a key slot', () => {
@@ -161,14 +162,17 @@ describe('the other chat → main messages', () => {
 
   it('privacy-ack names the destination the user was shown (an origin as destinationOf gives it)', () => {
     const s = IPC[CHANNEL.chatPrivacyAck].request;
-    expect(accepts(s, { destination: 'https://api.anthropic.com' })).toBe(true);
+    expect(accepts(s, { destination: 'https://api.anthropic.com', dev: false })).toBe(true);
+    expect(accepts(s, { destination: 'https://api.anthropic.com', dev: true })).toBe(true);
     for (const bad of [
       {},
-      { destination: 'https://api.anthropic.com/' },
-      { destination: 'https://API.anthropic.com' },
-      { destination: 'https://api.anthropic.com/v1' },
-      { destination: 'http://example.com' },
-      { destination: 'https://u:p@example.com' },
+      { destination: 'https://api.anthropic.com' },
+      { destination: 'https://api.anthropic.com', dev: 1 },
+      { destination: 'https://api.anthropic.com/', dev: false },
+      { destination: 'https://API.anthropic.com', dev: false },
+      { destination: 'https://api.anthropic.com/v1', dev: false },
+      { destination: 'http://example.com', dev: false },
+      { destination: 'https://u:p@example.com', dev: false },
     ]) {
       expect(accepts(s, bad), JSON.stringify(bad)).toBe(false);
     }
@@ -292,12 +296,14 @@ describe('chat:state (main → chat)', () => {
     nameKey: 'character.maid.name',
     side: 'left',
     opaque: false,
+    ciFailure: false,
+    mode: 'chat',
     history: [
       { id: 1, role: 'user', text: 'x'.repeat(USER_MESSAGE_MAX) },
       { id: 2, role: 'assistant', text: 'x'.repeat(SAY_MAX) },
     ],
   };
-  const needed = { kind: 'needed', destination: 'https://api.anthropic.com' };
+  const needed = { kind: 'needed', destination: 'https://api.anthropic.com', dev: false };
 
   it('accepts enabled (with its disclosure) / disabled with a reason code, and history', () => {
     expect(accepts(s, state)).toBe(true);
@@ -305,6 +311,15 @@ describe('chat:state (main → chat)', () => {
       expect(accepts(s, { ...state, status: { kind: 'disabled', reason } }), reason).toBe(true);
     }
     expect(accepts(s, { ...state, status: { kind: 'enabled', disclosure: needed } })).toBe(true);
+    expect(accepts(s, { ...state, status: { kind: 'enabled', disclosure: { ...needed, dev: true } } })).toBe(true);
+    // M4-17: the notice bubble's mode; the mode is required and closed.
+    expect(accepts(s, { ...state, mode: 'notice' })).toBe(true);
+    expect(accepts(s, { ...state, mode: 'popup' })).toBe(false);
+    expect(accepts(s, { ...state, mode: undefined })).toBe(false);
+    // The dev flag is required (M4-15 ai review): the page must know which text it shows.
+    const noDev = { kind: needed.kind, destination: needed.destination };
+    expect(accepts(s, { ...state, status: { kind: 'enabled', disclosure: noDev } })).toBe(false);
+    expect(accepts(s, { ...state, status: { kind: 'enabled', disclosure: { ...needed, dev: 'yes' } } })).toBe(false);
   });
 
   it('one «cannot chat» rule: a disabled chat has no disclosure, an enabled one always has one (M2-17 review)', () => {
@@ -521,6 +536,11 @@ describe('memory:* (settings memory editor)', () => {
     expect(accepts(m.request, { id: 2, text: '\u200b' })).toBe(false);
     expect(accepts(m.request, { id: 2, text: 'x'.repeat(MEMORY_FACTS.textMax + 1) })).toBe(false);
     expect(accepts(m.request, { id: 0, text: 'x' })).toBe(false);
+    // Raw cap before cleaning (M4-07 security review): refused on length alone, the cleaner never runs.
+    const overRaw = m.request.safeParse({ id: 2, text: `x${' '.repeat(MEMORY_FACTS.textMax * CLEAN_RAW_FACTOR)}` });
+    expect(overRaw.error?.issues).toEqual([
+      expect.objectContaining({ code: 'too_big', maximum: MEMORY_FACTS.textMax * CLEAN_RAW_FACTOR, path: ['text'] }),
+    ]);
     expect(accepts(m.response, { ok: true })).toBe(true);
     for (const code of ['not-found', 'duplicate', 'secret', 'not-stored']) {
       expect(accepts(m.response, { ok: false, code }), code).toBe(true);

@@ -18,6 +18,7 @@ import { sensingOf, type Sensing } from '../../core/sensing.ts';
 import { initialState } from '../../core/state.ts';
 import { switchTarget } from '../../core/switch.ts';
 import { shownAt, step, wakeAtOf } from '../../core/behavior/engine.ts';
+import type { DevSignal } from '../../core/dev/signals.ts';
 import type {
   CharacterId,
   CoreEvent,
@@ -141,7 +142,13 @@ export interface StageControllerDeps {
   readonly endChat?: (reason: EndChatReason) => void;
   /** After every dispatch, like `syncMenu`: the chat side moves the bubble once the character rests somewhere new. */
   readonly syncChat?: () => void;
+  /** After every dispatch, like `syncMenu`: the git/CI watcher reads the user's presence (M4-14, D-59, `ciPresenceOf`). */
+  readonly syncDev?: () => void;
+  /** `Notice` (M4-17): the core lets a dev notice be told now; `companion/notices.ts` fills the text and shows it. */
+  readonly notice?: (notice: NoticeEffect['notice']) => void;
 }
+
+type NoticeEffect = Extract<Effect, { type: 'Notice' }>;
 
 /** Why the core ended the chat (`EndChat`). */
 export type EndChatReason = Extract<Effect, { type: 'EndChat' }>['reason'];
@@ -393,9 +400,23 @@ export class StageController {
     return this.#core?.behavior.kind === 'chat';
   }
 
+  /** The character is hidden (the notice bubble goes with it, M4-18). */
+  get hidden(): boolean {
+    return this.#core?.behavior.kind === 'hidden';
+  }
+
   /** A chat event from the chat controller (open / close, a turn phase): the core runs the body (M2-07). */
   chatEvent(event: ChatCoreEvent): void {
     this.#dispatch(event);
+  }
+
+  /**
+   * A dev signal (M4-10: a Claude Code hook mapped to its session slot; later CI, handoff, MCP): the core decides
+   * whether and how the character reacts (drops it while hidden). Same path as every event, so `syncMenu` / `syncChat`
+   * and every effect interpreter run.
+   */
+  devEvent(signal: DevSignal): void {
+    this.#dispatch({ type: 'dev', signal });
   }
 
   /** Called once the stage window exists: click-through on, layer, scale. */
@@ -680,6 +701,7 @@ export class StageController {
     this.#pushFrame();
     this.#deps.syncMenu?.();
     this.#deps.syncChat?.();
+    this.#deps.syncDev?.();
   }
 
   #step(next: CoreStep): void {
@@ -769,6 +791,9 @@ export class StageController {
         // The core ended the chat (hidden / switch / away): the chat controller aborts the turn and hides the bubble,
         // idempotently (a refused open re-emits it) and whatever the order with the bubble's own open / close IPC.
         this.#deps.endChat?.(effect.reason);
+        return;
+      case 'Notice':
+        this.#deps.notice?.(effect.notice);
         return;
       case 'Rejected':
         this.#logCounted(this.#rejected, `[core] rejected ${effect.event}`, effect.reason, console.warn);

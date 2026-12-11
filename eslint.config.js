@@ -50,6 +50,33 @@ const NO_SQLITE = {
   message: 'boundary[no-sqlite]: only src/main/storage/db.ts imports SQLite — use its Db interface.',
 };
 
+// ADR 019 §2 (rules/security.md «Processes»): `companion/exec.ts` is the app's only `child_process` user.
+const NO_CHILD_PROCESS = {
+  regex: '^(node:)?child_process$',
+  message: 'boundary[no-child-process]: only src/main/companion/exec.ts spawns processes — use its named builders.',
+};
+// The same module reached without an import declaration (M4-13 security review): `import('child_process')`, any call
+// with it as the first argument (`require`, `createRequire(…)(…)`, `process.getBuiltinModule`), as a string or a
+// template literal, and TS `import x = require(…)`. A computed name still passes: lint is a backstop, review the rest.
+const CHILD_PROCESS_NAME = '/^(node:)?child_process$/';
+const NO_CHILD_PROCESS_SYNTAX = [
+  `ImportExpression[source.value=${CHILD_PROCESS_NAME}]`,
+  `ImportExpression[source.quasis.0.value.cooked=${CHILD_PROCESS_NAME}]`,
+  `CallExpression[arguments.0.value=${CHILD_PROCESS_NAME}]`,
+  `CallExpression[arguments.0.quasis.0.value.cooked=${CHILD_PROCESS_NAME}]`,
+  `TSExternalModuleReference[expression.value=${CHILD_PROCESS_NAME}]`,
+].map((selector) => ({ selector, message: NO_CHILD_PROCESS.message }));
+// Node's internal bindings (`process.binding('spawn_sync')`, `process._linkedBinding`) reach the spawn and fs natives
+// without any module name (repo-guard security re-review). Dotted or computed with a literal; never needed in main.
+const PROCESS_BINDING = '/^(binding|_linkedBinding)$/';
+const NO_PROCESS_BINDING_SYNTAX = [
+  `CallExpression[callee.object.name='process'][callee.property.name=${PROCESS_BINDING}]`,
+  `CallExpression[callee.object.name='process'][callee.property.value=${PROCESS_BINDING}]`,
+].map((selector) => ({
+  selector,
+  message: 'boundary[no-process-binding]: never call Node internal bindings — use the public module API.',
+}));
+
 // M2-02 security review m4 (ADR 003 addendum): the Vercel AI gateway resolves string model ids over the network with
 // env credentials; model instances come from the provider packages only. Everywhere (the pure layers refuse `ai` whole).
 const NO_GATEWAY_MESSAGE = 'boundary[no-gateway]: never use the Vercel AI gateway — build a provider model instance.';
@@ -168,11 +195,22 @@ export default defineConfig(
   },
   {
     files: ['src/main/**/*.{ts,tsx}'],
-    rules: { 'no-restricted-imports': ['error', { paths: NO_GATEWAY, patterns: [NO_RENDERER, NO_SQLITE] }] },
+    rules: {
+      'no-restricted-imports': ['error', { paths: NO_GATEWAY, patterns: [NO_RENDERER, NO_SQLITE, NO_CHILD_PROCESS] }],
+      // Also in exec.ts: its one static import is the runner; it never needs a dynamic one.
+      'no-restricted-syntax': ['error', ...NO_CHILD_PROCESS_SYNTAX, ...NO_PROCESS_BINDING_SYNTAX],
+    },
   },
   {
     // A later object replaces the rule's options, so the main patterns are repeated minus NO_SQLITE.
     files: ['src/main/storage/db.ts'],
-    rules: { 'no-restricted-imports': ['error', { paths: NO_GATEWAY, patterns: [NO_RENDERER] }] },
+    rules: {
+      'no-restricted-imports': ['error', { paths: NO_GATEWAY, patterns: [NO_RENDERER, NO_CHILD_PROCESS] }],
+    },
+  },
+  {
+    // The same, minus NO_CHILD_PROCESS: the git/gh runner (ADR 019 §2).
+    files: ['src/main/companion/exec.ts'],
+    rules: { 'no-restricted-imports': ['error', { paths: NO_GATEWAY, patterns: [NO_RENDERER, NO_SQLITE] }] },
   },
 );

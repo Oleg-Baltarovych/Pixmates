@@ -1,7 +1,8 @@
 // M-ART MA-09/10/11: manifest schema + fallbacks, registry, app://characters host, stage:characters contract, MA-31 dev art lineup.
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { makeTempDir } from '../../fixtures/temp-dirs.ts';
 import { describe, expect, it } from 'vitest';
 import { encodePng } from '../../../tools/lib/png.ts';
 import { loadRegistry, pngSize } from '../../../src/main/characters/registry.ts';
@@ -124,7 +125,7 @@ function packDir(root: string, id: string, manifest: object, atlas = { width: 32
 }
 
 describe('character registry (MA-10)', () => {
-  const root = mkdtempSync(join(tmpdir(), 'pixmates-chars-'));
+  const root = makeTempDir('chars');
   packDir(root, 'pixmates.maid', makeManifest({ id: 'pixmates.maid' }));
   packDir(root, 'pixmates.goth', makeManifest({ id: 'pixmates.goth' }));
   packDir(root, 'pixmates.wrong-id', makeManifest({ id: 'other' }));
@@ -176,7 +177,7 @@ describe('character registry (MA-10)', () => {
 });
 
 describe('--art-lineup=<ids> (dev, MA-31)', () => {
-  const root = mkdtempSync(join(tmpdir(), 'pixmates-lineup-'));
+  const root = makeTempDir('lineup');
   for (const id of ['maid', 'goth', 'kitsune', 'witch', 'ronin'])
     packDir(root, `pixmates.${id}`, makeManifest({ id: `pixmates.${id}` }));
   const { packs } = loadRegistry(root);
@@ -268,7 +269,7 @@ describe('app://characters host (MA-10)', () => {
     }
   });
   it('answers CORS only for allowed page origins, and only GET', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'pixmates-host-'));
+    const dir = makeTempDir('host');
     packDir(dir, 'maid', makeManifest({ id: 'maid' }));
     let handler: ((r: Request) => Promise<Response>) | undefined;
     handleAppProtocol({ handle: (_s, h) => (handler = h) }, join(dir, 'renderer'), {
@@ -352,7 +353,7 @@ function tryLink(target: string, path: string): boolean {
 }
 
 describe('links and junctions (security review L3)', () => {
-  const base = mkdtempSync(join(tmpdir(), 'pixmates-links-'));
+  const base = makeTempDir('links');
   const root = join(base, 'characters');
   const outside = join(base, 'outside');
   mkdirSync(root, { recursive: true });
@@ -391,7 +392,7 @@ describe('links and junctions (security review L3)', () => {
 });
 
 describe('registry reasons carry no absolute path (M1-29 security review)', () => {
-  const root = mkdtempSync(join(tmpdir(), 'pixmates-reasons-'));
+  const root = makeTempDir('reasons');
   packDir(root, 'pixmates.maid', makeManifest({ id: 'pixmates.maid' }));
   packDir(root, 'pixmates.big', makeManifest({ id: 'pixmates.big', name: 'x'.repeat(10) }));
   writeFileSync(join(root, 'pixmates.big', 'manifest.json'), ' '.repeat(70 * 1024));
@@ -550,7 +551,7 @@ describe('per-animation fx anchors (M1-16)', () => {
 });
 
 describe('registry: built-ins only, dev and packaged (MA-21, MA-31)', () => {
-  const root = mkdtempSync(join(tmpdir(), 'pixmates-builtin-'));
+  const root = makeTempDir('builtin');
   packDir(root, 'pixmates.maid', makeManifest({ id: 'pixmates.maid' }));
   packDir(root, 'maid', makeManifest({ id: 'maid' }));
   packDir(root, 'test-pack', makeManifest());
@@ -561,7 +562,7 @@ describe('registry: built-ins only, dev and packaged (MA-21, MA-31)', () => {
     expect(registry.errors).toEqual([]);
   });
   it('drops a pixmates.* folder whose manifest id differs', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'pixmates-builtin-'));
+    const dir = makeTempDir('builtin');
     packDir(dir, 'pixmates.maid', makeManifest({ id: 'pixmates.maid' }));
     packDir(dir, 'pixmates.x', makeManifest({ id: 'pixmates.y' }));
     packDir(dir, 'test-pack', makeManifest());

@@ -4,6 +4,7 @@
 import { rmSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { turnEstimate } from '../../../src/core/ai/turn.ts';
+import { CI_LOG_LABELS, ciLogBlock } from '../../../src/main/ai/ci-log.ts';
 import { buildUserMessage } from '../../../src/main/ai/prompt.ts';
 import { AI_WORKER_LIMITS, DATA_BLOCK_RESERVE, PROMPT_FRAME_RESERVE } from '../../../src/shared/limits.ts';
 import { AI_ACTION_FALLBACK, AI_ACTIONS, CHAT_BODY, CHAT_EMOTIONS, NEUTRAL } from '../../../src/content/ai-actions.ts';
@@ -32,6 +33,7 @@ import {
   UNTRUSTED_BLOCK_MAX,
   USER_MESSAGE_MAX,
 } from '../../../src/content/ai.ts';
+import { CI_ATTACHMENT_LABELS_MAX, CI_LOG_TAIL_MAX, CI_NAME_MAX } from '../../../src/content/dev.ts';
 import { DEFAULT_PRESET, PRESET_IDS, PROVIDER_PRESETS, type PriceTier } from '../../../src/content/providers.ts';
 import { loadRegistry } from '../../../src/main/characters/registry.ts';
 import { builtinPackId, type Manifest } from '../../../src/shared/pack.ts';
@@ -130,8 +132,10 @@ describe('content/ai.ts numbers (M2-03)', () => {
     expect(MEMORY_FACTS.max).toBeLessThanOrEqual(MEMORY_FACTS.storedMax);
   });
 
-  it('the default budget admits at least 10 worst-case built-in turns (core turnEstimate, content limits)', () => {
-    expect(Math.floor(DAILY_TOKEN_BUDGET / worstBuiltinTurn())).toBeGreaterThanOrEqual(10);
+  // M4-15: the re-measured stable prefix (3 000, was a 1 500 guess) makes the worst-case built-in turn ≈ 52.7k, so the
+  // D-44 default admits 9 of them (was 10). Flagged for the owner (plan M4-15 row); the typical turn is unchanged.
+  it('the default budget admits at least 9 worst-case built-in turns (core turnEstimate, content limits)', () => {
+    expect(Math.floor(DAILY_TOKEN_BUDGET / worstBuiltinTurn())).toBeGreaterThanOrEqual(9);
     const perStep = STABLE_PREFIX_TOKENS_EST + HISTORY_MAX_TOKENS;
     // And one prompt stays far below the Haiku tier boundary (F9: tier 2 prices are 5×).
     const boundary = at(PROVIDER_PRESETS.haiku.prices.tiers, 0).upToPromptTokens;
@@ -163,6 +167,38 @@ describe('content/ai.ts numbers (M2-03)', () => {
       maxSteps: STEP_CAP.builtin,
     }).total;
     expect(real).toBeLessThanOrEqual(worstBuiltinTurn());
+  });
+
+  // M4-06 review: the «Чому червоний?» attachment (workflow / job / step names, their labels and the log tail, one
+  // `ci-log` block) must fit the attachment block `DAILY_BUDGET_MIN` is derived from, or every `explain-ci` at the
+  // minimum budget plans as over budget.
+  it('the worst-case CI failure attachment fits the clipboard block the budget floor assumes', () => {
+    const ciBody = CI_LOG_TAIL_MAX + 3 * CI_NAME_MAX + CI_ATTACHMENT_LABELS_MAX;
+    expect(ciBody).toBeLessThanOrEqual(CLIPBOARD_MAX);
+    expect(ciBody + DATA_BLOCK_RESERVE).toBeLessThanOrEqual(ATTACHMENT_CHARS_MAX);
+  });
+
+  // M4-15: the real `ci-log` block (`ai/ci-log.ts`), worst cases: the longest names and tail, and text that escaping
+  // grows 5× (`&` → `&amp;`). The labels fit their allowance; the block never exceeds the attachment block, is never
+  // cut at its end (the oldest log lines go instead), and the tail's last line survives.
+  it('the real ci-log block fits the attachment block uncut, whatever the names and the tail hold', () => {
+    const labels = Object.values(CI_LOG_LABELS).reduce((sum, label) => sum + label.length, 0) + 4; // 4 line breaks
+    expect(labels).toBeLessThanOrEqual(CI_ATTACHMENT_LABELS_MAX);
+    const name = (c: string) => c.repeat(CI_NAME_MAX);
+    for (const fill of ['x', '&', '<']) {
+      const tail = `${`${fill.repeat(99)}\n`.repeat(CI_LOG_TAIL_MAX / 100 - 1)}LAST LINE`;
+      const block = ciLogBlock({ workflow: name(fill), job: name(fill), step: name(fill), log: tail });
+      expect(block.length).toBeLessThanOrEqual(ATTACHMENT_CHARS_MAX);
+      expect(block.startsWith('<data kind="ci-log">\n')).toBe(true);
+      expect(block.endsWith('LAST LINE\n</data>')).toBe(true);
+      const message = buildUserMessage({
+        text: 'x',
+        ciFailure: { workflow: name(fill), job: name(fill), step: name(fill), log: tail },
+        facts: [],
+        state: { moodBand: 'mid', now: 0, tzOffsetMin: 0 },
+      });
+      expect(message.attachmentChars).toBe(block.length);
+    }
   });
 
   it('the budget floor admits one worst-case built-in turn with little slack and stays below the default', () => {

@@ -1,7 +1,7 @@
 // Tool-call policy (ADR 013 §3, §5 as amended by D-43; plan M2 Design → Core, D-35). Pure: the AI SDK `toolApproval`
 // function in main only calls this; time enters as `now`, the limits come from `content/ai.ts`. A call to a
 // user-connected MCP tool is untrusted, its server's hints are read fail-closed, and nothing is auto-approved by default.
-import { BUILTIN_TOOLS, MCP_LIMITS, type BuiltinToolId } from '../../content/ai.ts';
+import { MCP_LIMITS, TURN_TOOLS, type TurnToolId } from '../../content/ai.ts';
 
 /** Per-tool mode the user sets (ADR 013 §3). A newly discovered tool is `off`; enabling it sets `ask`. */
 export type ToolMode = 'off' | 'ask' | 'auto';
@@ -46,11 +46,12 @@ export interface ToolHints {
  * or in-app actions (no shell, process kill or file writes), and built-in turns are bounded by `STEP_CAP.builtin`, not
  * per-call caps. The one exception is `remember_fact`, which writes memory: in a tainted step it is denied
  * (`tainted-memory`), the run-time backstop for `toolsAfter` no longer offering it (D-40, D-43). For built-ins any
- * taint source counts; there is no same-server exemption.
+ * taint source counts; there is no same-server exemption. The dev tools of M4 are built-ins too (SPEC §6.4):
+ * `draft_handoff` runs in a tainted step, since only the user's «Передати» hands the draft over (D-50 Q5).
  */
 export interface BuiltinCall {
   readonly source: 'builtin';
-  readonly tool: BuiltinToolId;
+  readonly tool: TurnToolId;
   /** The same step-start snapshot as `McpCall.taint` (`core/ai/turn.ts` `taintAfterStep` adds built-in results). */
   readonly taint: readonly TaintSource[];
 }
@@ -116,7 +117,7 @@ export const toolHints = (annotations: ToolAnnotations): ToolHints => {
 
 const isCount = (n: number): boolean => Number.isInteger(n) && n >= 0;
 
-const BUILTIN_IDS: readonly string[] = BUILTIN_TOOLS;
+const BUILTIN_IDS: readonly string[] = TURN_TOOLS;
 
 /** A built-in call: an unknown id is invalid; `remember_fact` is denied once anything taints the step. */
 const decideBuiltin = (input: BuiltinCall): ToolCallDecision => {

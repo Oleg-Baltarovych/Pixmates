@@ -2,17 +2,24 @@
 // silently), measures a built-in with `--character=<id>`, and names the report per character.
 import { describe, expect, it } from 'vitest';
 import { PERF_AI_UNLOAD_LOG, PERF_AI_UNLOAD_SHOW_MS } from '../../../src/main/ai-host/perf-unload.ts';
+import { PERF_DEV_HOOK_BURST_MS, PERF_DEV_MCP_CALL_MS } from '../../../src/content/dev.ts';
 import { PERF_CHAT_LOG } from '../../../src/main/chat/perf-open.ts';
+import { PERF_DEV_LOG } from '../../../src/main/companion/perf-switch.ts';
 import { UsageError } from '../../../tools/lib/cli.ts';
 import {
   checkShipped,
   coldStartSummary,
+  type DevMark,
+  devFailure,
+  devMark,
+  devTimeline,
   median,
   parsePerfArgs,
   PERF_BUDGET,
   PERF_USAGE,
   perfAppFlags,
   perfBudget,
+  perfCiRepoFlag,
   perfReportName,
   perfVerdict,
   unloadFailure,
@@ -40,6 +47,7 @@ describe('parsePerfArgs', () => {
       walk: false,
       aiLoad: false,
       aiUnload: false,
+      dev: false,
       warmupS: 30,
       durationS: 120,
     });
@@ -63,6 +71,7 @@ describe('parsePerfArgs', () => {
       walk: true,
       aiLoad: true,
       aiUnload: false,
+      dev: false,
       warmupS: 10,
       durationS: 60,
       character: 'pixmates.knight',
@@ -127,6 +136,126 @@ describe('parsePerfArgs', () => {
   });
 });
 
+describe('parsePerfArgs --dev (M4-23)', () => {
+  it('reads --dev and --ci-repo=<path> (kept as given; tools/perf.ts resolves it)', () => {
+    expect(parsePerfArgs(['--', '--dev', '--character=kitsune'])).toMatchObject({
+      dev: true,
+      character: 'pixmates.kitsune',
+    });
+    expect(parsePerfArgs(['--dev']).ciRepo).toBeUndefined();
+    expect(parsePerfArgs(['--dev', '--ci-repo=C:\\src\\repo']).ciRepo).toBe('C:\\src\\repo');
+    expect(parsePerfArgs(['--dev', '--compat-mode', '--walk'])).toMatchObject({ dev: true, compat: true, walk: true });
+  });
+  it('rejects --ci-repo without --dev, empty or space-separated, repeated flags and --dev with an AI mode', () => {
+    expect(usageMessage(['--ci-repo=C:\\repo'])).toMatch(/--ci-repo needs --dev/);
+    expect(usageMessage(['--dev', '--ci-repo='])).toMatch(/needs a folder/);
+    expect(usageMessage(['--dev', '--ci-repo', 'C:\\repo'])).toMatch(/--ci-repo=<value>/);
+    expect(usageMessage(['--dev', '--ci-repo=a', '--ci-repo=b'])).toMatch(/once/);
+    expect(usageMessage(['--dev', '--dev'])).toMatch(/once/);
+    expect(usageMessage(['--dev=1'])).not.toBe('');
+    expect(usageMessage(['--devs'])).toMatch(/unknown argument/);
+    expect(usageMessage(['--dev', '--ai-load'])).toMatch(/without --ai-load/);
+    expect(usageMessage(['--dev', '--ai-unload'])).toMatch(/without --ai-load/);
+  });
+  it('--dev: a warm-up that reaches the hook burst leaves no listening phase, so it is a usage error', () => {
+    const burstS = PERF_DEV_HOOK_BURST_MS / 1000;
+    expect(parsePerfArgs(['--dev', `--warmup=${String(burstS - 1)}`]).warmupS).toBe(burstS - 1);
+    expect(usageMessage(['--dev', `--warmup=${String(burstS)}`])).toMatch(/--warmup.*hook burst/);
+  });
+  it('the usage text takes the burst and call times from the app constants', () => {
+    expect(PERF_USAGE).toContain(`after ${String(PERF_DEV_HOOK_BURST_MS / 1000)} s`);
+    expect(PERF_USAGE).toContain(`after ${String(PERF_DEV_MCP_CALL_MS / 1000)} s`);
+    expect(PERF_USAGE).toContain('--ci-repo=<path>');
+  });
+});
+
+describe('--dev app flags, report name and budget', () => {
+  it('passes --perf-dev-companion, and the repo folder as its own switch', () => {
+    expect(perfAppFlags({ compat: false, walk: false, dev: true })).toEqual(['--perf-dev-companion']);
+    expect(perfAppFlags({ compat: true, walk: false, dev: false })).toEqual(['--compat-mode']);
+    expect(perfCiRepoFlag('C:\\src\\repo')).toBe('--perf-dev-ci-repo=C:\\src\\repo');
+  });
+  it('names the report -dev (and -dev-ci with the watcher), never overwriting the idle report', () => {
+    expect(perfReportName('2026-12-09', 'pixmates.maid', { compat: false, walk: false, dev: true })).toBe(
+      '2026-12-09-maid-dev.md',
+    );
+    expect(perfReportName('2026-12-09', 'pixmates.kitsune', { compat: false, walk: false, dev: true, ci: true })).toBe(
+      '2026-12-09-kitsune-dev-ci.md',
+    );
+  });
+  it('judges against its own memory budget (295 MB, D-53), the idle CPU gate and names criterion 8', () => {
+    const dev = { compat: false, walk: false, dev: true };
+    const budget = perfBudget(dev);
+    expect(PERF_BUDGET.devMemoryMb).toBe(295);
+    expect(budget).toMatchObject({ cpuPercent: 2, memoryMb: 295 });
+    expect(budget.basis).toContain('M4 criterion 8');
+    expect(budget.basis).toContain('D-53');
+    // The M4-23 runs: maid 288.9 / 274.4, kitsune 281.0 are within; one tenth over is not.
+    expect(perfVerdict({ cpuAvg: 0.45, privAvgMb: 288.9 }, dev)).toBe('within budget');
+    expect(perfVerdict({ cpuAvg: 0.43, privAvgMb: 281 }, dev)).toBe('within budget');
+    expect(perfVerdict({ cpuAvg: 0.5, privAvgMb: 295 }, dev)).toBe('within budget');
+    expect(perfVerdict({ cpuAvg: 0.5, privAvgMb: 295.1 }, dev)).toBe('OVER BUDGET');
+    expect(perfVerdict({ cpuAvg: 2, privAvgMb: 250 }, dev)).toBe('OVER BUDGET');
+    // With the watcher polling too, the same budget.
+    expect(perfBudget({ ...dev, ci: true }).memoryMb).toBe(295);
+    // The idle budget without the dev companion is unchanged.
+    expect(perfVerdict({ cpuAvg: 0.5, privAvgMb: 280.1 }, { compat: false, walk: false })).toBe('OVER BUDGET');
+  });
+});
+
+describe('devMark / devFailure / devTimeline', () => {
+  it('marks only the exact fixed lines', () => {
+    expect(devMark(PERF_DEV_LOG.listening)).toBe('listening');
+    expect(devMark(PERF_DEV_LOG.burst)).toBe('burst');
+    expect(devMark(PERF_DEV_LOG.mcp)).toBe('mcp');
+    expect(devMark(PERF_DEV_LOG.ciWatching)).toBe('ci');
+    expect(devMark(`${PERF_DEV_LOG.listening} `)).toBeUndefined();
+    expect(devMark('[companion] perf: hook burst 204 204 in 12 ms')).toBeUndefined();
+  });
+  it('fails on each failure line, the CI one with its code', () => {
+    expect(devFailure(PERF_DEV_LOG.listenFailed)).toBe(true);
+    expect(devFailure(PERF_DEV_LOG.burstFailed)).toBe(true);
+    expect(devFailure(PERF_DEV_LOG.mcpFailed)).toBe(true);
+    expect(devFailure(`${PERF_DEV_LOG.ciFailed}: not-authed`)).toBe(true);
+    expect(devFailure(PERF_DEV_LOG.burst)).toBe(false);
+    expect(devFailure(`${PERF_DEV_LOG.burstFailed}x`)).toBe(false);
+  });
+  const marks = (entries: [DevMark, number][]): Map<DevMark, number> => new Map(entries);
+  it('needs listening → burst → MCP call in order, and the watcher with --ci-repo', () => {
+    const ordered = marks([
+      ['listening', 3_000],
+      ['burst', 63_000],
+      ['mcp', 123_000],
+    ]);
+    expect(devTimeline(ordered, false)).toEqual({ listening: 3_000, burst: 63_000, mcp: 123_000 });
+    expect(devTimeline(ordered, true)).toBeUndefined();
+    expect(devTimeline(new Map([...ordered, ['ci', 5_000]]), true)).toEqual({
+      listening: 3_000,
+      burst: 63_000,
+      mcp: 123_000,
+    });
+    expect(
+      devTimeline(
+        marks([
+          ['listening', 1],
+          ['burst', 2],
+        ]),
+        false,
+      ),
+    ).toBeUndefined();
+    expect(
+      devTimeline(
+        marks([
+          ['listening', 1],
+          ['burst', 3],
+          ['mcp', 2],
+        ]),
+        false,
+      ),
+    ).toBeUndefined();
+  });
+});
+
 describe('perfReportName', () => {
   it('is per date and character, so same-day runs of different characters keep their reports', () => {
     expect(perfReportName('2026-11-27', 'pixmates.maid')).toBe('2026-11-27-maid.md');
@@ -166,7 +295,13 @@ describe('perfAppFlags', () => {
 describe('perfVerdict (SPEC §1, ADR 007, D-46, D-48)', () => {
   const idle = { compat: false, walk: false };
   it('idle: CPU avg strictly under 2 % and private-bytes sum avg at most 280 MB', () => {
-    expect(PERF_BUDGET).toEqual({ cpuPercent: 2, compatCpuPercent: 3, idleMemoryMb: 280, aiLoadedMemoryMb: 350 });
+    expect(PERF_BUDGET).toEqual({
+      cpuPercent: 2,
+      compatCpuPercent: 3,
+      idleMemoryMb: 280,
+      aiLoadedMemoryMb: 350,
+      devMemoryMb: 295,
+    });
     expect(perfVerdict({ cpuAvg: 1.99, privAvgMb: 280 }, idle)).toBe('within budget');
     expect(perfVerdict({ cpuAvg: 0.1, privAvgMb: 280.1 }, idle)).toBe('OVER BUDGET');
     expect(perfVerdict({ cpuAvg: 2, privAvgMb: 200 }, idle)).toBe('OVER BUDGET');

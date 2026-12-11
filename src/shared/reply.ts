@@ -91,14 +91,29 @@ const HIDDEN = /(?![\t\n])[\p{Cc}\p{Bidi_Control}]/gu;
  * replays a tainted reply as `[emotion]` + a `history` block (M2-15 review), and a model may copy that wrapper.
  */
 const DATA_OPEN = /^<data\b[^>\n]*>[ \t]*\n?/;
-const DATA_CLOSE = /\n?[ \t]*<\/data>\s*$/;
+const DATA_CLOSE = '</data>';
+
+/**
+ * `text` without a data block close tag at its end: `</data>` followed by whitespace only, with the blanks and one
+ * line break before it. A scan from the end, not a regex: on raw model text before the cap, `/[ \t]*<\/data>\s*$/`
+ * retried the blank run from every start (quadratic in a run of spaces; M4-08 security review).
+ */
+export function stripDataClose(text: string): string {
+  // `trimEnd` drops exactly what `\s` matches (WhiteSpace and LineTerminator).
+  const end = text.trimEnd();
+  if (!end.endsWith(DATA_CLOSE)) return text;
+  let start = end.length - DATA_CLOSE.length;
+  while (start > 0 && (text[start - 1] === ' ' || text[start - 1] === '\t')) start -= 1;
+  if (start > 0 && text[start - 1] === '\n') start -= 1;
+  return text.slice(0, start);
+}
 
 /**
  * A reply from its parts (`say` without hidden characters, leading whitespace or a copied data block wrapper);
  * undefined when nothing is left.
  */
 function build(emotion: ChatEmotion, raw: string, action: AiActionId | undefined): Reply | undefined {
-  const say = raw.replace(HIDDEN, '').trimStart().replace(DATA_OPEN, '').replace(DATA_CLOSE, '').trimStart();
+  const say = stripDataClose(raw.replace(HIDDEN, '').trimStart().replace(DATA_OPEN, '')).trimStart();
   if (say === '') return undefined;
   const capped = capSay(say);
   return action === undefined ? { emotion, say: capped } : { emotion, say: capped, action };

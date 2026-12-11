@@ -1,4 +1,5 @@
-// Built-in AI tools in main (SPEC §6.4 M2 rows, plan M2-13, ADR 013 §3/§5 as amended by D-43, ADR 016). The worker
+// Built-in AI tools in main (SPEC §6.4 M2 + M4 rows, plan M2-13 / M4-15, ADR 013 §3/§5 as amended by D-43, ADR 016,
+// ADR 019 §4). The worker
 // only proxies a model's tool call (`tool-call` on the port); main decides and runs it here, and answers with
 // `tool-result`. Main trusts nothing the worker says beyond the port's shape: for each call it checks
 //   1. the turn: the id of the turn main began (another id → ignored, nothing is answered);
@@ -12,7 +13,16 @@
 //      put on it (only still-pending siblings are left out: their results have not reached the model). The taint never
 //      comes from the worker, and its step labels never clean it — so `remember_fact` is denied once an untrusted
 //      result came back (`tainted-memory`);
-//   7. the per-turn caps (`BUILTIN_TOOL_TURN_CAPS`: built-in calls, `remember_fact` calls).
+//   7. the per-turn caps (`BUILTIN_TOOL_TURN_CAPS`: built-in calls, `remember_fact` and `draft_handoff` calls).
+// The dev tools (M4-15) go through the same checks (they are offered only while their feature is on, `planTurn`):
+// - `get_ci_failure` (read-only): the CI watcher's held failure (`GitCi.failure()`) as one `ci-log` data block
+//   (`ai/ci-log.ts`: names first, then the log tail, never cut at its end); none held → the fixed unavailable text.
+//   Untrusted: it taints the rest of the turn.
+// - `get_dev_status` (read-only): `companion/dev-status.ts` as JSON in a `dev-status` data block (no paths, no
+//   session ids); untrusted (a branch name), it taints too.
+// - `draft_handoff` (in-app action): a draft card in the chat (`companion/handoffs.ts`, memory only), `tainted` = the
+//   same snapshot `decideToolCall` reads (history taint included); a secret-like text is refused; the model gets a
+//   fixed text that never echoes the draft. A draft made by a turn that ended meanwhile is cancelled again.
 // A denial answers one generic result (the model is told not to retry). `endTurn` returns the turn's FINAL taint (the
 // same rule over every answered result), which the chat stores on the turn's messages (M2-18). Tools are read-only,
 // except `remember_fact`, an in-app action that writes one memory fact (source `model`, the turn's conversation; a
@@ -25,24 +35,28 @@
 // `get_top_processes` scans each order (cpu, ram) at most once per turn; a repeat gets the same result. The host owns
 // the system reader's lifetime (`dispose` at quit); the reader stays lazy (nothing native loads before the first
 // call). Nothing here reads or writes settings or secrets.
-import { BUILTIN_TOOL_RESULT, BUILTIN_TOOL_TURN_CAPS, type BuiltinToolId } from '../../content/ai.ts';
-import { taintAfterStep } from '../../core/ai/turn.ts';
+import { BUILTIN_TOOL_RESULT, type TurnToolId } from '../../content/ai.ts';
+import { overTurnCap, taintAfterStep } from '../../core/ai/turn.ts';
 import { decideToolCall, type TaintSource } from '../../core/tools/policy.ts';
 import type { MainToWorker, WorkerToMain } from '../../shared/ai-worker.ts';
 import {
-  BUILTIN_TOOL_ARGS,
-  BUILTIN_TOOL_DESCRIPTIONS,
   TOOL_DENIED_TEXT,
-  type BuiltinToolArgs,
-  type BuiltinToolCall,
+  TURN_TOOL_ARGS,
+  TURN_TOOL_DESCRIPTIONS,
+  type TurnToolArgs,
+  type TurnToolCall,
   type ToolTraceStatus,
 } from '../../shared/tools.ts';
-import { dataBlock } from '../ai/untrusted.ts';
+import { ciLogBlock, type CiFailureText } from '../ai/ci-log.ts';
+import { dataBlock, type DataKind } from '../ai/untrusted.ts';
+import type { DevStatus } from '../companion/dev-status.ts';
+import type { HandoffDrafts } from '../companion/handoffs.ts';
 import type { SystemRead, SystemReader, TopBy, TopProcesses } from '../sensors/system.ts';
 import type { Db } from '../storage/db.ts';
+import { looksLikeSecret } from './secret-like.ts';
 
 /** One registry entry (ADR 013 §5: `source` tells built-ins from M-MCP tools). */
-export interface BuiltinToolSpec<T extends BuiltinToolId = BuiltinToolId> {
+export interface BuiltinToolSpec<T extends TurnToolId = TurnToolId> {
   readonly id: T;
   readonly source: 'builtin';
   /** `read-only` reads system state; `in-app` acts inside the app only (CLAUDE.md tool rule). */
@@ -53,21 +67,24 @@ export interface BuiltinToolSpec<T extends BuiltinToolId = BuiltinToolId> {
   readonly result: 'trusted' | 'untrusted';
 }
 
-const spec = <T extends BuiltinToolId>(id: T, kind: BuiltinToolSpec['kind']): BuiltinToolSpec<T> => ({
+const spec = <T extends TurnToolId>(id: T, kind: BuiltinToolSpec['kind']): BuiltinToolSpec<T> => ({
   id,
   source: 'builtin',
   kind,
-  description: BUILTIN_TOOL_DESCRIPTIONS[id],
+  description: TURN_TOOL_DESCRIPTIONS[id],
   result: BUILTIN_TOOL_RESULT[id],
 });
 
-/** The built-in tool registry of M2. */
-export const BUILTIN_TOOL_REGISTRY: { readonly [T in BuiltinToolId]: BuiltinToolSpec<T> } = {
+/** The built-in tool registry: the M2 tools and the M4 dev tools (`TURN_TOOLS`). */
+export const BUILTIN_TOOL_REGISTRY: { readonly [T in TurnToolId]: BuiltinToolSpec<T> } = {
   get_system_summary: spec('get_system_summary', 'read-only'),
   get_top_processes: spec('get_top_processes', 'read-only'),
   get_disk_usage: spec('get_disk_usage', 'read-only'),
   get_network_status: spec('get_network_status', 'read-only'),
   remember_fact: spec('remember_fact', 'in-app'),
+  get_dev_status: spec('get_dev_status', 'read-only'),
+  get_ci_failure: spec('get_ci_failure', 'read-only'),
+  draft_handoff: spec('draft_handoff', 'in-app'),
 };
 
 export type ToolCallMessage = Extract<WorkerToMain, { type: 'tool-call' }>;
@@ -77,17 +94,17 @@ export type ToolResultMessage = Extract<MainToWorker, { type: 'tool-result' }>;
 export interface TurnTools {
   readonly id: string;
   /** The tools offered at step 0 (`planTurn` `tools`). */
-  readonly tools: readonly BuiltinToolId[];
+  readonly tools: readonly TurnToolId[];
   /** The turn's start taint (`planTurn` `taint`). */
   readonly taint: readonly TaintSource[];
   readonly maxSteps: number;
-  /** Where a `remember_fact` fact came from; null without a stored conversation. */
+  /** Where a `remember_fact` fact or a `draft_handoff` draft came from; null without a stored conversation. */
   readonly conversationId: number | null;
 }
 
 /** What the trace line in the chat shows (M2-21); `factId` carries the undo. Statuses: `shared/tools.ts`. */
 export interface ToolTrace {
-  readonly tool: BuiltinToolId;
+  readonly tool: TurnToolId;
   readonly status: ToolTraceStatus;
   readonly factId?: number;
 }
@@ -104,6 +121,16 @@ export interface ToolHostDeps {
   readonly wallNow: () => number;
   /** One line per programming error, without arguments or results. */
   readonly log: (line: string) => void;
+  readonly dev: DevToolDeps;
+}
+
+/** What the dev tools read and write (M4-15); each tool is offered only while its feature is on (`planTurn`). */
+export interface DevToolDeps {
+  /** The CI watcher's held failure once read (`GitCi.failure()`), or null. */
+  readonly ciFailure: () => Promise<CiFailureText | null>;
+  /** `companion/dev-status.ts`. */
+  readonly status: () => Promise<DevStatus>;
+  readonly drafts: Pick<HandoffDrafts, 'create' | 'cancel'>;
 }
 
 export interface ToolHost {
@@ -133,63 +160,22 @@ const TEXT = {
   secret: 'not saved: looks like a secret',
   full: 'not saved: memory is full; the user can delete facts in settings',
   notStored: 'not saved: memory could not be written',
+  noCiFailure: 'unavailable: no red CI run is known now; say so, do not guess a cause',
+  drafted:
+    'drafted: the user sees the task as a card in this chat, can edit it and decides whether to hand it to Claude ' +
+    'Code; do not repeat its text',
+  draftSecret: 'not drafted: the task looks like it holds a secret; ask the user to describe it without one',
+  draftOff: 'not drafted: handing tasks to Claude Code is off; the user can turn it on in settings',
+  draftInvalid: 'not drafted: the title or the body is empty or too long',
 } as const;
-
-/**
- * Text that looks like a credential: provider key prefixes (OpenAI / Anthropic `sk-`, GitHub `ghp_` /
- * `github_pat_`, AWS `AKIA`, Slack `xoxb-` / `xoxp-`), a hex run of ≥ 32, or a base64-like run of ≥ 32 with letters
- * and digits. A false positive costs one unsaved fact; a false negative stores a secret for a month of prompts.
- */
-const SECRET_PATTERNS = [
-  /\bsk-(?:ant-)?[A-Za-z0-9_-]{8,}/u,
-  /\bghp_[A-Za-z0-9]{16,}/u,
-  /\bgithub_pat_[A-Za-z0-9_]{10,}/u,
-  /\bAKIA[0-9A-Z]{16}\b/u,
-  /\bxox[bp]-[A-Za-z0-9-]{6,}/u,
-  /\b[0-9a-fA-F]{32,}\b/u,
-] as const;
-const LONG_RUN = /[A-Za-z0-9+/=_-]{32,}/gu;
-
-/**
- * M2-29 review — a secret word (en / uk, a few inflections; whole words only, so «Ключова», «Pins» do not count)
- * followed by a value: after `:` / `=` (at most one short clause between) any token of ≥ 3; after «is» / «це» / a dash
- * a token with a digit or a quoted one; or right after the word (one word between at most) a token with a digit
- * («PIN 4321», «пін-код картки 0000»). «Password managers», «Секрет успіху — сон» stay facts.
- */
-const SECRET_WORD = String.raw`(?<![\p{L}\p{N}])(?:pass(?:word|wd|code|phrase)s?|pwd|pin(?:[ -]?code)?|tokens?|secrets?|api[ _-]?keys?|парол(?:ь|я|ем|і|ів|ю)|пін(?:-?код(?:у|ом)?)?|токен(?:а|ом|и|ів|у)?|ключ(?:а|ем|і|ів|у)?|секрет(?:а|ом|и|ів|у|ний|на|не)?)(?![\p{L}\p{N}])`;
-const CLAUSE = String.raw`[^.!?;,\n:=]{0,30}?`;
-const DIGIT_VALUE = String.raw`["'«“]?(?=\S*\d)\S{3,}`;
-const QUOTED_VALUE = String.raw`["'«“]\S{2,}`;
-const KEYWORD_PATTERNS = [
-  new RegExp(String.raw`${SECRET_WORD}${CLAUSE}[:=]\s*\S{3,}`, 'iu'),
-  new RegExp(String.raw`${SECRET_WORD}${CLAUSE}\s(?:is|was|це|є|—|–|-)\s+(?:${DIGIT_VALUE}|${QUOTED_VALUE})`, 'iu'),
-  new RegExp(String.raw`${SECRET_WORD}(?:\s+\p{L}+)?\s+${DIGIT_VALUE}`, 'iu'),
-] as const;
-
-/**
- * M2-29 review — a card- or IBAN-like digit run: digits with spaces or hyphens, at least `CARD_DIGITS_MIN` digits
- * (payment cards have 13–19). Dates, times and phone numbers (≤ 12 digits, or broken by `,` / `:`) stay below it.
- */
-const DIGIT_RUN = /\d[\d -]{11,}\d/gu;
-const CARD_DIGITS_MIN = 13;
-const digitCount = (run: string): number => run.replace(/\D/gu, '').length;
-
-/** Checked on the NFKC form, so full-width or other compatibility look-alikes (`ｓｋ－ａｎｔ－…`) fold to ASCII first. */
-export const looksLikeSecret = (raw: string): boolean => {
-  const text = raw.normalize('NFKC');
-  return (
-    SECRET_PATTERNS.some((pattern) => pattern.test(text)) ||
-    [...text.matchAll(LONG_RUN)].some(([run]) => /[0-9]/u.test(run) && /[A-Za-z]/u.test(run)) ||
-    KEYWORD_PATTERNS.some((pattern) => pattern.test(text)) ||
-    [...text.matchAll(DIGIT_RUN)].some(([run]) => digitCount(run) >= CARD_DIGITS_MIN)
-  );
-};
 
 type RunResult = {
   readonly ok: boolean;
   readonly text: string;
   readonly status: ToolTraceStatus;
   readonly factId?: number;
+  /** A draft `draft_handoff` made (cancelled again when its turn ended meanwhile). */
+  readonly draftId?: string;
 };
 
 const UNAVAILABLE: RunResult = { ok: false, text: TEXT.unavailable, status: 'unavailable' };
@@ -203,9 +189,10 @@ const folded = (value: unknown): unknown => {
   }
   return value;
 };
-const blockOf = (value: unknown): string => dataBlock('tool-result', JSON.stringify(folded(value)));
+const blockOf = (value: unknown, kind: DataKind = 'tool-result'): string =>
+  dataBlock(kind, JSON.stringify(folded(value)));
 /** A block `dataBlock` did not cut (its open tag has no `truncated` mark), so the JSON inside is whole. */
-const whole = (block: string): boolean => block.startsWith('<data kind="tool-result">\n');
+const whole = (block: string, kind: DataKind = 'tool-result'): boolean => block.startsWith(`<data kind="${kind}">\n`);
 
 /** A system read → the whole value as JSON in a tool-result data block, or the fixed unavailable text. */
 const systemResult = <T>(read: SystemRead<T>): RunResult =>
@@ -234,7 +221,7 @@ const topResult = (read: SystemRead<TopProcesses>): RunResult => {
 };
 
 interface Admitted {
-  readonly tool: BuiltinToolId;
+  readonly tool: TurnToolId;
   /** Main has its result: from now on it is in the turn's taint snapshot. */
   answered: boolean;
 }
@@ -249,7 +236,6 @@ interface TurnState {
   lastStep: number;
   /** The highest step the worker reported done (`usage`); -1 before any. */
   doneStep: number;
-  remembered: number;
 }
 
 export function createToolHost(deps: ToolHostDeps): ToolHost {
@@ -271,7 +257,7 @@ export function createToolHost(deps: ToolHostDeps): ToolHost {
     return deps.memory.deleteMemoryFact(factId, { source: 'model', createdAt });
   };
 
-  const runTopProcesses = (args: BuiltinToolArgs<'get_top_processes'>, state: TurnState): Promise<RunResult> => {
+  const runTopProcesses = (args: TurnToolArgs<'get_top_processes'>, state: TurnState): Promise<RunResult> => {
     const cached = state.top.get(args.by);
     if (cached !== undefined) return cached;
     // Parallel cpu + ram siblings share one sample (the reader coalesces); each order runs once per turn.
@@ -280,7 +266,7 @@ export function createToolHost(deps: ToolHostDeps): ToolHost {
     return result;
   };
 
-  const rememberFact = (args: BuiltinToolArgs<'remember_fact'>, turn: TurnTools): RunResult => {
+  const rememberFact = (args: TurnToolArgs<'remember_fact'>, turn: TurnTools): RunResult => {
     if (looksLikeSecret(args.text)) return { ok: false, text: TEXT.secret, status: 'secret' };
     const createdAt = deps.wallNow();
     let saved;
@@ -310,7 +296,41 @@ export function createToolHost(deps: ToolHostDeps): ToolHost {
     }
   };
 
-  const run = async (call: BuiltinToolCall, state: TurnState): Promise<RunResult> => {
+  const ciFailure = async (): Promise<RunResult> => {
+    const failure = await deps.dev.ciFailure();
+    return failure === null
+      ? { ok: false, text: TEXT.noCiFailure, status: 'unavailable' }
+      : { ok: true, text: ciLogBlock(failure), status: 'ok' };
+  };
+
+  /** The status as JSON in a `dev-status` block (≪ its cap; an oversize one is refused, never sent cut). */
+  const devStatus = async (): Promise<RunResult> => {
+    const block = blockOf(await deps.dev.status(), 'dev-status');
+    if (whole(block, 'dev-status')) return { ok: true, text: block, status: 'ok' };
+    deps.log('[tools] dev status over its block cap');
+    return UNAVAILABLE;
+  };
+
+  const draftHandoff = (args: TurnToolArgs<'draft_handoff'>, state: TurnState): RunResult => {
+    const made = deps.dev.drafts.create({
+      conversationId: state.turn.conversationId,
+      title: args.title,
+      body: args.body,
+      // The same snapshot `decideToolCall` read for this call (the history taint is in the turn's start taint).
+      tainted: snapshot(state).length > 0,
+    });
+    if (made.ok) return { ok: true, text: TEXT.drafted, status: 'ok', draftId: made.draftId };
+    switch (made.code) {
+      case 'secret':
+        return { ok: false, text: TEXT.draftSecret, status: 'secret' };
+      case 'disabled':
+        return { ok: false, text: TEXT.draftOff, status: 'unavailable' };
+      case 'invalid':
+        return { ok: false, text: TEXT.draftInvalid, status: 'denied' };
+    }
+  };
+
+  const run = async (call: TurnToolCall, state: TurnState): Promise<RunResult> => {
     switch (call.name) {
       case 'get_system_summary':
         return systemResult(await deps.reader.summary());
@@ -322,20 +342,28 @@ export function createToolHost(deps: ToolHostDeps): ToolHost {
         return systemResult(deps.reader.networkStatus());
       case 'remember_fact':
         return rememberFact(call.args, state.turn);
+      case 'get_ci_failure':
+        return ciFailure();
+      case 'get_dev_status':
+        return devStatus();
+      case 'draft_handoff':
+        return draftHandoff(call.args, state);
     }
   };
 
   /** The call with its args parsed by the tool's own schema, or undefined. */
-  const parseCall = (message: ToolCallMessage): BuiltinToolCall | undefined => {
-    const parsed = BUILTIN_TOOL_ARGS[message.name].safeParse(message.args);
-    // The schema of `message.name` produced these args, so the pair is one `BuiltinToolCall` variant.
-    return parsed.success ? ({ name: message.name, args: parsed.data } as BuiltinToolCall) : undefined;
+  const parseCall = (message: ToolCallMessage): TurnToolCall | undefined => {
+    const parsed = TURN_TOOL_ARGS[message.name].safeParse(message.args);
+    // The schema of `message.name` produced these args, so the pair is one `TurnToolCall` variant.
+    return parsed.success ? ({ name: message.name, args: parsed.data } as TurnToolCall) : undefined;
   };
 
-  /** Over a per-turn cap (`BUILTIN_TOOL_TURN_CAPS`)? */
-  const overCap = (state: TurnState, tool: BuiltinToolId): boolean =>
-    state.admitted.length >= BUILTIN_TOOL_TURN_CAPS.calls ||
-    (tool === 'remember_fact' && state.remembered >= BUILTIN_TOOL_TURN_CAPS.remember);
+  /** Over a per-turn cap (`BUILTIN_TOOL_TURN_CAPS`, core `overTurnCap`)? */
+  const overCap = (state: TurnState, tool: TurnToolId): boolean =>
+    overTurnCap(
+      state.admitted.map((a) => a.tool),
+      tool,
+    );
 
   const answer = (message: ToolCallMessage, result: RunResult): ToolHandled => ({
     kind: 'answered',
@@ -350,7 +378,14 @@ export function createToolHost(deps: ToolHostDeps): ToolHost {
 
   return {
     beginTurn(turn) {
-      current = { turn, seen: new Set(), admitted: [], top: new Map(), lastStep: 0, doneStep: -1, remembered: 0 };
+      current = {
+        turn,
+        seen: new Set(),
+        admitted: [],
+        top: new Map(),
+        lastStep: 0,
+        doneStep: -1,
+      };
     },
     endTurn(id) {
       if (current?.turn.id !== id) return undefined;
@@ -366,7 +401,6 @@ export function createToolHost(deps: ToolHostDeps): ToolHost {
       if (state === undefined || state.turn.id !== message.id) return { kind: 'ignored', why: 'stale-turn' };
       if (state.seen.has(message.callId)) return { kind: 'ignored', why: 'repeated-call' };
       state.seen.add(message.callId);
-
       const { turn } = state;
       if (
         message.step >= turn.maxSteps ||
@@ -387,13 +421,20 @@ export function createToolHost(deps: ToolHostDeps): ToolHost {
       if (overCap(state, call.name)) return deny(message);
       const admitted: Admitted = { tool: call.name, answered: false };
       state.admitted.push(admitted);
-      if (call.name === 'remember_fact') state.remembered += 1;
 
-      const result = await run(call, state);
-      // The turn ended (or a new one began) while the tool ran: its result goes nowhere, and a fact it wrote would
-      // have no trace or undo in the chat, so it is removed again.
+      let result: RunResult;
+      try {
+        result = await run(call, state);
+      } catch (error: unknown) {
+        // A reader that rejects (a bug: they answer failures as results) still gets the call answered.
+        deps.log(`[tools] ${call.name} failed (${error instanceof Error ? error.name : 'unknown'})`);
+        result = UNAVAILABLE;
+      }
+      // The turn ended (or a new one began) while the tool ran: its result goes nowhere, and a fact or a draft it
+      // made would have no trace, undo or turn in the chat, so it is removed again.
       if (current !== state) {
         if (result.factId !== undefined) removeFact(result.factId);
+        if (result.draftId !== undefined) deps.dev.drafts.cancel(result.draftId);
         return { kind: 'ignored', why: 'stale-turn' };
       }
       admitted.answered = true;

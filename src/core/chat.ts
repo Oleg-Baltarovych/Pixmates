@@ -108,8 +108,8 @@ function blockedBy({ behavior }: CoreState): Exclude<EndReason, 'away'> | null {
 /**
  * The bubble opened on `side` (the hotkey, tray or radial item: the user is present). Hidden or a switch on stage
  * refuse it at once (`EndChat`, main closes the bubble). Already open: a new side re-faces the body. Otherwise the
- * session starts; the body attends where the chat preempts (everything below 62, sleep and the menu included), or it
- * waits for the drag / fall / landing to end (`resumeChat`).
+ * session starts; the body attends where the chat preempts (everything below 62, sleep and the menu included, and any
+ * reaction: a dev one above 62 keeps only its mark, Q3), or it waits for the drag / fall / landing to end (`resumeChat`).
  */
 export function openChat(state: CoreState, side: ChatSide, now: number): StepResult {
   const blocked = blockedBy(state);
@@ -123,7 +123,9 @@ export function openChat(state: CoreState, side: ChatSide, now: number): StepRes
   }
   const session: ChatSession = { side, phase: 'listening' };
   const present: CoreState = { ...markPresent(state), chat: session };
-  if (arbitrate(behavior, 'chat') !== 'preempt') return { state: present, effects: NOTHING };
+  // A reaction yields to the chat whatever its row (Q3: an open chat owns the body; its mark plays out).
+  if (behavior.kind !== 'react' && arbitrate(behavior, 'chat') !== 'preempt')
+    return { state: present, effects: NOTHING };
   return resumeChat(present, now);
 }
 

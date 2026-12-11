@@ -86,6 +86,7 @@ function fakeApi(initial: { view?: AiView; usage?: Usage; facts?: Fact[] } = {})
       });
     });
   };
+  const notYet = (): Promise<{ ok: false; code: 'forbidden' }> => Promise.resolve({ ok: false, code: 'forbidden' });
   const api: SettingsApi = {
     getAi: () => {
       calls.push(['getAi']);
@@ -151,6 +152,34 @@ function fakeApi(initial: { view?: AiView; usage?: Usage; facts?: Fact[] } = {})
       sectionListeners.add(listener);
       return () => sectionListeners.delete(listener);
     },
+    // The «Dev companion» section (M4-19) is tested in settings-dev.test.tsx: here it reads all off.
+    getDev: () =>
+      ok({
+        hooks: false,
+        mcp: false,
+        ci: false,
+        notices: false,
+        server: { kind: 'off' },
+        token: 'available',
+        gh: 'unknown',
+        watching: false,
+        repo: null,
+        issue: null,
+        lastEventAt: null,
+        snippets: { kind: 'no-token' },
+        copyAgain: false,
+        handoffs: [],
+      }),
+    setDev: notYet,
+    copySnippet: notYet,
+    rotateToken: notYet,
+    newPort: notYet,
+    pickRepo: notYet,
+    confirmRepo: notYet,
+    clearRepo: notYet,
+    checkGh: notYet,
+    withdrawHandoff: notYet,
+    onDevStatus: () => () => undefined,
   };
   return {
     api,

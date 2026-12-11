@@ -5,7 +5,7 @@
 //   `buildModel` (M2-14); nothing here keeps it, and nothing is cached across turns.
 // - Prompt: `toModelPrompt` (M2-15): tools → `instructions` (base rules + persona, byte-stable per conversation, its
 //   own `cacheControl` breakpoint) → history → the latest user message (state, memory, data blocks).
-// - Tools: the turn's built-in tools, each a proxy — the model's call goes to main as `tool-call{callId, step, name,
+// - Tools: the turn's tools (M2 built-ins + the dev tools on, M4-15), each a proxy — the model's call goes to main as `tool-call{callId, step, name,
 //   args}` and the turn waits for main's `tool-result`, whose text (a result, a fixed text or the generic denial)
 //   goes to the model as the tool's output whatever `ok` says. `step` = the AI SDK step index (D-43): `prepareStep`
 //   runs before each step, records its number and posts `step-start{step}`; the step's tool calls run after it and
@@ -13,16 +13,18 @@
 //   the runner's own (`c<n>`), never the provider's. Args the tool's schema refuses never reach main: the model gets
 //   the same generic denial (`TOOL_DENIED_TEXT`; the schema still goes to the model as the tool's input schema).
 // - Each step (`prepareStep`): `activeTools = toolsAfter(taintAfterStep(turn.taint, built-in calls of completed
-//   steps))` ∩ the turn's tools (D-43: an untrusted result takes `remember_fact` away for the rest of the turn; main's
+//   steps), the turn's tools)` (D-43: an untrusted result takes `remember_fact` away for the rest of the turn; main's
 //   `tainted-memory` deny is the backstop), `maxOutputTokens = STEP_OUTPUT_TOKENS_MAX`; the last allowed step
 //   (`maxSteps − 1`) sets `toolChoice: 'none'` so the loop ends in an answer. `stopWhen` = `isStepCount(maxSteps)`.
 //   Cache consequence (decided here, plan M2-16): narrowing the tool list mid-turn changes the request's first block
 //   (tools), so the next step misses Anthropic's cache and writes it again — accepted: it happens only in an untainted
 //   turn whose step called an untrusted tool (≈ 2–4k tokens at the 1.25× write price, < $0.001 on Haiku), and the
 //   model never seeing `remember_fact` beside untrusted text is worth more than that. Tool order is fixed
-//   (`BUILTIN_TOOLS` order), so an unchanged list stays byte-identical across steps and turns. The last step's
+//   (`TURN_TOOLS` order), so an unchanged list stays byte-identical across steps and turns. The last step's
 //   `toolChoice: 'none'` likely invalidates the message-level cache as well (the system prefix survives) —
 //   unverified, measured in M2-27.
+//   Likewise the turn's offered dev tool set (M4-06: gated by the dev features, narrowed in attachment turns) changes
+//   the tools block, so toggling it invalidates the cached prefix for that turn — accepted, it is rare.
 // - Output: native mode asks for `replySchema` (`Output.object`); tag mode for `[emotion] text`. The runner parses the
 //   final step's text itself. Native: one surrounding code fence is stripped; text that opens with `{` is JSON — whole,
 //   else repaired (a `length` cut) — and is never shown as text: no `say` in it → `provider`. Other native text is
@@ -62,12 +64,12 @@ import {
 import type { z } from 'zod';
 import type { ChatEmotion } from '../../content/ai-actions.ts';
 import {
-  BUILTIN_TOOLS,
   PROVIDER_MAX_RETRIES,
   STEP_OUTPUT_TOKENS_MAX,
   TURN_TIMEOUT_MS,
-  type BuiltinToolId,
+  TURN_TOOLS,
   type TurnFailure,
+  type TurnToolId,
 } from '../../content/ai.ts';
 import { PROVIDER_PRESETS } from '../../content/providers.ts';
 import { taintAfterStep, toolsAfter } from '../../core/ai/turn.ts';
@@ -82,7 +84,7 @@ import {
   toSafeReply,
   type Reply,
 } from '../../shared/reply.ts';
-import { BUILTIN_TOOL_ARGS, BUILTIN_TOOL_DESCRIPTIONS, TOOL_DENIED_TEXT } from '../../shared/tools.ts';
+import { TOOL_DENIED_TEXT, TURN_TOOL_ARGS, TURN_TOOL_DESCRIPTIONS } from '../../shared/tools.ts';
 import { toModelPrompt } from './model-prompt.ts';
 import {
   buildModel,
@@ -171,8 +173,8 @@ async function finalReply(text: string, mode: ReplyMode, finish: FinishReason | 
 }
 
 /** A tool's input schema for the model: the tool's JSON schema; validation is the proxy's (so a refusal is the denial). */
-function inputSchemaOf(name: BuiltinToolId) {
-  const args: z.ZodType = BUILTIN_TOOL_ARGS[name];
+function inputSchemaOf(name: TurnToolId) {
+  const args: z.ZodType = TURN_TOOL_ARGS[name];
   const schema = zodSchema(args);
   return jsonSchema(() => schema.jsonSchema, { validate: (value) => ({ success: true, value }) });
 }
@@ -245,8 +247,8 @@ async function runTurn(run: TurnRun, { build, timeoutMs, pending }: RunContext):
   /** The step the stream is reading: the label of its `usage`. */
   let streamStep = 0;
   let calls = 0;
-  const callMain = (name: BuiltinToolId, input: unknown): Promise<string> => {
-    const args = BUILTIN_TOOL_ARGS[name].safeParse(input);
+  const callMain = (name: TurnToolId, input: unknown): Promise<string> => {
+    const args = TURN_TOOL_ARGS[name].safeParse(input);
     if (!args.success || signal.aborted) return Promise.resolve(TOOL_DENIED_TEXT);
     calls += 1;
     const callId = `c${String(calls)}`;
@@ -258,17 +260,17 @@ async function runTurn(run: TurnRun, { build, timeoutMs, pending }: RunContext):
     });
   };
 
-  const tools: Partial<Record<BuiltinToolId, Tool<unknown, string>>> = {};
-  for (const name of BUILTIN_TOOLS) {
+  const tools: Partial<Record<TurnToolId, Tool<unknown, string>>> = {};
+  for (const name of TURN_TOOLS) {
     if (!turn.tools.includes(name)) continue;
     tools[name] = tool({
-      description: BUILTIN_TOOL_DESCRIPTIONS[name],
+      description: TURN_TOOL_DESCRIPTIONS[name],
       inputSchema: inputSchemaOf(name),
       execute: (input: unknown) => callMain(name, input),
     });
   }
   const toolSet: ToolSet = tools;
-  const offered = BUILTIN_TOOLS.filter((name) => turn.tools.includes(name));
+  const offered = TURN_TOOLS.filter((name) => turn.tools.includes(name));
   const mode: ReplyMode = built.structured;
   const { instructions, messages } = toModelPrompt({ system: turn.system, messages: turn.messages });
 
@@ -315,10 +317,9 @@ async function runTurn(run: TurnRun, { build, timeoutMs, pending }: RunContext):
         const completed = steps.flatMap((s) =>
           s.toolCalls.flatMap((c) => offered.filter((name) => name === c.toolName)),
         );
-        const allowed = toolsAfter(taintAfterStep(turn.taint, completed));
         const last = stepNumber >= turn.maxSteps - 1;
         return {
-          activeTools: offered.filter((name) => allowed.includes(name)),
+          activeTools: toolsAfter(taintAfterStep(turn.taint, completed), offered),
           maxOutputTokens: STEP_OUTPUT_TOKENS_MAX,
           ...(last ? { toolChoice: 'none' as const } : {}),
         };

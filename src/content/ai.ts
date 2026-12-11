@@ -2,6 +2,7 @@
 // read them, nothing is hard-coded there. Limits are in characters unless the name says otherwise. Starting values the
 // owner tunes after the real session (M2-31); the two lifecycle timers are the ones D-41 names.
 import type { MoodBand } from '../core/types.ts';
+import { DRAFT_HANDOFF_PER_TURN } from './dev.ts';
 
 // --- Text limits (untrusted text is always cut to one of these before it reaches a prompt) ---
 /** Clipboard text attached to the first message of an «explain this» turn: ≈ 1.3k tokens, room for a long stack trace. */
@@ -11,6 +12,12 @@ export const CLIPBOARD_MAX = 4_000;
  * data-block helper cuts the rest and marks it truncated (the precut only keeps a huge clipboard out of memory).
  */
 export const CLIPBOARD_PRECUT = 2;
+/**
+ * «Explain» first takes at most `CLIPBOARD_MAX × CLIPBOARD_SCAN` (+ twice the longest dev token, so a token that starts
+ * inside it is read whole) raw clipboard characters: normalizing and masking a 10 MB paste on main's thread would
+ * stall it. Generous, like the data block's own scan factor: normalization mostly shrinks text (M4-24).
+ */
+export const CLIPBOARD_SCAN = 8;
 /** A reply's `say`. Template lines stay ≤ 120 (bubble); an explained error needs a few short paragraphs. */
 export const SAY_MAX = 1_200;
 /** One message typed by the user. */
@@ -36,12 +43,27 @@ export const BUILTIN_TOOLS = [
 export type BuiltinToolId = (typeof BUILTIN_TOOLS)[number];
 
 /**
+ * The dev-companion built-ins of M4 (SPEC §6.4, §7), offered only while their feature is on (`core/ai/turn.ts`
+ * `availableTools`): `get_dev_status` with hooks or the CI watcher, `get_ci_failure` with a red run's failure in the
+ * tracker, `draft_handoff` (an in-app action: a draft card in the chat, handed over only by the user's «Передати») with
+ * the MCP server. Not in `BUILTIN_TOOLS`: their args and port variants exist (M4-07, `shared/tools.ts`
+ * `DEV_TOOL_ARGS`), their descriptions and runners land with M4-15; until then main passes every dev feature off, so
+ * no plan offers them, and the tool host refuses a call of one.
+ */
+export const DEV_TOOLS = ['get_dev_status', 'get_ci_failure', 'draft_handoff'] as const;
+export type DevToolId = (typeof DEV_TOOLS)[number];
+
+/** Every tool a turn plan may offer, in the order they are offered. */
+export const TURN_TOOLS = [...BUILTIN_TOOLS, ...DEV_TOOLS] as const;
+export type TurnToolId = (typeof TURN_TOOLS)[number];
+
+/**
  * Whether a built-in tool's result puts outside text into the prompt (D-43 review). An `untrusted` result taints the
  * rest of the turn (`core/ai/turn.ts` `taintAfterStep` adds `external`), so `remember_fact` is no longer offered and is
  * refused if called. Any text the user or another program controls (process, volume, adapter or host names) is
  * untrusted; when in doubt, mark it untrusted.
  */
-export const BUILTIN_TOOL_RESULT: Record<BuiltinToolId, 'untrusted' | 'trusted'> = {
+export const BUILTIN_TOOL_RESULT: Record<TurnToolId, 'untrusted' | 'trusted'> = {
   /** The OS and CPU model strings come from the system (and the vendor's registry text). */
   get_system_summary: 'untrusted',
   /** Process names are chosen by whoever ships the program. */
@@ -58,14 +80,21 @@ export const BUILTIN_TOOL_RESULT: Record<BuiltinToolId, 'untrusted' | 'trusted'>
   get_network_status: 'trusted',
   /** Trusted: the result is main's fixed confirmation (saved / refused + fact id), never the fact text read back. */
   remember_fact: 'trusted',
+  /** Claude Code event kinds, times, `tool_name` and the git branch: names other programs choose (F4). */
+  get_dev_status: 'untrusted',
+  /** Workflow / job / step names and the failed steps' log tail: anyone who can push controls them (SPEC §7). */
+  get_ci_failure: 'untrusted',
+  /** Trusted: main's fixed confirmation (card shown / refused), never the draft read back (plan M4 Design → Core). */
+  draft_handoff: 'trusted',
 };
 
 /**
  * Per-turn caps main enforces on built-in calls (`main/ai-host/tools.ts`, M2-13 review), answered with the generic
  * denial: `calls` built-in calls run per turn (2 per step at the 4-step cap: «CPU and RAM» plus a summary fit), of
- * them at most `remember` `remember_fact` calls (one answer rarely holds more than two lasting facts).
+ * them at most `remember` `remember_fact` calls (one answer rarely holds more than two lasting facts) and `handoff`
+ * `draft_handoff` calls (one card per answer; `core/ai/turn.ts` `overTurnCap`). Dev tools count towards `calls`.
  */
-export const BUILTIN_TOOL_TURN_CAPS = { calls: 8, remember: 2 } as const;
+export const BUILTIN_TOOL_TURN_CAPS = { calls: 8, remember: 2, handoff: DRAFT_HANDOFF_PER_TURN } as const;
 
 // --- A turn ---
 /**
@@ -85,15 +114,19 @@ export const STEP_CAP = { builtin: 4, mcp: 6 } as const;
 /**
  * Conversation history kept in a prompt, in estimated tokens. Far below the Haiku 100k prompt tier (F9: tier 2 prices
  * are 5×). Every step of a turn re-sends the prefix and the history, so a full-history turn costs about
- * `(STABLE_PREFIX_TOKENS_EST + HISTORY_MAX_TOKENS) × steps`: 4 500 a step, 18 000 for a 4-step built-in turn; the
- * reserved worst case (`turnEstimate`, ≈ 47k) still leaves ≥ 10 turns in `DAILY_TOKEN_BUDGET` (a test models this).
+ * `(STABLE_PREFIX_TOKENS_EST + HISTORY_MAX_TOKENS) × steps`: 6 000 a step, 24 000 for a 4-step built-in turn; the
+ * reserved worst case (`turnEstimate`, ≈ 53k) still leaves ≥ 9 turns in `DAILY_TOKEN_BUDGET` (a test models this).
  */
 export const HISTORY_MAX_TOKENS = 3_000;
 /**
- * Estimated tokens of the stable prompt prefix (base rules + persona ≤ 225 + tool declarations + reply schema), re-sent
- * on every step. An estimate for the budget arithmetic only; M2-27 replaces it with the measured number.
+ * Estimated tokens of the stable prompt prefix (base rules + persona + speech, tool declarations, reply schema),
+ * re-sent on every step. Measured offline at M4-15 (`tests/unit/main/ai-prefix.test.ts`, chars / `CHARS_PER_TOKEN_EST`
+ * over the longest character × locale × reply mode): instructions 3 750 + reply schema 291 + tool declarations 2 887
+ * (M2 tools) / 4 893 (+ the three dev tools) = 6 928 / 8 934 chars ≈ 2 310 / 2 978 tokens (≈ 1 730 / 2 234 at 4 chars a
+ * token). Was 1 500 (an M2 guess, already below the M2 tools). M2-27 / M4-27 replace it with the live cached-prefix
+ * number (`main/ai/service.ts`).
  */
-export const STABLE_PREFIX_TOKENS_EST = 1_500;
+export const STABLE_PREFIX_TOKENS_EST = 3_000;
 /**
  * Characters per token for estimating untrusted text (message, clipboard, memory facts) before a call. Conservative:
  * English runs ≈ 4 chars a token, Cyrillic ≈ 2.5–3; 3 matches the `CLIPBOARD_MAX` ≈ 1.3k-token note above.
@@ -146,6 +179,12 @@ export const HISTORY_KEEP_DAYS = 30;
  * user deletes facts in settings), so a model cannot grow the table without bound.
  */
 export const MEMORY_FACTS = { min: 3, max: 7, textMax: 200, storedMax: 50 } as const;
+/**
+ * Wire text a cleaner shrinks (`cleanFactText`, `cleanBlockText`: memory facts, `draft_handoff`) is refused above this
+ * many times its cleaned cap before cleaning runs (M4-07 security review): room for hidden characters and whitespace
+ * runs, never an unbounded string in main's event loop.
+ */
+export const CLEAN_RAW_FACTOR = 2;
 
 /**
  * The day part named in a prompt's state summary (SPEC §6.5 «час доби»), by the local hour it starts at, ascending from
@@ -177,9 +216,11 @@ export const DAILY_TOKEN_BUDGET = 500_000;
 /**
  * The lowest daily budget a user (or a hand-edited `settings.json`) may set: one worst-case built-in turn, so a set
  * budget never silently means "no model calls". Basis: core `turnEstimate` with `STEP_CAP.builtin` 4 steps ×
- * (`STABLE_PREFIX_TOKENS_EST` 1 500 + `HISTORY_MAX_TOKENS` 3 000 + ⌈latest message / 3⌉ 2 256 + ⌈clipboard block / 3⌉
- * 1 419 + `STEP_TOOL_RESULTS_TOKENS_EST` 2 000 + `STEP_OUTPUT_TOKENS_MAX` 1 500) = 46 700, rounded up to the thousand
- * (M2-29 review: was 45 000 with a 1 000 output cap).
+ * (`STABLE_PREFIX_TOKENS_EST` 3 000 + `HISTORY_MAX_TOKENS` 3 000 + ⌈latest message / 3⌉ 2 256 + ⌈clipboard block / 3⌉
+ * 1 419 + `STEP_TOOL_RESULTS_TOKENS_EST` 2 000 + `STEP_OUTPUT_TOKENS_MAX` 1 500) = 52 700, rounded up to the thousand
+ * (M4-15: was 47 000 with the 1 500 prefix guess; M2-29 review: 45 000 with a 1 000 output cap). A stored budget ≥ 1
+ * below it reads as this floor, not the default (`storage/settings.ts` `LOAD_FLOORS`, D-52); the D-44 default admits
+ * 9 worst-case turns (≈ 18 typical). The real cached prefix replaces the estimate at M4-27.
  * Latest message = `USER_MESSAGE_MAX` 2 000 + the memory block (`UNTRUSTED_BLOCK_MAX` 4 000 + `DATA_BLOCK_RESERVE` 256)
  * + `PROMPT_FRAME_RESERVE` 512; clipboard block = `CLIPBOARD_MAX` 4 000 + 256 (escaping can fill each block to its cap,
  * so 7 × 200 raw fact chars was not the bound; M2-15 review: was 40 000). A content test checks the bounds against the
@@ -187,7 +228,7 @@ export const DAILY_TOKEN_BUDGET = 500_000;
  * Derived, not an owner decision. There is no "off" value (D-44 keeps the budget as the safety net). M-MCP's 6-step
  * cap raises the worst case.
  */
-export const DAILY_BUDGET_MIN = 47_000;
+export const DAILY_BUDGET_MIN = 53_000;
 /** The measured cost per message replaces the preset hint once this many messages have been counted. */
 export const MEASURED_HINT_MIN_MESSAGES = 20;
 

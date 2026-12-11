@@ -27,6 +27,7 @@ import {
   type BudgetInput,
   type BudgetVerdict,
   type ClipboardContent,
+  type DevOffer,
   type DisclosureState,
   type McpOffer,
   type ProviderState,
@@ -47,6 +48,9 @@ const UTC_DAY = MIDNIGHT_UTC / DAY_MS;
 /** Kyiv in winter: UTC+2. */
 const KYIV = 120;
 
+/** No dev feature on: the M2 tool set (M4-06 gates the dev tools, `ai-turn-dev.test.ts`). */
+const NO_DEV: DevOffer = { ciFailure: false, handoff: false, status: false };
+
 const OK_BUDGET: BudgetVerdict = { kind: 'ok', day: UTC_DAY, usedToday: 0, remaining: DAILY_TOKEN_BUDGET };
 
 /** A clean, ready turn: a typed message, a provider with a key, disclosure acknowledged, budget left, no history taint. */
@@ -57,6 +61,7 @@ const input = (over: Partial<TurnInput> = {}): TurnInput => ({
   budget: OK_BUDGET,
   historyTaint: [],
   mcp: 'none',
+  dev: NO_DEV,
   ...over,
 });
 
@@ -89,7 +94,7 @@ describe('planTurn — provider and disclosure states', () => {
       kind: 'llm',
       tools: BUILTIN_TOOLS,
       maxSteps: STEP_CAP.builtin,
-      attachClipboard: false,
+      attachment: null,
       taint: [],
     });
   });
@@ -135,13 +140,13 @@ describe('planTurn — provider and disclosure states', () => {
 describe('planTurn — clipboard (D-39)', () => {
   it('never attaches the clipboard without the explicit chip or tray action', () => {
     const plan = llm(planTurn(input({ trigger: { kind: 'message' } })));
-    expect(plan.attachClipboard).toBe(false);
+    expect(plan.attachment).toBeNull();
     expect(plan.taint).toEqual([]);
   });
 
   it('attaches copied text for «explain this» and marks the turn external-tainted', () => {
     const plan = llm(planTurn(input({ trigger: explain('text') })));
-    expect(plan.attachClipboard).toBe(true);
+    expect(plan.attachment).toBe('clipboard');
     expect(plan.taint).toEqual([EXTERNAL]);
     expect(plan.tools).toEqual(ALL_BUT_MEMORY);
   });
@@ -162,7 +167,7 @@ describe('planTurn — clipboard (D-39)', () => {
 
   it('treats an unknown trigger as a plain message: no attachment', () => {
     const plan = llm(planTurn(input({ trigger: { kind: raw('poke') as 'message' } })));
-    expect(plan.attachClipboard).toBe(false);
+    expect(plan.attachment).toBeNull();
   });
 
   it('reports the empty clipboard before the budget (the actionable reason first)', () => {
@@ -242,25 +247,25 @@ describe('planTurn — step caps (SPEC §6.4, ADR 013 §3)', () => {
 
 describe('toolsAfter — the tool set for the next steps', () => {
   it('offers every built-in tool while nothing untrusted is in the prompt', () => {
-    expect(toolsAfter([])).toEqual(BUILTIN_TOOLS);
+    expect(toolsAfter([], BUILTIN_TOOLS)).toEqual(BUILTIN_TOOLS);
   });
 
-  it('returns a fresh array, never the shared BUILTIN_TOOLS constant', () => {
-    expect(toolsAfter([])).not.toBe(BUILTIN_TOOLS);
+  it('returns a fresh array, never the caller’s list', () => {
+    expect(toolsAfter([], BUILTIN_TOOLS)).not.toBe(BUILTIN_TOOLS);
   });
 
   it('equals the plan’s tools for the plan’s taint', () => {
     const plan = llm(planTurn(input({ trigger: explain('text') })));
-    expect(plan.tools).toEqual(toolsAfter(plan.taint));
+    expect(plan.tools).toEqual(toolsAfter(plan.taint, BUILTIN_TOOLS));
   });
 
   it('drops remember_fact after a result carrying names (main adds external) and keeps the read tools', () => {
-    expect(toolsAfter([EXTERNAL])).toEqual(ALL_BUT_MEMORY);
+    expect(toolsAfter([EXTERNAL], BUILTIN_TOOLS)).toEqual(ALL_BUT_MEMORY);
   });
 
   it('drops remember_fact for every taint source kind', () => {
     const sources: TaintSource[] = [EXTERNAL, HISTORY_CAL, { kind: 'mcp-result', serverId: 'gh' }];
-    for (const source of sources) expect(toolsAfter([source])).not.toContain('remember_fact');
+    for (const source of sources) expect(toolsAfter([source], BUILTIN_TOOLS)).not.toContain('remember_fact');
   });
 });
 
@@ -268,13 +273,13 @@ describe('taintAfterStep — built-in results that carry outside text taint the 
   it('marks names from a process list as external: the next step loses remember_fact', () => {
     const taint = taintAfterStep([], ['get_top_processes']);
     expect(taint).toEqual([EXTERNAL]);
-    expect(toolsAfter(taint)).toEqual(ALL_BUT_MEMORY);
+    expect(toolsAfter(taint, BUILTIN_TOOLS)).toEqual(ALL_BUT_MEMORY);
   });
 
   it('keeps a turn clean after a network-status result (no outside text)', () => {
     const taint = taintAfterStep([], ['get_network_status']);
     expect(taint).toEqual([]);
-    expect(toolsAfter(taint)).toEqual(BUILTIN_TOOLS);
+    expect(toolsAfter(taint, BUILTIN_TOOLS)).toEqual(BUILTIN_TOOLS);
   });
 
   it('keeps a turn clean after remember_fact (an in-app confirmation)', () => {
@@ -311,7 +316,7 @@ describe('taintAfterStep — built-in results that carry outside text taint the 
   it('chains with planTurn: a clean turn becomes tainted after a disk-usage step', () => {
     const plan = llm(planTurn(input()));
     expect(plan.tools).toContain('remember_fact');
-    expect(toolsAfter(taintAfterStep(plan.taint, ['get_disk_usage']))).not.toContain('remember_fact');
+    expect(toolsAfter(taintAfterStep(plan.taint, ['get_disk_usage']), plan.tools)).not.toContain('remember_fact');
   });
 });
 

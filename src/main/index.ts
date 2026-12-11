@@ -1,6 +1,7 @@
 // Main process entry (plan M0-02…07): single instance, app-wide hardening, the three windows, typed IPC,
 // the stage overlay with its core, tray and the global toggle hotkey.
 import { randomInt, randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   app,
@@ -19,6 +20,7 @@ import {
 } from 'electron';
 import { HOTKEY_REPEAT_QUIET_MS } from '../content/behavior.ts';
 import { BUILTIN_CHARACTERS } from '../content/characters/index.ts';
+import { ciPresenceOf } from '../core/dev/ci.ts';
 import { bandOf } from '../core/mood.ts';
 import { APP_ID } from '../shared/app.ts';
 import { APP_ORIGIN } from '../shared/app-scheme.ts';
@@ -26,15 +28,20 @@ import { CHANNEL } from '../shared/ipc.ts';
 import { WINDOW_ROLES } from '../shared/windows.ts';
 import { AI_WORKER_FILE, aiWorkerEnv, aiWorkerForkOptions, startPerfAiLoad } from './ai-host/worker-process.ts';
 import { PERF_SWITCH_IGNORED, perfAiSwitch } from './ai-host/perf-switch.ts';
+import { devOfferOf } from './companion/dev-offer.ts';
+import { createDevStatusReader } from './companion/dev-status.ts';
+import { type DevCompanion, startDevCompanion } from './companion/wire.ts';
+import { createHandoffDrafts } from './companion/handoffs.ts';
 import { startPerfAiUnload } from './ai-host/perf-unload.ts';
 import { registerAiSettingsIpc } from './ai-host/settings-ipc.ts';
 import { createUsageMeter } from './ai-host/usage.ts';
 import { createAiWorker } from './ai-host/worker-lifecycle.ts';
+import { setMaskedTokens } from './ai/untrusted.ts';
 import { createExternalOpener } from './app/external.ts';
 import { registerOpenLinkIpc } from './app/open-link-ipc.ts';
 import { tzOffsetMin } from './app/time.ts';
 import { createToolHost } from './ai-host/tools.ts';
-import { argValue as argOf, perfSeedArg, userDataDirArg } from './app/argv.ts';
+import { argValue as argOf, isTempProfile, perfSeedArg, userDataDirArg } from './app/argv.ts';
 import { devSurfaces } from './app/dev-build.ts';
 import { isDebugLaunch } from './app/launch-guard.ts';
 import { registerLifecycle } from './app/lifecycle.ts';
@@ -44,6 +51,7 @@ import { nextCharacter, parseArtLineup, selectCharacters, switchTargets } from '
 import { ChatController } from './chat/controller.ts';
 import { type PerfChatOpen, startPerfChatOpen } from './chat/perf-open.ts';
 import { registerChatIpc } from './chat/ipc.ts';
+import { handoffEventOf } from './chat/controller.ts';
 import { ChatTurns } from './chat/turns.ts';
 import { createTranslator, type Locale } from './i18n.ts';
 import { MenuService } from './menu/service.ts';
@@ -69,6 +77,7 @@ import { expectedPageUrl, rendererRoot, trustedDevServerUrl, type PathContext } 
 import { hardenSession, hardenWebContents } from './windows/secure.ts';
 // Pure and dev-only in use (inside `import.meta.env.DEV` blocks): a production build tree-shakes it (check-build).
 import { scenarioArg } from './dev/scenarios.ts';
+import { createHandoffSeeder, handoffSeedOn } from './dev/handoff-seed.ts';
 
 /** `--name=value` switch of this process, or undefined. */
 const argValue = (name: string): string | undefined => argOf(process.argv, name);
@@ -87,6 +96,15 @@ function main(): void {
   // Read from argv: after `pnpm dev --` Chromium does not parse it as a switch at all. A production switch (perf uses
   // it); only a drive-letter absolute path counts (app/argv.ts, rules/security.md).
   const userDataDir = userDataDirArg(process.argv);
+  // The perf switches run only on a temp profile (M4-24 security review): a `--user-data-dir` that is not the default
+  // profile. Electron has already applied the switch to `getPath('userData')`, so the default is `appData` + the name.
+  const tempProfile = isTempProfile(userDataDir, join(app.getPath('appData'), app.getName()), (path) => {
+    try {
+      return realpathSync.native(path);
+    } catch {
+      return null;
+    }
+  });
   if (userDataDir.kind === 'dir') app.setPath('userData', userDataDir.dir);
   else if (userDataDir.kind === 'ignored') console.warn(`[app] --user-data-dir ignored: ${userDataDir.reason}`);
   if (!app.requestSingleInstanceLock()) {
@@ -175,6 +193,11 @@ function main(): void {
   // The chat bubble's controller (M2-18) is built in `ready` (keys, the worker and the clipboard need it); the stage
   // hands it `EndChat` and its post-dispatch sync through these, which do nothing until then.
   let chat: ChatController | undefined;
+  /**
+   * The dev companion (`companion/wire.ts`), built in `ready` after the chat: its watcher reads presence after every
+   * stage dispatch; the core's `Notice` effect → `chat:notice` (bubble log or notice bubble).
+   */
+  let devCompanion: DevCompanion | undefined;
   const stage: StageController = new StageController({
     stage: () => windows.windowOf('stage'),
     display: displayForStage,
@@ -202,6 +225,13 @@ function main(): void {
     },
     syncChat: () => {
       chat?.sync();
+    },
+    syncDev: () => {
+      const core = stage.core;
+      if (core !== undefined) devCompanion?.gitCi?.presence(ciPresenceOf(core));
+    },
+    notice: (notice) => {
+      devCompanion?.notice(notice);
     },
     animCycle: lineup !== undefined || (dev && process.argv.includes('--anim-cycle')),
     ...(fxAtlas.ok ? { fx: fxAtlas.atlas } : {}),
@@ -302,12 +332,14 @@ function main(): void {
       // sleep override), so the real desktop and user-idle reports never reach the core while it runs. Only when one
       // really runs: a valid name and a `--capture-stage` dir (else the app runs as usual, with real sensors).
       let sensed: SensingTarget = stage;
-      if (
+      const scenarioRuns =
         import.meta.env.DEV &&
         dev &&
         scenarioArg(argValue('capture-scenario')).kind === 'scenario' &&
-        argValue('capture-stage') !== undefined
-      ) {
+        argValue('capture-stage') !== undefined;
+      // The `dev` scenario (M4-22) captures the notice bubbles its signals ask for, whatever `dev.notices` says.
+      const scenarioNotices = scenarioRuns && argValue('capture-scenario') === 'dev';
+      if (scenarioRuns) {
         sensed = {
           onSensing: (sink) => {
             stage.onSensing(sink);
@@ -402,6 +434,10 @@ function main(): void {
                   stage: () => windows.windowOf('stage'),
                   controller: stage,
                   roster: switchable,
+                  chat: () => windows.windowOf('chat'),
+                  closeNotice: () => {
+                    chat?.close();
+                  },
                   quit: () => {
                     app.quit();
                   },
@@ -485,11 +521,33 @@ function main(): void {
       // Built-in AI tools (M2-13): nothing runs at idle — the system reader loads its native binding and starts a timer
       // only inside a tool call. The chat turns hand it the worker's tool calls; the teardown disposes it (a pending
       // process sample ends as unavailable).
+      // Dev tools (M4-15): the dev companion is started below (its watcher read through `devCompanion` at call time);
+      // the handoff drafts live in memory here (`companion/handoffs.ts`); their card events reach the bubble as
+      // `chat:handoff` (M4-16).
+      const drafts = createHandoffDrafts({
+        store: db.handoffs,
+        enabled: () => settings.get().dev.mcp,
+        now: () => Date.now(),
+        newId: randomUUID,
+        onEvent: (event) => {
+          chat?.handoff(handoffEventOf(event));
+          if (event.kind === 'ready') devCompanion?.changed();
+        },
+        log,
+      });
+      const devStatus = createDevStatusReader({
+        settings,
+        gitCi: () => devCompanion?.gitCi,
+        lastAgent: () => devCompanion?.lastAgent() ?? null,
+        now: () => Date.now(),
+      });
+      const ciFailure = async () => (await devCompanion?.gitCi?.failure()) ?? null;
       const aiTools = createToolHost({
         reader: createSystemReader({ loadBinding: createWin32SystemBinding, isOnline: () => net.isOnline() }),
         memory: db,
         wallNow: () => Date.now(),
         log,
+        dev: { ciFailure, status: devStatus, drafts },
       });
 
       // Chat + settings AI channels (M2-17) and the chat itself (M2-18, ADR 017). Keys: `safeStorage` works only after
@@ -516,9 +574,15 @@ function main(): void {
         clock,
         log,
       });
+      // The dev token (live and stored), masked in every prompt data block (M4-24) and in «explain the copied text»
+      // before its cut. Read in main at use, never sent over IPC or logged.
+      const devTokens = (): readonly string[] =>
+        [devCompanion?.liveToken(), secrets.storedDevToken() ?? undefined].filter((t) => t !== undefined);
+      setMaskedTokens(devTokens);
       const turns: ChatTurns = new ChatTurns({
         settings,
         secrets,
+        devTokens,
         db,
         tools: aiTools,
         meter: createUsageMeter(db),
@@ -544,6 +608,13 @@ function main(): void {
           chat?.stateChanged();
         },
         t,
+        dev: {
+          offer: () => devOfferOf(settings.get().dev, devCompanion?.gitCi?.hasFailure() ?? false),
+          ciFailure,
+          conversationEnded: (conversationId) => {
+            drafts.dropConversation(conversationId);
+          },
+        },
         locale: () => appLocale,
         now: () => Date.now(),
         tzOffsetMin,
@@ -551,17 +622,42 @@ function main(): void {
         newId: randomUUID,
         log,
       });
+      // `safeStorage` availability is async (M4-25): the store says `no-secrets` until it is known, so the chat's
+      // «cannot chat» state is pushed again once it is (`chat` is assigned below, before this settles).
+      void secrets.ready
+        .then(() => {
+          chat?.stateChanged();
+        })
+        .catch(() => {
+          log('[secrets] chat state not pushed after ready');
+        });
       /** `--perf-ai-load` / `--perf-ai-unload` only (M2-20, M2-28): times the bubble's first show. */
       let perfChat: PerfChatOpen | undefined;
+      // Dev `--dev-handoff-seed` (D-50 Q7): a sample draft through the real draft store on each chat open. The
+      // literal `import.meta.env.DEV` lets a production build drop it and its module.
+      const handoffSeed =
+        import.meta.env.DEV && handoffSeedOn(process.argv, dev)
+          ? createHandoffSeeder({
+              drafts,
+              conversation: () => turns.currentConversation(),
+              locale: () => appLocale,
+              log,
+            })
+          : undefined;
       chat = new ChatController({
         window: {
           create: (bounds, hooks) => {
+            handoffSeed?.windowCreated();
             windows.createChat(bounds, compatMode, {
               ...hooks,
               onReady: () => {
                 // Read at show time: the perf open's first attempt creates the window before `perfChat` is assigned.
                 perfChat?.shown();
                 hooks.onReady();
+              },
+              onLoad: () => {
+                hooks.onLoad();
+                handoffSeed?.pageLoaded();
               },
             });
           },
@@ -571,6 +667,10 @@ function main(): void {
           },
           show: () => {
             windows.showChat();
+            handoffSeed?.chatShown();
+          },
+          showInactive: () => {
+            windows.showChatInactive();
           },
           hide: () => {
             windows.hideChat();
@@ -597,6 +697,9 @@ function main(): void {
         openSettings: (section) => {
           windows.showSettings(section);
         },
+        drafts,
+        // Read at call time: the dev companion is built after the chat.
+        ciFailure: () => devCompanion?.gitCi?.hasFailure() ?? false,
         log,
       });
       const chatController = chat;
@@ -633,8 +736,8 @@ function main(): void {
       // AI-loaded memory and CPU can be measured. The chat (M2-18) starts its worker lazily instead.
       // `pnpm perf --ai-unload` (M2-28): the same open bubble, but the chat's own worker loaded, then closed and left
       // to the product timers (window destroy, idle unload) — the check that unload returns the app to idle.
-      // Both are production switches honoured only with a temp profile (`--user-data-dir`, rules/security.md).
-      const perfSwitch = perfAiSwitch(process.argv, userDataDir.kind === 'dir');
+      // Both are production switches honoured only with a temp profile (`tempProfile`, rules/security.md).
+      const perfSwitch = perfAiSwitch(process.argv, tempProfile);
       if (perfSwitch === 'ignored') console.warn(PERF_SWITCH_IGNORED);
       const perfAiLoad = perfSwitch === 'load';
       const perfAiUnload = perfSwitch === 'unload';
@@ -684,6 +787,30 @@ function main(): void {
           })
         : undefined;
 
+      // The dev companion (ADR 018 / 019): listener, git/CI watcher, notices, settings channels, perf dev switches.
+      devCompanion = startDevCompanion({
+        settings,
+        secrets,
+        db,
+        stage,
+        chat: chatController,
+        windows,
+        ipc: settingsCaptured ? undefined : ipc,
+        translate: t,
+        devChanged: () => {
+          turns.settingsChanged();
+        },
+        forceNotices: scenarioNotices,
+        tempProfile,
+        argv: process.argv,
+        env: process.env,
+        clock,
+        wallNow: Date.now,
+        newId: randomUUID,
+        log,
+      });
+      const companion = devCompanion;
+
       // `pnpm perf --walk` (M1-34): keep the character crossing its surface so a walk can be measured; the core runs it.
       // Created last, right before the teardown that clears it, so no earlier throw can leave it unregistered.
       const perfWalk = perfWalkArg(process.argv)
@@ -693,9 +820,12 @@ function main(): void {
         : undefined;
 
       return () => {
+        // First: the dev companion's settings push, notices, perf runs, watcher and listener (`wire.ts` `close`).
+        const companionClosed = companion.close();
         chatController.dispose();
         worker.dispose();
         aiTools.dispose();
+        drafts.clear();
         perfAi?.dispose();
         perfUnload?.dispose();
         perfChat?.dispose();
@@ -709,6 +839,7 @@ function main(): void {
         stage.dispose();
         tray?.dispose();
         tray = undefined;
+        return companionClosed;
       };
     },
     // A second launch only brings the companion back.
@@ -718,7 +849,8 @@ function main(): void {
     },
     beforeQuit: () => {
       ipc.dispose();
-      // After the ready teardown stopped the core: the last moods reach the disk, then the DB closes (WAL checkpoint).
+      // After the ready teardown stopped the core and the companion listener closed (its promise settled or timed out):
+      // the last moods reach the disk, then the DB closes (WAL checkpoint).
       moods.dispose();
       db.close();
       windows.destroyAll();

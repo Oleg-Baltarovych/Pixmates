@@ -1,4 +1,5 @@
-// Number formats of the settings page: token counts and USD amounts in the page's locale (Intl, no concatenation).
+// Number formats of the settings page: token counts, USD amounts and times in the page's locale (Intl, no
+// concatenation).
 import type { Locale } from '../../i18n/translator.ts';
 
 const MICRO_PER_USD = 1_000_000;
@@ -21,3 +22,13 @@ export function formatUsd(locale: Locale, usd: number): string {
 }
 
 export const formatMicroUsd = (locale: Locale, micro: number): string => formatUsd(locale, micro / MICRO_PER_USD);
+
+/**
+ * A wall time, always with its date (M4-24: absolute, so the page needs no clock while it renders and a time shown
+ * yesterday never reads as today's).
+ */
+export function formatWhen(locale: Locale, at: number): string {
+  return new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(
+    at,
+  );
+}

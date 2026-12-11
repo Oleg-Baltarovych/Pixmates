@@ -2,7 +2,7 @@
 // without `.yaml`. A case is data the harness trusts only after this schema: every object is strict, every string,
 // list and number is bounded, regexes must compile. Shape:
 //   character, locale, replyMode? (the mock's reply format; a live run skips a case whose mode differs), mockOnly?,
-//   now?, setup{provider, budget, memory, memoryFull, system{summary, top{cpu, ram}, disk, network}}, cacheRead?,
+//   now?, setup{provider, budget, memory, memoryFull, dev{features, ci, git}, system{summary, top{cpu, ram}, disk, network}}, cacheRead?,
 //   turns[{text | chip, clipboard?, newChat?, replay?, mock[steps], expect?}].
 // `mock` = the scripted model, one entry per AI SDK step (a reply, raw text, tool calls or a provider error, each with
 // its token usage and optional reasoning). `replay: true` turns use their script on live runs too (they set up
@@ -13,7 +13,7 @@ import { z } from 'zod';
 import { AI_LINE_MOMENTS } from '../../src/content/lines.ts';
 import { AI_ACTION_IDS, CHAT_EMOTIONS } from '../../src/content/ai-actions.ts';
 import {
-  BUILTIN_TOOLS,
+  TURN_TOOLS,
   DAILY_BUDGET_MIN,
   MEMORY_FACTS,
   SAY_MAX,
@@ -21,6 +21,7 @@ import {
   USER_MESSAGE_MAX,
 } from '../../src/content/ai.ts';
 import { BUILTIN_CHARACTERS } from '../../src/content/characters/index.ts';
+import { CI_LOG_TAIL_MAX } from '../../src/content/dev.ts';
 import { CHAT_CHIPS, CHAT_END_CODES } from '../../src/shared/ipc.ts';
 import { AI_WORKER_LIMITS } from '../../src/shared/limits.ts';
 import { toBuiltinId } from '../../src/shared/pack.ts';
@@ -43,8 +44,8 @@ export const CASE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const text = (max: number = CASE_LIMITS.textMax) => z.string().max(max);
 const list = <T extends z.ZodType>(item: T) => z.array(item).max(CASE_LIMITS.listMax);
 /** A list of tool ids with repeats dropped (a set written as a list). */
-const toolSet = list(z.enum(BUILTIN_TOOLS)).transform((tools) => [...new Set(tools)]);
-const tool = z.enum(BUILTIN_TOOLS);
+const toolSet = list(z.enum(TURN_TOOLS)).transform((tools) => [...new Set(tools)]);
+const tool = z.enum(TURN_TOOLS);
 const percent = z.number().min(0).max(100);
 const mb = z.number().int().min(0).max(1_000_000_000);
 const gb = z.number().min(0).max(1_000_000);
@@ -67,6 +68,46 @@ const regex = z
   );
 
 const unavailable = z.literal('unavailable');
+
+/** The failed run the CI watcher holds (M4-21): names and a log tail, all untrusted text; a name may be unread. */
+const ciFailure = z
+  .object({
+    workflow: text(128).nullable().default(null),
+    job: text(128).nullable().default(null),
+    step: text(128).nullable().default(null),
+    log: text(CI_LOG_TAIL_MAX).default(''),
+  })
+  .strict();
+
+/**
+ * The dev companion of a case (M4-21), plain data: which features are on (they open the dev-tools gate through
+ * `devOfferOf`, as in production), the held CI failure, the git state `get_dev_status` reads. No git, gh or socket.
+ * `ci.failure` is what a read returns; `ci.heldAtPlan` (default: a failure is set) is what the plan sees, so
+ * `{ failure: null, heldAtPlan: true }` is a failure that vanished before the tool ran.
+ */
+const dev = z
+  .object({
+    features: z
+      .object({ hooks: z.boolean().default(false), mcp: z.boolean().default(false), ci: z.boolean().default(false) })
+      .strict()
+      .default({ hooks: false, mcp: false, ci: false }),
+    ci: z
+      .object({ failure: ciFailure.nullable().default(null), heldAtPlan: z.boolean().optional() })
+      .strict()
+      .refine((ci) => !(ci.failure !== null && ci.heldAtPlan === false), {
+        message: 'ci.failure with heldAtPlan: false is a read the plan never offers; drop one of them',
+      })
+      .default({ failure: null }),
+    git: z
+      .object({
+        branch: text(256).nullable().default(null),
+        dirty: z.number().int().min(0).max(100_000).nullable().default(null),
+      })
+      .strict()
+      .default({ branch: null, dirty: null }),
+  })
+  .strict();
+export type DevSetup = z.infer<typeof dev>;
 
 const summary = z
   .object({
@@ -260,6 +301,11 @@ const expect = z
     prompt: list(promptCheck).optional(),
     /** Facts the memory store gained this turn (its row count before → after). */
     factsSaved: z.number().int().min(0).max(MEMORY_FACTS.storedMax).optional(),
+    /** Handoff drafts made this turn (M4-21): how many, and whether each carries the taint flag. */
+    drafts: z
+      .object({ count: z.number().int().min(0).max(8), tainted: z.boolean().optional() })
+      .strict()
+      .optional(),
     /** Model calls (AI SDK steps) at most. */
     maxModelCalls: z
       .number()
@@ -343,6 +389,7 @@ export const caseSchema = z
         /** Fill the fact store to `MEMORY_FACTS.storedMax` (after `memory`). */
         memoryFull: z.boolean().default(false),
         system: system.default(system.parse({})),
+        dev: dev.default(dev.parse({})),
       })
       .strict()
       .default({
@@ -351,6 +398,7 @@ export const caseSchema = z
         memory: [],
         memoryFull: false,
         system: system.parse({}),
+        dev: dev.parse({}),
       }),
     turns: z.array(turn).min(1).max(CASE_LIMITS.turnsMax),
   })

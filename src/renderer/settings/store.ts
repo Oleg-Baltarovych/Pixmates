@@ -8,13 +8,29 @@
 // requests and keeps only the answer to the latest one (M2-23 review).
 // `settings:show-section` (the chat's «Open memory») is subscribed here, before the page renders, and kept as a
 // request the page acts on once the section exists.
+// «Dev companion» (M4-19): main's `DevView`, from `dev:get`, every dev write's answer and the `dev:status` pushes,
+// applied in arrival order (main sends them on one channel, each is main's state when sent); a `dev:get` answer counts
+// as a request of the `dev` slice, so one that lands after a newer push or write answer is dropped (M4-24). The token
+// never reaches
+// the page: snippets come masked, and «Copy» asks main to write the real one to the clipboard. A repo pick answers the
+// resolved slug only; main stores it on `dev:confirm-repo` after the user confirmed what the page showed.
 import { createStore, type StoreApi } from 'zustand/vanilla';
-import type { IpcResult, KeyedPreset, ResponseOf, SettingsApi, SettingsSection } from '../../shared/ipc.ts';
+import type {
+  DevChange,
+  DevSnippet,
+  IpcResult,
+  KeyedPreset,
+  ResponseOf,
+  SettingsApi,
+  SettingsSection,
+} from '../../shared/ipc.ts';
 
 export type AiView = ResponseOf<'ai:get'>;
 export type AiChange = Parameters<SettingsApi['setAi']>[0];
 export type Usage = ResponseOf<'ai:usage'>;
 export type MemoryFact = ResponseOf<'memory:list'>['facts'][number];
+export type DevView = ResponseOf<'dev:get'>;
+export type DevRepo = Extract<ResponseOf<'dev:pick-repo'>, { ok: true }>['repo'];
 
 /** Why a call got no answer of its own: main's rate limit, or anything else (refused, rejected). */
 export type CallFailure = 'rate-limited' | 'failed';
@@ -32,6 +48,13 @@ export type ClearKeyOutcome = 'ok' | Code<'clearKey'> | CallFailure;
 export type ResetOutcome = 'ok' | Code<'resetKeys'> | CallFailure;
 export type TestOutcome = 'ok' | Code<'testProvider'> | CallFailure;
 export type FactOutcome = 'ok' | Code<'updateMemory'> | CallFailure;
+export type DevOutcome = 'ok' | CallFailure;
+export type CopyOutcome = 'ok' | Code<'copySnippet'> | CallFailure;
+export type RotateOutcome = 'ok' | Code<'rotateToken'> | CallFailure;
+export type PickOutcome =
+  { readonly kind: 'ok'; readonly repo: DevRepo } | { readonly kind: Code<'pickRepo'> | CallFailure };
+export type ConfirmRepoOutcome = 'ok' | Code<'confirmRepo'> | CallFailure;
+export type WithdrawOutcome = 'ok' | 'gone' | CallFailure;
 export type ClearMemoryOutcome =
   { readonly kind: 'ok'; readonly deleted: number } | { readonly kind: 'not-stored' | CallFailure };
 
@@ -43,6 +66,9 @@ export interface SettingsView {
   readonly usage: Usage | undefined;
   /** Undefined until read (or when the read failed). */
   readonly facts: readonly MemoryFact[] | undefined;
+  /** The «Dev companion» section: `loading` until the first `dev:get` answered; `failed` when it could not be read. */
+  readonly dev:
+    { readonly kind: 'loading' } | { readonly kind: 'failed' } | { readonly kind: 'ready'; readonly view: DevView };
   /** The latest «show this section» from main; `seq` grows per request, so the same section can be asked again. */
   readonly showSection: { readonly section: SettingsSection; readonly seq: number } | undefined;
 }
@@ -64,6 +90,20 @@ export interface SettingsActions {
   deleteFact(id: number): Promise<'ok' | 'gone' | CallFailure>;
   clearMemory(): Promise<ClearMemoryOutcome>;
   openLink(url: string): void;
+  // Dev companion (M4-19): each write answers main's new view, which the store applies.
+  setDev(change: DevChange): Promise<DevOutcome>;
+  /** Main writes the real snippet (token included) to the clipboard; nothing of it comes back. */
+  copySnippet(snippet: DevSnippet): Promise<CopyOutcome>;
+  rotateToken(): Promise<RotateOutcome>;
+  newPort(): Promise<DevOutcome>;
+  /** Opens main's folder dialog; answers the resolved repo to show for confirmation (nothing stored yet). */
+  pickRepo(): Promise<PickOutcome>;
+  /** The user confirmed the repo shown: main stores the pick it holds. */
+  confirmRepo(): Promise<ConfirmRepoOutcome>;
+  clearRepo(): Promise<DevOutcome>;
+  checkGh(): Promise<DevOutcome>;
+  /** `gone`: it was no longer ready (taken or expired meanwhile); the view is read again. */
+  withdrawHandoff(id: number): Promise<WithdrawOutcome>;
 }
 
 export interface Settings {
@@ -88,6 +128,7 @@ export function createSettings(api: SettingsApi): Settings {
     ai: { kind: 'loading' },
     usage: undefined,
     facts: undefined,
+    dev: { kind: 'loading' },
     showSection: undefined,
   }));
   const show = (section: SettingsSection): void => {
@@ -96,9 +137,15 @@ export function createSettings(api: SettingsApi): Settings {
   api.onShowSection(({ section }) => {
     show(section);
   });
-
   /** Per-slice request counters: an answer is applied only if no later request of its slice was sent. */
-  const latest = { ai: 0, usage: 0, memory: 0 };
+  const latest = { ai: 0, usage: 0, memory: 0, dev: 0 };
+  /** Main's newest dev view (a push or a write's answer): any `dev:get` still in flight is older, so it is dropped. */
+  const devReady = (view: DevView): void => {
+    latest.dev += 1;
+    store.setState({ dev: { kind: 'ready', view } });
+  };
+  api.onDevStatus(devReady);
+
   const ticket = (slice: keyof typeof latest): (() => boolean) => {
     latest[slice] += 1;
     const mine = latest[slice];
@@ -122,6 +169,20 @@ export function createSettings(api: SettingsApi): Settings {
     const result = await call(api.listMemory());
     if (current() && result?.ok === true) store.setState({ facts: result.data.facts });
   };
+  const readDev = async (): Promise<void> => {
+    const current = ticket('dev');
+    const result = await call(api.getDev());
+    if (!current()) return;
+    if (result?.ok === true) store.setState({ dev: { kind: 'ready', view: result.data } });
+    else if (store.getState().dev.kind === 'loading') store.setState({ dev: { kind: 'failed' } });
+  };
+  /** A dev write that answers the new view. */
+  const devWrite = async (promise: Promise<IpcResult<DevView>>): Promise<DevOutcome> => {
+    const result = await call(promise);
+    if (result?.ok !== true) return failure(result);
+    devReady(result.data);
+    return 'ok';
+  };
   const view = (): AiView | undefined => {
     const { ai } = store.getState();
     return ai.kind === 'ready' ? ai.view : undefined;
@@ -129,7 +190,7 @@ export function createSettings(api: SettingsApi): Settings {
 
   const actions: SettingsActions = {
     async load() {
-      await Promise.all([readAi(), readUsage(), readMemory()]);
+      await Promise.all([readAi(), readUsage(), readMemory(), readDev()]);
     },
     async refresh() {
       await Promise.all([readUsage(), readMemory()]);
@@ -199,6 +260,41 @@ export function createSettings(api: SettingsApi): Settings {
     },
     openLink(url) {
       api.openLink(url);
+    },
+    setDev: (change) => devWrite(api.setDev(change)),
+    async copySnippet(snippet) {
+      const result = await call(api.copySnippet(snippet));
+      if (result?.ok !== true) return failure(result);
+      return result.data.ok ? 'ok' : result.data.code;
+    },
+    async rotateToken() {
+      const result = await call(api.rotateToken());
+      if (result?.ok !== true) return failure(result);
+      if (!result.data.ok) return result.data.code;
+      devReady(result.data.view);
+      return 'ok';
+    },
+    newPort: () => devWrite(api.newPort()),
+    async pickRepo() {
+      const result = await call(api.pickRepo());
+      if (result?.ok !== true) return { kind: failure(result) };
+      return result.data.ok ? { kind: 'ok', repo: result.data.repo } : { kind: result.data.code };
+    },
+    async confirmRepo() {
+      const result = await call(api.confirmRepo());
+      if (result?.ok !== true) return failure(result);
+      if (!result.data.ok) return result.data.code;
+      devReady(result.data.view);
+      return 'ok';
+    },
+    clearRepo: () => devWrite(api.clearRepo()),
+    checkGh: () => devWrite(api.checkGh()),
+    async withdrawHandoff(id) {
+      const result = await call(api.withdrawHandoff(id));
+      if (result?.ok !== true) return failure(result);
+      // Withdrawn or not (taken / expired meanwhile), main's view is read again rather than patched here.
+      await readDev();
+      return result.data.withdrawn ? 'ok' : 'gone';
     },
   };
   return { store, actions };

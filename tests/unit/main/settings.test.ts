@@ -60,7 +60,9 @@ describe('settings defaults', () => {
         baseUrl: null,
         dailyTokenBudget: DAILY_TOKEN_BUDGET,
         disclosureAck: null,
+        disclosureSet: null,
       },
+      dev: { hooks: false, mcp: false, ci: false, notices: false, port: null, repo: null },
     });
   });
 
@@ -250,6 +252,7 @@ describe('settings with invalid fields', () => {
     sizePreset: 'l',
     layer: 'desktop',
     ai: DEFAULT_SETTINGS.ai,
+    dev: DEFAULT_SETTINGS.dev,
   } as const;
 
   it.each([
@@ -328,9 +331,10 @@ describe('settings v2: the AI section (plan M2-11)', () => {
     baseUrl: 'https://llm.example.test/v1',
     dailyTokenBudget: 250_000,
     disclosureAck: 'https://llm.example.test',
+    disclosureSet: 'v2-dev',
   } as const;
 
-  it('v1 → v2: the v1 fields are kept, ai gets its defaults, no log, no backup; the next write is v2', () => {
+  it('v1 → v3: the v1 fields are kept, ai and dev get their defaults, no log, no backup; the next write is v3', () => {
     writeRaw(JSON.stringify({ version: 1, activeCharacter: 'pixmates.goth', sizePreset: 'l', layer: 'desktop' }));
     const { settings, log } = open();
     expect(settings.get()).toEqual({
@@ -345,7 +349,7 @@ describe('settings v2: the AI section (plan M2-11)', () => {
     settings.set({ layer: 'on-top' });
     expect(readJson()).toEqual({
       ...DEFAULT_SETTINGS,
-      version: 2,
+      version: 3,
       activeCharacter: 'pixmates.goth',
       sizePreset: 'l',
       layer: 'on-top',
@@ -375,13 +379,13 @@ describe('settings v2: the AI section (plan M2-11)', () => {
     ['a fractional budget', { dailyTokenBudget: 1.5 }, 'ai.dailyTokenBudget'],
     ['an empty model', { model: '' }, 'ai.model'],
     ['a zero budget (there is no "off")', { dailyTokenBudget: 0 }, 'ai.dailyTokenBudget'],
-    ['a budget just below one worst-case turn', { dailyTokenBudget: DAILY_BUDGET_MIN - 1 }, 'ai.dailyTokenBudget'],
     ['an ack with a path', { disclosureAck: 'https://llm.example.test/x' }, 'ai.disclosureAck'],
     ['a bare host ack (the v2 draft field shape)', { disclosureAck: 'llm.example.test' }, 'ai.disclosureAck'],
     ['an uppercase ack (not a parsed origin)', { disclosureAck: 'https://LLM.example.test' }, 'ai.disclosureAck'],
     ['a Unicode IDN ack (the origin is punycode)', { disclosureAck: 'https://bücher.example' }, 'ai.disclosureAck'],
     ['an ack with the default port spelled out', { disclosureAck: 'https://llm.example.test:443' }, 'ai.disclosureAck'],
     ['a plain-http remote ack', { disclosureAck: 'http://llm.example.test' }, 'ai.disclosureAck'],
+    ['a data set of an older disclosure text', { disclosureSet: 'v1' }, 'ai.disclosureSet'],
   ])('%s → only that ai field falls back, named in the log', (_, bad, name) => {
     writeRaw(JSON.stringify({ version: SETTINGS_VERSION, layer: 'desktop', ai: { ...ai, ...bad } }));
     const { settings, log } = open();
@@ -394,6 +398,19 @@ describe('settings v2: the AI section (plan M2-11)', () => {
     expect(log).toHaveBeenCalledOnce();
     expect(log.mock.calls[0]?.[0]).toContain(`(${name})`);
     expectClean(log);
+  });
+
+  it.each([
+    ['the M4-15 floor before the prefix re-measure (D-52)', 47_000],
+    ['one token', 1],
+    ['just below the floor', DAILY_BUDGET_MIN - 1],
+  ])('a stored budget below the floor (%s) reads as the floor, never the default (D-52)', (_, stored) => {
+    writeRaw(JSON.stringify({ version: SETTINGS_VERSION, ai: { ...ai, dailyTokenBudget: stored } }));
+    const { settings, log } = open();
+    expect(settings.get().ai).toEqual({ ...ai, dailyTokenBudget: DAILY_BUDGET_MIN });
+    expect(log).toHaveBeenCalledOnce();
+    expect(log.mock.calls[0]?.[0]).toContain('ai.dailyTokenBudget');
+    expect(log.mock.calls[0]?.[0]).not.toContain(String(stored));
   });
 
   it('the budget floor itself is accepted', () => {
@@ -443,22 +460,235 @@ describe('settings v2: the AI section (plan M2-11)', () => {
     expect(settings.get().ai).toEqual(ai);
   });
 
-  it('an API key never reaches settings.json: a key field in the file is dropped, the saved key stays in secrets', () => {
+  it('an API key never reaches settings.json: a key field in the file is dropped, the saved key stays in secrets', async () => {
     const KEY = 'sk-test-FAKE-settings-scan-42';
     writeRaw(JSON.stringify({ version: SETTINGS_VERSION, apiKey: KEY, ai: { ...ai, key: KEY, apiKey: KEY } }));
     const { settings } = open();
     const fake = {
-      isEncryptionAvailable: () => true,
-      encryptString: (plain: string) => Buffer.from(Buffer.from(plain, 'utf8').map((b) => b ^ 0x5a)),
-      decryptString: (blob: Buffer) => Buffer.from(blob.map((b) => b ^ 0x5a)).toString('utf8'),
+      isAsyncEncryptionAvailable: () => Promise.resolve(true),
+      encryptStringAsync: (plain: string) =>
+        Promise.resolve(Buffer.from(Buffer.from(plain, 'utf8').map((b) => b ^ 0x5a))),
+      decryptStringAsync: (blob: Buffer) =>
+        Promise.resolve({ shouldReEncrypt: false, result: Buffer.from(blob.map((b) => b ^ 0x5a)).toString('utf8') }),
     };
     const secrets = openSecrets({ dir, log: newLog(), safeStorage: fake });
-    expect(secrets.setKey('openai-compatible', KEY, 'https://llm.example.test')).toEqual({ ok: true });
+    expect(await secrets.setKey('openai-compatible', KEY, 'https://llm.example.test')).toEqual({ ok: true });
     settings.set({ ai: { ...settings.get().ai, preset: 'haiku' } });
     const serialized = readFileSync(file(), 'utf8');
     expect(serialized).not.toContain(KEY);
     expect(JSON.stringify(settings.get())).not.toContain(KEY);
     expect(readFileSync(join(dir, 'secrets.json'), 'utf8')).not.toContain(KEY);
-    expect(secrets.getKey('openai-compatible', 'https://llm.example.test')).toEqual({ kind: 'key', key: KEY });
+    expect(await secrets.getKey('openai-compatible', 'https://llm.example.test')).toEqual({ kind: 'key', key: KEY });
+  });
+});
+
+describe('settings v3: the dev companion section (plan M4-08)', () => {
+  const dev = {
+    hooks: true,
+    mcp: true,
+    ci: true,
+    notices: true,
+    port: 49_731,
+    repo: { path: 'C:\\Users\\dev\\src\\pixmates', slug: 'octo-org/pixmates.app' },
+  } as const;
+  const v2 = {
+    version: 2,
+    activeCharacter: 'pixmates.goth',
+    sizePreset: 'l',
+    layer: 'desktop',
+    ai: { ...DEFAULT_SETTINGS.ai, preset: 'haiku', disclosureAck: 'https://api.anthropic.com' },
+  } as const;
+
+  it('the version is 3 and every dev default is off / null', () => {
+    expect(SETTINGS_VERSION).toBe(3);
+    expect(DEFAULT_SETTINGS.dev).toEqual({
+      hooks: false,
+      mcp: false,
+      ci: false,
+      notices: false,
+      port: null,
+      repo: null,
+    });
+  });
+
+  it('v2 → v3: every v2 field is kept, dev gets its defaults, no log, no backup; the next write is v3', () => {
+    writeRaw(JSON.stringify(v2));
+    const { settings, log } = open();
+    const { activeCharacter, sizePreset, layer, ai } = v2;
+    const fields = { activeCharacter, sizePreset, layer, ai };
+    expect(settings.get()).toEqual({ ...fields, dev: DEFAULT_SETTINGS.dev });
+    expect(settings.persistence()).toBe('persistent');
+    expect(log).not.toHaveBeenCalled();
+    settings.set({ layer: 'on-top' });
+    expect(readJson()).toEqual({ ...fields, layer: 'on-top', dev: DEFAULT_SETTINGS.dev, version: 3 });
+    expect(() => readFileSync(backup())).toThrow();
+  });
+
+  it('v1 → v3 through the chain: v1 fields kept, ai and dev defaulted', () => {
+    writeRaw(JSON.stringify({ version: 1, activeCharacter: 'pixmates.witch', sizePreset: 's', layer: 'desktop' }));
+    const { settings, log } = open();
+    expect(settings.get()).toEqual({
+      ...DEFAULT_SETTINGS,
+      activeCharacter: 'pixmates.witch',
+      sizePreset: 's',
+      layer: 'desktop',
+    });
+    expect(settings.get().dev).toEqual(DEFAULT_SETTINGS.dev);
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it('a dev section in a v2 file is read like a v3 one (a v2 → v3 step adds nothing)', () => {
+    writeRaw(JSON.stringify({ ...v2, dev }));
+    expect(open().settings.get().dev).toEqual(dev);
+  });
+
+  it('round trip of every dev field', () => {
+    open().settings.set({ dev });
+    expect(open().settings.get().dev).toEqual(dev);
+    expect(readJson()).toEqual({ ...DEFAULT_SETTINGS, version: SETTINGS_VERSION, dev });
+  });
+
+  it.each([
+    ['a string toggle', { hooks: 'yes' }, 'dev.hooks'],
+    ['a numeric toggle', { notices: 1 }, 'dev.notices'],
+    ['port 0 (never stored: the bound port is)', { port: 0 }, 'dev.port'],
+    ['a port above 65535', { port: 65_536 }, 'dev.port'],
+    ['a negative port', { port: -1 }, 'dev.port'],
+    ['a fractional port', { port: 8080.5 }, 'dev.port'],
+    ['a string port', { port: '8080' }, 'dev.port'],
+    ['a relative repo path', { repo: { ...dev.repo, path: 'src\\pixmates' } }, 'dev.repo'],
+    ['a UNC repo path', { repo: { ...dev.repo, path: '\\\\server\\share\\repo' } }, 'dev.repo'],
+    ['a device repo path', { repo: { ...dev.repo, path: '\\\\?\\C:\\repo' } }, 'dev.repo'],
+    ['a rooted repo path without a drive', { repo: { ...dev.repo, path: '\\repo' } }, 'dev.repo'],
+    ['a repo path with ..', { repo: { ...dev.repo, path: 'C:\\Users\\..\\Windows' } }, 'dev.repo'],
+    ['a repo path with forward slashes', { repo: { ...dev.repo, path: 'C:/Users/dev/repo' } }, 'dev.repo'],
+    ['a repo path with a trailing separator', { repo: { ...dev.repo, path: 'C:\\Users\\dev\\repo\\' } }, 'dev.repo'],
+    ['a repo path with NUL', { repo: { ...dev.repo, path: 'C:\\repo\0x' } }, 'dev.repo'],
+    ['an overlong repo path', { repo: { ...dev.repo, path: `C:\\${'a'.repeat(1100)}` } }, 'dev.repo'],
+    ['a slug without an owner', { repo: { ...dev.repo, slug: 'pixmates' } }, 'dev.repo'],
+    ['a slug with three parts', { repo: { ...dev.repo, slug: 'a/b/c' } }, 'dev.repo'],
+    ['a slug with a space', { repo: { ...dev.repo, slug: 'octo org/pixmates' } }, 'dev.repo'],
+    ['a slug with an option', { repo: { ...dev.repo, slug: 'octo/x --web' } }, 'dev.repo'],
+    ['a slug of dot segments', { repo: { ...dev.repo, slug: '../..' } }, 'dev.repo'],
+    ['an overlong slug', { repo: { ...dev.repo, slug: `${'o'.repeat(40)}/${'r'.repeat(101)}` } }, 'dev.repo'],
+    // M4-08 security review: GitHub's own name rules, so a slug never reads as an option.
+    ['an owner starting with -', { repo: { ...dev.repo, slug: '-octo/pixmates' } }, 'dev.repo'],
+    ['an owner that is an option', { repo: { ...dev.repo, slug: '--repo=x/pixmates' } }, 'dev.repo'],
+    ['a repo name starting with -', { repo: { ...dev.repo, slug: 'octo/-pixmates' } }, 'dev.repo'],
+    ['an owner with _', { repo: { ...dev.repo, slug: 'octo_org/pixmates' } }, 'dev.repo'],
+    ['an owner with .', { repo: { ...dev.repo, slug: 'octo.org/pixmates' } }, 'dev.repo'],
+    ['an owner of 40 characters', { repo: { ...dev.repo, slug: `${'o'.repeat(40)}/r` } }, 'dev.repo'],
+    ['a repo name of 101 characters', { repo: { ...dev.repo, slug: `o/${'r'.repeat(101)}` } }, 'dev.repo'],
+    ['a repo name ..', { repo: { ...dev.repo, slug: 'octo/..' } }, 'dev.repo'],
+    // M4-08 security review: Win32 path rules after the drive.
+    ['a repo path with an alternate data stream', { repo: { ...dev.repo, path: 'C:\\repo:stream' } }, 'dev.repo'],
+    ['a repo path with <', { repo: { ...dev.repo, path: 'C:\\re<po' } }, 'dev.repo'],
+    ['a repo path with >', { repo: { ...dev.repo, path: 'C:\\re>po' } }, 'dev.repo'],
+    ['a repo path with "', { repo: { ...dev.repo, path: 'C:\\re"po' } }, 'dev.repo'],
+    ['a repo path with |', { repo: { ...dev.repo, path: 'C:\\re|po' } }, 'dev.repo'],
+    ['a repo path with ?', { repo: { ...dev.repo, path: 'C:\\re?po' } }, 'dev.repo'],
+    ['a repo path with *', { repo: { ...dev.repo, path: 'C:\\re*po' } }, 'dev.repo'],
+    ['a repo path with a control character', { repo: { ...dev.repo, path: 'C:\\re\u0001po' } }, 'dev.repo'],
+    ['a repo path with a tab', { repo: { ...dev.repo, path: 'C:\\re\tpo' } }, 'dev.repo'],
+    ['a repo path with U+001F', { repo: { ...dev.repo, path: 'C:\\re\u001fpo' } }, 'dev.repo'],
+    ['a repo path ending in .', { repo: { ...dev.repo, path: 'C:\\Users\\repo.' } }, 'dev.repo'],
+    ['a repo path ending in a space', { repo: { ...dev.repo, path: 'C:\\Users\\repo ' } }, 'dev.repo'],
+    ['a repo path with a segment ending in .', { repo: { ...dev.repo, path: 'C:\\Users.\\repo' } }, 'dev.repo'],
+    ['a repo path with a segment ending in a space', { repo: { ...dev.repo, path: 'C:\\Users \\repo' } }, 'dev.repo'],
+    ['a repo path that is CON', { repo: { ...dev.repo, path: 'C:\\CON' } }, 'dev.repo'],
+    ['a repo path with prn', { repo: { ...dev.repo, path: 'C:\\prn\\repo' } }, 'dev.repo'],
+    ['a repo path with Aux.txt', { repo: { ...dev.repo, path: 'C:\\src\\Aux.txt' } }, 'dev.repo'],
+    ['a repo path with nul.tar.gz', { repo: { ...dev.repo, path: 'C:\\src\\nul.tar.gz' } }, 'dev.repo'],
+    ['a repo path with COM1', { repo: { ...dev.repo, path: 'C:\\COM1\\repo' } }, 'dev.repo'],
+    ['a repo path with com9.log', { repo: { ...dev.repo, path: 'C:\\src\\com9.log' } }, 'dev.repo'],
+    ['a repo path with LPT1', { repo: { ...dev.repo, path: 'C:\\LPT1' } }, 'dev.repo'],
+    ['a repo path with lpt9', { repo: { ...dev.repo, path: 'C:\\src\\lpt9' } }, 'dev.repo'],
+    ['a repo path with COM0', { repo: { ...dev.repo, path: 'C:\\COM0' } }, 'dev.repo'],
+    ['a repo path with COM¹', { repo: { ...dev.repo, path: 'C:\\COM¹' } }, 'dev.repo'],
+    ['a repo path with lpt³.txt', { repo: { ...dev.repo, path: 'C:\\src\\lpt³.txt' } }, 'dev.repo'],
+    ['a repo path with CON .txt', { repo: { ...dev.repo, path: 'C:\\src\\CON .txt' } }, 'dev.repo'],
+    ['a repo with an extra field', { repo: { ...dev.repo, branch: 'main' } }, 'dev.repo'],
+    ['a repo that is a string', { repo: 'C:\\repo' }, 'dev.repo'],
+  ])('%s → only that dev field falls back, named in the log', (_, bad, name) => {
+    writeRaw(JSON.stringify({ version: SETTINGS_VERSION, layer: 'desktop', dev: { ...dev, ...bad } }));
+    const { settings, log } = open();
+    const field = name.slice('dev.'.length) as keyof typeof dev;
+    expect(settings.get()).toEqual({
+      ...DEFAULT_SETTINGS,
+      layer: 'desktop',
+      dev: { ...dev, [field]: DEFAULT_SETTINGS.dev[field] },
+    });
+    expect(log).toHaveBeenCalledOnce();
+    expect(log.mock.calls[0]?.[0]).toContain(`(${name})`);
+    expectClean(log);
+  });
+
+  it.each([
+    ['an owner of 39 characters and a repo name of 100', `${'o'.repeat(39)}/${'r'.repeat(100)}`],
+    ['a hyphenated owner and a repo name of every allowed kind', 'octo-org-1/a.b_c-d'],
+    ['a repo name starting with . or _', 'octo/.github'],
+    ['a one-character owner and repo', 'o/_'],
+  ])('a slug with %s is kept', (_, slug) => {
+    const repo = { path: 'C:\\src\\repo', slug };
+    open().settings.set({ dev: { ...DEFAULT_SETTINGS.dev, repo } });
+    expect(open().settings.get().dev.repo).toEqual(repo);
+  });
+
+  it.each([
+    'C:\\CONSOLE',
+    'C:\\src\\com10',
+    'C:\\src\\nul-ish',
+    'C:\\src\\LPT',
+    'C:\\src\\my.CON',
+    'C:\\src\\.git-free',
+    'C:\\Program Files\\repo',
+    'C:\\src\\репо',
+  ])('%s is a valid repo path', (path) => {
+    const repo = { path, slug: 'octo/root' };
+    open().settings.set({ dev: { ...DEFAULT_SETTINGS.dev, repo } });
+    expect(open().settings.get().dev.repo).toEqual(repo);
+  });
+
+  it('a drive root is a valid repo path', () => {
+    const repo = { path: 'D:\\', slug: 'octo/root' };
+    open().settings.set({ dev: { ...DEFAULT_SETTINGS.dev, repo } });
+    expect(open().settings.get().dev.repo).toEqual(repo);
+  });
+
+  it('a dev that is not an object falls back as a whole', () => {
+    writeRaw(JSON.stringify({ version: SETTINGS_VERSION, layer: 'desktop', dev: [true] }));
+    const { settings, log } = open();
+    expect(settings.get()).toEqual({ ...DEFAULT_SETTINGS, layer: 'desktop' });
+    expect(log.mock.calls[0]?.[0]).toContain('(dev)');
+  });
+
+  it('a bad dev field and a bad ai field fall back alone, each named', () => {
+    writeRaw(JSON.stringify({ version: SETTINGS_VERSION, ai: { preset: 'gpt' }, dev: { ...dev, port: 0 } }));
+    const { settings, log } = open();
+    expect(settings.get()).toEqual({ ...DEFAULT_SETTINGS, dev: { ...dev, port: null } });
+    expect(log).toHaveBeenCalledOnce();
+    expect(log.mock.calls[0]?.[0]).toContain('ai.preset');
+    expect(log.mock.calls[0]?.[0]).toContain('dev.port');
+  });
+
+  it('rejects a dev change outside the schema (a caller bug) and keeps the stored value', () => {
+    const { settings } = open();
+    settings.set({ dev });
+    expect(() => {
+      settings.set({ dev: { ...dev, port: 0 } });
+    }).toThrow();
+    expect(() => {
+      settings.set({ dev: { ...dev, repo: { path: 'repo', slug: 'a/b' } } });
+    }).toThrow();
+    expect(settings.get().dev).toEqual(dev);
+  });
+
+  it('no token field reaches settings.json: one in the dev section is dropped', () => {
+    const TOKEN = 'A'.repeat(43);
+    writeRaw(JSON.stringify({ version: SETTINGS_VERSION, dev: { ...dev, token: TOKEN, devToken: TOKEN } }));
+    const { settings } = open();
+    expect(settings.get().dev).toEqual(dev);
+    settings.set({ layer: 'on-top' });
+    expect(readFileSync(file(), 'utf8')).not.toContain(TOKEN);
   });
 });

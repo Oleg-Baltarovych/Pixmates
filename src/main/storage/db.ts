@@ -4,7 +4,11 @@
 // JSON taint of its turn (D-43); a taint that does not parse as `TaintSource[]` reads as `[external]`, never as clean.
 // Messages older than `HISTORY_KEEP_DAYS` are pruned at open (a conversation left empty goes too; facts and usage
 // stay), in its own transaction after the journal pragmas: a prune that fails is logged (`prune skipped (code)`) and
-// the database stays usable; a clock behind the newest stored message skips it (an untrustworthy `now` judges no age).
+// the database stays usable; a clock behind the newest stored message or handoff skips it (an untrustworthy `now`
+// judges no age). M4 (migration 003, plan M4-12) adds the handoff queue (`handoffs`): only transferred handoffs, never
+// drafts; `takeOldest` hands the oldest ready one over once (one `UPDATE … RETURNING`, in a write transaction), ready
+// rows past `HANDOFF_TTL_MS` are marked `expired` when the queue is read for a write, rows older than
+// `HANDOFF_KEEP_DAYS` go with the history prune at open. Handoff titles and bodies are never logged.
 // Every message is written with its taint: the column's DEFAULT '[]' (migration 002, committed) is never relied on.
 // Values are stored exactly as the core emits them: mood and affinity unrounded, `updated_at` = the core's stamp of
 // the last gain, never the time of the write (mood drift is computed from it, `core/mood.ts`).
@@ -29,6 +33,13 @@ import { DatabaseSync } from 'node:sqlite';
 import type { StatementSync } from 'node:sqlite';
 import { z } from 'zod';
 import { HISTORY_KEEP_DAYS, HISTORY_ROWS_MAX, MEMORY_FACTS, SAY_MAX, USER_MESSAGE_MAX } from '../../content/ai.ts';
+import {
+  HANDOFF_BODY_MAX,
+  HANDOFF_KEEP_DAYS,
+  HANDOFF_QUEUE_MAX,
+  HANDOFF_TITLE_MAX,
+  HANDOFF_TTL_MS,
+} from '../../content/dev.ts';
 import { MOOD_RANGE } from '../../content/mood.ts';
 import { PRESET_IDS, type PresetId } from '../../content/providers.ts';
 import type { TokenUsage } from '../../shared/cost.ts';
@@ -42,7 +53,7 @@ import { MIGRATIONS } from './migrations/index.ts';
 import type { StoragePersistence } from './persistence.ts';
 
 /** `PRAGMA user_version` after the last migration; bump with a new migration and fixture (/db-migration). */
-export const DB_VERSION = 2;
+export const DB_VERSION = 3;
 export const DB_FILE = 'pixmates.db';
 /** The one backup slot: the last corrupt file, copied (overwriting the slot) before it is replaced. */
 export const DB_BACKUP_FILE = `${DB_FILE}.bak`;
@@ -56,8 +67,8 @@ const BUSY_TIMEOUT_MS = 1_000;
  * `BOUNDED_CHECK_TABLES` are checked: their size does not grow with the history.
  */
 export const QUICK_CHECK_FULL_MAX_BYTES = 8 * 1024 * 1024;
-/** Tables checked above the bound (those present): mood, conversations, facts, usage — never `messages`. */
-const BOUNDED_CHECK_TABLES = ['character_state', 'conversations', 'memory_facts', 'usage_daily'] as const;
+/** Tables checked above the bound (those present): mood, conversations, facts, usage, handoffs — never `messages`. */
+const BOUNDED_CHECK_TABLES = ['character_state', 'conversations', 'memory_facts', 'usage_daily', 'handoffs'] as const;
 const DAY_MS = 86_400_000;
 /** What an unreadable `messages.taint` reads as (D-43): treated as untrusted, never clean. */
 const UNREADABLE_TAINT: readonly TaintSource[] = [{ kind: 'external' }];
@@ -155,6 +166,8 @@ export interface Db {
    * outside the schema or after `close`.
    */
   loadUsage(fromDay: number, toDay: number): readonly UsageRow[] | undefined;
+  /** The handoff queue (SPEC §7): what «Передати» stores, `get_handoff` takes and settings lists or withdraws. */
+  readonly handoffs: HandoffStore;
   /** `unavailable`: the file could not be opened or migrated, or a failed write could not be rolled back (final). */
   persistence(): StoragePersistence;
   /** Closes the file (checkpoints the WAL). Idempotent; call on quit after the last flush. */
@@ -179,13 +192,13 @@ export interface UsageStep {
   readonly costMicroUsd: number;
 }
 
-/** A `usage_daily` row: the sums of one day × preset × model. */
 /** `measuredReplies`: how many model replies, and their tokens. */
 export interface MeasuredReplies {
   readonly replies: number;
   readonly tokens: number;
 }
 
+/** A `usage_daily` row: the sums of one day × preset × model. */
 export interface UsageRow {
   readonly day: number;
   readonly provider: PresetId;
@@ -248,6 +261,63 @@ export type UpdateFactResult =
 export interface FactGuard {
   readonly source: FactSource;
   readonly createdAt: number;
+}
+
+/**
+ * The handoff queue (migration 003). Every call throws on an argument outside the schema (a caller bug) or after
+ * `close`; titles and bodies are never logged.
+ */
+export interface HandoffStore {
+  /**
+   * Stores a transferred handoff as `ready` at `now` (the user's own text, ≤ `HANDOFF_TITLE_MAX` / `HANDOFF_BODY_MAX`,
+   * both non-empty). Ready rows past `HANDOFF_TTL_MS` are marked `expired` first; `queue-full`: `HANDOFF_QUEUE_MAX`
+   * ready rows wait already (a refusal, never an eviction); `not-stored`: read-only, unavailable or a failed write.
+   */
+  insertReady(handoff: NewHandoff, now: number): InsertHandoffResult;
+  /**
+   * The oldest ready handoff created after `now − HANDOFF_TTL_MS` (ties by id), marked `taken` at `now` in the same
+   * statement, so two callers never get the same row; ready rows past the TTL are marked `expired` first. Null when
+   * none is ready, or nothing can be written (read-only, unavailable, a failed write).
+   */
+  takeOldest(now: number): TakenHandoff | null;
+  /** The user withdraws a ready handoff; true when it was ready and is now `withdrawn`. */
+  withdraw(id: number): boolean;
+  /**
+   * Up to `HANDOFF_QUEUE_MAX` rows for the settings list, without bodies: ready rows first (all of them fit), then the
+   * newest others, each newest first. A ready row past the TTL reads as `expired` (nothing is written). Empty when the
+   * table cannot be read; a row outside the schema is skipped and logged once per call.
+   */
+  listForSettings(now: number): readonly HandoffListItem[];
+}
+
+export type HandoffStatus = 'ready' | 'taken' | 'withdrawn' | 'expired';
+
+export interface NewHandoff {
+  readonly title: string;
+  readonly body: string;
+  /** Drafted after external data entered the conversation (SPEC §7 `drafted_after_external_data`). */
+  readonly tainted: boolean;
+}
+
+export type InsertHandoffResult =
+  { readonly ok: true; readonly id: number } | { readonly ok: false; readonly code: 'queue-full' | 'not-stored' };
+
+/** What `get_handoff` hands over (companion `HandoffTake`) and its row id (the chat's card, `chat:handoff taken`). */
+export interface TakenHandoff {
+  readonly id: number;
+  readonly title: string;
+  readonly body: string;
+  /** Epoch ms. */
+  readonly createdAt: number;
+  readonly tainted: boolean;
+}
+
+export interface HandoffListItem {
+  readonly id: number;
+  readonly title: string;
+  readonly createdAt: number;
+  readonly tainted: boolean;
+  readonly status: HandoffStatus;
 }
 
 /** A fact's text compared for duplicates: trimmed, case-folded (locale-free), whitespace runs → one space. */
@@ -340,6 +410,26 @@ const usageRowSchema = z.object({
   cacheWrite: sum,
   output: sum,
   costMicroUsd: sum,
+});
+
+const handoffTitle = z.string().min(1).max(HANDOFF_TITLE_MAX);
+const handoffBody = z.string().min(1).max(HANDOFF_BODY_MAX);
+const newHandoffSchema = z.object({ title: handoffTitle, body: handoffBody, tainted: z.boolean() }).strict();
+/** `tainted` as stored: INTEGER 0 / 1 (CHECK). */
+const storedFlag = z.union([z.literal(0), z.literal(1)]).transform((flag) => flag === 1);
+const takenRowSchema = z.object({
+  id: rowId,
+  title: handoffTitle,
+  body: handoffBody,
+  createdAt: stamp,
+  tainted: storedFlag,
+});
+const handoffListRowSchema = z.object({
+  id: rowId,
+  title: handoffTitle,
+  createdAt: stamp,
+  tainted: storedFlag,
+  status: z.enum(['ready', 'taken', 'withdrawn', 'expired']),
 });
 
 /** `messages.taint` as stored → `TaintSource[]`; undefined when it is not JSON of that shape. */
@@ -741,6 +831,96 @@ export function openDb({ dir, log, now }: DbOptions): Db {
       if (seen.invalidRow) report('has an invalid usage_daily row: skipped');
       return usage;
     },
+    handoffs: {
+      insertReady(handoff, now) {
+        if (closed) throw new Error('[db] insertReady after close');
+        const parsed = newHandoffSchema.safeParse(handoff);
+        const at = stamp.safeParse(now);
+        if (!parsed.success || !at.success) throw new TypeError('[db] a handoff outside the schema');
+        const h = parsed.data;
+        const result = write((writer): InsertHandoffResult => {
+          expireHandoffs(writer, at.data);
+          const ready = writer.prepare("SELECT count(*) AS n FROM handoffs WHERE status = 'ready'").get()?.['n'];
+          if (typeof ready !== 'number' || ready >= HANDOFF_QUEUE_MAX) return { ok: false, code: 'queue-full' };
+          const id = rowId.parse(
+            writer
+              .prepare(
+                `INSERT INTO handoffs (title, body, status, created_at, taken_at, tainted)
+                 VALUES (?, ?, 'ready', ?, NULL, ?) RETURNING id`,
+              )
+              .get(h.title, h.body, at.data, h.tainted ? 1 : 0)?.['id'],
+          );
+          return { ok: true, id };
+        });
+        return result ?? { ok: false, code: 'not-stored' };
+      },
+      takeOldest(now) {
+        if (closed) throw new Error('[db] takeOldest after close');
+        const at = stamp.safeParse(now);
+        if (!at.success) throw new TypeError('[db] a handoff take outside the schema');
+        const row = write((writer) => {
+          expireHandoffs(writer, at.data);
+          // One statement picks and marks the row: a second caller (another connection) sees it taken.
+          return writer
+            .prepare(
+              `UPDATE handoffs SET status = 'taken', taken_at = ?
+               WHERE status = 'ready' AND id = (
+                 SELECT id FROM handoffs WHERE status = 'ready' AND created_at > ?
+                 ORDER BY created_at, id LIMIT 1
+               )
+               RETURNING id, title, body, created_at AS createdAt, tainted`,
+            )
+            .get(at.data, at.data - HANDOFF_TTL_MS);
+        });
+        if (row === undefined) return null;
+        const parsed = takenRowSchema.safeParse(row);
+        if (parsed.success) return parsed.data;
+        report('has an invalid handoffs row: marked taken, not handed over');
+        return null;
+      },
+      withdraw(id) {
+        if (closed) throw new Error('[db] withdraw after close');
+        const parsedId = rowId.safeParse(id);
+        if (!parsedId.success) throw new TypeError('[db] a handoff id outside the schema');
+        const changed = write(
+          (writer) =>
+            writer
+              .prepare("UPDATE handoffs SET status = 'withdrawn' WHERE id = ? AND status = 'ready'")
+              .run(parsedId.data).changes,
+        );
+        return changed !== undefined && Number(changed) > 0;
+      },
+      listForSettings(now) {
+        if (closed) throw new Error('[db] listForSettings after close');
+        const at = stamp.safeParse(now);
+        if (!at.success) throw new TypeError('[db] a handoff list outside the schema');
+        if (db === undefined) return [];
+        let rows: unknown[];
+        try {
+          rows = db
+            .prepare(
+              `SELECT * FROM (
+                 SELECT id, title, created_at AS createdAt, tainted,
+                        CASE WHEN status = 'ready' AND created_at <= ? THEN 'expired' ELSE status END AS status
+                 FROM handoffs
+               ) ORDER BY status = 'ready' DESC, createdAt DESC, id DESC LIMIT ?`,
+            )
+            .all(at.data - HANDOFF_TTL_MS, HANDOFF_QUEUE_MAX);
+        } catch (error) {
+          report(`handoffs not read (${errorCode(error)})`);
+          return [];
+        }
+        const seen = { invalidRow: false };
+        const items = rows.flatMap((row): HandoffListItem[] => {
+          const parsed = handoffListRowSchema.safeParse(row);
+          if (parsed.success) return [parsed.data];
+          seen.invalidRow = true;
+          return [];
+        });
+        if (seen.invalidRow) report('has an invalid handoffs row: skipped');
+        return items;
+      },
+    },
     close() {
       closed = true;
       upsert = undefined;
@@ -852,9 +1032,15 @@ function checkSmallTables(db: DatabaseSync): boolean {
  */
 function pruneOrSkip(db: DatabaseSync, now: number, report: Report): void {
   try {
-    const newest = db.prepare('SELECT max(created_at) AS newest FROM messages').get()?.['newest'];
+    const newest = db
+      .prepare(
+        `SELECT max(newest) AS newest FROM (
+           SELECT max(created_at) AS newest FROM messages UNION ALL SELECT max(created_at) FROM handoffs
+         )`,
+      )
+      .get()?.['newest'];
     if (typeof newest === 'number' && newest > now) {
-      report('prune skipped (the clock is behind the newest message)');
+      report('prune skipped (the clock is behind the newest stored row)');
       return;
     }
     transaction(db, () => {
@@ -869,7 +1055,8 @@ function pruneOrSkip(db: DatabaseSync, now: number, report: Report): void {
 
 /**
  * Deletes messages created more than `HISTORY_KEEP_DAYS` before `now`, then conversations left without messages that
- * started before that cutoff (their facts keep the text, `conversation_id` → NULL). Facts and usage are never pruned.
+ * started before that cutoff (their facts keep the text, `conversation_id` → NULL), then handoffs (any status) created
+ * more than `HANDOFF_KEEP_DAYS` before `now`. Facts and usage are never pruned.
  */
 function prune(db: DatabaseSync, now: number): void {
   const cutoff = now - HISTORY_KEEP_DAYS * DAY_MS;
@@ -878,6 +1065,14 @@ function prune(db: DatabaseSync, now: number): void {
     `DELETE FROM conversations WHERE started_at < ?
      AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.conversation_id = conversations.id)`,
   ).run(cutoff);
+  db.prepare('DELETE FROM handoffs WHERE created_at < ?').run(now - HANDOFF_KEEP_DAYS * DAY_MS);
+}
+
+/** Marks ready handoffs created `HANDOFF_TTL_MS` or more before `now` as `expired` (inside a write transaction). */
+function expireHandoffs(db: DatabaseSync, now: number): void {
+  db.prepare("UPDATE handoffs SET status = 'expired' WHERE status = 'ready' AND created_at <= ?").run(
+    now - HANDOFF_TTL_MS,
+  );
 }
 
 function openFile(path: string, readOnly: boolean): DatabaseSync {

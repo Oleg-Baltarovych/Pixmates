@@ -7,6 +7,7 @@ import { AI_ACTIONS, CHAT_BODY } from '../../../src/content/ai-actions.ts';
 import type { ChatPhase, CoreState, World } from '../../../src/core/types.ts';
 import {
   CHAT_TURN,
+  DEV_SCENARIO_REACTIONS,
   scenarioPhaseOf,
   scenarioArg,
   scenarioIndex,
@@ -241,6 +242,42 @@ describe('scenarioProblems (chat)', () => {
       `expected talking ${CHAT_TURN.emotion} → talking ${CHAT_BODY.talking} → acting ${AI_ACTIONS[CHAT_TURN.action].anim} → listening ${CHAT_BODY.attending} after listening ${CHAT_BODY.attending} → thinking ${CHAT_BODY.thinking}`,
     ]);
     expect(scenarioProblems('chat', [phaseOf('idle', 0)])).toEqual([expect.stringMatching(/^expected listening /)]);
+  });
+});
+
+describe('scenarioPhaseOf (react)', () => {
+  it('keeps the reaction row and the anim, so each dev reaction reads apart (M4-22)', () => {
+    const state: CoreState = {
+      ...core(),
+      behavior: {
+        kind: 'react',
+        reaction: 'agent.needs-you',
+        anim: 'worried',
+        resume: { kind: 'idle', anim: 'idle_a' },
+        restUntil: null,
+        since: 10,
+        until: 3_010,
+      },
+    };
+    expect(scenarioPhaseOf(state)).toMatchObject({ kind: 'react', reaction: 'agent.needs-you', anim: 'worried' });
+  });
+});
+
+describe('scenarioProblems (dev)', () => {
+  const react = (at: number, reaction: string): Phase => phase('react', at, at + 2_000, { reaction });
+
+  it('passes each hook and CI reaction in order, other phases between them', () => {
+    const timeline = DEV_SCENARIO_REACTIONS.flatMap((key, i) => [
+      react(i * 3_000, key),
+      phase('idle', i * 3_000 + 2_000, null),
+    ]);
+    expect(scenarioArg('dev')).toEqual({ kind: 'scenario', scenario: 'dev' });
+    expect(scenarioProblems('dev', timeline)).toEqual([]);
+  });
+
+  it('names the reaction the core never showed', () => {
+    const timeline = DEV_SCENARIO_REACTIONS.filter((key) => key !== 'ci.red').map((key, i) => react(i * 3_000, key));
+    expect(scenarioProblems('dev', timeline)).toEqual([expect.stringMatching(/^expected react ci\.red after /)]);
   });
 });
 

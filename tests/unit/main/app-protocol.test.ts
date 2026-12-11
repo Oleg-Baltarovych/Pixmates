@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
+import { makeTempDir } from '../../fixtures/temp-dirs.ts';
 import { describe, expect, it, type TestContext } from 'vitest';
 import {
   FX_FILE_MAX_BYTES,
@@ -100,7 +100,7 @@ type Handler = (r: Request) => Promise<Response>;
 
 /** A temp layout: renderer/, characters/, fx/ (the real atlas name) and outside/ (what nothing may serve). */
 function layout() {
-  const base = mkdtempSync(join(tmpdir(), 'pixmates-protocol-'));
+  const base = makeTempDir('protocol');
   const dirs = {
     renderer: join(base, 'renderer'),
     characters: join(base, 'characters'),

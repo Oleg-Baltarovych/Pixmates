@@ -66,9 +66,11 @@ function fakeIpcMain() {
 function fakeSafeStorage(): SafeStorageLike & { available: boolean } {
   const fake = {
     available: true,
-    isEncryptionAvailable: () => fake.available,
-    encryptString: (plain: string) => Buffer.from(Buffer.from(plain, 'utf8').map((b) => b ^ 0x5a)),
-    decryptString: (blob: Buffer) => Buffer.from(blob.map((b) => b ^ 0x5a)).toString('utf8'),
+    isAsyncEncryptionAvailable: () => Promise.resolve(fake.available),
+    encryptStringAsync: (plain: string) =>
+      Promise.resolve(Buffer.from(Buffer.from(plain, 'utf8').map((b) => b ^ 0x5a))),
+    decryptStringAsync: (blob: Buffer) =>
+      Promise.resolve({ shouldReEncrypt: false, result: Buffer.from(blob.map((b) => b ^ 0x5a)).toString('utf8') }),
   };
   return fake;
 }
@@ -146,10 +148,17 @@ let secrets: SecretsStore;
 let safe: ReturnType<typeof fakeSafeStorage>;
 let ms: number;
 
-beforeEach(() => {
+/** A store over `dir`, availability known (`ready`). */
+const openReady = async (): Promise<SecretsStore> => {
+  const store = openSecrets({ dir, log: () => undefined, safeStorage: safe });
+  await store.ready;
+  return store;
+};
+
+beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'pixmates-ai-ipc-'));
   safe = fakeSafeStorage();
-  secrets = openSecrets({ dir, log: () => undefined, safeStorage: safe });
+  secrets = await openReady();
   ms = 0;
 });
 
@@ -163,6 +172,8 @@ const CHAT_STATE: ResponseOf<'chat:get-state'> = {
   nameKey: 'character.maid.name',
   side: 'left',
   opaque: false,
+  ciFailure: false,
+  mode: 'chat',
   history: [],
 };
 
@@ -207,6 +218,10 @@ function rig(
       openSettings: (section) => {
         settingsOpened.push(section);
       },
+      transferHandoff: () => ({ ok: false, code: 'disabled' }),
+      cancelHandoff: () => undefined,
+      noticeHold: () => undefined,
+      noticeSize: () => undefined,
       ...chat,
     },
     () => ms,
@@ -235,6 +250,7 @@ const SETTINGS_SAMPLES: Record<string, unknown> = {
   [CHANNEL.aiResetKeys]: {},
 };
 
+const DRAFT = '0b6f3c1e-2a4d-4c8e-9f10-7d2b5a6c8e91';
 const CHAT_SAMPLES: Record<string, unknown> = {
   [CHANNEL.chatSend]: { requestId: 'r1', text: 'hi' },
   [CHANNEL.chatChip]: { requestId: 'r1', chip: 'slow' },
@@ -247,6 +263,8 @@ const CHAT_SAMPLES: Record<string, unknown> = {
   [CHANNEL.chatGetState]: {},
   [CHANNEL.chatOpenSettings]: {},
   [CHANNEL.openLink]: { url: 'https://ollama.com/' },
+  [CHANNEL.chatHandoffTransfer]: { draftId: DRAFT, title: 'Fix the date test', body: 'Pin the clock.' },
+  [CHANNEL.chatHandoffCancel]: { draftId: DRAFT },
 };
 
 describe('registration', () => {
@@ -257,7 +275,8 @@ describe('registration', () => {
         ([, def]) => def.kind !== 'event' && def.windows.some((w: WindowRole) => w === 'chat' || w === 'settings'),
       )
       .map(([name]) => name)
-      .filter((name) => name !== CHANNEL.ping);
+      // The settings' dev companion channels have their own module (`companion-settings-ipc.test.ts`, M4-16).
+      .filter((name) => name !== CHANNEL.ping && !name.startsWith('dev:') && !name.startsWith('handoff:'));
     expect([...handlers.keys()].sort()).toEqual(expected.sort());
   });
 });
@@ -355,7 +374,7 @@ describe('keys never leave main [security]', () => {
       ok: true,
       data: { ok: true },
     });
-    expect(secrets.getKey('opus')).toEqual({ kind: 'key', key: KEY });
+    expect(await secrets.getKey('opus')).toEqual({ kind: 'key', key: KEY });
   });
 
   it('the custom key is bound to the endpoint the user sees: refused unless it is still the stored one', async () => {
@@ -406,9 +425,11 @@ describe('keys never leave main [security]', () => {
   });
 
   it('ai:get reports the secrets state and saved flags, and ai:clear-key clears', async () => {
-    const { call } = rig();
-    await call(CHANNEL.aiSetKey, { preset: 'opus', key: KEY });
+    await rig().call(CHANNEL.aiSetKey, { preset: 'opus', key: KEY });
+    // Availability is read at open (and before each encrypt / decrypt): the next launch sees it gone.
     safe.available = false;
+    secrets = await openReady();
+    const { call } = rig();
     expect(await call(CHANNEL.aiGet, {})).toMatchObject({
       ok: true,
       data: { secrets: 'no-secrets', keySaved: { haiku: true, opus: true, 'openai-compatible': false } },
@@ -421,7 +442,7 @@ describe('keys never leave main [security]', () => {
 describe('ai:reset-keys (M2-23: «Reset keys» for a keys file this version cannot use)', () => {
   it('a locked file shows as keysLocked; reset moves it aside, tells the chat, and keys save again', async () => {
     writeFileSync(join(dir, 'secrets.json'), '{ not json');
-    secrets = openSecrets({ dir, log: () => undefined, safeStorage: safe });
+    secrets = await openReady();
     const changed = vi.fn();
     const { call } = rig({ changed });
     expect(await call(CHANNEL.aiGet, {})).toMatchObject({ ok: true, data: { keysLocked: true } });
@@ -439,7 +460,7 @@ describe('ai:reset-keys (M2-23: «Reset keys» for a keys file this version cann
   it('a file that cannot be moved → write-failed, the chat is not told', async () => {
     mkdirSync(join(dir, 'secrets.json'));
     mkdirSync(join(dir, 'secrets.json.bak', 'inner'), { recursive: true });
-    secrets = openSecrets({ dir, log: () => undefined, safeStorage: safe });
+    secrets = await openReady();
     const changed = vi.fn();
     expect(await rig({ changed }).call(CHANNEL.aiResetKeys, {})).toEqual({
       ok: true,
@@ -449,7 +470,7 @@ describe('ai:reset-keys (M2-23: «Reset keys» for a keys file this version cann
   });
 
   it('is a settings write: refused from the chat window, under SETTINGS_WRITE_RATE', async () => {
-    secrets.setKey('haiku', KEY);
+    await secrets.setKey('haiku', KEY);
     const { call } = rig();
     expect(await call(CHANNEL.aiResetKeys, {}, 'chat')).toEqual({ ok: false, code: 'forbidden' });
     expect(secrets.hasKey('haiku')).toBe(true);
@@ -594,6 +615,7 @@ describe('ai:test (main preconditions, then the worker probe)', () => {
 
   it('unreadable keys → no-secrets; Ollama needs no key and goes to the probe', async () => {
     safe.available = false;
+    secrets = await openReady();
     expect(await rig({}, fakeSettings({ preset: 'opus' })).call(CHANNEL.aiTest, {})).toEqual({
       ok: true,
       data: { ok: false, code: 'no-secrets' },
@@ -692,12 +714,83 @@ describe('rate limits', () => {
   });
 
   it('chat:privacy-ack is gated by CHAT_ACTION_RATE (shared with copy / undo)', () => {
-    const acks: string[] = [];
-    const { call } = rig({}, fakeSettings(), fakeDb(), { ackPrivacy: (d) => acks.push(d) });
+    const acks: [string, boolean][] = [];
+    const { call } = rig({}, fakeSettings(), fakeDb(), { ackPrivacy: (d, dev) => acks.push([d, dev]) });
     for (let i = 0; i <= CHAT_ACTION_RATE.burst; i++) {
-      call(CHANNEL.chatPrivacyAck, { destination: 'https://api.anthropic.com' }, 'chat');
+      call(CHANNEL.chatPrivacyAck, { destination: 'https://api.anthropic.com', dev: true }, 'chat');
     }
     expect(acks).toHaveLength(CHAT_ACTION_RATE.burst);
+    expect(acks[0]).toEqual(['https://api.anthropic.com', true]);
+  });
+
+  it('chat:handoff-transfer / -cancel (M4-16): the parsed draft reaches the handler; one CHAT_ACTION_RATE budget', async () => {
+    const seen: unknown[] = [];
+    const { call } = rig({}, fakeSettings(), fakeDb(), {
+      transferHandoff: (request) => {
+        seen.push(request);
+        return { ok: true, handoffId: 3 };
+      },
+      cancelHandoff: (draftId) => seen.push(draftId),
+    });
+    expect(await call(CHANNEL.chatHandoffTransfer, { draftId: DRAFT, title: 'T', body: 'B' }, 'chat')).toEqual({
+      ok: true,
+      data: { ok: true, handoffId: 3 },
+    });
+    call(CHANNEL.chatHandoffCancel, { draftId: DRAFT }, 'chat');
+    expect(seen).toEqual([{ draftId: DRAFT, title: 'T', body: 'B' }, DRAFT]);
+    // Malformed: not a uuid, an extra field, an oversize body (raw cap = 2 × HANDOFF_BODY_MAX).
+    for (const bad of [
+      { draftId: 'd1', title: 'T', body: 'B' },
+      { draftId: DRAFT, title: 'T', body: 'B', tainted: false },
+      { draftId: DRAFT, title: 'T', body: 'x'.repeat(8_001) },
+    ]) {
+      expect(await call(CHANNEL.chatHandoffTransfer, bad, 'chat')).toEqual({ ok: false, code: 'invalid' });
+    }
+    for (let i = 0; i < CHAT_ACTION_RATE.burst; i++) call(CHANNEL.chatHandoffCancel, { draftId: DRAFT }, 'chat');
+    expect(await call(CHANNEL.chatHandoffTransfer, { draftId: DRAFT, title: 'T', body: 'B' }, 'chat')).toEqual({
+      ok: false,
+      code: 'rate-limited',
+    });
+  });
+
+  it('chat:notice-hold (M4-17): chat window only, strict, its own CHAT_CONTROL_RATE budget (never the close)', () => {
+    const held: boolean[] = [];
+    let closed = 0;
+    const { call } = rig({}, fakeSettings(), fakeDb(), {
+      noticeHold: (value) => held.push(value),
+      close: () => {
+        closed++;
+      },
+    });
+    call(CHANNEL.chatNoticeHold, { held: true }, 'chat');
+    call(CHANNEL.chatNoticeHold, { held: true }, 'settings');
+    call(CHANNEL.chatNoticeHold, { held: 'yes' }, 'chat');
+    call(CHANNEL.chatNoticeHold, { held: false, extra: 1 }, 'chat');
+    expect(held).toEqual([true]);
+    for (let i = 0; i < CHAT_CONTROL_RATE.burst + 5; i++) call(CHANNEL.chatNoticeHold, { held: i % 2 === 0 }, 'chat');
+    expect(held).toHaveLength(CHAT_CONTROL_RATE.burst);
+    call(CHANNEL.chatClose, {}, 'chat');
+    expect(closed).toBe(1);
+  });
+
+  it('chat:notice-size (M4-24): chat window only, strict, a positive whole bounded height, its own budget', () => {
+    const sizes: number[] = [];
+    const held: boolean[] = [];
+    const { call } = rig({}, fakeSettings(), fakeDb(), {
+      noticeSize: (value) => sizes.push(value),
+      noticeHold: (value) => held.push(value),
+    });
+    call(CHANNEL.chatNoticeSize, { heightDip: 140 }, 'chat');
+    call(CHANNEL.chatNoticeSize, { heightDip: 140 }, 'settings');
+    call(CHANNEL.chatNoticeSize, { heightDip: 0 }, 'chat');
+    call(CHANNEL.chatNoticeSize, { heightDip: 12.5 }, 'chat');
+    call(CHANNEL.chatNoticeSize, { heightDip: 100_000 }, 'chat');
+    call(CHANNEL.chatNoticeSize, { heightDip: 140, extra: 1 }, 'chat');
+    expect(sizes).toEqual([140]);
+    for (let i = 0; i < CHAT_CONTROL_RATE.burst + 5; i++) call(CHANNEL.chatNoticeSize, { heightDip: 100 + i }, 'chat');
+    expect(sizes).toHaveLength(CHAT_CONTROL_RATE.burst);
+    call(CHANNEL.chatNoticeHold, { held: true }, 'chat');
+    expect(held).toEqual([true]);
   });
 
   it('app:open-link: one channel for chat and settings, one rate budget, the handler gets the parsed url', () => {

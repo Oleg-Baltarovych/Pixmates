@@ -56,6 +56,24 @@ export type AiLineKey = `line.${LineCharacter}.${AiLineMoment}`;
 /** The i18n key of a character's line for a moment. */
 export const aiLineKey = (id: LineCharacter, moment: AiLineMoment): AiLineKey => `line.${id}.${moment}`;
 
+/**
+ * The dev-companion moments (SPEC §7, M4-20), also `line.<id>.<moment>`; kept apart from {@link AI_LINE_MOMENTS}
+ * because main fills them from notices and the `explain-ci` template, not from a chat turn:
+ * - `ciRed`: the watched branch's CI run failed (no job name known);
+ * - `ciRedNamed`: the same with the failed job; the only line with a placeholder, `{{job}}` (untrusted text, shown as plain text);
+ * - `ciNone`: «why is CI red?» asked, but no failure is known;
+ * - `ciGreen`: CI is green again after a red run;
+ * - `handoffTaken`: Claude Code took a task handed off from chat;
+ * - `helpers`: Claude Code started helper agents.
+ */
+export const DEV_LINE_MOMENTS = ['ciRed', 'ciRedNamed', 'ciNone', 'ciGreen', 'handoffTaken', 'helpers'] as const;
+export type DevLineKeyMoment = (typeof DEV_LINE_MOMENTS)[number];
+
+export type DevLineKey = `line.${LineCharacter}.${DevLineKeyMoment}`;
+
+/** The i18n key of a character's dev line for a moment. */
+export const devLineKey = (id: LineCharacter, moment: DevLineKeyMoment): DevLineKey => `line.${id}.${moment}`;
+
 /** A character's persona (assembled into the system prompt by `main/ai/prompt.ts`, M2-15). */
 export interface Persona {
   /**

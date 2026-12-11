@@ -15,13 +15,13 @@
 // Shared must not import core values: the taint schema mirrors `core/tools/policy.ts` `TaintSource` (checked by type).
 import { z } from 'zod';
 import { CHAT_EMOTIONS } from '../content/ai-actions.ts';
-import { BUILTIN_TOOLS, SAY_MAX, TURN_FAILURES, type BuiltinToolId } from '../content/ai.ts';
+import { SAY_MAX, TURN_FAILURES, TURN_TOOLS, type TurnToolId } from '../content/ai.ts';
 import { PRESET_IDS, PROVIDER_PRESETS, type PresetId } from '../content/providers.ts';
 import type { TaintSource } from '../core/tools/policy.ts';
 import type { TokenUsage } from './cost.ts';
 import { AI_WORKER_LIMITS as LIMITS } from './limits.ts';
 import { safeReplySchema } from './reply.ts';
-import { BUILTIN_TOOL_ARGS } from './tools.ts';
+import { TURN_TOOL_ARGS } from './tools.ts';
 
 const ms = z.number().min(0).max(LIMITS.msMax);
 
@@ -159,8 +159,8 @@ export const destinationSchema = baseUrlSchema.refine((value) => destinationOf(v
   message: 'not an origin as destinationOf gives it',
 });
 
-/** One tool's `tool-call` message: its name and its own args schema (`BUILTIN_TOOL_ARGS`). */
-const toolCall = <T extends BuiltinToolId>(name: T) =>
+/** One tool's `tool-call` message: its name and its own args schema (`TURN_TOOL_ARGS`). */
+const toolCall = <T extends TurnToolId>(name: T) =>
   z
     .object({
       type: z.literal('tool-call'),
@@ -168,7 +168,7 @@ const toolCall = <T extends BuiltinToolId>(name: T) =>
       callId: id,
       step,
       name: z.literal(name),
-      args: BUILTIN_TOOL_ARGS[name],
+      args: TURN_TOOL_ARGS[name],
     })
     .strict();
 
@@ -190,8 +190,9 @@ const workerToMain = z.discriminatedUnion('type', [
   /** The next piece of `say`. */
   z.object({ type: z.literal('delta'), id, text: z.string().min(1).max(SAY_MAX) }).strict(),
   /**
-   * A built-in tool call to run in main; main answers with `tool-result{callId}`. `args` must match the tool's own
-   * schema (`BUILTIN_TOOL_ARGS`, strict and bounded); main parses them again before running the tool.
+   * A tool call to run in main (an M2 built-in or a dev tool, M4-15); main answers with `tool-result{callId}`. `args`
+   * must match the tool's own schema (`TURN_TOOL_ARGS`, strict and bounded); main parses them again before running
+   * the tool.
    */
   z.discriminatedUnion('name', [
     toolCall('get_system_summary'),
@@ -199,6 +200,9 @@ const workerToMain = z.discriminatedUnion('type', [
     toolCall('get_disk_usage'),
     toolCall('get_network_status'),
     toolCall('remember_fact'),
+    toolCall('get_dev_status'),
+    toolCall('get_ci_failure'),
+    toolCall('draft_handoff'),
   ]),
   /** One step's tokens (main counts the budget and the cost from these). */
   z.object({ type: z.literal('usage'), id, step, usage }).strict(),
@@ -254,10 +258,10 @@ const turn = z
       .min(1)
       .max(LIMITS.messagesMax)
       .refine((messages) => messages.at(-1)?.role === 'user', { message: 'the last message is the user’s' }),
-    /** Built-in tools offered at step 0 (`planTurn` `toolsAfter(taint)`); the worker narrows them per step. */
+    /** Tools offered at step 0 (`planTurn` `tools`: built-ins + the dev tools on); the worker narrows them per step. */
     tools: z
-      .array(z.enum(BUILTIN_TOOLS))
-      .max(BUILTIN_TOOLS.length)
+      .array(z.enum(TURN_TOOLS))
+      .max(TURN_TOOLS.length)
       .refine((tools) => new Set(tools).size === tools.length, { message: 'duplicate tool' }),
     /** The policy taint at turn start (`planTurn`); `prepareStep` adds `taintAfterStep` of completed steps (M2-16). */
     taint: z.array(taintSourceSchema).max(LIMITS.taintMax),
@@ -329,3 +333,21 @@ export function parseWorkerToMain(raw: unknown): WorkerToMain | undefined {
 export function parseMainToWorker(raw: unknown): MainToWorker | undefined {
   return parseOrUndefined(mainToWorker, raw);
 }
+
+/**
+ * What the disclosure text the user acknowledged named (M4-15 ai review), stored beside the destination
+ * (`settings.json` `ai.disclosureSet`): `v2` = messages, history, memory facts and the copied text
+ * (`chat.disclosure.body`); `v2-dev` = that plus the dev companion's data (`chat.disclosure.dev`: CI log tail,
+ * workflow / job / step names, branch, dirty count, the last Claude Code event kind), shown while any dev feature
+ * (hooks, MCP, CI) is on. A change of either text adds new ids here and drops the old ones: an older ack then fails the
+ * settings schema, reads as null and the disclosure is asked again.
+ */
+export const DISCLOSURE_SETS = ['v2', 'v2-dev'] as const;
+export type DisclosureSet = (typeof DISCLOSURE_SETS)[number];
+
+/** The set a disclosure names now: with the dev line while any dev feature is on. */
+export const disclosureSetOf = (devOn: boolean): DisclosureSet => (devOn ? 'v2-dev' : 'v2');
+
+/** Does an acknowledged set cover the one needed now (the dev set covers the plain one)? */
+export const disclosureCovers = (acked: DisclosureSet | null, needed: DisclosureSet): boolean =>
+  acked === needed || acked === 'v2-dev';

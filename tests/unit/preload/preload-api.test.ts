@@ -92,7 +92,7 @@ const SAMPLE_ARGS: Record<string, unknown[]> = {
   newChat: [],
   copy: [12, 0],
   undoFact: [7],
-  ackPrivacy: ['https://api.anthropic.com'],
+  ackPrivacy: ['https://api.anthropic.com', true],
   openLink: ['https://platform.claude.com/settings/billing'],
   close: [],
   getState: [],
@@ -109,6 +109,23 @@ const SAMPLE_ARGS: Record<string, unknown[]> = {
   updateMemory: [3, 'likes green tea'],
   deleteMemory: [3],
   clearMemory: [],
+  // chat, dev companion (M4-16)
+  transferHandoff: ['0b6f3c1e-2a4d-4c8e-9f10-7d2b5a6c8e91', 'Fix the date test', 'Pin the clock.'],
+  cancelHandoff: ['0b6f3c1e-2a4d-4c8e-9f10-7d2b5a6c8e91'],
+  // chat, notice bubble (M4-17)
+  noticeHold: [true],
+  noticeSize: [180],
+  // settings, dev companion (M4-16): no call carries a token, a path or a slug
+  getDev: [],
+  setDev: [{ hooks: true }],
+  copySnippet: ['mcp-add'],
+  rotateToken: [],
+  newPort: [],
+  pickRepo: [],
+  confirmRepo: [],
+  clearRepo: [],
+  checkGh: [],
+  withdrawHandoff: [2],
 };
 
 /** The arguments to call an exposed function with; a function without a `SAMPLE_ARGS` entry fails the test. */
@@ -178,16 +195,22 @@ describe('preload API shape [security]', () => {
     expect(Object.keys(recordOf(api.chat, 'chat')).sort()).toEqual([
       'abort',
       'ackPrivacy',
+      'cancelHandoff',
       'chip',
       'close',
       'copy',
       'getState',
       'newChat',
+      'noticeHold',
+      'noticeSize',
+      'onHandoff',
+      'onNotice',
       'onState',
       'onStream',
       'openLink',
       'openSettings',
       'sendMessage',
+      'transferHandoff',
       'undoFact',
     ]);
   });
@@ -197,21 +220,32 @@ describe('preload API shape [security]', () => {
     expect(Object.keys(api).sort()).toEqual(['ping', 'settings']);
     const names = Object.keys(recordOf(api.settings, 'settings')).sort();
     expect(names).toEqual([
+      'checkGh',
       'clearKey',
       'clearMemory',
+      'clearRepo',
+      'confirmRepo',
+      'copySnippet',
       'deleteMemory',
       'getAi',
+      'getDev',
       'listMemory',
+      'newPort',
+      'onDevStatus',
       'onShowSection',
       'openLink',
+      'pickRepo',
       'resetKeys',
+      'rotateToken',
       'setAi',
+      'setDev',
       'setKey',
       'testProvider',
       'updateMemory',
       'usage',
+      'withdrawHandoff',
     ]);
-    expect(names.filter((name) => /getkey|readkey|haskey/iu.test(name))).toEqual([]);
+    expect(names.filter((name) => /getkey|readkey|haskey|gettoken|readtoken/iu.test(name))).toEqual([]);
   });
 
   it.each(['stage', 'menu', 'chat', 'settings'] as const)(
@@ -298,6 +332,9 @@ describe('subscriptions get the payload only and unsubscribe', () => {
     ['menu', 'menu', 'onState', 'menu:state'],
     ['chat', 'chat', 'onStream', 'chat:stream'],
     ['chat', 'chat', 'onState', 'chat:state'],
+    ['chat', 'chat', 'onNotice', 'chat:notice'],
+    ['chat', 'chat', 'onHandoff', 'chat:handoff'],
+    ['settings', 'settings', 'onDevStatus', 'dev:status'],
   ] as const)('%s.%s.%s (%s)', async (role, slice, name, channel) => {
     const api = recordOf((await load(role))[slice], slice);
     const seen: unknown[][] = [];

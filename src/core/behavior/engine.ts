@@ -32,6 +32,7 @@ import {
   resumeChat,
 } from '../chat.ts';
 import { enterReaction, onPointer, onPointerLeave, type CursorContext } from '../cursor.ts';
+import { dequeueReaction, enterDevReaction, onDev } from '../dev/reactions.ts';
 import { bandOf } from '../mood.ts';
 import { runsAt } from '../clock.ts';
 import { advanceFlight, checkSupport, replanFlight, startFlight, supportOf } from '../physics.ts';
@@ -62,7 +63,6 @@ import type {
 } from '../types.ts';
 import { checkEvent } from '../validate.ts';
 import { arbitrate } from './priorities.ts';
-import { dequeueReady } from './throttle.ts';
 
 const QUEUE_LIMITS = { maxAgeMs: PENDING_MAX_AGE_MS, cooldownMs: REACTION_COOLDOWN_MS } as const;
 
@@ -176,6 +176,8 @@ function route(state: CoreState, event: CoreEvent, now: number): StepResult {
         case 'done':
           return onDone(state, event.action, now);
       }
+    case 'dev':
+      return onDev(state, event.signal, now);
   }
 }
 
@@ -401,9 +403,9 @@ function afterRest(state: CoreState, now: number, entered: boolean): StepResult 
   const settled = settle(state, now);
   if (settled.state.behavior !== state.behavior) return settled;
   return then(settled, (from) => {
-    const { next, throttle } = dequeueReady(from.throttle, now, QUEUE_LIMITS);
-    const queued: CoreState = { ...from, throttle };
-    if (next !== null) return enterReaction(queued, next.reaction, now, cursorContext(queued));
+    const { next, state: queued } = dequeueReaction(from, now, QUEUE_LIMITS);
+    if (next?.kind === 'cursor') return enterReaction(queued, next.reaction, now, cursorContext(queued));
+    if (next?.kind === 'dev') return enterDevReaction(queued, next, now);
     const shown = entered ? reshow(queued, now).effects : NOTHING;
     if (queued.wakeAt === null || queued.wakeAt > now) return { state: queued, effects: shown };
     const wait = queued.worldWait;

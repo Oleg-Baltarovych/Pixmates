@@ -29,7 +29,7 @@ import {
 } from '../../content/ai.ts';
 import { PROVIDER_PRESETS } from '../../content/providers.ts';
 import { localDay, localDayStart, localMonthStart } from '../../core/clock.ts';
-import { looksLikeSecret } from './tools.ts';
+import { looksLikeSecret } from './secret-like.ts';
 import { destinationOf, isLoopbackDestination } from '../../shared/ai-worker.ts';
 import { CHANNEL, type AiSettingsChange, type ResponseOf, type UsageTally } from '../../shared/ipc.ts';
 import { rateOf, type IpcRouter } from '../ipc/handle.ts';
@@ -169,7 +169,7 @@ export function registerAiSettingsIpc(ipc: IpcRouter, deps: AiSettingsDeps): voi
   );
   ipc.handle(
     CHANNEL.aiSetKey,
-    (request): ResponseOf<'ai:set-key'> => {
+    async (request): Promise<ResponseOf<'ai:set-key'>> => {
       if (request.preset !== 'openai-compatible') return secrets.setKey(request.preset, request.key);
       const stored = customDestination(settings.get().ai);
       if (stored === undefined || request.destination !== stored) return { ok: false, code: 'stale-destination' };
@@ -180,8 +180,8 @@ export function registerAiSettingsIpc(ipc: IpcRouter, deps: AiSettingsDeps): voi
   ipc.handle(CHANNEL.aiClearKey, ({ preset }) => secrets.clearKey(preset), writes);
   ipc.handle(
     CHANNEL.aiResetKeys,
-    (): ResponseOf<'ai:reset-keys'> => {
-      const result = secrets.reset();
+    async (): Promise<ResponseOf<'ai:reset-keys'>> => {
+      const result = await secrets.reset();
       // The chat's «cannot chat» state may change (no key any more).
       if (result.ok) deps.changed();
       return result;
