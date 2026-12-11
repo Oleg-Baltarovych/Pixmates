@@ -1,0 +1,177 @@
+# Release (plan docs/plans/2026-12-10-m-dist.md MD-05, ADR 020 §3-5, .claude/rules/release.md + security.md).
+# A `v*` tag builds from source and leaves a DRAFT release; the owner reads it and publishes by hand (that click is the
+# approval). Gates outside this file: the `v*` tag ruleset (owner only) and the draft (ADR 020 §4).
+# Hardening: actions pinned by full SHA (tag in the comment; Dependabot github-actions bumps both), no permissions by
+# default and each job widened only as far as it needs, checkout without persisted credentials, `${{ }}` reaches
+# `run:` only through `env:`, no cache (PR runs could write to it), no CI / PR artifacts reused. The only secret is
+# GITHUB_TOKEN, and the jobs holding a write token never check out or run repository code.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build (Windows, installer + zip)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      # Full history: the ancestry check below needs it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # No `version` input: the action reads `packageManager` (pnpm@12.21.0) from package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      # Exact minor (plan § Risks, reproducibility). No `cache`: a store cache is shared with PR runs.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.24'
+
+      # Fail fast: vX.Y.Z or vX.Y.Z-rc.N, X.Y.Z = package.json version, CHANGELOG section present (MD-04).
+      - name: Check the tag
+        run: node tools/release-notes.ts --check-tag
+
+      # Catches an honest mistake only; a hostile tag could edit this file (ADR 020 §4: the ruleset is the gate).
+      - name: Tagged commit is on main
+        shell: bash
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error title=Release::$TAG ($(git rev-parse HEAD)) is not an ancestor of origin/main"
+            exit 1
+          fi
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm eval
+      - run: pnpm security
+      # electron-vite build + check-build + electron-builder --win nsis zip --publish never. Unsigned (D-55).
+      - run: pnpm dist
+      # Same check as CI `build`: sizes, layout x3, fuses, smoke, silent install / uninstall.
+      - name: Check the packaged build
+        shell: pwsh
+        run: ./.github/scripts/check-packaged.ps1
+
+      # Exact names only (never release/*). sha256sum format: lower-case hex, two spaces, name; LF, no BOM.
+      - name: Write SHA256SUMS.txt
+        id: files
+        shell: pwsh
+        run: |
+          $v = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          if ($v -cnotmatch '^\d+\.\d+\.\d+\z') { Write-Error "unexpected version '$v'"; exit 1 }
+          $names = @("Pixmates-Setup-$v.exe", "Pixmates-$v-win-x64.zip")
+          $lines = foreach ($n in $names) {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path release $n)).Hash.ToLowerInvariant()
+            "$hash  $n"
+          }
+          $text = ($lines -join "`n") + "`n"
+          [IO.File]::WriteAllText((Join-Path $PWD 'release/SHA256SUMS.txt'), $text, [Text.UTF8Encoding]::new($false))
+          Get-Content -LiteralPath release/SHA256SUMS.txt
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "installer=release/$($names[0])"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "zip=release/$($names[1])"
+
+      # CHANGELOG section + hash table (parses SHA256SUMS.txt strictly: exactly the two downloads).
+      - name: Release notes
+        run: node tools/release-notes.ts --sums=release/SHA256SUMS.txt --out=release/notes.md
+
+      # The .blockmap stays out until M6 auto-update (ADR 020 §2; tools/lib/release-notes.ts artifactNames).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pixmates-release
+          path: |
+            ${{ steps.files.outputs.installer }}
+            ${{ steps.files.outputs.zip }}
+            release/SHA256SUMS.txt
+            release/notes.md
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  # Build provenance for the two downloads (plan Q4, § MD-00 results fix 5): `gh attestation verify <file> -R <repo>`.
+  # Own job so the OIDC token never sits next to `contents: write`. No checkout.
+  attest:
+    name: Attest provenance
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pixmates-release
+          path: dist
+
+      - name: Verify checksums
+        working-directory: dist
+        run: sha256sum --check --strict SHA256SUMS.txt
+
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS.txt
+
+  # Write token, no checkout: no repository code runs here (ADR 020 §3). Draft only; the owner publishes.
+  release:
+    name: Draft release
+    needs: [build, attest]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pixmates-release
+          path: dist
+
+      # The tag decides the names (rc tags drop -rc.N, as the build's tag check did); the artifact must hold exactly
+      # those four files and the two downloads must match their hashes.
+      - name: Verify the files
+        working-directory: dist
+        run: |
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
+            echo "::error title=Release::unexpected tag '$TAG'"
+            exit 1
+          fi
+          version="${BASH_REMATCH[1]}"
+          expected="$(printf '%s\n' "Pixmates-$version-win-x64.zip" "Pixmates-Setup-$version.exe" SHA256SUMS.txt notes.md | LC_ALL=C sort)"
+          actual="$(find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort)"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error title=Release::artifact files differ from the expected set"
+            printf 'expected:\n%s\nactual:\n%s\n' "$expected" "$actual"
+            exit 1
+          fi
+          sha256sum --check --strict SHA256SUMS.txt
+          [[ "$(wc -l < SHA256SUMS.txt)" -eq 2 ]] || { echo "::error title=Release::SHA256SUMS.txt must list 2 files"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Create the draft release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          prerelease=()
+          if [[ "$TAG" == *-rc.* ]]; then prerelease=(--prerelease); fi
+          gh release create "$TAG" --verify-tag --draft "${prerelease[@]}" \
+            --title "Pixmates $TAG" --notes-file notes.md \
+            "Pixmates-Setup-$VERSION.exe" "Pixmates-$VERSION-win-x64.zip" SHA256SUMS.txt
