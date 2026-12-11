@@ -6,18 +6,28 @@
 .DESCRIPTION
   1. Artifacts: Pixmates-Setup-<v>.exe (+ its .blockmap) and Pixmates-<v>-win-x64.zip exist; size gates (plan
      section MD-00 fix 2: measured + 10 %).
-  2. Layout (was the ci.yml block): exe, app.asar, the default pack, FX atlas; only pixmates.* packs, as folders. Run
-     on win-unpacked, the extracted zip and the installed folder; app.asar has the same SHA-256 in all three.
-  3. Fuses: with ELECTRON_RUN_AS_NODE=1 the exe does not run as Node; `--inspect` exits 1.
-  4. Smoke (criterion 3) on the extracted zip and the installed app: --user-data-dir with spaces + Cyrillic, PATH =
-     System32 only; alive at 25 s; pixmates.db on disk; no [characters] / [fx] / [storage] / [db] line; nothing
-     left after `taskkill /T`.
+  2. Layout: exe, app.asar, the default pack, FX atlas; only pixmates.* packs, as folders. Run on win-unpacked, the
+     extracted zip and the installed folder; app.asar has the same SHA-256 in all three.
+  3. Fuses, probed on the extracted zip (each probe was checked to fail on a copy with that fuse flipped back on):
+     - RunAsNode off: with ELECTRON_RUN_AS_NODE=1 the exe does not evaluate -e and starts the app instead;
+     - EnableNodeCliInspectArguments off: `--inspect=127.0.0.1:<free port>` never prints "Debugger listening on" and
+       the port is never in Listen (the app's own launch guard then exits 1; that exit alone proves nothing);
+     - EnableNodeOptionsEnvironmentVariable off: NODE_OPTIONS=--require <probe.js> never runs the probe and Electron
+       never logs that it read NODE_OPTIONS;
+     - EnableEmbeddedAsarIntegrityValidation on: a copy whose app.asar has one byte flipped inside package.json's body
+       (header untouched, JSON still valid) exits non-zero and never writes pixmates.db.
+  4. Smoke (criterion 3) on the extracted zip and the installed app: --user-data-dir with spaces + Cyrillic; alive at
+     25 s; pixmates.db on disk; no [characters] / [fx] / [storage] / [db] line; nothing left after `taskkill /T`.
   5. Silent per-user install (/S; /D= only with -InstallDir), shortcuts, HKCU uninstall key; then the quiet uninstall
-     removes folder, key and shortcuts and keeps %APPDATA%\Pixmates.
+     (only an uninstaller inside the install folder) removes folder, key and shortcuts. A sentinel file put into
+     %APPDATA%\Pixmates before the uninstall must survive it; the folder's other entries must be the same as before
+     the install (also catches an app start on the real profile).
 
-  Touches only what it starts: processes are tracked by PID tree and by the temp profile path. Refuses to run when
-  Pixmates is already installed for this user. Compatible with Windows PowerShell 5.1 and pwsh 7; ASCII only (the
-  Cyrillic path parts are built from code points).
+  Every exe starts with an allow-listed environment (no CI secrets; PATH = System32). Touches only what it starts:
+  final cleanup kills a tracked process only if it has not exited and its StartTime still matches, plus leftovers
+  that match the app's PID tree (PID + CreationDate) AND carry its temp-profile path. Refuses to run when Pixmates is
+  already installed for this user. Compatible with Windows PowerShell 5.1 and pwsh 7; ASCII only (the Cyrillic path
+  parts are built from code points).
 
 .EXAMPLE
   pwsh -File .github/scripts/check-packaged.ps1
@@ -56,25 +66,55 @@ $zipFolder = Join-Path $work (Cyr 0x0430, 0x0440, 0x0445, 0x0456, 0x0432)
 
 $uninstallRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $defaultInstall = Join-Path $env:LOCALAPPDATA 'Programs\Pixmates'
-$expectedInstall = if ($InstallDir) { $InstallDir } else { $defaultInstall }
+$expectedInstall = [IO.Path]::GetFullPath($(if ($InstallDir) { $InstallDir } else { $defaultInstall })).TrimEnd('\')
 $desktopLink = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Pixmates.lnk' # OneDrive-redirected Desktop too
 $startLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'Pixmates.lnk'
 $appData = Join-Path $env:APPDATA 'Pixmates'
+$sentinel = Join-Path $appData ('pixmates-check-' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.sentinel')
 
 $installedByUs = $false
-$started = New-Object System.Collections.Generic.List[int]
+$appDataCreated = $false
+$sentinelWritten = $false
+# Every process this script starts: Process (handle held), Id, StartTime, Marker (temp profile path or ''), Tree.
+$tracked = New-Object System.Collections.Generic.List[object]
+
+# Only these variables reach a started exe (rules/security.md: no CI secrets in the app); PATH is System32 only.
+$envAllow = 'SystemRoot', 'windir', 'TEMP', 'TMP', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH'
 
 function Get-UninstallKey {
   Get-ChildItem $uninstallRoot -ErrorAction SilentlyContinue |
     Where-Object { "$($_.GetValue('DisplayName'))" -like 'Pixmates*' }
 }
 
-# Start-Process + exit code: touching Handle before the exit keeps ExitCode readable in Windows PowerShell 5.1.
-function Invoke-Exe([string]$file, [string[]]$arguments) {
-  $p = Start-Process -FilePath $file -ArgumentList $arguments -PassThru
-  $null = $p.Handle
-  $p.WaitForExit()
-  $p.ExitCode
+# Starts $file with the allow-listed environment (+ $extraEnv); returns the tracked entry.
+function Start-Tracked([string]$file, [string]$arguments, [hashtable]$extraEnv, [string]$marker, [bool]$capture) {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $file
+  $psi.Arguments = $arguments
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $capture
+  $psi.RedirectStandardError = $capture
+  $psi.WorkingDirectory = $work
+  $psi.EnvironmentVariables.Clear()
+  foreach ($name in $envAllow) {
+    $value = [Environment]::GetEnvironmentVariable($name)
+    if ($value) { $psi.EnvironmentVariables[$name] = $value }
+  }
+  $psi.EnvironmentVariables['PATH'] = Join-Path $env:SystemRoot 'System32'
+  foreach ($key in $extraEnv.Keys) { $psi.EnvironmentVariables[$key] = $extraEnv[$key] }
+  $process = [System.Diagnostics.Process]::Start($psi)
+  $startTime = $null
+  try { $startTime = $process.StartTime } catch { $startTime = $null } # exited already: nothing to kill later
+  $entry = [pscustomobject]@{ Process = $process; Id = $process.Id; StartTime = $startTime; Marker = $marker; Tree = @{} }
+  $tracked.Add($entry)
+  $entry
+}
+
+# Runs an installer / uninstaller to its exit; NSIS wants its switches as one string with /D= last and unquoted.
+function Invoke-Exe([string]$file, [string]$arguments) {
+  $entry = Start-Tracked $file $arguments @{} '' $false
+  $entry.Process.WaitForExit()
+  $entry.Process.ExitCode
 }
 
 function Get-AsarHash([string]$root) { (Get-FileHash -Algorithm SHA256 (Join-Path $root 'resources\app.asar')).Hash }
@@ -113,44 +153,37 @@ function Get-ProcessTree([int]$rootId) {
   $tree
 }
 
-function Get-Survivors([hashtable]$tree, [string]$marker) {
+# Live processes of the app: in its tree map (PID + CreationDate), or (-requireBoth: and) carrying its marker.
+function Get-Survivors([hashtable]$tree, [string]$marker, [switch]$requireBoth) {
   $live = @(Get-CimInstance Win32_Process | Select-Object ProcessId, CreationDate, CommandLine)
   @($live | Where-Object {
-      ($tree.ContainsKey([int]$_.ProcessId) -and $tree[[int]$_.ProcessId] -eq $_.CreationDate) -or
-      ($marker -and $_.CommandLine -and $_.CommandLine.Contains($marker))
+      $inTree = $tree.ContainsKey([int]$_.ProcessId) -and $tree[[int]$_.ProcessId] -eq $_.CreationDate
+      $marked = $marker -and $_.CommandLine -and $_.CommandLine.Contains($marker)
+      if ($requireBoth) { $inTree -and $marked } else { $inTree -or $marked }
     })
 }
 
-# Starts $exe with PATH = System32 only and no ELECTRON_RUN_AS_NODE (unless $extraEnv adds it); stdout + stderr captured.
-function Start-App([string]$exe, [string]$arguments, [hashtable]$extraEnv = @{}) {
-  $psi = New-Object System.Diagnostics.ProcessStartInfo
-  $psi.FileName = $exe
-  $psi.Arguments = $arguments
-  $psi.UseShellExecute = $false
-  $psi.RedirectStandardOutput = $true
-  $psi.RedirectStandardError = $true
-  $psi.WorkingDirectory = $work
-  $psi.EnvironmentVariables.Remove('ELECTRON_RUN_AS_NODE')
-  $psi.EnvironmentVariables['PATH'] = Join-Path $env:SystemRoot 'System32'
-  foreach ($key in $extraEnv.Keys) { $psi.EnvironmentVariables[$key] = $extraEnv[$key] }
-  $process = [System.Diagnostics.Process]::Start($psi)
-  $started.Add($process.Id)
-  [pscustomobject]@{
-    Process = $process
-    Out = $process.StandardOutput.ReadToEndAsync()
-    Err = $process.StandardError.ReadToEndAsync()
-  }
+# True while $entry's own process runs (handle held, so a reused PID never matches; StartTime double-checks).
+function Test-OwnLive($entry) {
+  if ($entry.Process.HasExited -or $null -eq $entry.StartTime) { return $false }
+  $p = Get-Process -Id $entry.Id -ErrorAction SilentlyContinue
+  $p -and $p.StartTime -eq $entry.StartTime
 }
 
-# Kills the app's tree (own PIDs only), then returns its captured output; fails if anything of it survives.
-function Stop-App($app, [string]$marker, [string]$label) {
-  $tree = Get-ProcessTree $app.Process.Id
-  if (-not $app.Process.HasExited) {
-    & "$env:SystemRoot\System32\taskkill.exe" /PID $app.Process.Id /T /F | Out-Null
-  }
+function Start-App([string]$exe, [string]$arguments, [string]$marker, [hashtable]$extraEnv = @{}) {
+  $app = Start-Tracked $exe $arguments $extraEnv $marker $true
+  $app | Add-Member Out $app.Process.StandardOutput.ReadToEndAsync()
+  $app | Add-Member Err $app.Process.StandardError.ReadToEndAsync()
+  $app
+}
+
+# Kills the app's tree (own process only), then returns its captured output; fails if anything of it survives.
+function Stop-App($app, [string]$label) {
+  $app.Tree = Get-ProcessTree $app.Id
+  if (Test-OwnLive $app) { & "$env:SystemRoot\System32\taskkill.exe" /PID $app.Id /T /F | Out-Null }
   $deadline = (Get-Date).AddSeconds(15)
   do {
-    $survivors = @(Get-Survivors $tree $marker)
+    $survivors = @(Get-Survivors $app.Tree $app.Marker)
     if ($survivors.Count -eq 0) { break }
     Start-Sleep -Milliseconds 500
   } while ((Get-Date) -lt $deadline)
@@ -167,34 +200,128 @@ function New-Profile([string]$label) {
   $dir
 }
 
+function Get-FreePort {
+  $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+  $listener.Start()
+  $port = $listener.LocalEndpoint.Port
+  $listener.Stop()
+  $port
+}
+
+function Test-Listening([int]$port) {
+  $null -ne (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
+}
+
+function Wait-Until([scriptblock]$condition, [int]$seconds) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  while (-not (& $condition)) {
+    if ((Get-Date) -gt $deadline) { return $false }
+    Start-Sleep -Milliseconds 250
+  }
+  $true
+}
+
+# Flips one letter's case inside the body of app.asar's top-level package.json: the header (and its hashes) stay as
+# built and the JSON stays valid, so only the embedded asar integrity check can stop the app.
+function Set-AsarTamper([string]$asarPath) {
+  $fs = [IO.File]::Open($asarPath, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+  try {
+    $reader = New-Object IO.BinaryReader -ArgumentList $fs
+    # Chromium pickle: uint32 4, uint32 header pickle size, uint32 payload size, uint32 JSON length, JSON.
+    $null = $reader.ReadUInt32()
+    $headerSize = $reader.ReadUInt32()
+    $null = $reader.ReadUInt32()
+    $jsonLength = $reader.ReadUInt32()
+    $header = [Text.Encoding]::UTF8.GetString($reader.ReadBytes([int]$jsonLength)) | ConvertFrom-Json
+    $entry = $header.files.'package.json'
+    $start = 8 + [long]$headerSize + [long]$entry.offset
+    $fs.Position = $start
+    $body = $reader.ReadBytes([int]$entry.size)
+    $text = [Text.Encoding]::UTF8.GetString($body)
+    $match = [regex]::Match($text, '"description"\s*:\s*"[^a-z"]*([a-z])')
+    if (-not $match.Success) { Fail 'integrity probe: no lowercase letter in app.asar package.json "description"' }
+    # ASCII up to the match, so the character index is the byte index.
+    $index = [Text.Encoding]::UTF8.GetByteCount($text.Substring(0, $match.Groups[1].Index))
+    $fs.Position = $start + $index
+    $fs.WriteByte([byte]($body[$index] -bxor 0x20))
+  } finally {
+    $fs.Dispose()
+  }
+}
+
 function Test-Fuses([string]$exe, [string]$label) {
   # RunAsNode fuse off: the exe ignores ELECTRON_RUN_AS_NODE and starts the app (here on a temp profile) instead of
   # evaluating -e. The profile switch goes after `--`: Electron's Node rejects an unknown option even after -e, while
-  # main reads --user-data-dir from argv either way (app/argv.ts). Checked against a fuse-on electron.exe: marker.
+  # main reads --user-data-dir from argv either way (app/argv.ts). Checked against a fuse-on copy: marker printed.
   $userData = New-Profile "$label node-probe"
-  $app = Start-App $exe "-e `"process.stdout.write('PIXMATES_RAN_AS_NODE')`" -- `"--user-data-dir=$userData`"" @{ ELECTRON_RUN_AS_NODE = '1' }
+  $app = Start-App $exe "-e `"process.stdout.write('PIXMATES_RAN_AS_NODE')`" -- `"--user-data-dir=$userData`"" $userData @{ ELECTRON_RUN_AS_NODE = '1' }
   $exitedEarly = $app.Process.WaitForExit(8000)
-  $output = Stop-App $app $userData "$label node-probe"
+  $output = Stop-App $app "$label node-probe"
   if ($output.Contains('PIXMATES_RAN_AS_NODE')) { Fail "$label`: ELECTRON_RUN_AS_NODE=1 runs the exe as Node (fuse runAsNode on)" }
   if ($exitedEarly) { Fail "$label`: exe exited within 8 s under ELECTRON_RUN_AS_NODE=1 (expected the app to run)" }
   Say "$label`: ELECTRON_RUN_AS_NODE ignored"
 
-  # --inspect: the fuse drops the Node inspector switch and the app's debugger guard exits 1 (rules/security.md).
+  # EnableNodeCliInspectArguments off: Node never opens the inspector. The app's launch guard (main/app/
+  # launch-guard.ts) then exits 1 on any --inspect*, so the exit code is not the proof: the inspector's own stderr line
+  # and the port are. With the fuse on, Node prints "Debugger listening on ws://..." before main runs (the banner is
+  # the proof: the guard exits within ~0.3 s, so the Listen poll is only a second net that rarely sees the port).
   $userData = New-Profile "$label inspect-probe"
-  $app = Start-App $exe "--inspect `"--user-data-dir=$userData`""
+  $port = Get-FreePort
+  $app = Start-App $exe "--inspect=127.0.0.1:$port `"--user-data-dir=$userData`"" $userData
+  $listened = $false
+  $deadline = (Get-Date).AddSeconds(20)
+  while (-not $app.Process.HasExited -and (Get-Date) -lt $deadline) {
+    if (Test-Listening $port) { $listened = $true }
+    Start-Sleep -Milliseconds 100
+  }
+  $exited = $app.Process.HasExited
+  $output = Stop-App $app "$label inspect-probe"
+  if ($output.Contains('Debugger listening on')) { Fail "$label`: --inspect opened the Node inspector (fuse enableNodeCliInspectArguments on)" }
+  if ($listened) { Fail "$label`: --inspect port $port was in Listen" }
+  if (-not $exited) { Fail "$label`: --inspect did not exit within 20 s (launch guard)" }
+  Say "$label`: --inspect=127.0.0.1:$port opened no inspector (no banner, port never in Listen); launch guard exit $($app.Process.ExitCode)"
+
+  # EnableNodeOptionsEnvironmentVariable off: Electron drops NODE_OPTIONS unread. With the fuse on, a packaged app
+  # still refuses --require but logs "Most NODE_OPTIONs are not supported in packaged apps" (node_bindings.cc), so
+  # that line fails the probe as well as the marker (an unpackaged electron.exe runs the probe and writes it).
+  # Forward slashes: NODE_OPTIONS treats a backslash inside quotes as an escape. The app must reach main
+  # (pixmates.db) so the probe had its chance to run.
+  $userData = New-Profile "$label node-options-probe"
+  $probe = (Join-Path $work 'probe.js').Replace('\', '/')
+  $probeMarker = Join-Path $work 'node-options-ran.txt'
+  Set-Content -LiteralPath $probe -Encoding ASCII -Value "require('fs').writeFileSync('$($probeMarker.Replace('\', '/'))', 'ran');"
+  $app = Start-App $exe "`"--user-data-dir=$userData`"" $userData @{ NODE_OPTIONS = "--require `"$probe`"" }
+  $db = Wait-Until { Test-Path -LiteralPath (Join-Path $userData 'pixmates.db') } 20
+  $output = Stop-App $app "$label node-options-probe"
+  if (Test-Path -LiteralPath $probeMarker) { Fail "$label`: NODE_OPTIONS --require ran (fuse enableNodeOptionsEnvironmentVariable on)" }
+  if ($output -match 'NODE_OPTION') { Fail "$label`: Electron read NODE_OPTIONS (fuse enableNodeOptionsEnvironmentVariable on)" }
+  if (-not $db) { Fail "$label`: no pixmates.db within 20 s under NODE_OPTIONS (expected the app to run)" }
+  Say "$label`: NODE_OPTIONS --require ignored (app ran, probe did not)"
+}
+
+# EnableEmbeddedAsarIntegrityValidation on: a copy with a tampered app.asar must not start.
+function Test-AsarIntegrity([string]$source, [string]$label) {
+  $copy = Join-Path $work "$label tampered"
+  Copy-Item -Recurse -LiteralPath $source -Destination $copy
+  Set-AsarTamper (Join-Path $copy 'resources\app.asar')
+  $userData = New-Profile "$label integrity-probe"
+  $app = Start-App (Join-Path $copy 'Pixmates.exe') "`"--user-data-dir=$userData`"" $userData
   $exited = $app.Process.WaitForExit(20000)
-  $null = Stop-App $app $userData "$label inspect-probe"
-  if (-not $exited) { Fail "$label`: --inspect did not exit within 20 s" }
-  if ($app.Process.ExitCode -ne 1) { Fail "$label`: --inspect exit code $($app.Process.ExitCode), expected 1" }
-  Say "$label`: --inspect exits 1"
+  $db = Test-Path -LiteralPath (Join-Path $userData 'pixmates.db')
+  $null = Stop-App $app "$label integrity-probe"
+  if (-not $exited) { Fail "$label`: tampered app.asar still running after 20 s (asar integrity validation off)" }
+  if ($app.Process.ExitCode -eq 0) { Fail "$label`: tampered app.asar exited 0" }
+  if ($db) { Fail "$label`: tampered app.asar reached main (pixmates.db written)" }
+  Remove-Item -Recurse -Force -LiteralPath $copy
+  Say ("$label`: tampered app.asar refused (exit 0x{0:X8}, no pixmates.db)" -f $app.Process.ExitCode)
 }
 
 function Test-Smoke([string]$exe, [string]$label) {
   $userData = New-Profile "$label smoke"
-  $app = Start-App $exe "`"--user-data-dir=$userData`""
+  $app = Start-App $exe "`"--user-data-dir=$userData`"" $userData
   $exited = $app.Process.WaitForExit($AliveSeconds * 1000)
   $db = Test-Path -LiteralPath (Join-Path $userData 'pixmates.db')
-  $output = Stop-App $app $userData "$label smoke"
+  $output = Stop-App $app "$label smoke"
   if ($exited) { Fail "$label`: exited before $AliveSeconds s (code $($app.Process.ExitCode)):`n$output" }
   if (-not $db) { Fail "$label`: no pixmates.db in the profile at $AliveSeconds s:`n$output" }
   $bad = @($output -split "`r?`n" | Where-Object { $_ -match '\[(characters|fx|storage|db)\]' })
@@ -202,13 +329,10 @@ function Test-Smoke([string]$exe, [string]$label) {
   Say "$label`: alive at $AliveSeconds s, pixmates.db written, no [characters]/[fx]/[storage]/[db] lines, tree gone"
 }
 
-function Wait-Until([scriptblock]$condition, [int]$seconds) {
-  $deadline = (Get-Date).AddSeconds($seconds)
-  while (-not (& $condition)) {
-    if ((Get-Date) -gt $deadline) { return $false }
-    Start-Sleep -Milliseconds 500
-  }
-  $true
+# %APPDATA%\Pixmates entries other than our sentinel; -1 = no folder.
+function Get-AppDataEntries {
+  if (-not (Test-Path -LiteralPath $appData)) { return -1 }
+  @(Get-ChildItem -Force -LiteralPath $appData | Where-Object { $_.FullName -ne $sentinel }).Count
 }
 
 function Invoke-Uninstall {
@@ -216,10 +340,19 @@ function Invoke-Uninstall {
   if ($key.Count -ne 1) { Fail "expected one Pixmates uninstall key, found $($key.Count)" }
   $quiet = (Get-ItemProperty $key[0].PSPath).QuietUninstallString
   if ($quiet -notmatch '^"([^"]+)"\s*(.*)$') { Fail "unexpected QuietUninstallString: $quiet" }
-  $code = Invoke-Exe $Matches[1] ($Matches[2] -split '\s+')
+  $exe = [IO.Path]::GetFullPath($Matches[1])
+  $arguments = $Matches[2]
+  # Run only the uninstaller of the install this script made (a stray key could point anywhere).
+  if (-not $exe.StartsWith($expectedInstall + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    Fail "QuietUninstallString exe is outside $expectedInstall`: $exe"
+  }
+  $code = Invoke-Exe $exe $arguments
   if ($code -ne 0) { Fail "uninstaller exit code $code" }
-  # The uninstaller re-launches a temp copy of itself and returns early: poll until the folder is gone.
-  if (-not (Wait-Until { -not (Test-Path -LiteralPath $expectedInstall) } 120)) { Fail "install folder still there: $expectedInstall" }
+  # The uninstaller re-launches a temp copy of itself and returns early: poll until the folder and the key are gone
+  # (the key goes after the folder).
+  if (-not (Wait-Until { -not (Test-Path -LiteralPath $expectedInstall) -and @(Get-UninstallKey).Count -eq 0 } 120)) {
+    Fail "install folder or uninstall key still there: $expectedInstall"
+  }
   $script:installedByUs = $false
 }
 
@@ -248,15 +381,15 @@ try {
   # 3 + 4. Fuses and smoke on the zip copy (the same bits as win-unpacked).
   $zipExe = Join-Path $zipFolder 'Pixmates.exe'
   Test-Fuses $zipExe 'zip'
+  Test-AsarIntegrity $zipFolder 'zip'
   Test-Smoke $zipExe 'zip'
 
   # 5. Silent per-user install. Never touch an existing install of this user.
   if (@(Get-UninstallKey).Count -gt 0 -or (Test-Path -LiteralPath $expectedInstall)) {
     Fail "Pixmates is already installed for this user ($expectedInstall); uninstall it first"
   }
-  $appDataBefore = if (Test-Path -LiteralPath $appData) { @(Get-ChildItem -Force -LiteralPath $appData).Count } else { -1 }
-  $installArgs = @('/S')
-  if ($InstallDir) { $installArgs += "/D=$InstallDir" } # /D= must be last and unquoted (NSIS)
+  $appDataBefore = Get-AppDataEntries
+  $installArgs = if ($InstallDir) { "/S /D=$expectedInstall" } else { '/S' } # /D= last and unquoted (NSIS)
   $script:installedByUs = $true
   $code = Invoke-Exe $installer $installArgs
   if ($code -ne 0) { Fail "installer exit code $code" }
@@ -271,25 +404,51 @@ try {
   Say "installed: $expectedInstall, HKCU key, desktop + Start menu shortcuts, same app.asar"
   Test-Smoke (Join-Path $expectedInstall 'Pixmates.exe') 'installed'
 
+  # The real profile must be as before the install (an app start on it would add entries), then gets a sentinel
+  # that the uninstall must keep (deleteAppDataOnUninstall: false).
+  $appDataMid = Get-AppDataEntries
+  if ($appDataMid -ne $appDataBefore) { Fail "%APPDATA%\Pixmates changed during install + smoke ($appDataBefore -> $appDataMid entries)" }
+  if (-not (Test-Path -LiteralPath $appData)) {
+    New-Item -ItemType Directory -Path $appData | Out-Null
+    $script:appDataCreated = $true
+  }
+  Set-Content -LiteralPath $sentinel -Encoding ASCII -Value 'check-packaged.ps1 sentinel; safe to delete'
+  $script:sentinelWritten = $true
+
   Invoke-Uninstall
-  if (@(Get-UninstallKey).Count -gt 0) { Fail 'uninstall key still there' }
   foreach ($link in $desktopLink, $startLink) {
     if (Test-Path -LiteralPath $link) { Fail "shortcut still there: $link" }
   }
-  $appDataAfter = if (Test-Path -LiteralPath $appData) { @(Get-ChildItem -Force -LiteralPath $appData).Count } else { -1 }
-  if ($appDataAfter -ne $appDataBefore) { Fail "%APPDATA%\Pixmates changed on uninstall ($appDataBefore -> $appDataAfter entries)" }
-  Say "uninstalled: folder, key and shortcuts gone; %APPDATA%\Pixmates untouched"
+  if (-not (Test-Path -LiteralPath $sentinel)) { Fail "uninstall removed the sentinel in %APPDATA%\Pixmates (user data deleted)" }
+  $appDataAfter = Get-AppDataEntries
+  $expectedAfter = if ($appDataCreated) { 0 } else { $appDataBefore }
+  if ($appDataAfter -ne $expectedAfter) { Fail "%APPDATA%\Pixmates changed on uninstall ($expectedAfter -> $appDataAfter entries)" }
+  Say "uninstalled: folder, key and shortcuts gone; %APPDATA%\Pixmates kept (sentinel survived, $appDataAfter other entries as before)"
   Say 'all checks passed'
 } catch {
   $failed = $true
   Write-Host $_.Exception.Message
 } finally {
-  foreach ($id in $started) {
-    $p = Get-Process -Id $id -ErrorAction SilentlyContinue
-    if ($p -and $p.Path -and $p.Path -like '*Pixmates.exe') { & "$env:SystemRoot\System32\taskkill.exe" /PID $id /T /F 2>$null | Out-Null }
+  foreach ($entry in $tracked) {
+    try {
+      $tree = $entry.Tree
+      if (Test-OwnLive $entry) {
+        if ($entry.Marker) { $tree = Get-ProcessTree $entry.Id }
+        & "$env:SystemRoot\System32\taskkill.exe" /PID $entry.Id /T /F 2>$null | Out-Null
+      }
+      if ($entry.Marker -and $tree.Count -gt 0) {
+        foreach ($left in @(Get-Survivors $tree $entry.Marker -requireBoth)) {
+          Stop-Process -Id $left.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+      }
+    } catch { Write-Host "cleanup: $($_.Exception.Message)" }
   }
   if ($installedByUs -and (@(Get-UninstallKey).Count -eq 1)) {
     try { Invoke-Uninstall } catch { Write-Host "cleanup: $($_.Exception.Message)" }
+  }
+  if ($sentinelWritten) { Remove-Item -Force -LiteralPath $sentinel -ErrorAction SilentlyContinue }
+  if ($appDataCreated -and (Test-Path -LiteralPath $appData) -and @(Get-ChildItem -Force -LiteralPath $appData).Count -eq 0) {
+    Remove-Item -Force -LiteralPath $appData -ErrorAction SilentlyContinue
   }
   if (Test-Path -LiteralPath $work) { Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue }
 }
