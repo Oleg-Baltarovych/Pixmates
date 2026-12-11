@@ -370,6 +370,12 @@ export const CI_POLL_STUCK_MS = 2 * MIN;
 // ---- Exec runner (ADR 019 §2) ----
 export const EXEC_TIMEOUT_MS = 15 * SEC;
 export const CI_LOG_TIMEOUT_MS = 30 * SEC;
+/**
+ * After a child exits, how long its pipes may stay open before the runner settles with what it has read: a grandchild
+ * that inherited stdout (a gh / git helper) must not hold a call until the timeout. Output the child itself wrote is
+ * already in the pipe at exit, so this only bounds the read of that remainder (M4-25 finding 2, Linux CI).
+ */
+export const EXEC_EXIT_DRAIN_MS = 500;
 /** JSON and short text calls (branch, origin URL) over this are refused. */
 export const EXEC_JSON_MAX = 256 * KIB;
 /** stderr is read only to classify a failure (never logged or returned): the first this-many bytes are scanned. */

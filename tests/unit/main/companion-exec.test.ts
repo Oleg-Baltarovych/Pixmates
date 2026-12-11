@@ -11,6 +11,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import {
   CI_LOG_READ_MAX,
   CI_LOG_TIMEOUT_MS,
+  EXEC_EXIT_DRAIN_MS,
   EXEC_JSON_MAX,
   EXEC_STDERR_SCAN_MAX,
   EXEC_TIMEOUT_MS,
@@ -356,9 +357,17 @@ interface Call {
   readonly child: FakeChild;
 }
 
+class FakeStream extends EventEmitter {
+  destroyed = false;
+  destroy(): this {
+    this.destroyed = true;
+    return this;
+  }
+}
+
 class FakeChild extends EventEmitter implements ExecChild {
-  readonly stdout = new EventEmitter();
-  readonly stderr = new EventEmitter();
+  readonly stdout = new FakeStream();
+  readonly stderr = new FakeStream();
   kills = 0;
   kill(): boolean {
     this.kills += 1;
@@ -370,6 +379,15 @@ class FakeChild extends EventEmitter implements ExecChild {
       for (const chunk of out.stdout ?? []) this.stdout.emit('data', chunk);
       if (out.stderr !== undefined) this.stderr.emit('data', Buffer.from(out.stderr));
       this.emit('close', out.code);
+    });
+    return this;
+  }
+  /** Linux with a grandchild holding the pipes: `exit` comes, `close` never does. */
+  exitOnly(out: { readonly stdout?: readonly Buffer[]; readonly stderr?: string; readonly code: number | null }): this {
+    queueMicrotask(() => {
+      for (const chunk of out.stdout ?? []) this.stdout.emit('data', chunk);
+      if (out.stderr !== undefined) this.stderr.emit('data', Buffer.from(out.stderr));
+      this.emit('exit', out.code, null);
     });
     return this;
   }
@@ -533,6 +551,46 @@ describe('runner', () => {
     expect(calls[0]?.child.kills).toBe(1);
   });
 
+  it('a child that exits while its pipes stay open settles after the drain, with its own output only', async () => {
+    vi.useFakeTimers();
+    const { runner, calls } = harness((call) => call.child.exitOnly({ stdout: [Buffer.from('{"ok":1}')], code: 0 }));
+    let result: unknown = null;
+    const pending = runner.run(ghRunList(SLUG, BRANCH)).then((value) => (result = value));
+    await vi.advanceTimersByTimeAsync(EXEC_EXIT_DRAIN_MS - 1);
+    expect(result).toBeNull();
+    // Output still in the pipe after `exit` is kept until the drain ends.
+    calls[0]?.child.stdout.emit('data', Buffer.from('\n'));
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(result).toEqual({ ok: true, value: Buffer.from('{"ok":1}\n') });
+    expect(calls[0]?.child.stdout.destroyed).toBe(true);
+    expect(calls[0]?.child.stderr.destroyed).toBe(true);
+    expect(calls[0]?.child.kills).toBe(0);
+  });
+
+  it('a non-zero exit while the pipes stay open is classified from the stderr read so far', async () => {
+    vi.useFakeTimers();
+    const { runner } = harness((call) => call.child.exitOnly({ stderr: 'HTTP 404', code: 1 }));
+    const pending = runner.run(ghRunJobs(SLUG, runId(7)));
+    await vi.advanceTimersByTimeAsync(EXEC_EXIT_DRAIN_MS);
+    expect(await pending).toEqual({ ok: false, code: 'not-found' });
+  });
+
+  it('`close` right after `exit` settles at once, no drain wait', async () => {
+    vi.useFakeTimers();
+    const { runner } = harness((call) => {
+      call.child.exitOnly({ stdout: [Buffer.from('main\n')], code: 0 });
+      queueMicrotask(() => {
+        queueMicrotask(() => {
+          call.child.emit('close', 0);
+        });
+      });
+    });
+    const pending = runner.run(gitBranch(REPO));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await pending).toEqual({ ok: true, value: Buffer.from('main\n') });
+  });
+
   it('JSON over the cap is refused and the child killed; exactly the cap is kept', async () => {
     const half = Buffer.alloc(EXEC_JSON_MAX / 2, 0x20);
     const over = harness((call) => call.child.finish({ stdout: [half, half, Buffer.from('x')], code: 0 }));
@@ -648,6 +706,7 @@ describe('runner', () => {
 describe('runner: a real child whose grandchild outlives it', () => {
   it('settles with the child’s own output once it exits, long before the timeout', async () => {
     // The child prints, starts an unref'd grandchild on the same stdout / stderr that writes 3 s later, and exits.
+    // On Linux the pipes' `close` waits for the grandchild, on Windows it does not: the exit drain settles both alike.
     const child = [
       "const { spawn } = require('node:child_process');",
       "spawn(process.execPath, ['-e', 'setTimeout(() => process.stdout.write(\\'late\\\\n\\'), 3000)'],",

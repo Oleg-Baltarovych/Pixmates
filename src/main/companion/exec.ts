@@ -7,7 +7,10 @@
 //   builder checks them again at runtime (a cast cannot smuggle an option in);
 // - `spawn(abs, argv, {shell: false, windowsHide: true, cwd: <app's own dir>, env: <allow-list>})`, a per-call
 //   timeout that kills the child, stdout bounded (refused over the cap, or the last N bytes for the log, or only a
-//   line count for `status`), stderr read only to classify a failure. Neither stream is ever logged.
+//   line count for `status`), stderr read only to classify a failure. Neither stream is ever logged;
+// - a call settles on the child's `close`, or `EXEC_EXIT_DRAIN_MS` after its `exit` when the pipes stay open (a
+//   grandchild that inherited them: on Linux `close` waits for it, on Windows it does not), then both pipes are
+//   destroyed. Same result on every platform; the timeout still bounds a child that never exits.
 // Git hardening (M4-08 results, beyond ADR 019 §2): every repo call carries `-c core.fsmonitor=false -c
 // core.hooksPath=NUL --no-optional-locks --attr-source=<empty tree>` (`status` also `--ignore-submodules=all`), so
 // a repo's `.git/config` fsmonitor, a `post-index-change` hook, an in-tree `.gitattributes` filter and submodule
@@ -24,6 +27,7 @@ import { win32 } from 'node:path';
 import {
   CI_LOG_READ_MAX,
   CI_LOG_TIMEOUT_MS,
+  EXEC_EXIT_DRAIN_MS,
   EXEC_JSON_MAX,
   EXEC_STDERR_SCAN_MAX,
   EXEC_TIMEOUT_MS,
@@ -350,12 +354,19 @@ export type ExecFailure =
 export type ExecResult<T> =
   { readonly ok: true; readonly value: T } | { readonly ok: false; readonly code: ExecFailure };
 
+/** A child's stdout / stderr as the runner uses it (Node's `Readable` fits). */
+export interface ExecStream {
+  on(event: 'data', listener: (chunk: Buffer) => void): unknown;
+  destroy(): unknown;
+}
+
 /** The part of a spawned child the runner uses (Node's `ChildProcess` fits). */
 export interface ExecChild {
-  readonly stdout: { on(event: 'data', listener: (chunk: Buffer) => void): unknown } | null;
-  readonly stderr: { on(event: 'data', listener: (chunk: Buffer) => void): unknown } | null;
+  readonly stdout: ExecStream | null;
+  readonly stderr: ExecStream | null;
   on(event: 'error', listener: (error: Error) => void): unknown;
-  on(event: 'close', listener: (code: number | null) => void): unknown;
+  /** `exit`: the child itself ended (a grandchild may still hold its pipes); `close`: it ended and its pipes closed. */
+  on(event: 'exit' | 'close', listener: (code: number | null) => void): unknown;
   kill(): boolean;
 }
 
@@ -524,11 +535,16 @@ export function createExecRunner({
       let stderrSize = 0;
       let settled = false;
       let child: ExecChild;
+      let drain: ReturnType<typeof setTimeout> | undefined;
       const settle = (result: ExecResult<OutputOf<K>>): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        clearTimeout(drain);
         live.delete(child);
+        // A grandchild may still hold the pipes: nothing more is read from them.
+        child.stdout?.destroy();
+        child.stderr?.destroy();
         resolve(result);
       };
       const stop = (code: ExecFailure): void => {
@@ -566,7 +582,8 @@ export function createExecRunner({
         const missing = 'code' in error && error.code === 'ENOENT';
         settle(fail(cmd.name, missing ? 'not-installed' : 'failed'));
       });
-      child.on('close', (exitCode: number | null) => {
+      const finish = (exitCode: number | null): void => {
+        if (settled) return;
         if (exitCode === 0) {
           // `OutputOf<K>` is the sink's value for `cmd.output.kind` (`stdoutSink` switches on the same kind).
           settle({ ok: true, value: sink.value() as OutputOf<K> });
@@ -577,7 +594,14 @@ export function createExecRunner({
             ? 'not-authed'
             : classifyExit(cmd.tool, exitCode, Buffer.concat(stderr).toString('utf8'));
         settle(fail(cmd.name, code));
+      };
+      child.on('exit', (exitCode: number | null) => {
+        if (settled || drain !== undefined) return;
+        drain = setTimeout(() => {
+          finish(exitCode);
+        }, EXEC_EXIT_DRAIN_MS);
       });
+      child.on('close', finish);
     });
   }
 
