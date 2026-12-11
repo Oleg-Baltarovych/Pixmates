@@ -226,7 +226,7 @@
   "chat.chip.disk": "Скільки місця на диску?",
   "chat.chip.explain": "Поясни скопійоване",
   "chat.chip.explainCi": "Чому червоний?",
-  "chat.chip.explainCiTemplate": "Без AI — шаблонна відповідь",
+  "chat.chip.explainCiTemplate": "Без ШІ — шаблонна відповідь",
   "chat.ci.red": "Workflow «{{workflow}}» червоний. Яка job упала, прочитати не вдалося.",
   "chat.ci.redNamed": "Workflow «{{workflow}}» червоний: упала job «{{job}}».",
   "chat.ci.redNamedStep": "Workflow «{{workflow}}» червоний: job «{{job}}» упала на кроці «{{step}}».",
