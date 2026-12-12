@@ -404,6 +404,14 @@ export type FixedRow = Exclude<Interrupt, 'dev'>;
  */
 export type WorldWait = { readonly kind: 'waiting' | 'holding'; readonly since: number };
 
+/**
+ * The first-run welcome (plan M-DIST First-run experience (a), `core/welcome.ts`): `none` = not asked for this run;
+ * `waiting` = asked (`app{op: 'first-run'}`), the character not settled on stage yet; `settling` = on stage and settled
+ * since `since`, due at `since + WELCOME.delayMs`; `done` = told or dropped (chat open), never again this run.
+ */
+export type WelcomeState =
+  { readonly kind: 'none' | 'waiting' | 'done' } | { readonly kind: 'settling'; readonly since: number };
+
 export interface CoreState {
   readonly rng: RngState;
   readonly character: CharacterRef;
@@ -428,6 +436,8 @@ export interface CoreState {
   readonly hitThrough: boolean;
   /** The post-wake wait for the first `world` snapshot (`WorldWait`); null = no wait. */
   readonly worldWait: WorldWait | null;
+  /** The first-run welcome (MD-06); main asks for it once per profile. */
+  readonly welcome: WelcomeState;
   /**
    * The behaviour's own next deadline (D-27, F2), as the core modules write it; null = nothing due of its own. Main
    * schedules the engine's `EngineStep.wakeAt` instead, which also covers a loading switch's timeout (`core/switch.ts`).
@@ -485,7 +495,9 @@ export type CoreEvent =
   | { readonly type: 'turn'; readonly phase: 'talking'; readonly emotion: string | null }
   | { readonly type: 'turn'; readonly phase: 'done'; readonly action: AiActionId | null }
   /** A Claude Code / CI / handoff / MCP signal (plan M4 Design → Core, M4-03). */
-  | { readonly type: 'dev'; readonly signal: DevSignal };
+  | { readonly type: 'dev'; readonly signal: DevSignal }
+  /** App lifecycle facts from main: `first-run` = this profile was never welcomed (M-DIST MD-06, `core/welcome.ts`). */
+  | { readonly type: 'app'; readonly op: 'first-run' };
 
 export type CoreEventType = CoreEvent['type'];
 
@@ -497,6 +509,14 @@ export type CoverMark = 'poof';
 export type FxMark = HeadMark | CoverMark;
 
 export type SensingRate = 'off' | 'slow' | 'fast';
+
+/**
+ * What the core asks main to tell besides dev notices: the first-run welcome (MD-06). Not gated by the dev `notices`
+ * switch; main writes `welcomed` when it gets it.
+ */
+export interface WelcomeNotice {
+  readonly kind: 'welcome';
+}
 
 /** Why the core refused an event or an init (rules/core.md: invalid input → unchanged state + this). */
 export type RejectReason = 'non-finite' | 'out-of-range' | 'too-many' | 'duplicate' | 'no-idle';
@@ -537,9 +557,9 @@ export type Effect =
   /**
    * A dev signal asks main to tell something (M4-04, `core/dev/notices.ts`): the core already decided it may (not
    * hidden or away, quiet hours, the line gap for character lines); main fills the text and shows it in the bubble, or
-   * as a line in an open chat (M4-17).
+   * as a line in an open chat (M4-17). Or the first-run welcome (`core/welcome.ts`, MD-06).
    */
-  | { readonly type: 'Notice'; readonly notice: Notice }
+  | { readonly type: 'Notice'; readonly notice: Notice | WelcomeNotice }
   | { readonly type: 'Rejected'; readonly event: CoreEventType; readonly reason: RejectReason };
 
 export interface StepResult {

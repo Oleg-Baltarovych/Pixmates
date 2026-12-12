@@ -62,6 +62,7 @@ import type {
   World,
 } from '../types.ts';
 import { checkEvent } from '../validate.ts';
+import { onFirstRun, welcomeDueAt, welcomeStep } from '../welcome.ts';
 import { arbitrate } from './priorities.ts';
 
 const QUEUE_LIMITS = { maxAgeMs: PENDING_MAX_AGE_MS, cooldownMs: REACTION_COOLDOWN_MS } as const;
@@ -77,14 +78,13 @@ function then(first: StepResult, next: (state: CoreState) => StepResult): StepRe
 }
 
 /**
- * When main must wake the core next: the behaviour's deadline or a loading switch's timeout, whichever comes first.
+ * When main must wake the core next: the behaviour's deadline, a loading switch's timeout or the end of the first-run
+ * welcome's settled count (`core/welcome.ts`), whichever comes first.
  * Never NaN: at a non-finite `now` (a rejected step) the stored deadlines as they are.
  */
 export function wakeAtOf(state: CoreState, now: number): number | null {
-  const own = state.wakeAt;
-  const switchDue = switchDueAt(state, now);
-  if (own === null) return switchDue;
-  return switchDue === null ? own : Math.min(own, switchDue);
+  const due = [state.wakeAt, switchDueAt(state, now), welcomeDueAt(state, now)].filter((at) => at !== null);
+  return due.length === 0 ? null : Math.min(...due);
 }
 
 /** The character's cursor anims (M1-15 per-character table); a pack without an entry (imported) gets the defaults. */
@@ -100,7 +100,9 @@ export function step(state: CoreState, event: CoreEvent, now: number): EngineSte
   const caught = advance(rebase(state, now), now);
   const routed = then(caught, (from) => route(from, event, now));
   const woken = then(routed, (from) => afterWake(caught.state, from, now));
-  const result = then(woken, (from) => advance(from, now));
+  const advanced = then(woken, (from) => advance(from, now));
+  // The first-run welcome looks at where the step ended (settled, resting, chat open: `core/welcome.ts`).
+  const result = then(advanced, (from) => welcomeStep(from, now));
   // Hidden, a switch on stage or the user going away ends an open chat (M2-07), whichever path entered it.
   const ended = endChat(keepHoldHonest(result.state), now);
   const after = ended.state;
@@ -178,6 +180,8 @@ function route(state: CoreState, event: CoreEvent, now: number): StepResult {
       }
     case 'dev':
       return onDev(state, event.signal, now);
+    case 'app':
+      return onFirstRun(state);
   }
 }
 

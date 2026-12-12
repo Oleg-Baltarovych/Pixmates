@@ -231,6 +231,8 @@ function main(): void {
       if (core !== undefined) devCompanion?.gitCi?.presence(ciPresenceOf(core));
     },
     notice: (notice) => {
+      // The first-run welcome is not a dev notice: main sends no `first-run` event before MD-07, which shows it.
+      if (notice.kind === 'welcome') return;
       devCompanion?.notice(notice);
     },
     animCycle: lineup !== undefined || (dev && process.argv.includes('--anim-cycle')),

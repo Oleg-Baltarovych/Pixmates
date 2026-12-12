@@ -1,5 +1,5 @@
 // Stage numbers (SPEC v1.4 §3.3, owner decision D-10). Tuned by the owner by eye; logic never hard-codes them.
-import type { CoverMark, HeadMark, Layer } from '../core/types.ts';
+import type { ActivityId, CoverMark, HeadMark, Layer } from '../core/types.ts';
 import type { BUILTIN_PREFIX, Facing } from '../shared/pack.ts';
 
 /**
@@ -120,6 +120,19 @@ export const LAND_PLAY = { frames: 4, fps: 10 } as const;
  * times the poof from these; tests/unit/art/fx-cover.test.ts keeps them equal to the built `covers.poof`.
  */
 export const COVER_PLAY = { frames: 5, fps: 12, coverFrom: 1, coverTo: 3 } as const;
+
+/**
+ * The first-run welcome (plan M-DIST Design → First-run experience (a), (b), (h); `core/welcome.ts`): once the character
+ * has been on stage and settled for `delayMs` (counted again after each landing / wake / show), it plays the shared
+ * `wave` activity front-facing for `holdMs` (two loops of the 8-frame wave at 8 fps) with the welcome notice. Every
+ * built-in pack has `wave`; one without it waves with its base idle.
+ */
+export const WELCOME = { delayMs: 4_000, holdMs: 2_000, activity: 'wave', anim: 'wave' } as const satisfies {
+  readonly delayMs: number;
+  readonly holdMs: number;
+  readonly activity: ActivityId;
+  readonly anim: string;
+};
 
 /**
  * How far (art px) the walking foot pivot stays inside a surface's ends: the walk's feet stand 8 art px apart, so 6
