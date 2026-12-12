@@ -56,9 +56,12 @@ jobs:
         run: echo "::warning title=pnpm audit::high/critical advisories in dev dependencies — see the 'pnpm audit (all deps, non-blocking)' step"
 
   build:
-    name: Build (Windows, unpacked)
-    runs-on: windows-latest
-    timeout-minutes: 30
+    name: Build (Windows, installer + zip)
+    runs-on: windows-2025-vs2026 # same image as release.yml build
+    timeout-minutes: 45
+    # Must stay secret-free: it runs the packaged app (plan docs/plans/2026-12-10-m-dist.md section "Release workflow":
+    # the only secret is GITHUB_TOKEN, release job only; .claude/rules/security.md "Secrets"). check-packaged.ps1 also
+    # starts every exe with an allow-listed environment.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,25 +75,34 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
-      # electron-vite build + electron-builder --dir --publish never (electron-builder fetches its own Electron zip
-      # through @electron/get and flips the fuses).
-      - run: pnpm dist:dir
-      - name: Check the packaged layout
+      # electron-vite build + electron-builder --win nsis zip --publish never (electron-builder fetches its own Electron
+      # zip through @electron/get and flips the fuses). Unsigned (D-55).
+      - run: pnpm dist
+      # Plan M-DIST MD-02/03: sizes, layout x3, fuse probes, smoke, silent install / uninstall (the runner is a fresh
+      # VM, so the script's "already installed" refusal never fires here).
+      - name: Check the packaged build
+        shell: pwsh
+        run: ./.github/scripts/check-packaged.ps1
+
+      # Exact file names only (never release/*): the version is checked before it becomes a path.
+      - name: Artifact paths
+        id: artifacts
         shell: pwsh
         run: |
-          foreach ($p in 'release/win-unpacked/Pixmates.exe', 'release/win-unpacked/resources/app.asar',
-                         'release/win-unpacked/resources/characters/pixmates.maid/manifest.json',
-                         'release/win-unpacked/resources/characters/pixmates.maid/sprites/atlas.png',
-                         'release/win-unpacked/resources/fx/manifest.json',
-                         'release/win-unpacked/resources/fx/sprites/fx.png') {
-            if (-not (Test-Path $p)) { Write-Error "missing $p"; exit 1 }
-          }
-          # MA-30: only the reserved pixmates.* built-ins ship, as plain folders (-Force lists hidden/system entries too).
-          $entries = Get-ChildItem -Force 'release/win-unpacked/resources/characters'
-          $notDirs = $entries | Where-Object { -not $_.PSIsContainer }
-          if ($notDirs) { Write-Error "unexpected files: $($notDirs.Name -join ', ')"; exit 1 }
-          $foreign = $entries | Where-Object { $_.Name -notlike 'pixmates.*' }
-          if ($foreign) { Write-Error "unexpected packs: $($foreign.Name -join ', ')"; exit 1 }
+          $v = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          if ($v -cnotmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?\z') { Write-Error "unexpected version '$v'"; exit 1 }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "installer=release/Pixmates-Setup-$v.exe"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "zip=release/Pixmates-$v-win-x64.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pixmates-windows
+          path: |
+            ${{ steps.artifacts.outputs.installer }}
+            ${{ steps.artifacts.outputs.installer }}.blockmap
+            ${{ steps.artifacts.outputs.zip }}
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
 
   secrets:
     name: Secret scan (gitleaks)

@@ -29,10 +29,12 @@ export const lineCharacterOf = (packId: (typeof BUILTIN_CHARACTERS)[number]): Li
  * - `modelUnavailable`: the pinned cloud model is gone or not open to this account (404): update Pixmates or pick another option in settings; no «try again»;
  * - `noSecrets`: a key is saved but cannot be read (re-enter it in settings);
  * - `timeout`: the model or provider was slow (nothing the user did wrong).
+ * - `welcome`: the first-run hello shown once above the hints card (M-DIST MD-07); main renders it, no chat turn.
  * The planner maps its outcomes and the worker's error codes onto these (plan M2-06 / M2-16).
  */
 export const AI_LINE_MOMENTS = [
   'greeting',
+  'welcome',
   'thinking',
   'noProvider',
   'offline',
