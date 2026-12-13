@@ -54,7 +54,7 @@ import { type PerfChatOpen, startPerfChatOpen } from './chat/perf-open.ts';
 import { registerChatIpc } from './chat/ipc.ts';
 import { handoffEventOf } from './chat/controller.ts';
 import { ChatTurns } from './chat/turns.ts';
-import { createTranslator, type Locale } from './i18n.ts';
+import { APP_LOCALE, createTranslator, type Locale } from './i18n.ts';
 import { MenuService } from './menu/service.ts';
 import { menuState } from './menu/state.ts';
 import { IpcRouter } from './ipc/handle.ts';
@@ -293,9 +293,9 @@ function main(): void {
     const next = nextCharacter(switchable, stage.heading);
     if (next !== undefined) switchTo(next);
   };
-  // The app's locale: `uk` (SPEC §11 default) until the settings get a language picker (M2-23 / M5); the tray, the
-  // template lines and the chat prompt all read this one value.
-  const appLocale: Locale = 'uk';
+  // The app's locale (`APP_LOCALE`, `uk` = SPEC §11 default) until the settings get a language picker (M5); the tray,
+  // the template and notice lines, the chat prompt and every page read this one value.
+  const appLocale: Locale = APP_LOCALE;
   const t = createTranslator(appLocale);
   const hotkeys = new HotkeyService(globalShortcut);
   let tray: TrayService | undefined;

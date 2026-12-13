@@ -10,6 +10,7 @@ import {
   NOTICE_HOLD_MAX_MS,
   NOTICE_READ_MS_PER_CHAR,
   NOTICE_SHOW_MAX_MS,
+  NOTICE_WELCOME_SHOW_MS,
   NOTICE_SHOW_MS,
 } from '../../../src/content/dev.ts';
 import {
@@ -836,13 +837,15 @@ describe('ChatController dev notices (M4-17)', () => {
     expect(last().height).toBe(CHAT_NOTICE.maxDip);
   });
 
-  it('the first-run welcome (MD-07): shown for the capped read time, then hidden, then the window destroyed', () => {
+  it('the first-run welcome (MD-07, MD-08 review): shown for its own longer time (under the hold cap), then hidden, then the window destroyed', () => {
     const welcome = { kind: 'welcome', say: 'Привіт!' } as const;
-    expect(noticeShowMs(welcome)).toBe(NOTICE_SHOW_MAX_MS);
+    expect(noticeShowMs(welcome)).toBe(NOTICE_WELCOME_SHOW_MS);
+    expect(NOTICE_WELCOME_SHOW_MS).toBeGreaterThan(NOTICE_SHOW_MAX_MS);
+    expect(NOTICE_WELCOME_SHOW_MS).toBeLessThan(NOTICE_HOLD_MAX_MS);
     const h = harness();
     h.controller.showNotice('w1', welcome);
     h.load();
-    vi.advanceTimersByTime(NOTICE_SHOW_MAX_MS - 1);
+    vi.advanceTimersByTime(NOTICE_WELCOME_SHOW_MS - 1);
     expect(h.window.hide).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(h.window.hide).toHaveBeenCalledTimes(1);

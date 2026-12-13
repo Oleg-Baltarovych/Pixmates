@@ -1147,6 +1147,28 @@ describe('chat bubble: the first-run welcome (M-DIST MD-07)', () => {
     expect(document.activeElement).toBe(document.body);
   });
 
+  it('keyboard focus inside the card holds it like a hover; moving between its controls keeps it (MD-08 review)', async () => {
+    const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    const h = await setup(makeState({ mode: 'notice' }));
+    h.pushNotice(WELCOME);
+    const close = screen.getByRole('button', { name: t('chat.close') });
+    const settings = screen.getByRole('button', { name: t('chat.openSettings') });
+    fireEvent.focusIn(close);
+    // Focus moves from «close» to «Налаштування»: still inside, the hold stays.
+    fireEvent.focusOut(close, { relatedTarget: settings });
+    fireEvent.focusIn(settings);
+    // Focus leaves the card: released.
+    fireEvent.focusOut(settings, { relatedTarget: null });
+    expect(h.named('notice-hold').map((c) => c[1])).toEqual([true, true, false]);
+    focused.mockRestore();
+  });
+
+  it('the hint list is named by the card heading', async () => {
+    const h = await setup(makeState({ mode: 'notice' }));
+    h.pushNotice(WELCOME);
+    expect(screen.getByRole('list', { name: t('chat.notice.welcome.title') })).toBeTruthy();
+  });
+
   it('a welcome card taller than the dev cap (MD-08): its line is never clamped, the full height goes to main', async () => {
     const box = { bubble: 150, client: 80, scroll: 400 };
     const offset = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (

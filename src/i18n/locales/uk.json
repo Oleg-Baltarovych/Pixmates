@@ -256,7 +256,7 @@
   "chat.notice.welcome.title": "Як мене знайти",
   "chat.notice.welcome.menu": "Правий клік по мені — меню",
   "chat.notice.welcome.chat": "Ctrl+Shift+Space — чат",
-  "chat.notice.welcome.tray": "Я також у треї: стрілка ^ біля годинника",
+  "chat.notice.welcome.tray": "Я також у треї: натисни стрілку вгору біля годинника",
   "chat.notice.welcome.ai": "ШІ — за бажанням, у налаштуваннях",
   "chat.handoff.title": "Передача для Claude Code",
   "chat.handoff.tainted": "на основі зовнішніх даних",

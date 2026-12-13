@@ -901,12 +901,13 @@ ol.list {
 
 /* The first-run welcome (MD-07): the line (never clamped, MD-08), a small heading, the hint rows, then the AI note and
    «Налаштування» on one row (the note wraps beside the button rather than pushing it to a row of its own). */
+/* The body font at 600, not the pixel head font: its Cyrillic is illegible at this size (MD-08 review). */
 .welcomeTitle {
   margin: var(--sp-2) 0 var(--sp-1);
-  font-family: var(--font-head);
+  font-family: var(--font-body);
   font-size: 15px;
+  font-weight: 600;
   line-height: 20px;
-  font-synthesis: none;
 }
 
 .welcomeHints {
@@ -924,8 +925,8 @@ ol.list {
 .welcomeAiText {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 13px;
-  line-height: 18px;
+  font-size: 14px;
+  line-height: 20px;
 }
 
 .welcomeAi .undo {

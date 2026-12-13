@@ -8,6 +8,11 @@ import uk from './locales/uk.json' with { type: 'json' };
 
 export { isMessageKey, type MessageKey, type PluralKey } from './keys.ts';
 export type Locale = 'uk' | 'en';
+/**
+ * The one locale main and every page use until the language setting lands (M5). One value, so a line main fills (a
+ * notice, the first-run welcome's `line.<id>.welcome`) and the page's own text around it (headings, hints) never mix.
+ */
+export const APP_LOCALE: Locale = 'uk';
 
 /** Values to interpolate; a `PluralKey` needs a numeric `count` (it picks the plural form). */
 export type MessageValues = Readonly<Record<string, string | number>>;

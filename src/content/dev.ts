@@ -331,6 +331,13 @@ export const NOTICE_SHOW_MS = 8 * SEC;
 export const NOTICE_READ_MS_PER_CHAR = 65;
 export const NOTICE_SHOW_MAX_MS = 25 * SEC;
 /**
+ * The first-run welcome's own show time (MD-08 review): the card holds ≈ 300 characters (line + heading + 3 hints + the
+ * AI note) ≈ 20 s at `NOTICE_READ_MS_PER_CHAR`, and it shows unasked, once per profile, so the user may need a moment to
+ * notice it and try a hint: about twice the reading time. Kept under `NOTICE_HOLD_MAX_MS`, so a hover or keyboard
+ * focus still keeps it the rest of that minute. Dev notices keep the scaled `NOTICE_SHOW_MS` read time.
+ */
+export const NOTICE_WELCOME_SHOW_MS = 45 * SEC;
+/**
  * Longest a notice bubble stays after main last showed a notice, held or not (M4-24): a page that never releases
  * `chat:notice-hold` cannot keep it over the desktop. Long enough to read a notice while hovering it.
  */

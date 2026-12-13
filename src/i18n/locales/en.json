@@ -256,7 +256,7 @@
   "chat.notice.welcome.title": "How to find me",
   "chat.notice.welcome.menu": "Right-click me for the menu",
   "chat.notice.welcome.chat": "Ctrl+Shift+Space opens the chat",
-  "chat.notice.welcome.tray": "I'm in the tray too: the ^ arrow by the clock",
+  "chat.notice.welcome.tray": "I'm in the tray too: click the up arrow by the clock",
   "chat.notice.welcome.ai": "AI is optional, in the settings",
   "chat.handoff.title": "Handoff for Claude Code",
   "chat.handoff.tainted": "based on outside data",

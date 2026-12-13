@@ -17,12 +17,13 @@ export const CHAT_BUBBLE = {
  * is line-clamped, the notice never scrolls). It opens at its cap until the page's first measure (the bubble is drawn
  * at the window's bottom, so the transparent rest covers nothing), and an open bubble keeps `logMax` notices in its log.
  * The first-run welcome (MD-07) is never clamped: its cap `welcomeMaxDip` holds the tallest welcome card (the longest
- * `line.<id>.welcome` of the 8 characters, uk and en, measured at 100 % and 125 % in the chat captures, MD-08: every
- * line wraps to 2 rows, card 260 DIP), plus one 15 px × 1.45 text row of headroom, rounded up.
+ * `line.<id>.welcome` of the 8 characters' uk lines, measured at 100 % and 125 % in the chat captures; MD-08 review
+ * re-measure: every line wraps to 2 rows and the tray hint to 2, card 282 DIP, 302 for one transient reflow), plus one
+ * 15 px × 1.45 text row of headroom, rounded up.
  */
 export const CHAT_NOTICE = {
   minDip: 96,
   maxDip: 240,
-  welcomeMaxDip: 284,
+  welcomeMaxDip: 304,
   logMax: 20,
 } as const;

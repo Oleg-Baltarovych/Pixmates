@@ -26,7 +26,13 @@
 //   An open (hotkey, tray, radial) turns a shown notice bubble into the chat.
 import { CHAT_KEEP_HIDDEN_MS } from '../../content/ai.ts';
 import { CHAT_NOTICE } from '../../content/chat.ts';
-import { NOTICE_HOLD_MAX_MS, NOTICE_READ_MS_PER_CHAR, NOTICE_SHOW_MAX_MS, NOTICE_SHOW_MS } from '../../content/dev.ts';
+import {
+  NOTICE_HOLD_MAX_MS,
+  NOTICE_READ_MS_PER_CHAR,
+  NOTICE_SHOW_MAX_MS,
+  NOTICE_SHOW_MS,
+  NOTICE_WELCOME_SHOW_MS,
+} from '../../content/dev.ts';
 import type { ChatSide, CharacterId } from '../../core/types.ts';
 import type { DraftEvent, HandoffDraft, HandoffDrafts } from '../companion/handoffs.ts';
 import {
@@ -159,11 +165,11 @@ function noticeText(notice: ChatNotice): string {
 
 /**
  * How long a notice stays unless held: a base, plus a reading pace per character, capped (M4-24). The first-run
- * welcome (MD-07) gets the cap: besides its line the card carries the fixed hint rows the page adds, once per profile.
+ * welcome (MD-07) has its own longer time: besides its line the card carries the fixed hint rows, shown once per profile.
  */
 export const noticeShowMs = (notice: ChatNotice): number =>
   notice.kind === 'welcome'
-    ? NOTICE_SHOW_MAX_MS
+    ? NOTICE_WELCOME_SHOW_MS
     : Math.min(NOTICE_SHOW_MS + noticeText(notice).length * NOTICE_READ_MS_PER_CHAR, NOTICE_SHOW_MAX_MS);
 
 /**
