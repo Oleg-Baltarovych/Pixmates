@@ -18,7 +18,7 @@
 //   the chip `explain-ci` (the CI notice card's «Чому червоний?») starts the `explain-ci` request.
 // - Dev notices (M4-17, `companion/notices.ts` builds them): with the bubble open, a `chat:notice` for its log; else the
 //   same window in notice mode (`chat:state.mode`), fitted to the card (M4-24: the page reports its height,
-//   `chat:notice-size`, clamped to `CHAT_NOTICE.minDip`..`maxDip`; a new window opens at `maxDip`), shown with
+//   `chat:notice-size`, clamped to `CHAT_NOTICE.minDip`..`noticeMaxDip`; a new window opens at that cap), shown with
 //   `showInactive` (never focused, so typing elsewhere goes on) and hidden after the notice's read time
 //   (`noticeShowMs`: `NOTICE_SHOW_MS` + per character, capped) unless the page reports it hovered /
 //   focused (`chat:notice-hold`; the release restarts the wait), and in any case `NOTICE_HOLD_MAX_MS` after main's
@@ -166,6 +166,13 @@ export const noticeShowMs = (notice: ChatNotice): number =>
     ? NOTICE_SHOW_MAX_MS
     : Math.min(NOTICE_SHOW_MS + noticeText(notice).length * NOTICE_READ_MS_PER_CHAR, NOTICE_SHOW_MAX_MS);
 
+/**
+ * The notice window's height cap: `CHAT_NOTICE.maxDip` for dev notices (their text is line-clamped past it), the taller
+ * `welcomeMaxDip` for the first-run welcome (MD-08: never clamped, the window holds the whole card).
+ */
+export const noticeMaxDip = (notice: ChatNotice): number =>
+  notice.kind === 'welcome' ? CHAT_NOTICE.welcomeMaxDip : CHAT_NOTICE.maxDip;
+
 /** The frame the bubble was placed for, in whole DIPs: a sub-pixel change of the shown frame does not move it. */
 const frameKey = (frame: DipBox): string =>
   [frame.x, frame.y, frame.width, frame.height].map((n) => Math.round(n)).join(',');
@@ -188,7 +195,9 @@ export class ChatController implements ChatIpcHandlers {
   /** The page reports the notice bubble hovered / focused: no auto-hide. */
   #noticeHeld = false;
   #noticeTimer: ReturnType<typeof setTimeout> | undefined;
-  /** The notice window's height: `maxDip` until the page measures its card (`chat:notice-size`), then that, clamped. */
+  /** The shown notice's height cap (`noticeMaxDip`). */
+  #noticeMax: number = CHAT_NOTICE.maxDip;
+  /** The notice window's height: the cap until the page measures its card (`chat:notice-size`), then that, clamped. */
   #noticeHeight: number = CHAT_NOTICE.maxDip;
   /** The newest notice's read time (`noticeShowMs`). */
   #noticeShowMs = NOTICE_SHOW_MS;
@@ -262,8 +271,10 @@ export class ChatController implements ChatIpcHandlers {
     if (this.#nameKey(stage.active) === undefined || stage.hidden) return;
     const frame = stage.chatFrame();
     if (frame === undefined) return;
-    // A new window's page has measured nothing yet: it opens at the cap until it does.
-    if (!window.exists()) this.#noticeHeight = CHAT_NOTICE.maxDip;
+    // A new window's page has measured nothing yet: it opens at the cap until it does. A shown window keeps its fitted
+    // height within the new notice's cap until the page measures the new card.
+    this.#noticeMax = noticeMaxDip(notice);
+    this.#noticeHeight = window.exists() ? Math.min(this.#noticeHeight, this.#noticeMax) : this.#noticeMax;
     const { bounds, side } = bubblePlacement(frame, this.#deps.workArea(), this.#noticeHeight);
     this.#clearDestroy();
     const wasShown = this.#notice;
@@ -296,12 +307,12 @@ export class ChatController implements ChatIpcHandlers {
   }
 
   /**
-   * `chat:notice-size` (M4-24): the page measured its card. Clamped to `CHAT_NOTICE.minDip`..`maxDip`, the window is
+   * `chat:notice-size` (M4-24): the page measured its card. Clamped to `CHAT_NOTICE.minDip`..the notice's cap, the window is
    * re-placed at that height (its bottom stays level with the feet). Ignored unless a notice bubble is shown.
    */
   noticeSize(heightDip: number): void {
     if (this.#disposed || !this.#notice) return;
-    const height = Math.min(Math.max(Math.round(heightDip), CHAT_NOTICE.minDip), CHAT_NOTICE.maxDip);
+    const height = Math.min(Math.max(Math.round(heightDip), CHAT_NOTICE.minDip), this.#noticeMax);
     if (height === this.#noticeHeight) return;
     this.#noticeHeight = height;
     const { stage, window } = this.#deps;

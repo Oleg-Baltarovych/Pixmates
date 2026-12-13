@@ -899,7 +899,8 @@ ol.list {
   box-shadow: var(--pixel-box-2);
 }
 
-/* The first-run welcome (MD-07): the line, a small heading, the hint rows, then the AI row with «Налаштування». */
+/* The first-run welcome (MD-07): the line (never clamped, MD-08), a small heading, the hint rows, then the AI note and
+   «Налаштування» on one row (the note wraps beside the button rather than pushing it to a row of its own). */
 .welcomeTitle {
   margin: var(--sp-2) 0 var(--sp-1);
   font-family: var(--font-head);
@@ -915,10 +916,20 @@ ol.list {
 
 .welcomeAi {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: var(--sp-2);
   margin: var(--sp-2) 0 0;
+}
+
+.welcomeAiText {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.welcomeAi .undo {
+  flex: none;
 }
 
 .devNoticeQuote {

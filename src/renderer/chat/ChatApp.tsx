@@ -338,9 +338,8 @@ function DevNoticeCard({
       ) : null}
       {notice.kind === 'welcome' ? (
         <>
-          <p {...fit} className={cx(styles.devNoticeLine, clamped)}>
-            {notice.say}
-          </p>
+          {/* Never clamped (MD-08): main's window cap for the welcome holds the whole card. */}
+          <p className={styles.devNoticeLine}>{notice.say}</p>
           <p className={styles.welcomeTitle}>{t('chat.notice.welcome.title')}</p>
           <ul className={styles.welcomeHints}>
             {WELCOME_HINTS.map((key) => (
@@ -348,7 +347,7 @@ function DevNoticeCard({
             ))}
           </ul>
           <p className={styles.welcomeAi}>
-            <span>{t('chat.notice.welcome.ai')}</span>
+            <span className={styles.welcomeAiText}>{t('chat.notice.welcome.ai')}</span>
             <button type="button" className={styles.undo} onClick={onSettings}>
               {t('chat.openSettings')}
             </button>

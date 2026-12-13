@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { StrictMode } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { CHAT_NOTICE } from '../../../src/content/chat.ts';
 import { createTranslator } from '../../../src/i18n/translator.ts';
 import { HOTKEYS } from '../../../src/main/services/hotkeys.ts';
 import { ChatApp } from '../../../src/renderer/chat/ChatApp.tsx';
@@ -1144,6 +1145,51 @@ describe('chat bubble: the first-run welcome (M-DIST MD-07)', () => {
     );
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(document.activeElement).toBe(document.body);
+  });
+
+  it('a welcome card taller than the dev cap (MD-08): its line is never clamped, the full height goes to main', async () => {
+    const box = { bubble: 150, client: 80, scroll: 400 };
+    const offset = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.tagName === 'SECTION' ? box.bubble : 200;
+    });
+    const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.getAttribute('role') === 'status' ? box.client : 0;
+    });
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.getAttribute('role') === 'status' ? box.scroll : 0;
+    });
+    const real = window.getComputedStyle.bind(window);
+    const computed = vi.spyOn(window, 'getComputedStyle').mockImplementation((el) => {
+      const style = real(el);
+      return new Proxy(style, {
+        get: (target, prop) => {
+          if (prop === 'lineHeight') return '20px';
+          const value: unknown = Reflect.get(target, prop, target);
+          return typeof value === 'function' ? (value as () => unknown).bind(target) : value;
+        },
+      });
+    });
+    try {
+      const h = await setup(makeState({ mode: 'notice' }));
+      h.pushNotice(WELCOME);
+      const natural = box.bubble - box.client + box.scroll;
+      expect(natural).toBeGreaterThan(CHAT_NOTICE.maxDip);
+      expect(h.named('notice-size').map((c) => c[1])).toEqual([natural]);
+      const line = within(screen.getByRole('status')).getByText(WELCOME.notice.say);
+      expect(line.className).not.toContain('clamped');
+      expect(line.style.getPropertyValue('-webkit-line-clamp')).toBe('');
+    } finally {
+      offset.mockRestore();
+      client.mockRestore();
+      scroll.mockRestore();
+      computed.mockRestore();
+    }
   });
 
   it('«Налаштування» on the card opens the settings (chat:open-settings), no new channel', async () => {
