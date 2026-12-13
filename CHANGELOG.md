@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-13
+
 The first public release for Windows 11 (x64).
 
 ### Added
@@ -27,4 +29,5 @@ The first public release for Windows 11 (x64).
   checksums are published with every release.
 - A one-time welcome that shows how to open the chat and the menu.
 
-[Unreleased]: https://github.com/Oleg-Baltarovych/Pixmates/commits/main
+[Unreleased]: https://github.com/Oleg-Baltarovych/Pixmates/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Oleg-Baltarovych/Pixmates/releases/tag/v0.1.0

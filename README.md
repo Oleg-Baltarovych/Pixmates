@@ -15,13 +15,16 @@ and window edges, reacts to you and to your system, and talks in character throu
 ![Windows 11](https://img.shields.io/badge/platform-Windows%2011-0078D4)
 ![License: MIT (code)](https://img.shields.io/badge/license-MIT%20(code)-blue)
 
+**[Download for Windows](#download)** · [Build from source](#build-from-source)
+
 </div>
 
 > 🚧 **In development.** M0 (scaffold), M-ART (all 8 characters) and M1 (the behaviour core) are done: the
 > character lives on your desktop — walks the taskbar and window tops, sleeps, reacts to the cursor, can be dragged,
 > flung and switched from the tray or a radial menu. M2 (AI chat in character) is built and waits for the live model
 > evaluation and the owner's session. M4 (Dev companion for Claude Code) is code-complete and waits for the owner's
-> hands-on session. Expect breaking changes until v1.
+> hands-on session. M-DIST packages it for download: an installer and a zip on GitHub Releases, starting with
+> v0.1.0, an early preview. Expect breaking changes until v1.
 
 <p align="center">
   <img src="docs/media/cast.gif" alt="The eight Pixmates characters: idle, walk, happy">
@@ -30,6 +33,79 @@ and window edges, reacts to you and to your system, and talks in character throu
 <p align="center">
   <img src="docs/media/maid-walk.gif" alt="Nyx the maid turns, walks right at the app's real travel speed, turns back and walks home mirrored" width="448">
 </p>
+
+## Download
+
+**[Latest release](https://github.com/Oleg-Baltarovych/Pixmates/releases/latest)** · requires Windows 11 x64.
+Free, no account, nothing to set up. Each release has two downloads with the same app inside:
+
+| File | What it is |
+| --- | --- |
+| `Pixmates-Setup-0.1.0.exe` | **Installer (recommended).** Installs for your user only, no administrator rights, adds Start-menu and desktop shortcuts, starts Pixmates when it is done. |
+| `Pixmates-0.1.0-win-x64.zip` | **No install.** Right-click the zip → «Видобути все…» / "Extract All…", then run `Pixmates.exe` from the extracted folder. Never run it from inside the zip. |
+
+The version in the file names changes with each release.
+
+### If Windows warns you
+
+Pixmates is not code-signed: a signing certificate costs money every year and this is a free hobby project, so
+Windows has no reputation for the files yet. The warnings below are expected; check the file first (see
+[Verify the download](#verify-the-download)).
+
+- **Edge** may say the file "isn't commonly downloaded". Hover the download → «…» → «Зберегти» / "Keep", then
+  «Показати більше» / "Show more" → «Усе одно зберегти» / "Keep anyway".
+- **SmartScreen** shows «Windows захистив ваш ПК» / "Windows protected your PC" when you start it. Click
+  «Докладніше» / "More info" → «Виконати однаково» / "Run anyway". It asks once per downloaded file.
+- **Smart App Control** (Windows Security → App & browser control), if it is on, blocks unsigned apps and has no
+  per-app override: Pixmates cannot run while it is on. Turning it off is a system-wide choice; make it only if you
+  are comfortable with that.
+- **Antivirus** tools sometimes flag unsigned new apps. Check the hash; if it matches, please report the false
+  positive to your antivirus vendor (Microsoft Defender:
+  [submit a file](https://www.microsoft.com/wdsi/filesubmission/)) and
+  [open an issue](https://github.com/Oleg-Baltarovych/Pixmates/issues).
+
+### Verify the download
+
+Every release lists the SHA-256 of both files in its notes and in `SHA256SUMS.txt`. In PowerShell, in the folder
+with the download:
+
+```powershell
+Get-FileHash .\Pixmates-Setup-0.1.0.exe -Algorithm SHA256
+```
+
+The hash must equal the line for that file in `SHA256SUMS.txt` (letter case does not matter).
+
+The files are also attested: GitHub records that they were built by this repository's release workflow from the
+release tag. With the [GitHub CLI](https://cli.github.com/):
+
+```powershell
+gh attestation verify .\Pixmates-Setup-0.1.0.exe --repo Oleg-Baltarovych/Pixmates `
+  --signer-workflow Oleg-Baltarovych/Pixmates/.github/workflows/release.yml --source-ref refs/tags/v0.1.0
+```
+
+Use the tag of the release you downloaded in `--source-ref`.
+
+### First steps
+
+- The character lands on your taskbar. **Right-click it** for its menu: switch the character, settings, hide.
+- **`Ctrl+Shift+Space`** opens the chat beside it.
+- Pixmates also lives in the **tray** (the up arrow ^ next to the clock): chat, size, layer, show / hide, quit.
+- Chat with the AI is optional: pick a provider (Claude, a local Ollama model or any OpenAI-compatible endpoint)
+  in settings. Without one, the character still lives and talks with its own lines.
+- **Black background instead of a transparent one?** Some GPUs and drivers do that. Start Pixmates with
+  `--compat-mode` (software rendering): right-click its shortcut → «Властивості» / "Properties", add
+  ` --compat-mode` at the end of «Об'єкт» / "Target" (after the closing quote), → «OK». For the zip, make a shortcut
+  first: right-click `Pixmates.exe` → «Показати більше параметрів» / "Show more options" → «Створити ярлик» /
+  "Create shortcut".
+
+### Uninstall
+
+- **Installer:** Settings → Apps → Installed apps → Pixmates → «Видалити» / "Uninstall".
+- **Zip:** quit Pixmates from the tray and delete the folder.
+- Your data stays in `%APPDATA%\Pixmates` (settings, chat history, memory, encrypted API keys), so a reinstall
+  keeps it. To remove it, delete that folder by hand. The installer and the zip share it.
+- If you set up the Dev companion, also remove it from Claude Code: delete the Pixmates hooks from
+  `~/.claude/settings.json` and run `claude mcp remove pixmates --scope user`.
 
 ## Why
 
@@ -133,7 +209,7 @@ flowchart LR
 | Area | Choice |
 | --- | --- |
 | Language | TypeScript 6 (strict, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`), 6 TS projects |
-| App shell | Electron 45 + electron-vite, packaged with electron-builder (NSIS planned) |
+| App shell | Electron 45 + electron-vite, packaged with electron-builder (NSIS installer + zip) |
 | Stage | PixiJS 8 on a transparent, click-through overlay |
 | UI | React 19 + CSS Modules (chat bubble, settings), i18next (uk, en) |
 | Validation | zod 4 for IPC, character manifests, settings and AI output |
@@ -195,8 +271,9 @@ flowchart LR
 | M2 | AI: 3 providers, `{say, emotion, action}` replies, tools, memory, token budget, evals | 🚧 built; live eval and owner session pending |
 | M3 | Sensors, quiet mode, throttled reactions, Pomodoro, reminders | ⏳ |
 | M4 | Dev companion: Claude Code hooks, MCP server, git/CI, «why is CI red?», handoff to Claude Code | 🚧 built; owner session and live eval pending |
+| M-DIST | Downloadable builds: per-user installer + zip, tag → draft GitHub Release with SHA-256 and provenance, first-run welcome | 🚧 built; first release v0.1.0 pending |
 | M5 | Pack import, settings, uk/en | ⏳ |
-| M6 | NSIS installer, auto-update, e2e smoke, release | ⏳ |
+| M6 | Auto-update, autolaunch, code signing (if free), e2e smoke, arm64 | ⏳ |
 
 ## Project structure
 
@@ -217,7 +294,7 @@ evals/           eval cases (YAML)
 docs/            SPEC, CONTEXT, adr/, plans/, art/, design/
 ```
 
-## Getting started
+## Build from source
 
 Requirements: Windows 11, Node 24+, pnpm 12.
 
@@ -225,6 +302,7 @@ Requirements: Windows 11, Node 24+, pnpm 12.
 pnpm install
 pnpm dev                  # build sprites, run with HMR
 pnpm check                # typecheck → test → lint → format:check
+pnpm dist                 # installer + zip into release/ (unsigned)
 ```
 
 <details>
