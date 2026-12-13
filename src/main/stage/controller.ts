@@ -419,6 +419,11 @@ export class StageController {
     this.#dispatch({ type: 'dev', signal });
   }
 
+  /** This profile was never welcomed (M-DIST MD-07): the core holds the welcome until the character settles. */
+  firstRun(): void {
+    this.#dispatch({ type: 'app', op: 'first-run' });
+  }
+
   /** Called once the stage window exists: click-through on, layer, scale. */
   attach(win: BrowserWindow): void {
     // Display metrics exist only after app ready, so the first scale is computed here, not in the constructor.

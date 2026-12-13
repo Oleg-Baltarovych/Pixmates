@@ -42,6 +42,7 @@ import { registerOpenLinkIpc } from './app/open-link-ipc.ts';
 import { tzOffsetMin } from './app/time.ts';
 import { createToolHost } from './ai-host/tools.ts';
 import { argValue as argOf, isTempProfile, perfSeedArg, userDataDirArg } from './app/argv.ts';
+import { firstRunWelcome, welcomedOnce } from './app/first-run.ts';
 import { devSurfaces } from './app/dev-build.ts';
 import { isDebugLaunch } from './app/launch-guard.ts';
 import { registerLifecycle } from './app/lifecycle.ts';
@@ -198,6 +199,10 @@ function main(): void {
    * stage dispatch; the core's `Notice` effect → `chat:notice` (bubble log or notice bubble).
    */
   let devCompanion: DevCompanion | undefined;
+  /** Settings v4 `welcomed` (MD-07): written once, when the core is done with the first-run welcome. */
+  const markWelcomed = welcomedOnce(stored.welcomed, () => {
+    saveSetting({ welcomed: true });
+  });
   const stage: StageController = new StageController({
     stage: () => windows.windowOf('stage'),
     display: displayForStage,
@@ -225,14 +230,16 @@ function main(): void {
     },
     syncChat: () => {
       chat?.sync();
+      // The core drops the welcome when the chat opens first (the user found it): that profile is welcomed too.
+      if (stage.core?.welcome.kind === 'done') markWelcomed();
     },
     syncDev: () => {
       const core = stage.core;
       if (core !== undefined) devCompanion?.gitCi?.presence(ciPresenceOf(core));
     },
     notice: (notice) => {
-      // The first-run welcome is not a dev notice: main sends no `first-run` event before MD-07, which shows it.
-      if (notice.kind === 'welcome') return;
+      // The first-run welcome (MD-07) is written as told on the effect, not on the event: a quit before it asks again.
+      if (notice.kind === 'welcome') markWelcomed();
       devCompanion?.notice(notice);
     },
     animCycle: lineup !== undefined || (dev && process.argv.includes('--anim-cycle')),
@@ -812,6 +819,13 @@ function main(): void {
         log,
       });
       const companion = devCompanion;
+
+      // The first-run welcome (MD-07): asked for on a profile never welcomed, after the dev companion that shows it.
+      // Never under `pnpm perf` (criterion 8) nor in a dev stage capture (a wave would change the scripted shots).
+      const welcome = firstRunWelcome({ welcomed: stored.welcomed, argv: process.argv, tempProfile });
+      const stageCapture = import.meta.env.DEV && dev && argValue('capture-stage') !== undefined;
+      if (welcome === 'ask' && !stageCapture) stage.firstRun();
+      else if (welcome === 'perf') console.log('[app] first-run welcome suppressed: perf run');
 
       // `pnpm perf --walk` (M1-34): keep the character crossing its surface so a walk can be measured; the core runs it.
       // Created last, right before the teardown that clears it, so no earlier throw can leave it unregistered.

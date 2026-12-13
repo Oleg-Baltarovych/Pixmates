@@ -22,6 +22,9 @@
        (header untouched, JSON still valid) exits non-zero and never writes pixmates.db.
   4. Smoke (criterion 3) on the extracted zip and the installed app: --user-data-dir with spaces + Cyrillic; alive at
      25 s; pixmates.db on disk; no [characters] / [fx] / [storage] / [db] line; nothing of it left after the kill.
+     settings.json is not required (MD-00 result 4, decided at MD-07): a clean profile writes it only when the
+     first-run welcome is told, which needs the character awake and settled; a runner's session has had no input for
+     longer than USER_IDLE_SLEEP_MS, so the character sleeps and the file may never appear inside 25 s.
   5. Silent per-user install (/S; /D= only with -InstallDir), shortcuts, HKCU uninstall key; then the quiet uninstall
      (only an uninstaller inside the install folder) removes folder, key and shortcuts. A sentinel file put into
      %APPDATA%\Pixmates before the uninstall must survive it; the folder's other entries must be the same as before

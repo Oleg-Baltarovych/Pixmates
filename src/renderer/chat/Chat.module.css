@@ -899,6 +899,28 @@ ol.list {
   box-shadow: var(--pixel-box-2);
 }
 
+/* The first-run welcome (MD-07): the line, a small heading, the hint rows, then the AI row with «Налаштування». */
+.welcomeTitle {
+  margin: var(--sp-2) 0 var(--sp-1);
+  font-family: var(--font-head);
+  font-size: 15px;
+  line-height: 20px;
+  font-synthesis: none;
+}
+
+.welcomeHints {
+  margin: 0;
+  padding-left: var(--sp-4);
+}
+
+.welcomeAi {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-2);
+  margin: var(--sp-2) 0 0;
+}
+
 .devNoticeQuote {
   margin: 0;
   padding-left: var(--sp-3);

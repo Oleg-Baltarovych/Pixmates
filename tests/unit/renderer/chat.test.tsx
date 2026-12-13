@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event';
 import { StrictMode } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createTranslator } from '../../../src/i18n/translator.ts';
+import { HOTKEYS } from '../../../src/main/services/hotkeys.ts';
 import { ChatApp } from '../../../src/renderer/chat/ChatApp.tsx';
 import { createChat } from '../../../src/renderer/chat/store.ts';
 import type { ChatApi, ChatState, IpcResult, PayloadOf, ResponseOf } from '../../../src/shared/ipc.ts';
@@ -1119,6 +1120,48 @@ describe('chat bubble: notice cards (M4-18)', () => {
       })),
     );
     for (const tool of tools) expect(within(log()).getByTitle(tool).textContent).toBe(t(`chat.tool.${tool}`));
+  });
+});
+
+describe('chat bubble: the first-run welcome (M-DIST MD-07)', () => {
+  const WELCOME = { id: 'w1', notice: { kind: 'welcome', say: 'Привіт. Я тут, щоб полегшити справи.' } } as const;
+
+  it('notice mode: the character’s line, the title, three hint rows and the AI row, as plain text, no focus', async () => {
+    const h = await setup(makeState({ mode: 'notice' }));
+    h.pushNotice(WELCOME);
+    const status = screen.getByRole('status');
+    expect(within(status).getByText(WELCOME.notice.say)).toBeTruthy();
+    expect(within(status).getByText(t('chat.notice.welcome.title'))).toBeTruthy();
+    expect(
+      within(status)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual([t('chat.notice.welcome.menu'), t('chat.notice.welcome.chat'), t('chat.notice.welcome.tray')]);
+    expect(within(status).getByText(t('chat.notice.welcome.ai'))).toBeTruthy();
+    // Named after the character, like its other lines.
+    expect(within(status).getByRole('group').getAttribute('aria-label')).toBe(
+      t('chat.notice.by', { source: screen.getByRole('heading', { level: 1 }).textContent }),
+    );
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('«Налаштування» on the card opens the settings (chat:open-settings), no new channel', async () => {
+    const h = await setup(makeState({ mode: 'notice' }));
+    h.pushNotice(WELCOME);
+    await h.user.click(within(screen.getByRole('status')).getByRole('button', { name: t('chat.openSettings') }));
+    expect(h.named('settings')).toHaveLength(1);
+  });
+
+  it('the chat hint names the chat hotkey main binds, in both languages', () => {
+    const shown = HOTKEYS.chat.replace('Control', 'Ctrl');
+    expect(createTranslator('uk')('chat.notice.welcome.chat')).toContain(shown);
+    expect(createTranslator('en')('chat.notice.welcome.chat')).toContain(shown);
+  });
+
+  it('uk says «ШІ», not «AI»', () => {
+    expect(createTranslator('uk')('chat.notice.welcome.ai')).toContain('ШІ');
+    expect(createTranslator('uk')('chat.notice.welcome.ai')).not.toContain('AI');
   });
 });
 

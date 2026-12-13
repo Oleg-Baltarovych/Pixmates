@@ -4,6 +4,7 @@
 // request has a path, slug or token field, and the repo is confirmed with an empty request. Handlers:
 // tests/unit/main/companion-settings-ipc.test.ts.
 import { describe, expect, expectTypeOf, it } from 'vitest';
+import { SAY_MAX } from '../../../src/content/ai.ts';
 import { HANDOFF_BODY_MAX, HANDOFF_QUEUE_MAX, MCP_SAY_MAX } from '../../../src/content/dev.ts';
 import type { NotifyLevel } from '../../../src/core/dev/signals.ts';
 import type { GhState, WatchIssue } from '../../../src/main/companion/git-ci.ts';
@@ -236,6 +237,17 @@ describe('chat dev channels (M4-16)', () => {
     expect(accepts(schema, { id: 'n1', notice: { kind: 'ci-red', workflow: 'CI', job: null, step: null } })).toBe(
       false,
     );
+  });
+
+  it('chat:notice welcome (MD-07): the character’s line only, required and bounded by SAY_MAX', () => {
+    const schema = IPC[CHANNEL.chatNotice].payload;
+    expect(accepts(schema, { id: 'n1', notice: { kind: 'welcome', say: 'Привіт! Я тут.' } })).toBe(true);
+    expect(accepts(schema, { id: 'n1', notice: { kind: 'welcome', say: 'x'.repeat(SAY_MAX) } })).toBe(true);
+    expect(accepts(schema, { id: 'n1', notice: { kind: 'welcome', say: 'x'.repeat(SAY_MAX + 1) } })).toBe(false);
+    expect(accepts(schema, { id: 'n1', notice: { kind: 'welcome', say: '' } })).toBe(false);
+    expect(accepts(schema, { id: 'n1', notice: { kind: 'welcome', say: null } })).toBe(false);
+    expect(accepts(schema, { id: 'n1', notice: { kind: 'welcome' } })).toBe(false);
+    expect(accepts(schema, { id: 'n1', notice: { kind: 'welcome', say: 'Привіт', hotkey: 'Ctrl+K' } })).toBe(false);
   });
 
   it('chat:handoff: drafts by draft id, queue rows by handoff id; the body bounded', () => {

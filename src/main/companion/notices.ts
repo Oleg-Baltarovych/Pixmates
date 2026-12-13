@@ -9,8 +9,10 @@
 //   without them. The text is shown as the agent's (attributed, plain), never stored, logged or sent to a model.
 // `dev.notices` off → nothing is shown (the held text is still taken, so it never lingers); the reaction on stage is
 // the core's and plays anyway.
+// - `welcome` (M-DIST MD-07): the first-run welcome, not a dev notice, so never gated by `dev.notices`; `say` = the
+//   character's `line.<id>.welcome` (nothing without a built-in character: the bubble has no speaker then).
 import type { Notice, RunId } from '../../core/dev/signals.ts';
-import type { CharacterId } from '../../core/types.ts';
+import type { CharacterId, WelcomeNotice } from '../../core/types.ts';
 import { isMessageKey, type MessageKey, type MessageValues } from '../../i18n/translator.ts';
 import type { ChatNotice } from '../../shared/ipc.ts';
 import { BUILTIN_PREFIX } from '../../shared/pack.ts';
@@ -19,7 +21,7 @@ import type { PendingQuotes } from './pending-quotes.ts';
 
 type LineMoment = Extract<Notice, { kind: 'line' }>['moment'];
 /** The moments a notice asks the character's own line for (`line.<id>.<moment>`, M4-20). */
-type CharacterLineMoment = LineMoment | 'ciRed' | 'ciRedNamed' | 'handoffTaken';
+type CharacterLineMoment = LineMoment | 'ciRed' | 'ciRedNamed' | 'handoffTaken' | 'welcome';
 
 /** The plain line a `line` notice shows while the character has none of its own. */
 const LINE_FALLBACK: Readonly<Record<LineMoment, MessageKey>> = {
@@ -46,7 +48,7 @@ export interface NoticesDeps {
 
 export interface Notices {
   /** The core's `Notice` effect. */
-  notice(notice: Notice): void;
+  notice(notice: Notice | WelcomeNotice): void;
 }
 
 export function createNotices(deps: NoticesDeps): Notices {
@@ -85,6 +87,12 @@ export function createNotices(deps: NoticesDeps): Notices {
 
   return {
     notice(notice) {
+      if (notice.kind === 'welcome') {
+        const say = characterLine('welcome');
+        if (say === null) deps.log('[companion] notice welcome: no line');
+        else deps.show(deps.newId(), { kind: 'welcome', say });
+        return;
+      }
       const payload = build(notice);
       if (!deps.enabled()) return;
       if (payload === null) {

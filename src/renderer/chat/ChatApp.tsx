@@ -212,6 +212,7 @@ function SourceTag({ children }: { children: string }) {
 function noticeSource(notice: ChatNotice, speaker: string, t: Translate): string {
   switch (notice.kind) {
     case 'line':
+    case 'welcome':
       return speaker;
     case 'ci-red':
       return t('chat.notice.source.ci');
@@ -241,18 +242,31 @@ function fitProps(clamp: number | undefined): {
   return clamp === undefined ? { 'data-fit': '' } : { 'data-fit': '', style: { WebkitLineClamp: clamp } };
 }
 
-/** One dev notice, plain text only (an agent's words and the CI names are never Markdown). */
+/** The first-run welcome's fixed hint rows (MD-07), in reading order. */
+const WELCOME_HINTS: readonly MessageKey[] = [
+  'chat.notice.welcome.menu',
+  'chat.notice.welcome.chat',
+  'chat.notice.welcome.tray',
+];
+
+/**
+ * One dev notice, plain text only (an agent's words and the CI names are never Markdown). The first-run welcome
+ * (MD-07) is a notice too: the character's line, the fixed hint rows and «Налаштування» for the optional AI.
+ */
 function DevNoticeCard({
   notice,
   speaker,
   ciChip,
+  onSettings,
   clamp,
   t,
 }: {
   notice: ChatNotice;
-  /** The character's name: the source of its own lines (`line`). */
+  /** The character's name: the source of its own lines (`line`, `welcome`). */
   speaker: string;
   ciChip?: CiChip | undefined;
+  /** The welcome's «Налаштування» (`chat:open-settings`). */
+  onSettings: () => void;
   /** The notice bubble's line clamp of the main text (past the window's cap). */
   clamp?: number | undefined;
   t: Translate;
@@ -319,6 +333,25 @@ function DevNoticeCard({
           <SourceTag>{t('chat.notice.source.notify', { level: t(NOTIFY_LABEL[notice.level]) })}</SourceTag>
           <p {...fit} className={cx(styles.devNoticeText, clamped)}>
             {notice.title}
+          </p>
+        </>
+      ) : null}
+      {notice.kind === 'welcome' ? (
+        <>
+          <p {...fit} className={cx(styles.devNoticeLine, clamped)}>
+            {notice.say}
+          </p>
+          <p className={styles.welcomeTitle}>{t('chat.notice.welcome.title')}</p>
+          <ul className={styles.welcomeHints}>
+            {WELCOME_HINTS.map((key) => (
+              <li key={key}>{t(key)}</li>
+            ))}
+          </ul>
+          <p className={styles.welcomeAi}>
+            <span>{t('chat.notice.welcome.ai')}</span>
+            <button type="button" className={styles.undo} onClick={onSettings}>
+              {t('chat.openSettings')}
+            </button>
           </p>
         </>
       ) : null}
@@ -789,7 +822,15 @@ function NoticeView({
         </header>
         <div ref={bodyRef} className={styles.noticeBody} role="status">
           {!filled || latest === undefined ? null : (
-            <DevNoticeCard notice={latest.notice} speaker={name} clamp={lines} t={t} />
+            <DevNoticeCard
+              notice={latest.notice}
+              speaker={name}
+              onSettings={() => {
+                actions.openSettings();
+              }}
+              clamp={lines}
+              t={t}
+            />
           )}
         </div>
       </section>
@@ -1089,6 +1130,9 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
                       key={`notice-${entry.notice.id}`}
                       notice={entry.notice.notice}
                       speaker={name}
+                      onSettings={() => {
+                        actions.openSettings();
+                      }}
                       ciChip={
                         entry.notice.id === latestCi
                           ? {

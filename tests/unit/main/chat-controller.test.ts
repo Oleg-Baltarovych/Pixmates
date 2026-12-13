@@ -812,4 +812,19 @@ describe('ChatController dev notices (M4-17)', () => {
     vi.advanceTimersByTime(1);
     expect(h.window.hide).toHaveBeenCalledTimes(1);
   });
+  it('the first-run welcome (MD-07): shown for the capped read time, then hidden, then the window destroyed', () => {
+    const welcome = { kind: 'welcome', say: 'Привіт!' } as const;
+    expect(noticeShowMs(welcome)).toBe(NOTICE_SHOW_MAX_MS);
+    const h = harness();
+    h.controller.showNotice('w1', welcome);
+    h.load();
+    vi.advanceTimersByTime(NOTICE_SHOW_MAX_MS - 1);
+    expect(h.window.hide).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(h.window.hide).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(CHAT_KEEP_HIDDEN_MS - 1);
+    expect(h.window.destroy).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(h.window.destroy).toHaveBeenCalledTimes(1);
+  });
 });

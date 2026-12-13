@@ -152,12 +152,19 @@ function noticeText(notice: ChatNotice): string {
       return notice.title;
     case 'handoff-taken':
       return [notice.say, notice.title].filter((part) => part !== null).join(' ');
+    case 'welcome':
+      return notice.say;
   }
 }
 
-/** How long a notice stays unless held: a base, plus a reading pace per character, capped (M4-24). */
+/**
+ * How long a notice stays unless held: a base, plus a reading pace per character, capped (M4-24). The first-run
+ * welcome (MD-07) gets the cap: besides its line the card carries the fixed hint rows the page adds, once per profile.
+ */
 export const noticeShowMs = (notice: ChatNotice): number =>
-  Math.min(NOTICE_SHOW_MS + noticeText(notice).length * NOTICE_READ_MS_PER_CHAR, NOTICE_SHOW_MAX_MS);
+  notice.kind === 'welcome'
+    ? NOTICE_SHOW_MAX_MS
+    : Math.min(NOTICE_SHOW_MS + noticeText(notice).length * NOTICE_READ_MS_PER_CHAR, NOTICE_SHOW_MAX_MS);
 
 /** The frame the bubble was placed for, in whole DIPs: a sub-pixel change of the shown frame does not move it. */
 const frameKey = (frame: DipBox): string =>

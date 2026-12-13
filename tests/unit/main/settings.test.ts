@@ -63,6 +63,7 @@ describe('settings defaults', () => {
         disclosureSet: null,
       },
       dev: { hooks: false, mcp: false, ci: false, notices: false, port: null, repo: null },
+      welcomed: false,
     });
   });
 
@@ -253,6 +254,7 @@ describe('settings with invalid fields', () => {
     layer: 'desktop',
     ai: DEFAULT_SETTINGS.ai,
     dev: DEFAULT_SETTINGS.dev,
+    welcomed: true,
   } as const;
 
   it.each([
@@ -274,7 +276,7 @@ describe('settings with invalid fields', () => {
   it('names every field that fell back, once', () => {
     writeRaw(JSON.stringify({ version: SETTINGS_VERSION, ...good, sizePreset: 'xl', layer: 'x' }));
     const { settings, log } = open();
-    expect(settings.get()).toEqual({ ...DEFAULT_SETTINGS, activeCharacter: good.activeCharacter });
+    expect(settings.get()).toEqual({ ...DEFAULT_SETTINGS, activeCharacter: good.activeCharacter, welcomed: true });
     expect(log).toHaveBeenCalledTimes(1);
     expect(log.mock.calls[0]?.[0]).toContain('(sizePreset, layer)');
   });
@@ -334,7 +336,7 @@ describe('settings v2: the AI section (plan M2-11)', () => {
     disclosureSet: 'v2-dev',
   } as const;
 
-  it('v1 → v3: the v1 fields are kept, ai and dev get their defaults, no log, no backup; the next write is v3', () => {
+  it('v1 → v4: the v1 fields are kept, ai and dev get their defaults, welcomed (an existing user); the next write is v4', () => {
     writeRaw(JSON.stringify({ version: 1, activeCharacter: 'pixmates.goth', sizePreset: 'l', layer: 'desktop' }));
     const { settings, log } = open();
     expect(settings.get()).toEqual({
@@ -342,6 +344,7 @@ describe('settings v2: the AI section (plan M2-11)', () => {
       activeCharacter: 'pixmates.goth',
       sizePreset: 'l',
       layer: 'desktop',
+      welcomed: true,
     });
     expect(settings.get().ai.preset).toBeNull();
     expect(settings.persistence()).toBe('persistent');
@@ -349,10 +352,11 @@ describe('settings v2: the AI section (plan M2-11)', () => {
     settings.set({ layer: 'on-top' });
     expect(readJson()).toEqual({
       ...DEFAULT_SETTINGS,
-      version: 3,
+      version: 4,
       activeCharacter: 'pixmates.goth',
       sizePreset: 'l',
       layer: 'on-top',
+      welcomed: true,
     });
     expect(() => readFileSync(backup())).toThrow();
   });
@@ -360,7 +364,7 @@ describe('settings v2: the AI section (plan M2-11)', () => {
   it('v1 with an invalid field → that field falls back alone, named once', () => {
     writeRaw(JSON.stringify({ version: 1, sizePreset: 'xl', layer: 'desktop' }));
     const { settings, log } = open();
-    expect(settings.get()).toEqual({ ...DEFAULT_SETTINGS, layer: 'desktop' });
+    expect(settings.get()).toEqual({ ...DEFAULT_SETTINGS, layer: 'desktop', welcomed: true });
     expect(log).toHaveBeenCalledOnce();
     expect(log.mock.calls[0]?.[0]).toContain('(sizePreset)');
   });
@@ -499,8 +503,7 @@ describe('settings v3: the dev companion section (plan M4-08)', () => {
     ai: { ...DEFAULT_SETTINGS.ai, preset: 'haiku', disclosureAck: 'https://api.anthropic.com' },
   } as const;
 
-  it('the version is 3 and every dev default is off / null', () => {
-    expect(SETTINGS_VERSION).toBe(3);
+  it('every dev default is off / null', () => {
     expect(DEFAULT_SETTINGS.dev).toEqual({
       hooks: false,
       mcp: false,
@@ -511,20 +514,20 @@ describe('settings v3: the dev companion section (plan M4-08)', () => {
     });
   });
 
-  it('v2 → v3: every v2 field is kept, dev gets its defaults, no log, no backup; the next write is v3', () => {
+  it('v2 → v4: every v2 field is kept, dev gets its defaults, welcomed, no log, no backup; the next write is v4', () => {
     writeRaw(JSON.stringify(v2));
     const { settings, log } = open();
     const { activeCharacter, sizePreset, layer, ai } = v2;
     const fields = { activeCharacter, sizePreset, layer, ai };
-    expect(settings.get()).toEqual({ ...fields, dev: DEFAULT_SETTINGS.dev });
+    expect(settings.get()).toEqual({ ...fields, dev: DEFAULT_SETTINGS.dev, welcomed: true });
     expect(settings.persistence()).toBe('persistent');
     expect(log).not.toHaveBeenCalled();
     settings.set({ layer: 'on-top' });
-    expect(readJson()).toEqual({ ...fields, layer: 'on-top', dev: DEFAULT_SETTINGS.dev, version: 3 });
+    expect(readJson()).toEqual({ ...fields, layer: 'on-top', dev: DEFAULT_SETTINGS.dev, welcomed: true, version: 4 });
     expect(() => readFileSync(backup())).toThrow();
   });
 
-  it('v1 → v3 through the chain: v1 fields kept, ai and dev defaulted', () => {
+  it('v1 → v4 through the chain: v1 fields kept, ai and dev defaulted, welcomed', () => {
     writeRaw(JSON.stringify({ version: 1, activeCharacter: 'pixmates.witch', sizePreset: 's', layer: 'desktop' }));
     const { settings, log } = open();
     expect(settings.get()).toEqual({
@@ -532,6 +535,7 @@ describe('settings v3: the dev companion section (plan M4-08)', () => {
       activeCharacter: 'pixmates.witch',
       sizePreset: 's',
       layer: 'desktop',
+      welcomed: true,
     });
     expect(settings.get().dev).toEqual(DEFAULT_SETTINGS.dev);
     expect(log).not.toHaveBeenCalled();
@@ -690,5 +694,56 @@ describe('settings v3: the dev companion section (plan M4-08)', () => {
     expect(settings.get().dev).toEqual(dev);
     settings.set({ layer: 'on-top' });
     expect(readFileSync(file(), 'utf8')).not.toContain(TOKEN);
+  });
+});
+
+describe('settings v4: the first-run welcome flag (plan M-DIST MD-07)', () => {
+  const fields = {
+    activeCharacter: 'pixmates.ronin',
+    sizePreset: 'l',
+    layer: 'desktop',
+    ai: DEFAULT_SETTINGS.ai,
+    dev: { ...DEFAULT_SETTINGS.dev, notices: true },
+  } as const;
+  const v3 = { version: 3, ...fields } as const;
+
+  it('the version is 4 and a new profile is not welcomed yet', () => {
+    expect(SETTINGS_VERSION).toBe(4);
+    expect(DEFAULT_SETTINGS.welcomed).toBe(false);
+    expect(open().settings.get().welcomed).toBe(false);
+  });
+
+  it('an empty file is a first run: not welcomed', () => {
+    writeRaw('{}');
+    expect(open().settings.get().welcomed).toBe(false);
+  });
+
+  it('v3 → v4: every v3 field is kept and the existing user counts as welcomed; no log; the next write is v4', () => {
+    writeRaw(JSON.stringify(v3));
+    const { settings, log } = open();
+    expect(settings.get()).toEqual({ ...fields, welcomed: true });
+    expect(log).not.toHaveBeenCalled();
+    settings.set({ layer: 'on-top' });
+    expect(readJson()).toEqual({ ...fields, layer: 'on-top', welcomed: true, version: 4 });
+    expect(() => readFileSync(backup())).toThrow();
+  });
+
+  it.each([1, 2])('a v%d file migrates through the chain to welcomed', (version) => {
+    writeRaw(JSON.stringify({ version, layer: 'desktop' }));
+    expect(open().settings.get()).toEqual({ ...DEFAULT_SETTINGS, layer: 'desktop', welcomed: true });
+  });
+
+  it('round trip: welcomed is written once and read back', () => {
+    open().settings.set({ welcomed: true });
+    expect(open().settings.get().welcomed).toBe(true);
+    expect(readJson()).toEqual({ ...DEFAULT_SETTINGS, version: SETTINGS_VERSION, welcomed: true });
+  });
+
+  it('a non-boolean welcomed in a v4 file falls back alone to false, named once', () => {
+    writeRaw(JSON.stringify({ version: 4, layer: 'desktop', welcomed: 'yes' }));
+    const { settings, log } = open();
+    expect(settings.get()).toEqual({ ...DEFAULT_SETTINGS, layer: 'desktop' });
+    expect(log).toHaveBeenCalledOnce();
+    expect(log.mock.calls[0]?.[0]).toContain('(welcomed)');
   });
 });

@@ -81,3 +81,34 @@ describe('StageController Notice effect (M4-17)', () => {
     expect(notices).toEqual([]);
   });
 });
+
+describe('StageController.firstRun (M-DIST MD-07)', () => {
+  it('the core tells the welcome once, after the character settles, with the wave', () => {
+    const notices: unknown[] = [];
+    const { stage, window } = rig({ notice: (notice) => notices.push(notice) });
+    stage.attach(window.win);
+    run(0);
+    stage.firstRun();
+    const anims = new Set<string>();
+    for (let t = 0; t < 30_000; t += 100) {
+      run(100, 100);
+      const anim = window.lastFrame()?.anim;
+      if (anim !== undefined) anims.add(anim);
+    }
+    expect(notices).toEqual([{ kind: 'welcome' }]);
+    expect(anims.has('wave')).toBe(true);
+    expect(stage.core?.welcome.kind).toBe('done');
+  });
+
+  it('an open chat drops it: no notice, and the core is done with it (main then writes `welcomed`)', () => {
+    const notices: unknown[] = [];
+    const { stage, window } = rig({ notice: (notice) => notices.push(notice) });
+    stage.attach(window.win);
+    run(0);
+    stage.firstRun();
+    stage.chatEvent({ type: 'chat', op: 'open', side: 'right' });
+    run(30_000);
+    expect(notices).toEqual([]);
+    expect(stage.core?.welcome.kind).toBe('done');
+  });
+});
