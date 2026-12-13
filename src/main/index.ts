@@ -42,6 +42,7 @@ import { registerOpenLinkIpc } from './app/open-link-ipc.ts';
 import { tzOffsetMin } from './app/time.ts';
 import { createToolHost } from './ai-host/tools.ts';
 import { argValue as argOf, isTempProfile, perfSeedArg, userDataDirArg } from './app/argv.ts';
+import { firstRunWelcome, welcomedOnce } from './app/first-run.ts';
 import { devSurfaces } from './app/dev-build.ts';
 import { isDebugLaunch } from './app/launch-guard.ts';
 import { registerLifecycle } from './app/lifecycle.ts';
@@ -53,7 +54,7 @@ import { type PerfChatOpen, startPerfChatOpen } from './chat/perf-open.ts';
 import { registerChatIpc } from './chat/ipc.ts';
 import { handoffEventOf } from './chat/controller.ts';
 import { ChatTurns } from './chat/turns.ts';
-import { createTranslator, type Locale } from './i18n.ts';
+import { APP_LOCALE, createTranslator, type Locale } from './i18n.ts';
 import { MenuService } from './menu/service.ts';
 import { menuState } from './menu/state.ts';
 import { IpcRouter } from './ipc/handle.ts';
@@ -198,6 +199,10 @@ function main(): void {
    * stage dispatch; the core's `Notice` effect → `chat:notice` (bubble log or notice bubble).
    */
   let devCompanion: DevCompanion | undefined;
+  /** Settings v4 `welcomed` (MD-07): written once, on the core's `PersistWelcomed` (welcome told or dropped). */
+  const markWelcomed = welcomedOnce(stored.welcomed, () => {
+    saveSetting({ welcomed: true });
+  });
   const stage: StageController = new StageController({
     stage: () => windows.windowOf('stage'),
     display: displayForStage,
@@ -233,6 +238,8 @@ function main(): void {
     notice: (notice) => {
       devCompanion?.notice(notice);
     },
+    // The first-run welcome (MD-07) is written on the core's effect, not on the event: a quit before it asks again.
+    persistWelcomed: markWelcomed,
     animCycle: lineup !== undefined || (dev && process.argv.includes('--anim-cycle')),
     ...(fxAtlas.ok ? { fx: fxAtlas.atlas } : {}),
   });
@@ -286,9 +293,9 @@ function main(): void {
     const next = nextCharacter(switchable, stage.heading);
     if (next !== undefined) switchTo(next);
   };
-  // The app's locale: `uk` (SPEC §11 default) until the settings get a language picker (M2-23 / M5); the tray, the
-  // template lines and the chat prompt all read this one value.
-  const appLocale: Locale = 'uk';
+  // The app's locale (`APP_LOCALE`, `uk` = SPEC §11 default) until the settings get a language picker (M5); the tray,
+  // the template and notice lines, the chat prompt and every page read this one value.
+  const appLocale: Locale = APP_LOCALE;
   const t = createTranslator(appLocale);
   const hotkeys = new HotkeyService(globalShortcut);
   let tray: TrayService | undefined;
@@ -810,6 +817,13 @@ function main(): void {
         log,
       });
       const companion = devCompanion;
+
+      // The first-run welcome (MD-07): asked for on a profile never welcomed, after the dev companion that shows it.
+      // Never under `pnpm perf` (criterion 8) nor in a dev stage capture (a wave would change the scripted shots).
+      const welcome = firstRunWelcome({ welcomed: stored.welcomed, argv: process.argv, tempProfile });
+      const stageCapture = import.meta.env.DEV && dev && argValue('capture-stage') !== undefined;
+      if (welcome === 'ask' && !stageCapture) stage.firstRun();
+      else if (welcome === 'perf') console.log('[app] first-run welcome suppressed: perf run');
 
       // `pnpm perf --walk` (M1-34): keep the character crossing its surface so a walk can be measured; the core runs it.
       // Created last, right before the teardown that clears it, so no earlier throw can leave it unregistered.

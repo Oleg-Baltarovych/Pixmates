@@ -6,7 +6,9 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { StrictMode } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { CHAT_NOTICE } from '../../../src/content/chat.ts';
 import { createTranslator } from '../../../src/i18n/translator.ts';
+import { HOTKEYS } from '../../../src/main/services/hotkeys.ts';
 import { ChatApp } from '../../../src/renderer/chat/ChatApp.tsx';
 import { createChat } from '../../../src/renderer/chat/store.ts';
 import type { ChatApi, ChatState, IpcResult, PayloadOf, ResponseOf } from '../../../src/shared/ipc.ts';
@@ -1119,6 +1121,115 @@ describe('chat bubble: notice cards (M4-18)', () => {
       })),
     );
     for (const tool of tools) expect(within(log()).getByTitle(tool).textContent).toBe(t(`chat.tool.${tool}`));
+  });
+});
+
+describe('chat bubble: the first-run welcome (M-DIST MD-07)', () => {
+  const WELCOME = { id: 'w1', notice: { kind: 'welcome', say: 'Привіт. Я тут, щоб полегшити справи.' } } as const;
+
+  it('notice mode: the character’s line, the title, three hint rows and the AI row, as plain text, no focus', async () => {
+    const h = await setup(makeState({ mode: 'notice' }));
+    h.pushNotice(WELCOME);
+    const status = screen.getByRole('status');
+    expect(within(status).getByText(WELCOME.notice.say)).toBeTruthy();
+    expect(within(status).getByText(t('chat.notice.welcome.title'))).toBeTruthy();
+    expect(
+      within(status)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual([t('chat.notice.welcome.menu'), t('chat.notice.welcome.chat'), t('chat.notice.welcome.tray')]);
+    expect(within(status).getByText(t('chat.notice.welcome.ai'))).toBeTruthy();
+    // Named after the character, like its other lines.
+    expect(within(status).getByRole('group').getAttribute('aria-label')).toBe(
+      t('chat.notice.by', { source: screen.getByRole('heading', { level: 1 }).textContent }),
+    );
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('keyboard focus inside the card holds it like a hover; moving between its controls keeps it (MD-08 review)', async () => {
+    const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    const h = await setup(makeState({ mode: 'notice' }));
+    h.pushNotice(WELCOME);
+    const close = screen.getByRole('button', { name: t('chat.close') });
+    const settings = screen.getByRole('button', { name: t('chat.openSettings') });
+    fireEvent.focusIn(close);
+    // Focus moves from «close» to «Налаштування»: still inside, the hold stays.
+    fireEvent.focusOut(close, { relatedTarget: settings });
+    fireEvent.focusIn(settings);
+    // Focus leaves the card: released.
+    fireEvent.focusOut(settings, { relatedTarget: null });
+    expect(h.named('notice-hold').map((c) => c[1])).toEqual([true, true, false]);
+    focused.mockRestore();
+  });
+
+  it('the hint list is named by the card heading', async () => {
+    const h = await setup(makeState({ mode: 'notice' }));
+    h.pushNotice(WELCOME);
+    expect(screen.getByRole('list', { name: t('chat.notice.welcome.title') })).toBeTruthy();
+  });
+
+  it('a welcome card taller than the dev cap (MD-08): its line is never clamped, the full height goes to main', async () => {
+    const box = { bubble: 150, client: 80, scroll: 400 };
+    const offset = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.tagName === 'SECTION' ? box.bubble : 200;
+    });
+    const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.getAttribute('role') === 'status' ? box.client : 0;
+    });
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.getAttribute('role') === 'status' ? box.scroll : 0;
+    });
+    const real = window.getComputedStyle.bind(window);
+    const computed = vi.spyOn(window, 'getComputedStyle').mockImplementation((el) => {
+      const style = real(el);
+      return new Proxy(style, {
+        get: (target, prop) => {
+          if (prop === 'lineHeight') return '20px';
+          const value: unknown = Reflect.get(target, prop, target);
+          return typeof value === 'function' ? (value as () => unknown).bind(target) : value;
+        },
+      });
+    });
+    try {
+      const h = await setup(makeState({ mode: 'notice' }));
+      h.pushNotice(WELCOME);
+      const natural = box.bubble - box.client + box.scroll;
+      expect(natural).toBeGreaterThan(CHAT_NOTICE.maxDip);
+      expect(h.named('notice-size').map((c) => c[1])).toEqual([natural]);
+      const line = within(screen.getByRole('status')).getByText(WELCOME.notice.say);
+      expect(line.className).not.toContain('clamped');
+      expect(line.style.getPropertyValue('-webkit-line-clamp')).toBe('');
+    } finally {
+      offset.mockRestore();
+      client.mockRestore();
+      scroll.mockRestore();
+      computed.mockRestore();
+    }
+  });
+
+  it('«Налаштування» on the card opens the settings (chat:open-settings), no new channel', async () => {
+    const h = await setup(makeState({ mode: 'notice' }));
+    h.pushNotice(WELCOME);
+    await h.user.click(within(screen.getByRole('status')).getByRole('button', { name: t('chat.openSettings') }));
+    expect(h.named('settings')).toHaveLength(1);
+  });
+
+  it('the chat hint names the chat hotkey main binds, in both languages', () => {
+    const shown = HOTKEYS.chat.replace('Control', 'Ctrl');
+    expect(createTranslator('uk')('chat.notice.welcome.chat')).toContain(shown);
+    expect(createTranslator('en')('chat.notice.welcome.chat')).toContain(shown);
+  });
+
+  it('uk says «ШІ», not «AI»', () => {
+    expect(createTranslator('uk')('chat.notice.welcome.ai')).toContain('ШІ');
+    expect(createTranslator('uk')('chat.notice.welcome.ai')).not.toContain('AI');
   });
 });
 

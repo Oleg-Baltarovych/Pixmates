@@ -11,6 +11,8 @@ playwright-report/
 # generated character sheets (pnpm sprites)
 resources/characters/
 resources/fx/
+# app icon from the default character (pnpm sprites, MD-01)
+build/icon.ico
 
 # owner's personal character packs — never committed or bundled (ADR 005)
 skins-local/

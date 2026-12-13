@@ -664,7 +664,8 @@ const handoffTitle = z.string().min(1).max(HANDOFF_TITLE_MAX);
  * main → chat (M4-17 fills it): a dev notice. `line` / `ci-red` / `handoff-taken` carry the character's line main
  * rendered (`say`, null when the line was not allowed); `ci-red` names the failed workflow / job / step (the watcher's
  * cleaned, capped text: shown as plain text); `quote` = an MCP `say` (the agent's words, never the character's);
- * `notify` = an MCP `notify`; `handoff-taken` = Claude Code took the handoff titled `title`.
+ * `notify` = an MCP `notify`; `handoff-taken` = Claude Code took the handoff titled `title`. `welcome` (M-DIST MD-07)
+ * = the first-run welcome: the character's `line.<id>.welcome` main rendered; the page adds its fixed hint rows.
  */
 const chatNotice = z
   .object({
@@ -683,6 +684,7 @@ const chatNotice = z
         })
         .strict(),
       z.object({ kind: z.literal('handoff-taken'), say: say.nullable(), title: handoffTitle }).strict(),
+      z.object({ kind: z.literal('welcome'), say }).strict(),
     ]),
   })
   .strict();

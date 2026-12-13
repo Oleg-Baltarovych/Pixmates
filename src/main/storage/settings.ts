@@ -18,6 +18,8 @@
 // path in canonical form + the `owner/name` slug `gh repo view` gave; null until picked). A v1 or v2 file migrates by
 // adding the `dev` defaults; each `dev` field falls back alone (a repo with a bad path or slug falls back to null as
 // a whole). The dev token is not here: it lives in `secrets.ts` (`devToken`).
+// v4 (plan M-DIST MD-07) adds `welcomed`: the first-run welcome was told (or the user found the chat first). A new
+// profile gets `false`; a v1…v3 file migrates to `true` (an existing user is not new).
 import { copyFileSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { ipcMain } from 'electron';
@@ -42,7 +44,7 @@ import type { StoragePersistence } from './persistence.ts';
 export { REPO_PATH_MAX, REPO_SLUG_MAX, repoSlugSchema } from '../companion/repo-rules.ts';
 
 /** Bump with a migration in `MIGRATIONS` from the previous version (v1 is the first, anything older is unusable). */
-export const SETTINGS_VERSION = 3;
+export const SETTINGS_VERSION = 4;
 /**
  * Raw object of version N → the shape of version N + 1, keyed by N. Fields stay untrusted: `readFields` validates
  * them after the last step.
@@ -52,6 +54,8 @@ const MIGRATIONS: Readonly<Record<number, (raw: Record<string, unknown>) => Reco
   1: (raw) => raw,
   // v2 → v3: `dev` is new; its defaults come from the schema.
   2: (raw) => raw,
+  // v3 → v4: `welcomed` is new; a file from before it belongs to an existing user, who is not welcomed again.
+  3: (raw) => ({ ...raw, welcomed: true }),
 };
 /** Oldest version a file can be migrated from. */
 const OLDEST_VERSION = 1;
@@ -118,6 +122,8 @@ const settingsSchema = z.object({
   layer: z.enum(LAYERS).default(DEFAULT_LAYER),
   ai: aiSchema.default(aiSchema.parse({})),
   dev: devSchema.default(devSchema.parse({})),
+  /** The first-run welcome is done for this profile (MD-07): main asks the core for it while false. */
+  welcomed: z.boolean().default(false),
 });
 
 export type Settings = z.infer<typeof settingsSchema>;

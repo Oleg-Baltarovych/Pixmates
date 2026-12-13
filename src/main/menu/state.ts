@@ -5,7 +5,7 @@ import { ATLAS_URL, type PayloadOf } from '../../shared/ipc.ts';
 import { BUILTIN_PREFIX, isBuiltinPackId } from '../../shared/pack.ts';
 import type { CharacterPack } from '../characters/registry.ts';
 import { isCharacterNameKey } from '../../i18n/keys.ts';
-import { idleFrameRect } from '../services/tray-icon.ts';
+import { idleFrameRect } from '../../shared/head-crop.ts';
 
 export type MenuState = PayloadOf<'menu:state'>;
 export type MenuSwitching = MenuState['switching'];

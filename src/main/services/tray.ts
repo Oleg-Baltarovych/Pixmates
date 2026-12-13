@@ -2,11 +2,12 @@
 // (`right-click`, which Windows also sends for a keyboard-opened menu); the icon follows the character on stage.
 import { join } from 'node:path';
 import { Menu, nativeImage, Tray, type NativeImage } from 'electron';
+import { idleFrameRect } from '../../shared/head-crop.ts';
 import { isBuiltinPackId } from '../../shared/pack.ts';
 import { readContainedSync, type CharacterPack } from '../characters/registry.ts';
 import type { MessageKey } from '../i18n.ts';
 import { CHARACTER_FILE_MAX_BYTES } from '../windows/app-protocol.ts';
-import { idleFrameRect, trayIconCrop, trayIconProblem } from './tray-icon.ts';
+import { trayIconCrop, trayIconProblem } from './tray-icon.ts';
 import { trayTemplate, type TrayActions, type TrayState } from './tray-menu.ts';
 
 /** Why a character icon could not be built: a short code for the log (never a message: those carry paths). */

@@ -184,6 +184,7 @@ export function checkEvent(event: CoreEvent, now: number): Check {
     case 'power':
     case 'visibility':
     case 'menu-closed':
+    case 'app':
       return undefined;
   }
 }

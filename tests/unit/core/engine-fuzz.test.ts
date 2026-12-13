@@ -8,7 +8,7 @@ import { CHAT_EMOTIONS } from '../../../src/content/ai-actions.ts';
 import { THROTTLE, USER_IDLE_SLEEP_MS } from '../../../src/content/behavior.ts';
 import { DEV_REACTIONS, DEV_SLOTS_MAX } from '../../../src/content/dev.ts';
 import { AGENT_KINDS, CI_KINDS, NOTIFY_LEVELS, reactionKeyOf, type DevSignal } from '../../../src/core/dev/signals.ts';
-import { SPRITE_FRAME_HEIGHT_ART } from '../../../src/content/stage.ts';
+import { SPRITE_FRAME_HEIGHT_ART, WELCOME } from '../../../src/content/stage.ts';
 import { nextFloat } from '../../../src/core/rng.ts';
 import { ANIM_NAME_MAX } from '../../../src/shared/limits.ts';
 import { sensingOf, type Sensing } from '../../../src/core/sensing.ts';
@@ -191,6 +191,7 @@ class Stream {
     if (roll < 0.955) return { type: 'chat', op: 'open', side: draw.pick(['left', 'right'] as const) };
     if (roll < 0.97) return { type: 'chat', op: 'close' };
     if (roll < 0.99) return this.#turn();
+    if (roll < 0.992) return { type: 'app', op: 'first-run' };
     return { type: 'tick' };
   }
 
@@ -372,12 +373,30 @@ function silencedMismatch({ now, event, result }: Entry, before: CoreState): str
 }
 
 /**
+ * The first-run welcome (MD-06): only while armed, never again after it; told with the `wave` activity on stage (so
+ * never hidden, away, asleep, dragged or falling) and never with a chat open.
+ */
+function welcomeMismatch({ now, result }: Entry, before: CoreState): string | null {
+  const told = effectsOf(result.effects, 'Notice').filter((effect) => effect.notice.kind === 'welcome');
+  if (told.length === 0) return null;
+  const at = String(now);
+  if (told.length > 1 || (before.welcome.kind !== 'waiting' && before.welcome.kind !== 'settling'))
+    return `welcome not armed or told twice at ${at}`;
+  const { state } = result;
+  if (state.welcome.kind !== 'done') return `welcome told but not done at ${at}`;
+  if (state.behavior.kind !== 'activity' || state.behavior.id !== WELCOME.activity)
+    return `welcome without wave at ${at}`;
+  if (silencedAt(state) || state.chat !== null) return `welcome while hidden, away or chatting at ${at}`;
+  return null;
+}
+
+/**
  * Dev notices (M4-04): at most one per step, only for a dev signal; a character line only when the line gap (unless its
  * row is `gapExempt`, D-51) and quiet hours allowed it before the step, and it stamps `lastLineAt`; agent words never
- * stamp it.
+ * stamp it. The first-run welcome is checked apart (`welcomeMismatch`).
  */
 function noticeMismatch({ now, event, result }: Entry, before: CoreState): string | null {
-  const told = effectsOf(result.effects, 'Notice');
+  const told = effectsOf(result.effects, 'Notice').filter((effect) => effect.notice.kind !== 'welcome');
   const stamped = result.state.throttle.lastLineAt !== before.throttle.lastLineAt;
   if (told.length > 1) return `${String(told.length)} Notices at ${String(now)}`;
   const [notice] = told;
@@ -497,6 +516,7 @@ describe('fuzz: invariants after every step', () => {
           sensing(entry) ??
           silencedMismatch(entry, before) ??
           noticeMismatch(entry, before) ??
+          welcomeMismatch(entry, before) ??
           moodMismatch(entry, before);
         if (problem !== null && failures.length < 5) failures.push(problem);
       },
@@ -511,7 +531,7 @@ describe('fuzz: invariants after every step', () => {
     // Dev reactions (M4-03): every row with a body reaction of its own was entered somewhere.
     expect(Object.keys(DEV_REACTIONS).filter((key) => !reactionsSeen.has(key))).toEqual([]);
     // Dev notices (M4-04): every kind was told somewhere, so `noticeMismatch` checked each.
-    const kinds = ['line', 'ci-red', 'handoff-taken', 'quote', 'notify'];
+    const kinds = ['line', 'ci-red', 'handoff-taken', 'quote', 'notify', 'welcome'];
     expect(kinds.filter((kind) => !noticesSeen.has(kind))).toEqual([]);
   });
 });

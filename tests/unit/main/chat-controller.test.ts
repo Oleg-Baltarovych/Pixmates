@@ -10,11 +10,13 @@ import {
   NOTICE_HOLD_MAX_MS,
   NOTICE_READ_MS_PER_CHAR,
   NOTICE_SHOW_MAX_MS,
+  NOTICE_WELCOME_SHOW_MS,
   NOTICE_SHOW_MS,
 } from '../../../src/content/dev.ts';
 import {
   ChatController,
   handoffEventOf,
+  noticeMaxDip,
   noticeShowMs,
   type ChatTurnsPort,
   type ChatWindowHooks,
@@ -811,5 +813,45 @@ describe('ChatController dev notices (M4-17)', () => {
     expect(h.window.hide).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(h.window.hide).toHaveBeenCalledTimes(1);
+  });
+  it('the first-run welcome (MD-08): opens at and is fitted up to its own taller cap; a dev notice after it gets the dev cap', () => {
+    const welcome = { kind: 'welcome', say: 'Привіт!' } as const;
+    expect(CHAT_NOTICE.welcomeMaxDip).toBeGreaterThan(CHAT_NOTICE.maxDip);
+    expect(noticeMaxDip(welcome)).toBe(CHAT_NOTICE.welcomeMaxDip);
+    expect(noticeMaxDip(QUOTE)).toBe(CHAT_NOTICE.maxDip);
+    const h = harness();
+    h.controller.showNotice('w1', welcome);
+    const created = h.window.create.mock.calls.at(-1)?.[0] as { height: number };
+    expect(created.height).toBe(CHAT_NOTICE.welcomeMaxDip);
+    h.load();
+    const last = (): { height: number } => h.window.place.mock.calls.at(-1)?.[0] as never;
+    const tall = CHAT_NOTICE.maxDip + 40;
+    h.controller.noticeSize(tall);
+    expect(last().height).toBe(tall);
+    h.controller.noticeSize(4000);
+    expect(last().height).toBe(CHAT_NOTICE.welcomeMaxDip);
+    // A dev notice in the same window: back within the dev cap at once, and its measure clamped to it.
+    h.controller.showNotice('n1', QUOTE);
+    expect(last().height).toBe(CHAT_NOTICE.maxDip);
+    h.controller.noticeSize(tall);
+    expect(last().height).toBe(CHAT_NOTICE.maxDip);
+  });
+
+  it('the first-run welcome (MD-07, MD-08 review): shown for its own longer time (under the hold cap), then hidden, then the window destroyed', () => {
+    const welcome = { kind: 'welcome', say: 'Привіт!' } as const;
+    expect(noticeShowMs(welcome)).toBe(NOTICE_WELCOME_SHOW_MS);
+    expect(NOTICE_WELCOME_SHOW_MS).toBeGreaterThan(NOTICE_SHOW_MAX_MS);
+    expect(NOTICE_WELCOME_SHOW_MS).toBeLessThan(NOTICE_HOLD_MAX_MS);
+    const h = harness();
+    h.controller.showNotice('w1', welcome);
+    h.load();
+    vi.advanceTimersByTime(NOTICE_WELCOME_SHOW_MS - 1);
+    expect(h.window.hide).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(h.window.hide).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(CHAT_KEEP_HIDDEN_MS - 1);
+    expect(h.window.destroy).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(h.window.destroy).toHaveBeenCalledTimes(1);
   });
 });

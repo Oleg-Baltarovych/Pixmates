@@ -212,6 +212,7 @@ function SourceTag({ children }: { children: string }) {
 function noticeSource(notice: ChatNotice, speaker: string, t: Translate): string {
   switch (notice.kind) {
     case 'line':
+    case 'welcome':
       return speaker;
     case 'ci-red':
       return t('chat.notice.source.ci');
@@ -241,24 +242,38 @@ function fitProps(clamp: number | undefined): {
   return clamp === undefined ? { 'data-fit': '' } : { 'data-fit': '', style: { WebkitLineClamp: clamp } };
 }
 
-/** One dev notice, plain text only (an agent's words and the CI names are never Markdown). */
+/** The first-run welcome's fixed hint rows (MD-07), in reading order. */
+const WELCOME_HINTS: readonly MessageKey[] = [
+  'chat.notice.welcome.menu',
+  'chat.notice.welcome.chat',
+  'chat.notice.welcome.tray',
+];
+
+/**
+ * One dev notice, plain text only (an agent's words and the CI names are never Markdown). The first-run welcome
+ * (MD-07) is a notice too: the character's line, the fixed hint rows and «Налаштування» for the optional AI.
+ */
 function DevNoticeCard({
   notice,
   speaker,
   ciChip,
+  onSettings,
   clamp,
   t,
 }: {
   notice: ChatNotice;
-  /** The character's name: the source of its own lines (`line`). */
+  /** The character's name: the source of its own lines (`line`, `welcome`). */
   speaker: string;
   ciChip?: CiChip | undefined;
+  /** The welcome's «Налаштування» (`chat:open-settings`). */
+  onSettings: () => void;
   /** The notice bubble's line clamp of the main text (past the window's cap). */
   clamp?: number | undefined;
   t: Translate;
 }) {
   const fit = fitProps(clamp);
   const hintId = useId();
+  const welcomeTitleId = useId();
   const clamped = clamp === undefined ? undefined : styles.clamped;
   const tone =
     notice.kind === 'ci-red' || (notice.kind === 'notify' && notice.level !== 'info')
@@ -319,6 +334,26 @@ function DevNoticeCard({
           <SourceTag>{t('chat.notice.source.notify', { level: t(NOTIFY_LABEL[notice.level]) })}</SourceTag>
           <p {...fit} className={cx(styles.devNoticeText, clamped)}>
             {notice.title}
+          </p>
+        </>
+      ) : null}
+      {notice.kind === 'welcome' ? (
+        <>
+          {/* Never clamped (MD-08): main's window cap for the welcome holds the whole card. */}
+          <p className={styles.devNoticeLine}>{notice.say}</p>
+          <p id={welcomeTitleId} className={styles.welcomeTitle}>
+            {t('chat.notice.welcome.title')}
+          </p>
+          <ul className={styles.welcomeHints} aria-labelledby={welcomeTitleId}>
+            {WELCOME_HINTS.map((key) => (
+              <li key={key}>{t(key)}</li>
+            ))}
+          </ul>
+          <p className={styles.welcomeAi}>
+            <span className={styles.welcomeAiText}>{t('chat.notice.welcome.ai')}</span>
+            <button type="button" className={styles.undo} onClick={onSettings}>
+              {t('chat.openSettings')}
+            </button>
           </p>
         </>
       ) : null}
@@ -710,7 +745,8 @@ function NoticeView({
   name: string;
   latest: DevNotice | undefined;
   tail: ReactNode;
-  hold: (over: boolean) => void;
+  /** The pointer over the card (`hover`) or keyboard focus inside it (`focus`) began / ended. */
+  hold: (source: 'hover' | 'focus', on: boolean) => void;
   actions: ChatActions;
   t: Translate;
 }) {
@@ -765,10 +801,19 @@ function NoticeView({
       ref={rootRef}
       className={rootClass}
       onMouseEnter={() => {
-        hold(true);
+        hold('hover', true);
       }}
       onMouseLeave={() => {
-        hold(false);
+        hold('hover', false);
+      }}
+      onFocus={() => {
+        hold('focus', true);
+      }}
+      onBlur={(event) => {
+        // Focus moving between the card's own controls (close → «Налаштування») keeps the hold.
+        const next = event.relatedTarget;
+        if (next instanceof Node && event.currentTarget.contains(next)) return;
+        hold('focus', false);
       }}
     >
       <section ref={bubbleRef} className={styles.bubble} aria-label={t('chat.notice.label')}>
@@ -789,7 +834,15 @@ function NoticeView({
         </header>
         <div ref={bodyRef} className={styles.noticeBody} role="status">
           {!filled || latest === undefined ? null : (
-            <DevNoticeCard notice={latest.notice} speaker={name} clamp={lines} t={t} />
+            <DevNoticeCard
+              notice={latest.notice}
+              speaker={name}
+              onSettings={() => {
+                actions.openSettings();
+              }}
+              clamp={lines}
+              t={t}
+            />
           )}
         </div>
       </section>
@@ -816,6 +869,8 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
   const latestNotice = useStore(store, latestDevNotice);
   const mode = useStore(store, (v) => v.info?.mode);
   const hovered = useRef(false);
+  /** Keyboard focus inside the notice card (notice mode): holds it like a hover. */
+  const focusedIn = useRef(false);
   /** The draft card whose top was shown (once per card). */
   const shownTop = useRef<string | undefined>(undefined);
   /** Draft cards the user has had in view (the «new draft» chip is for one that never was). */
@@ -863,19 +918,21 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
     } else home();
   }, [shown, needsAck, off, mode]);
 
-  // Notice mode: report every hover / window focus change (main keeps the bubble while either holds). The hover flag is
-  // the page's own guess: forgotten when the mode or the state changes and when the window loses focus (a hidden and
-  // re-shown bubble never inherits an old hover; the next mouse move over it says so again).
+  // Notice mode: report every hover / focus-within / window focus change (main keeps the bubble while any holds). The
+  // hover and focus-within flags are the page's own: forgotten when the mode or the state changes and when the window
+  // loses focus (a hidden and re-shown bubble never inherits an old hover; the next mouse move over it says so again).
   useEffect(() => {
     hovered.current = false;
+    focusedIn.current = false;
   }, [mode, info]);
   useEffect(() => {
     if (mode !== 'notice') return;
     const report = (): void => {
-      actions.holdNotice(hovered.current || document.hasFocus());
+      actions.holdNotice(hovered.current || focusedIn.current || document.hasFocus());
     };
     const onBlur = (): void => {
       hovered.current = false;
+      focusedIn.current = false;
       report();
     };
     window.addEventListener('focus', report);
@@ -981,9 +1038,10 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
   );
 
   if (info.mode === 'notice') {
-    const hold = (over: boolean): void => {
-      hovered.current = over;
-      actions.holdNotice(over || document.hasFocus());
+    const hold = (source: 'hover' | 'focus', on: boolean): void => {
+      if (source === 'hover') hovered.current = on;
+      else focusedIn.current = on;
+      actions.holdNotice(hovered.current || focusedIn.current || document.hasFocus());
     };
     return (
       <NoticeView
@@ -1089,6 +1147,9 @@ export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: 
                       key={`notice-${entry.notice.id}`}
                       notice={entry.notice.notice}
                       speaker={name}
+                      onSettings={() => {
+                        actions.openSettings();
+                      }}
                       ciChip={
                         entry.notice.id === latestCi
                           ? {

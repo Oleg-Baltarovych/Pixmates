@@ -2,13 +2,13 @@
 // pushes `chat:state` on every load and open, and the page pulls it once on connect.
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { createTranslator, type Locale } from '../../i18n/translator.ts';
+import { APP_LOCALE, createTranslator } from '../../i18n/translator.ts';
 import { chatWindowApi } from '../shared/window-api.ts';
 import { ChatApp } from './ChatApp.tsx';
 import { createChat } from './store.ts';
 
-// `uk` until the language setting lands (M5), like the menu and main's tray.
-const locale: Locale = 'uk';
+// Main's locale (`APP_LOCALE`): the lines main fills into notices match the page's own text.
+const locale = APP_LOCALE;
 const t = createTranslator(locale);
 const chat = createChat({
   api: chatWindowApi().chat,

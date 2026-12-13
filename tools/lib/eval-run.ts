@@ -361,6 +361,8 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
       },
       // The case's features (all off by default); the eval runs no listener and picks no repo.
       dev: { ...devSetup.features, notices: false, port: null, repo: null },
+      // No first-run welcome in an eval: chat turns only.
+      welcomed: true,
     };
     const keyRead = (): KeyRead => {
       if (c.setup.provider === 'no-secrets') return { kind: 'no-secrets' };

@@ -19,6 +19,7 @@ import { clipboard, dialog } from 'electron';
 import { LOCAL_SERVER, LOCAL_SERVER_CLOSE_MAX_MS } from '../../content/dev.ts';
 import { ciPresenceOf } from '../../core/dev/ci.ts';
 import type { DevSignal, Notice } from '../../core/dev/signals.ts';
+import type { WelcomeNotice } from '../../core/types.ts';
 import { CHANNEL } from '../../shared/ipc.ts';
 import { settledWithin } from '../app/lifecycle.ts';
 import type { ChatController } from '../chat/controller.ts';
@@ -75,8 +76,8 @@ export interface DevCompanion {
   lastAgent(): LastAgentEvent | null;
   /** Something the settings' «Dev companion» view shows may have changed. */
   changed(): void;
-  /** The core's `Notice` effect; nothing after `close()`. */
-  notice(notice: Notice): void;
+  /** The core's `Notice` effect (a dev notice or the first-run welcome, MD-07); nothing after `close()`. */
+  notice(notice: Notice | WelcomeNotice): void;
   /** The listener's live token (the clipboard mask, M4-18). */
   liveToken(): string | undefined;
   /** Quit: everything stopped in order; settles once the listener closed, bounded by `LOCAL_SERVER_CLOSE_MAX_MS`. */

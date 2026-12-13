@@ -74,6 +74,7 @@ export function initialState({ seed, character, world, mood, now }: InitInput): 
       recent: [],
       hitThrough: true,
       worldWait: null,
+      welcome: { kind: 'none' },
       wakeAt: now,
     },
   };

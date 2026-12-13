@@ -14,6 +14,7 @@ import { CHANNEL } from '../../shared/ipc-channels.ts';
 import { CHAT_BUBBLE, CHAT_NOTICE } from '../../content/chat.ts';
 import { MCP_SAY_MAX } from '../../content/dev.ts';
 import { bubblePlacement } from '../chat/placement.ts';
+import { noticeMaxDip } from '../chat/controller.ts';
 import { sendEvent } from '../ipc/handle.ts';
 import type { Rect } from '../menu/placement.ts';
 import { CHAT_OPAQUE_OPTIONS, CHAT_WINDOW_OPTIONS } from '../windows/manager.ts';
@@ -51,7 +52,7 @@ interface Shot {
   /** Dev notices pushed after the state (M4-17). */
   readonly notices?: readonly PayloadOf<'chat:notice'>[];
   /**
-   * The notice bubble in `notice` mode: opened at `CHAT_NOTICE.maxDip`, then fitted to the page's `chat:notice-size`
+   * The notice bubble in `notice` mode: opened at its cap (`noticeMaxDip`), then fitted to the page's `chat:notice-size`
    * (clamped like main does) — the real measure, so the shot shows the fitted window.
    */
   readonly noticeMode?: boolean;
@@ -116,12 +117,12 @@ const SCROLL_AT_Y = 0.15;
  * The notice shots' stand-in for main's `noticeSize` (the router refuses this window as an unknown sender): the page's
  * measure, parsed with the channel's schema and clamped like `ChatController.noticeSize`, refits the window (× zoom).
  */
-function fitNotice(win: BrowserWindow, frame: Rect, area: Rect, zoom: number): void {
+function fitNotice(win: BrowserWindow, frame: Rect, area: Rect, zoom: number, cap: number): void {
   const schema = IPC[CHANNEL.chatNoticeSize].request;
   win.webContents.ipc.on(CHANNEL.chatNoticeSize, (_event, payload: unknown) => {
     const parsed = schema.safeParse(payload);
     if (!parsed.success || win.isDestroyed()) return;
-    const height = Math.min(Math.max(parsed.data.heightDip, CHAT_NOTICE.minDip), CHAT_NOTICE.maxDip);
+    const height = Math.min(Math.max(parsed.data.heightDip, CHAT_NOTICE.minDip), cap);
     const { bounds } = bubblePlacement(frame, area, height);
     const tall = Math.round(bounds.height * zoom);
     win.setBounds({
@@ -131,6 +132,13 @@ function fitNotice(win: BrowserWindow, frame: Rect, area: Rect, zoom: number): v
       y: bounds.y + bounds.height - tall,
     });
   });
+}
+
+/** A notice shot's window cap: its newest notice's, like `ChatController` (the welcome's is taller, MD-08). */
+function shotNoticeMax(shot: Shot): number {
+  const pushed = (shot.sequence ?? []).flatMap((push) => (push.kind === 'notice' ? [push.payload] : []));
+  const newest = [...(shot.notices ?? []), ...pushed].at(-1);
+  return newest === undefined ? CHAT_NOTICE.maxDip : noticeMaxDip(newest.notice);
 }
 
 function scrollToEnd(win: BrowserWindow): void {
@@ -379,6 +387,14 @@ function shots(t: Translate): readonly Shot[] {
       ],
     },
     {
+      // M-DIST MD-08: the first-run welcome card (the character's line, the hint rows, «Налаштування»).
+      name: 'notice-welcome',
+      character: 'left',
+      noticeMode: true,
+      state: (s) => s,
+      notices: [{ id: 'n12', notice: { kind: 'welcome', say: t('line.maid.welcome') } }],
+    },
+    {
       // M4-22: the open bubble with one CI card: its «Чому червоний?» chip (newest CI card, nothing busy).
       name: 'notice-ci-chip',
       character: 'left',
@@ -552,7 +568,7 @@ export function captureChatForDev(deps: ChatCaptureDeps, dir: string): void {
           const placement = bubblePlacement(
             frame,
             area,
-            shot.noticeMode === true ? CHAT_NOTICE.maxDip : CHAT_BUBBLE.heightDip,
+            shot.noticeMode === true ? shotNoticeMax(shot) : CHAT_BUBBLE.heightDip,
           );
           const base: ChatState = {
             status: { kind: 'enabled', disclosure: { kind: 'none' } },
@@ -576,7 +592,7 @@ export function captureChatForDev(deps: ChatCaptureDeps, dir: string): void {
               width: Math.round(bounds.width * zoom),
               height: Math.round(bounds.height * zoom),
             });
-            if (shot.noticeMode === true) fitNotice(win, frame, area, zoom);
+            if (shot.noticeMode === true) fitNotice(win, frame, area, zoom, shotNoticeMax(shot));
             const targets = (role: string) => (role === 'chat' ? win.webContents : undefined);
             if (!sendEvent(targets, 'chat', CHANNEL.chatState, shot.state(base)))
               console.warn(`[dev] chat capture ${shot.name}: state refused`);

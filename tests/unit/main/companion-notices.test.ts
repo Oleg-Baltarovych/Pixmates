@@ -139,3 +139,26 @@ describe('notices: no built-in character', () => {
     ]);
   });
 });
+
+describe('notices: the first-run welcome (M-DIST MD-07)', () => {
+  it('shows the character’s `line.<id>.welcome`', () => {
+    const r = rig();
+    r.notices.notice({ kind: 'welcome' });
+    expect(r.shown).toEqual([{ id: 'n1', notice: { kind: 'welcome', say: t('line.maid.welcome') } }]);
+  });
+
+  it('is not gated by the dev `notices` switch', () => {
+    const r = rig();
+    r.off();
+    r.notices.notice({ kind: 'welcome' });
+    r.notices.notice({ kind: 'line', moment: 'ciGreen' });
+    expect(r.shown.map((s) => s.notice)).toEqual([{ kind: 'welcome', say: t('line.maid.welcome') }]);
+  });
+
+  it('nothing without a built-in character on stage (no line to say), logged', () => {
+    const r = rig({ active: () => undefined });
+    r.notices.notice({ kind: 'welcome' });
+    expect(r.shown).toEqual([]);
+    expect(r.log).toHaveBeenCalledWith('[companion] notice welcome: no line');
+  });
+});

@@ -2,13 +2,13 @@
 // (main's `WindowManager.showSettings` focuses an open one).
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { createTranslator, type Locale } from '../../i18n/translator.ts';
+import { APP_LOCALE, createTranslator } from '../../i18n/translator.ts';
 import { settingsWindowApi } from '../shared/window-api.ts';
 import { SettingsApp } from './SettingsApp.tsx';
 import { createSettings } from './store.ts';
 
-// `uk` until the language setting lands (M5), like the chat, the menu and main's tray.
-const locale: Locale = 'uk';
+// Main's locale (`APP_LOCALE`), like the chat and the menu.
+const locale = APP_LOCALE;
 const t = createTranslator(locale);
 const settings = createSettings(settingsWindowApi().settings);
 const root = document.getElementById('root');

@@ -146,6 +146,8 @@ export interface StageControllerDeps {
   readonly syncDev?: () => void;
   /** `Notice` (M4-17): the core lets a dev notice be told now; `companion/notices.ts` fills the text and shows it. */
   readonly notice?: (notice: NoticeEffect['notice']) => void;
+  /** `PersistWelcomed` (MD-07): the core is done with the first-run welcome (told or dropped); main writes `welcomed`. */
+  readonly persistWelcomed?: () => void;
 }
 
 type NoticeEffect = Extract<Effect, { type: 'Notice' }>;
@@ -417,6 +419,11 @@ export class StageController {
    */
   devEvent(signal: DevSignal): void {
     this.#dispatch({ type: 'dev', signal });
+  }
+
+  /** This profile was never welcomed (M-DIST MD-07): the core holds the welcome until the character settles. */
+  firstRun(): void {
+    this.#dispatch({ type: 'app', op: 'first-run' });
   }
 
   /** Called once the stage window exists: click-through on, layer, scale. */
@@ -794,6 +801,9 @@ export class StageController {
         return;
       case 'Notice':
         this.#deps.notice?.(effect.notice);
+        return;
+      case 'PersistWelcomed':
+        this.#deps.persistWelcomed?.();
         return;
       case 'Rejected':
         this.#logCounted(this.#rejected, `[core] rejected ${effect.event}`, effect.reason, console.warn);

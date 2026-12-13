@@ -2,12 +2,12 @@
 // page lives for one menu: subscribe, draw, send the choice.
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { createTranslator } from '../../i18n/translator.ts';
+import { APP_LOCALE, createTranslator } from '../../i18n/translator.ts';
 import { menuWindowApi } from '../shared/window-api.ts';
 import { MenuApp } from './MenuApp.tsx';
 
-// `uk` until the language setting lands (M5), like main's tray.
-const t = createTranslator('uk');
+// Main's locale (`APP_LOCALE`), like the chat and the settings.
+const t = createTranslator(APP_LOCALE);
 const root = document.getElementById('root');
 if (root)
   createRoot(root).render(

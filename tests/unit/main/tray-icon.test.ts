@@ -1,23 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import {
-  idleFrameRect,
-  TRAY_ICON_DIP,
-  TRAY_ICON_PX,
-  trayIconCrop,
-  trayIconProblem,
-  type IconFrames,
-  type IconRect,
-} from '../../../src/main/services/tray-icon.ts';
-
-const frames = (over: Partial<IconFrames> = {}): IconFrames => ({
-  frameSize: { w: 48, h: 56 },
-  animations: {
-    walk: { origin: { x: 0, y: 0 } },
-    idle_a: { origin: { x: 96, y: 112 } },
-  },
-  fallbacks: { '*': 'idle_a' },
-  ...over,
-});
+import { TRAY_ICON_DIP, TRAY_ICON_PX, trayIconCrop, trayIconProblem } from '../../../src/main/services/tray-icon.ts';
+import type { IconRect } from '../../../src/shared/head-crop.ts';
 
 /** A transparent BGRA/RGBA image with opaque boxes (alpha at byte 3 of each px, as in both layouts). */
 function image(width: number, height: number, boxes: readonly IconRect[]) {
@@ -31,25 +14,6 @@ function image(width: number, height: number, boxes: readonly IconRect[]) {
 }
 
 const FRAME: IconRect = { x: 96, y: 112, width: 48, height: 56 };
-
-describe('tray icon source frame (MA-30)', () => {
-  it('is frame 0 of idle_a', () => {
-    expect(idleFrameRect(frames())).toEqual(FRAME);
-  });
-
-  it('follows the pack idle when there is no idle_a (fallback branch)', () => {
-    const plainIdle = frames({ animations: { idle: { origin: { x: 48, y: 0 } } }, fallbacks: {} });
-    expect(idleFrameRect(plainIdle)).toEqual({ x: 48, y: 0, width: 48, height: 56 });
-  });
-
-  it('reads a missing origin as the atlas corner (SPEC §5.1)', () => {
-    expect(idleFrameRect(frames({ animations: { idle_a: {} } }))).toEqual({ x: 0, y: 0, width: 48, height: 56 });
-  });
-
-  it('gives no frame when the pack has no idle animation at all', () => {
-    expect(idleFrameRect(frames({ animations: { walk: { origin: { x: 0, y: 0 } } }, fallbacks: {} }))).toBeUndefined();
-  });
-});
 
 describe('tray icon crop (owner: headwear must not be clipped)', () => {
   it('starts at the top opaque row of the figure and centres on it', () => {
