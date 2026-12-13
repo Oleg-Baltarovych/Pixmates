@@ -379,6 +379,14 @@ function shots(t: Translate): readonly Shot[] {
       ],
     },
     {
+      // M-DIST MD-08: the first-run welcome card (the character's line, the hint rows, «Налаштування»).
+      name: 'notice-welcome',
+      character: 'left',
+      noticeMode: true,
+      state: (s) => s,
+      notices: [{ id: 'n12', notice: { kind: 'welcome', say: t('line.maid.welcome') } }],
+    },
+    {
       // M4-22: the open bubble with one CI card: its «Чому червоний?» chip (newest CI card, nothing busy).
       name: 'notice-ci-chip',
       character: 'left',
