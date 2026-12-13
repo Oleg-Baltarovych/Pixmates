@@ -83,9 +83,10 @@ describe('StageController Notice effect (M4-17)', () => {
 });
 
 describe('StageController.firstRun (M-DIST MD-07)', () => {
-  it('the core tells the welcome once, after the character settles, with the wave', () => {
+  it('the core tells the welcome once, after the character settles, with the wave; `welcomed` persisted once', () => {
     const notices: unknown[] = [];
-    const { stage, window } = rig({ notice: (notice) => notices.push(notice) });
+    let persisted = 0;
+    const { stage, window } = rig({ notice: (notice) => notices.push(notice), persistWelcomed: () => persisted++ });
     stage.attach(window.win);
     run(0);
     stage.firstRun();
@@ -97,18 +98,21 @@ describe('StageController.firstRun (M-DIST MD-07)', () => {
     }
     expect(notices).toEqual([{ kind: 'welcome' }]);
     expect(anims.has('wave')).toBe(true);
-    expect(stage.core?.welcome.kind).toBe('done');
+    expect(persisted).toBe(1);
   });
 
-  it('an open chat drops it: no notice, and the core is done with it (main then writes `welcomed`)', () => {
+  it('an open chat drops it: no notice, and `welcomed` is persisted once, from the effect', () => {
     const notices: unknown[] = [];
-    const { stage, window } = rig({ notice: (notice) => notices.push(notice) });
+    let persisted = 0;
+    const { stage, window } = rig({ notice: (notice) => notices.push(notice), persistWelcomed: () => persisted++ });
     stage.attach(window.win);
     run(0);
     stage.firstRun();
     stage.chatEvent({ type: 'chat', op: 'open', side: 'right' });
+    expect(persisted).toBe(1);
+    stage.chatEvent({ type: 'chat', op: 'close' });
     run(30_000);
     expect(notices).toEqual([]);
-    expect(stage.core?.welcome.kind).toBe('done');
+    expect(persisted).toBe(1);
   });
 });

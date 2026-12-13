@@ -199,7 +199,7 @@ function main(): void {
    * stage dispatch; the core's `Notice` effect → `chat:notice` (bubble log or notice bubble).
    */
   let devCompanion: DevCompanion | undefined;
-  /** Settings v4 `welcomed` (MD-07): written once, when the core is done with the first-run welcome. */
+  /** Settings v4 `welcomed` (MD-07): written once, on the core's `PersistWelcomed` (welcome told or dropped). */
   const markWelcomed = welcomedOnce(stored.welcomed, () => {
     saveSetting({ welcomed: true });
   });
@@ -230,18 +230,16 @@ function main(): void {
     },
     syncChat: () => {
       chat?.sync();
-      // The core drops the welcome when the chat opens first (the user found it): that profile is welcomed too.
-      if (stage.core?.welcome.kind === 'done') markWelcomed();
     },
     syncDev: () => {
       const core = stage.core;
       if (core !== undefined) devCompanion?.gitCi?.presence(ciPresenceOf(core));
     },
     notice: (notice) => {
-      // The first-run welcome (MD-07) is written as told on the effect, not on the event: a quit before it asks again.
-      if (notice.kind === 'welcome') markWelcomed();
       devCompanion?.notice(notice);
     },
+    // The first-run welcome (MD-07) is written on the core's effect, not on the event: a quit before it asks again.
+    persistWelcomed: markWelcomed,
     animCycle: lineup !== undefined || (dev && process.argv.includes('--anim-cycle')),
     ...(fxAtlas.ok ? { fx: fxAtlas.atlas } : {}),
   });

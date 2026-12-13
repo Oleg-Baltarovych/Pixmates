@@ -6,9 +6,9 @@ import { BUILTIN_CHARACTERS, PERSONAS } from '../../../src/content/characters/in
 import { CI_NAME_MAX } from '../../../src/content/dev.ts';
 import {
   AI_LINE_MOMENTS,
-  DEV_LINE_MOMENTS,
+  NOTICE_LINE_MOMENTS,
   aiLineKey,
-  devLineKey,
+  noticeLineKey,
   lineCharacterOf,
   PERSONA_LIMITS,
 } from '../../../src/content/lines.ts';
@@ -131,7 +131,7 @@ describe('template lines (M2-04)', () => {
   it('both locales carry exactly the same `line.` keys, and exactly the roster × moments', () => {
     const expected = LINE_CHARACTERS.flatMap((id) => [
       ...AI_LINE_MOMENTS.map((m) => aiLineKey(id, m)),
-      ...DEV_LINE_MOMENTS.map((m) => devLineKey(id, m)),
+      ...NOTICE_LINE_MOMENTS.map((m) => noticeLineKey(id, m)),
     ]).sort();
     for (const [name, locale] of Object.entries(LOCALES)) {
       const keys = Object.keys(locale)
@@ -196,11 +196,11 @@ describe('template lines (M2-04)', () => {
   });
 });
 
-describe('dev companion lines (M4-20)', () => {
+describe('notice lines (M4-20 dev companion, MD-07 welcome)', () => {
   describe.each(['uk', 'en'] as const)('%s', (lang) => {
     const locale: Readonly<Record<string, string>> = LOCALES[lang];
     const lines = LINE_CHARACTERS.flatMap((id) =>
-      DEV_LINE_MOMENTS.map((m) => ({ id, m, text: lineOf(locale, devLineKey(id, m)) })),
+      NOTICE_LINE_MOMENTS.map((m) => ({ id, m, text: lineOf(locale, noticeLineKey(id, m)) })),
     );
 
     it('only ciRedNamed has a placeholder, and it is exactly {{job}}', () => {
@@ -226,11 +226,11 @@ describe('dev companion lines (M4-20)', () => {
     // pins it to the present moment («зараз» / "right now"); "nothing red" without it would read as "CI is healthy".
     it('every ciNone line is hedged to the present moment (no health claim)', () => {
       const hedge = lang === 'uk' ? /зараз/i : /right now/i;
-      for (const id of LINE_CHARACTERS) expect(lineOf(locale, devLineKey(id, 'ciNone')), id).toMatch(hedge);
+      for (const id of LINE_CHARACTERS) expect(lineOf(locale, noticeLineKey(id, 'ciNone')), id).toMatch(hedge);
     });
 
     it('no two characters share a line for a moment', () => {
-      for (const m of DEV_LINE_MOMENTS) {
+      for (const m of NOTICE_LINE_MOMENTS) {
         const texts = lines.filter((l) => l.m === m).map((l) => l.text);
         expect(new Set(texts).size, m).toBe(texts.length);
       }
@@ -247,12 +247,13 @@ describe('dev companion lines (M4-20)', () => {
 
   it('the Ukrainian is not a copy of the English', () => {
     for (const id of LINE_CHARACTERS)
-      for (const m of DEV_LINE_MOMENTS) expect(lineOf(uk, devLineKey(id, m))).not.toBe(lineOf(en, devLineKey(id, m)));
+      for (const m of NOTICE_LINE_MOMENTS)
+        expect(lineOf(uk, noticeLineKey(id, m))).not.toBe(lineOf(en, noticeLineKey(id, m)));
   });
 
   it('ciRedNamed reads differently from ciRed', () => {
     for (const id of LINE_CHARACTERS)
-      expect(lineOf(en, devLineKey(id, 'ciRedNamed'))).not.toBe(lineOf(en, devLineKey(id, 'ciRed')));
+      expect(lineOf(en, noticeLineKey(id, 'ciRedNamed'))).not.toBe(lineOf(en, noticeLineKey(id, 'ciRed')));
   });
 });
 

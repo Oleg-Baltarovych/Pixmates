@@ -38,16 +38,46 @@ describe('first-run welcome: when it shows', () => {
     const effects = entry?.result.effects ?? [];
     expect(effectsOf(effects, 'Notice').map((e) => e.notice)).toEqual([{ kind: 'welcome' }]);
     expect(shows(effects).map((s) => `${s.anim}/${s.facing}`)).toEqual(['wave/front']);
-    // The wave holds for `WELCOME.holdMs`, then the next pick takes over (no wave stuck on stage).
-    const after = run.log
-      .filter((e) => e.now >= 2_000 + DELAY + WELCOME.holdMs)
-      .flatMap((e) => shows(e.result.effects));
-    expect(after.length).toBeGreaterThan(0);
+    // The wave holds for `WELCOME.holdMs`: still waving just before, out of it by its end (no wave stuck on stage).
+    const end = 2_000 + DELAY + WELCOME.holdMs;
+    const stateAt = (now: number) => run.log.filter((e) => e.now <= now).at(-1)?.result.state.behavior;
+    expect(stateAt(end - 1)).toMatchObject({ kind: 'activity', id: WELCOME.activity, until: end });
+    const next = run.log.find((e) => e.now >= end);
+    expect(next?.now).toBe(end);
+    expect(next?.result.state.behavior).not.toMatchObject({ kind: 'activity', id: WELCOME.activity });
+    expect(shows(next?.result.effects ?? []).length).toBeGreaterThan(0);
   });
 
   it('nothing before the delay is up', () => {
     const run = drive(calm(), [[2_000, FIRST_RUN]], 2_000 + DELAY - 1);
     expect(welcomedAt(run)).toEqual([]);
+  });
+
+  it('an idle activity running when it is due is cut short by the wave (activities are the «nothing» row)', () => {
+    const start = calm({
+      behavior: { kind: 'activity', id: 'think', anim: 'think', since: 0, until: LONG },
+      wakeAt: LONG,
+    });
+    const run = drive(start, [[2_000, FIRST_RUN]], 2_000 + DELAY);
+    expect(welcomedAt(run)).toEqual([2_000 + DELAY]);
+    expect(run.log.at(-1)?.result.state.behavior).toMatchObject({ kind: 'activity', id: WELCOME.activity });
+  });
+
+  it('a cursor reaction in progress when it is due: the welcome waits for the reaction to end', () => {
+    const due = 2_000 + DELAY;
+    const run = drive(
+      calm(),
+      [
+        [2_000, FIRST_RUN],
+        [due - 50, input({ kind: 'click' })],
+      ],
+      LONG,
+    );
+    const poke = run.log.find((e) => e.now === due - 50)?.result.state.behavior;
+    expect(poke?.kind).toBe('react');
+    const at = welcomedAt(run);
+    expect(at).toHaveLength(1);
+    expect(at[0]).toBeGreaterThanOrEqual(poke?.until ?? Number.NaN);
   });
 
   it('also with the activity picker running (the delay ends inside a rest or at the next one, never mid-walk)', () => {
@@ -182,6 +212,46 @@ describe('first-run welcome: dropped or once', () => {
     const result = step(calm(), FIRST_RUN, 2_000);
     expect(effectsOf(result.effects, 'Rejected')).toEqual([]);
     expect(result.wakeAt).toBe(2_000 + DELAY);
+  });
+});
+
+describe('first-run welcome: main persists it from one effect', () => {
+  const persisted = (run: Run): number[] =>
+    run.log.filter((e) => effectsOf(e.result.effects, 'PersistWelcomed').length > 0).map((e) => e.now);
+
+  it('told: `PersistWelcomed` comes once, in the same step as the notice', () => {
+    const run = drive(calm(), [[2_000, FIRST_RUN]], LONG);
+    expect(persisted(run)).toEqual([2_000 + DELAY]);
+    expect(
+      effectsOf(run.log.find((e) => e.now === 2_000 + DELAY)?.result.effects ?? [], 'PersistWelcomed'),
+    ).toHaveLength(1);
+  });
+
+  it('dropped by an open chat: `PersistWelcomed` once, at the step that drops it, and no notice', () => {
+    const script: Script = [
+      [2_000, FIRST_RUN],
+      [3_000, { type: 'chat', op: 'open', side: 'left' }],
+      [9_000, { type: 'chat', op: 'close' }],
+    ];
+    const run = drive(calm(), script, LONG);
+    expect(persisted(run)).toEqual([3_000]);
+    expect(welcomedAt(run)).toEqual([]);
+  });
+
+  it('chat already open at the event: persisted at the event', () => {
+    const script: Script = [
+      [1_000, { type: 'chat', op: 'open', side: 'left' }],
+      [2_000, FIRST_RUN],
+    ];
+    expect(persisted(drive(calm(), script, LONG))).toEqual([2_000]);
+  });
+
+  it('never asked (no first-run event): never persisted, chat or not', () => {
+    const script: Script = [
+      [1_000, { type: 'chat', op: 'open', side: 'left' }],
+      [5_000, { type: 'chat', op: 'close' }],
+    ];
+    expect(persisted(drive(calm(), script, LONG))).toEqual([]);
   });
 });
 

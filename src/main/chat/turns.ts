@@ -45,9 +45,9 @@ import { NEUTRAL, type AiActionId } from '../../content/ai-actions.ts';
 import {
   lineCharacterOf,
   aiLineKey,
-  devLineKey,
+  noticeLineKey,
   type AiLineMoment,
-  type DevLineKeyMoment,
+  type NoticeLineMoment,
 } from '../../content/lines.ts';
 import { PROVIDER_PRESETS, structuredMode, type PresetId } from '../../content/providers.ts';
 import {
@@ -1174,15 +1174,15 @@ export class ChatTurns {
   ): void {
     const deps = this.#deps;
     if (template.moment === 'ciNone' || failure === null) {
-      const say = this.#devLine(character, 'ciNone') ?? cutText(deps.t('chat.ci.none'), SAY_MAX);
+      const say = this.#noticeLine(character, 'ciNone') ?? cutText(deps.t('chat.ci.none'), SAY_MAX);
       deps.push({ requestId, kind: 'done', messageId: null, say, emotion: NEUTRAL, action: null });
     } else {
       const reason = this.#line(character, template.reason);
       const facts = ciRedFacts(deps.t, failure);
       const own =
         failure.job === null
-          ? this.#devLine(character, 'ciRed')
-          : this.#devLine(character, 'ciRedNamed', { job: escapeMarkdown(failure.job) });
+          ? this.#noticeLine(character, 'ciRed')
+          : this.#noticeLine(character, 'ciRedNamed', { job: escapeMarkdown(failure.job) });
       const say = cutText([facts, own, reason].filter((part) => part !== null).join('\n\n'), SAY_MAX);
       deps.push({ requestId, kind: 'error', code: PLAN_CODE[template.reason], say, retryAfterS: null });
     }
@@ -1202,8 +1202,8 @@ export class ChatTurns {
   }
 
   /** The character's dev line (`line.<id>.<moment>`, M4-20); null when the locales lack it or it is empty. */
-  #devLine(character: BuiltinCharacter, moment: DevLineKeyMoment, values?: { readonly job: string }): string | null {
-    const key = devLineKey(lineCharacterOf(character), moment);
+  #noticeLine(character: BuiltinCharacter, moment: NoticeLineMoment, values?: { readonly job: string }): string | null {
+    const key = noticeLineKey(lineCharacterOf(character), moment);
     if (!isMessageKey(key)) return null;
     const text = this.#deps.t(key, values);
     return text.length > 0 ? cutText(text, SAY_MAX) : null;

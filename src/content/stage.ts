@@ -125,7 +125,8 @@ export const COVER_PLAY = { frames: 5, fps: 12, coverFrom: 1, coverTo: 3 } as co
  * The first-run welcome (plan M-DIST Design → First-run experience (a), (b), (h); `core/welcome.ts`): once the character
  * has been on stage and settled for `delayMs` (counted again after each landing / wake / show), it plays the shared
  * `wave` activity front-facing for `holdMs` (two loops of the 8-frame wave at 8 fps) with the welcome notice. Every
- * built-in pack has `wave`; one without it waves with its base idle.
+ * built-in pack has `wave`; one without it waves with its base idle. It ignores quiet hours and the unsolicited-line
+ * limit and opens no line gap: it is the one-time answer to the first launch, not an unsolicited line.
  */
 export const WELCOME = { delayMs: 4_000, holdMs: 2_000, activity: 'wave', anim: 'wave' } as const satisfies {
   readonly delayMs: number;

@@ -2,14 +2,16 @@
 // 'first-run'}` while the profile was never welcomed; the core holds it (`CoreState.welcome`) until the character has
 // been on stage and settled — shown, the user not away, not asleep / dragged / falling / landing / switching — for
 // `WELCOME.delayMs`. Leaving that (hidden, asleep, picked up, …) starts the count again from the next landing. When
-// it is due and the character rests (idle, sitting, an activity: never mid-walk, mid-reaction or with the menu open),
-// it plays the shared `wave` activity for `WELCOME.holdMs` and asks main for `Notice{kind: 'welcome'}`, once. An open
-// chat drops it: the user already found the chat. Main writes `welcomed` on the effect, so a quit before it shows
+// it is due and the character rests — idle, sitting, or an idle activity, which runs at the «nothing» row of SPEC
+// §4.1 and is cut short by the wave like by the picker's next pick — it plays the shared `wave` activity for
+// `WELCOME.holdMs` and asks main for `Notice{kind: 'welcome'}`, once. Never mid-walk / turn, mid-reaction (cursor or
+// dev, `react`), in the menu or the chat: it waits for that to end. An open chat drops it: the user already found the
+// chat. Either end emits one `PersistWelcomed`, the only thing main writes `welcomed` from, so a quit before it shows
 // brings it back next launch.
 import { WELCOME } from '../content/stage.ts';
 import { remember } from './activities.ts';
 import { NOTHING } from './state.ts';
-import type { BehaviorKind, CoreState, StepResult, WelcomeState } from './types.ts';
+import type { BehaviorKind, CoreState, Effect, StepResult, WelcomeState } from './types.ts';
 
 const WAITING: WelcomeState = { kind: 'waiting' };
 const DONE: WelcomeState = { kind: 'done' };
@@ -25,7 +27,10 @@ const UNSETTLED: ReadonlySet<BehaviorKind> = new Set([
   'switch_in',
 ]);
 
+/** States the wave may replace: rests at the «nothing» row (an idle activity included, see the header). */
 const RESTING: ReadonlySet<BehaviorKind> = new Set(['idle', 'sit_edge', 'activity']);
+
+const PERSIST: readonly Effect[] = [{ type: 'PersistWelcomed' }];
 
 const settled = ({ presence, behavior }: CoreState): boolean =>
   presence.shown && presence.away === null && !UNSETTLED.has(behavior.kind);
@@ -54,7 +59,7 @@ const withWelcome = (state: CoreState, welcome: WelcomeState): StepResult =>
 export function welcomeStep(state: CoreState, now: number): StepResult {
   const { welcome } = state;
   if (welcome.kind === 'none' || welcome.kind === 'done') return { state, effects: NOTHING };
-  if (state.chat !== null) return withWelcome(state, DONE);
+  if (state.chat !== null) return { state: { ...state, welcome: DONE }, effects: PERSIST };
   if (!settled(state)) return withWelcome(state, WAITING);
   const since = welcome.kind === 'settling' && welcome.since <= now ? welcome.since : now;
   const counting = withWelcome(
@@ -81,6 +86,7 @@ function wave(state: CoreState, now: number): StepResult {
     effects: [
       { type: 'Show', anim, facing: 'front', playback: 'fwd', motion: { kind: 'still', x: pos.x, y: pos.y } },
       { type: 'Notice', notice: { kind: 'welcome' } },
+      ...PERSIST,
     ],
   };
 }

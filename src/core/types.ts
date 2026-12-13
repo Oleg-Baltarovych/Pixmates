@@ -512,7 +512,7 @@ export type SensingRate = 'off' | 'slow' | 'fast';
 
 /**
  * What the core asks main to tell besides dev notices: the first-run welcome (MD-06). Not gated by the dev `notices`
- * switch; main writes `welcomed` when it gets it.
+ * switch; main writes `welcomed` on the `PersistWelcomed` that comes with it.
  */
 export interface WelcomeNotice {
   readonly kind: 'welcome';
@@ -560,6 +560,11 @@ export type Effect =
    * as a line in an open chat (M4-17). Or the first-run welcome (`core/welcome.ts`, MD-06).
    */
   | { readonly type: 'Notice'; readonly notice: Notice | WelcomeNotice }
+  /**
+   * The core is done with the first-run welcome (`core/welcome.ts`): told (with its `Notice`) or dropped because a chat
+   * opened first. Main writes settings `welcomed: true` on it, and only on it. Once per armed welcome.
+   */
+  | { readonly type: 'PersistWelcomed' }
   | { readonly type: 'Rejected'; readonly event: CoreEventType; readonly reason: RejectReason };
 
 export interface StepResult {

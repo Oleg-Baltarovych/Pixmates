@@ -29,12 +29,10 @@ export const lineCharacterOf = (packId: (typeof BUILTIN_CHARACTERS)[number]): Li
  * - `modelUnavailable`: the pinned cloud model is gone or not open to this account (404): update Pixmates or pick another option in settings; no «try again»;
  * - `noSecrets`: a key is saved but cannot be read (re-enter it in settings);
  * - `timeout`: the model or provider was slow (nothing the user did wrong).
- * - `welcome`: the first-run hello shown once above the hints card (M-DIST MD-07); main renders it, no chat turn.
  * The planner maps its outcomes and the worker's error codes onto these (plan M2-06 / M2-16).
  */
 export const AI_LINE_MOMENTS = [
   'greeting',
-  'welcome',
   'thinking',
   'noProvider',
   'offline',
@@ -59,22 +57,32 @@ export type AiLineKey = `line.${LineCharacter}.${AiLineMoment}`;
 export const aiLineKey = (id: LineCharacter, moment: AiLineMoment): AiLineKey => `line.${id}.${moment}`;
 
 /**
- * The dev-companion moments (SPEC §7, M4-20), also `line.<id>.<moment>`; kept apart from {@link AI_LINE_MOMENTS}
- * because main fills them from notices and the `explain-ci` template, not from a chat turn:
+ * The notice-line moments, also `line.<id>.<moment>`; kept apart from {@link AI_LINE_MOMENTS} because main fills them
+ * outside a chat turn — from the core's `Notice` effect (`companion/notices.ts`) or the `explain-ci` template — so an
+ * eval case never expects them. The dev-companion ones (SPEC §7, M4-20) and the first-run welcome (MD-07):
  * - `ciRed`: the watched branch's CI run failed (no job name known);
  * - `ciRedNamed`: the same with the failed job; the only line with a placeholder, `{{job}}` (untrusted text, shown as plain text);
  * - `ciNone`: «why is CI red?» asked, but no failure is known;
  * - `ciGreen`: CI is green again after a red run;
  * - `handoffTaken`: Claude Code took a task handed off from chat;
- * - `helpers`: Claude Code started helper agents.
+ * - `helpers`: Claude Code started helper agents;
+ * - `welcome`: the first-run hello shown once above the hints card (M-DIST MD-07).
  */
-export const DEV_LINE_MOMENTS = ['ciRed', 'ciRedNamed', 'ciNone', 'ciGreen', 'handoffTaken', 'helpers'] as const;
-export type DevLineKeyMoment = (typeof DEV_LINE_MOMENTS)[number];
+export const NOTICE_LINE_MOMENTS = [
+  'ciRed',
+  'ciRedNamed',
+  'ciNone',
+  'ciGreen',
+  'handoffTaken',
+  'helpers',
+  'welcome',
+] as const;
+export type NoticeLineMoment = (typeof NOTICE_LINE_MOMENTS)[number];
 
-export type DevLineKey = `line.${LineCharacter}.${DevLineKeyMoment}`;
+export type NoticeLineKey = `line.${LineCharacter}.${NoticeLineMoment}`;
 
-/** The i18n key of a character's dev line for a moment. */
-export const devLineKey = (id: LineCharacter, moment: DevLineKeyMoment): DevLineKey => `line.${id}.${moment}`;
+/** The i18n key of a character's notice line for a moment. */
+export const noticeLineKey = (id: LineCharacter, moment: NoticeLineMoment): NoticeLineKey => `line.${id}.${moment}`;
 
 /** A character's persona (assembled into the system prompt by `main/ai/prompt.ts`, M2-15). */
 export interface Persona {
