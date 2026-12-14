@@ -131,7 +131,10 @@ const damagePages = (): Buffer => {
   raw((db) => {
     db.exec('CREATE TABLE filler (x TEXT); CREATE INDEX filler_x ON filler (x);');
     const insert = db.prepare('INSERT INTO filler VALUES (?)');
+    // One transaction: 400 autocommits fsync 400 times and time out on the slow disks of Windows CI runners.
+    db.exec('BEGIN');
     for (let i = 0; i < 400; i += 1) insert.run(`${SECRET}-${String(i)}`);
+    db.exec('COMMIT');
     db.exec('PRAGMA journal_mode = DELETE');
   });
   const bytes = readFileSync(file());
