@@ -58,7 +58,11 @@
 
 /* --- body --- */
 
+/* The only scroller: the document never scrolls. `position: relative` makes it the containing block of the
+   visually hidden (absolute) elements inside, which would otherwise sit on the page at their in-flow offset and
+   stretch the document below the window — a second, empty scrollbar. */
 .body {
+  position: relative;
   overflow-y: auto;
   padding: 22px 30px 30px 34px;
   scrollbar-width: thin;
