@@ -3,11 +3,13 @@
 // Flat keys (`keySeparator: false`) so `tray.size` and `tray.size.s` can both be strings.
 import i18next, { type TFunction } from 'i18next';
 import type { MessageKey, PluralKey } from './keys.ts';
+import type { Locale } from './locale.ts';
 import en from './locales/en.json' with { type: 'json' };
 import uk from './locales/uk.json' with { type: 'json' };
 
 export { isMessageKey, type MessageKey, type PluralKey } from './keys.ts';
-export type Locale = 'uk' | 'en';
+export { LOCALES, localeOfLanguages, type Locale } from './locale.ts';
+
 /**
  * The one locale main and every page use until the language setting lands (M5). One value, so a line main fills (a
  * notice, the first-run welcome's `line.<id>.welcome`) and the page's own text around it (headings, hints) never mix.
