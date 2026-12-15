@@ -20,6 +20,9 @@
 // a whole). The dev token is not here: it lives in `secrets.ts` (`devToken`).
 // v4 (plan M-DIST MD-07) adds `welcomed`: the first-run welcome was told (or the user found the chat first). A new
 // profile gets `false`; a v1…v3 file migrates to `true` (an existing user is not new).
+// v5 (plan language switch LS-02, D-61) adds `locale`: the interface language the user chose, or null = not chosen
+// yet (main follows the Windows display language at each start). A v1…v4 file migrates to `uk`: its user saw `uk`, so
+// the language does not jump; a bad value falls back alone to null.
 import { copyFileSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { ipcMain } from 'electron';
@@ -38,13 +41,14 @@ import { PRESET_IDS } from '../../content/providers.ts';
 import { baseUrlSchema, destinationSchema, DISCLOSURE_SETS } from '../../shared/ai-worker.ts';
 import { AI_WORKER_LIMITS } from '../../shared/limits.ts';
 import { PACK_ID } from '../../shared/pack.ts';
+import { LOCALES } from '../../i18n/locale.ts';
 import { repoPathSchema, repoSlugSchema } from '../companion/repo-rules.ts';
 import type { StoragePersistence } from './persistence.ts';
 
 export { REPO_PATH_MAX, REPO_SLUG_MAX, repoSlugSchema } from '../companion/repo-rules.ts';
 
 /** Bump with a migration in `MIGRATIONS` from the previous version (v1 is the first, anything older is unusable). */
-export const SETTINGS_VERSION = 4;
+export const SETTINGS_VERSION = 5;
 /**
  * Raw object of version N → the shape of version N + 1, keyed by N. Fields stay untrusted: `readFields` validates
  * them after the last step.
@@ -56,6 +60,8 @@ const MIGRATIONS: Readonly<Record<number, (raw: Record<string, unknown>) => Reco
   2: (raw) => raw,
   // v3 → v4: `welcomed` is new; a file from before it belongs to an existing user, who is not welcomed again.
   3: (raw) => ({ ...raw, welcomed: true }),
+  // v4 → v5: `locale` is new; a file from before it belongs to a user who saw `uk` (the only language until D-61).
+  4: (raw) => ({ ...raw, locale: 'uk' }),
 };
 /** Oldest version a file can be migrated from. */
 const OLDEST_VERSION = 1;
@@ -124,6 +130,8 @@ const settingsSchema = z.object({
   dev: devSchema.default(devSchema.parse({})),
   /** The first-run welcome is done for this profile (MD-07): main asks the core for it while false. */
   welcomed: z.boolean().default(false),
+  /** The interface language the user chose (D-61); null = not chosen: main follows Windows at each start. */
+  locale: z.enum(LOCALES).nullable().default(null),
 });
 
 export type Settings = z.infer<typeof settingsSchema>;
