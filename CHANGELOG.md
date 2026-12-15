@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-13
+## [0.1.0] - 2026-12-15
 
 The first public release for Windows 11 (x64).
 
@@ -24,7 +24,8 @@ The first public release for Windows 11 (x64).
   can see and edit, a daily token budget and a cost meter.
 - **Dev companion** (off until you switch it on): reactions to Claude Code hooks, an MCP server that lets the agent
   speak through the character, «why is CI red?» for a GitHub repository, and task handoff to Claude Code.
-- **Ukrainian and English** interface.
+- **Ukrainian** interface. Every line and menu also exists in English; the language switch comes in a later
+  release.
 - **Downloads:** a per-user installer (no administrator rights) and a zip that runs without installing. SHA-256
   checksums are published with every release.
 - A one-time welcome that shows how to open the chat and the menu.
