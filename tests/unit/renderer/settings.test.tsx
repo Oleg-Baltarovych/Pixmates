@@ -8,7 +8,7 @@ import userEvent from '@testing-library/user-event';
 import { StrictMode } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DAILY_BUDGET_MIN, MEASURED_HINT_MIN_MESSAGES, MEMORY_FACTS } from '../../../src/content/ai.ts';
-import { createTranslator, type MessageKey } from '../../../src/i18n/translator.ts';
+import { createTranslator, type Locale, type MessageKey } from '../../../src/i18n/translator.ts';
 import { SettingsApp } from '../../../src/renderer/settings/SettingsApp.tsx';
 import { createSettings } from '../../../src/renderer/settings/store.ts';
 import type { IpcResult, ResponseOf, SettingsApi } from '../../../src/shared/ipc.ts';
@@ -68,6 +68,7 @@ function fakeApi(initial: { view?: AiView; usage?: Usage; facts?: Fact[] } = {})
     updateAnswer: { ok: true } as ResponseOf<'memory:update'>,
     clearAnswer: undefined as ResponseOf<'memory:clear'> | undefined,
     resetAnswer: { ok: true } as ResponseOf<'ai:reset-keys'>,
+    locale: 'uk' as Locale,
   };
   const calls: unknown[][] = [];
   const sectionListeners = new Set<(payload: { section: 'memory' }) => void>();
@@ -88,6 +89,12 @@ function fakeApi(initial: { view?: AiView; usage?: Usage; facts?: Fact[] } = {})
   };
   const notYet = (): Promise<{ ok: false; code: 'forbidden' }> => Promise.resolve({ ok: false, code: 'forbidden' });
   const api: SettingsApi = {
+    getLocale: () => ok({ locale: state.locale }),
+    setLocale: (locale) => {
+      calls.push(['setLocale', locale]);
+      state.locale = locale;
+      return ok({ locale });
+    },
     getAi: () => {
       calls.push(['getAi']);
       return state.getFails ? Promise.resolve({ ok: false, code: 'internal' }) : later(() => state.view);

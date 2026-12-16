@@ -439,10 +439,15 @@ describe('menu:state (main → menu)', () => {
     current: 'pixmates.maid',
     switching: { kind: 'none' },
     anchor: { x: 245, y: 300 },
+    locale: 'uk',
   };
 
   it('accepts items with enabled/reason, the gallery, the current character and the switch phase', () => {
     expect(accepts(schema, state)).toBe(true);
+    // The interface language (LS-04, D-61): required, a closed enum.
+    expect(accepts(schema, { ...state, locale: 'en' })).toBe(true);
+    for (const locale of ['de', 'en-US', '', undefined])
+      expect(accepts(schema, { ...state, locale }), locale).toBe(false);
     expect(MENU_ITEMS).toEqual(['switch', 'quiet', 'settings', 'hide']);
     for (const switching of [
       { kind: 'loading', key: 'pixmates.witch' },

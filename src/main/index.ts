@@ -55,6 +55,7 @@ import { registerChatIpc } from './chat/ipc.ts';
 import { handoffEventOf } from './chat/controller.ts';
 import { ChatTurns } from './chat/turns.ts';
 import { createLocaleService, systemLocale } from './app/locale.ts';
+import { registerLocaleIpc } from './app/locale-ipc.ts';
 import { MenuService } from './menu/service.ts';
 import { menuState } from './menu/state.ts';
 import { IpcRouter } from './ipc/handle.ts';
@@ -121,6 +122,15 @@ function main(): void {
     console.warn(message);
   };
   const settings = openSettings({ dir: userData, log });
+  // The app's one locale (D-61): the Settings choice, else the Windows display language (asked once, after `ready`).
+  // The tray, the template and notice lines, the chat prompt and every page read it at use time; `t` is stable and
+  // follows a switch.
+  const locale = createLocaleService({
+    settings,
+    detect: () => systemLocale(app),
+    log,
+  });
+  const t = locale.t;
   const db = openDb({ dir: userData, log, now: Date.now() });
   const moods = new MoodBuffer({ db, log });
   const unsaved = unsavedStores({ settings, db });
@@ -263,6 +273,7 @@ function main(): void {
     workArea: () => displayForStage().workArea,
     gallery: menuGallery,
     switchable: () => switchable,
+    locale: locale.current,
     now: () => Date.now(),
     clock: () => performance.now(),
     hideStage: () => {
@@ -293,15 +304,6 @@ function main(): void {
     const next = nextCharacter(switchable, stage.heading);
     if (next !== undefined) switchTo(next);
   };
-  // The app's one locale (D-61): the Settings choice, else the Windows display language (asked once, after `ready`).
-  // The tray, the template and notice lines, the chat prompt and every page read it at use time; `t` is stable and
-  // follows a switch.
-  const locale = createLocaleService({
-    settings,
-    detect: () => systemLocale(app),
-    log,
-  });
-  const t = locale.t;
   const hotkeys = new HotkeyService(globalShortcut);
   let tray: TrayService | undefined;
   /** Read by the tray each time its menu opens (no snapshot to keep fresh). */
@@ -491,7 +493,10 @@ function main(): void {
         const chatCaptureDir = argValue('capture-chat');
         if (chatCaptureDir !== undefined) {
           void import('./dev/capture-chat.ts').then(({ captureChatForDev }) => {
-            captureChatForDev({ paths, workArea: () => displayForStage().workArea, t }, chatCaptureDir);
+            captureChatForDev(
+              { paths, workArea: () => displayForStage().workArea, t, locale: locale.current },
+              chatCaptureDir,
+            );
           });
         }
         // `--capture-settings=<dir>` (M2-23): the settings window in fixed states (fake stores), light + dark.
@@ -529,6 +534,7 @@ function main(): void {
                         switching,
                         canSwitch: switchable.length > 0,
                         anchor,
+                        locale: locale.current(),
                       });
                 },
               },
@@ -720,6 +726,7 @@ function main(): void {
         drafts,
         // Read at call time: the dev companion is built after the chat.
         ciFailure: () => devCompanion?.gitCi?.hasFailure() ?? false,
+        locale: locale.current,
         log,
       });
       const chatController = chat;
@@ -736,6 +743,8 @@ function main(): void {
             turns.settingsChanged();
           },
         });
+      // Over `--capture-settings` the capture's fake stores answer these channels.
+      if (!settingsCaptured) registerLocaleIpc(ipc, locale, clock);
       registerChatIpc(ipc, chatController, clock);
       registerOpenLinkIpc(ipc, createExternalOpener({ openExternal: (url) => shell.openExternal(url), log }), clock);
       // `Ctrl+Shift+Space` (D-38): opens the bubble (a held key opens it once).

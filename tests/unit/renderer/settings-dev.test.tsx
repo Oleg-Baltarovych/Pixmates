@@ -83,6 +83,8 @@ function fakeApi(initial: DevView) {
   const calls: unknown[][] = [];
   const devListeners = new Set<(view: DevView) => void>();
   const api: SettingsApi = {
+    getLocale: () => ok({ locale: 'uk' }),
+    setLocale: (locale) => ok({ locale }),
     getAi: () =>
       ok({
         preset: null,

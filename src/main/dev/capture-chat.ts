@@ -8,7 +8,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { app, nativeTheme, type BrowserWindow } from 'electron';
-import type { Translate } from '../../i18n/translator.ts';
+import type { Locale, Translate } from '../../i18n/translator.ts';
 import { BUBBLE_CHIPS, IPC, type ChatState, type PayloadOf } from '../../shared/ipc.ts';
 import { CHANNEL } from '../../shared/ipc-channels.ts';
 import { CHAT_BUBBLE, CHAT_NOTICE } from '../../content/chat.ts';
@@ -40,6 +40,8 @@ export interface ChatCaptureDeps {
   readonly paths: PathContext;
   readonly workArea: () => Rect;
   readonly t: Translate;
+  /** The locale `t` translates with (main's current one): the page's own text follows it. */
+  readonly locale: () => Locale;
 }
 
 interface Shot {
@@ -580,6 +582,7 @@ export function captureChatForDev(deps: ChatCaptureDeps, dir: string): void {
             // The CI chip shots show a current failure (M4-24: the chip follows it).
             ciFailure: true,
             history: [],
+            locale: deps.locale(),
           };
           const win = await openWindow(deps.paths, placement.bounds, shot.opaque === true);
           // try/finally: a failed shot never leaves a topmost capture window behind.

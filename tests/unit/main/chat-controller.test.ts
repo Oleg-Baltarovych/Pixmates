@@ -106,6 +106,7 @@ function harness() {
     stage,
     workArea: () => WORK,
     opaque: false,
+    locale: () => 'uk',
     turns,
     holdWorker,
     undoFact: () => true,

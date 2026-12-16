@@ -35,6 +35,7 @@ function makeState(over: Partial<MenuState> = {}): MenuState {
     current: 'pixmates.maid',
     switching: { kind: 'none' },
     anchor: { x: 245, y: 445 },
+    locale: 'uk',
     ...over,
   };
 }

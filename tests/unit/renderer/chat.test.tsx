@@ -24,6 +24,7 @@ const makeState = (over: Partial<ChatState> = {}): ChatState => ({
   nameKey: 'character.maid.name',
   side: 'right',
   opaque: false,
+  locale: 'uk',
   ciFailure: false,
   mode: 'chat',
   history: [],

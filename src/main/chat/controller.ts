@@ -34,6 +34,7 @@ import {
   NOTICE_WELCOME_SHOW_MS,
 } from '../../content/dev.ts';
 import type { ChatSide, CharacterId } from '../../core/types.ts';
+import type { Locale } from '../i18n.ts';
 import type { DraftEvent, HandoffDraft, HandoffDrafts } from '../companion/handoffs.ts';
 import {
   CHANNEL,
@@ -140,6 +141,8 @@ export interface ChatControllerDeps {
   readonly openSettings: (section?: SettingsSection) => void;
   /** The CI watcher holds a red run's failure (`chat:state.ciFailure`); absent = no watcher (never). */
   readonly ciFailure?: () => boolean;
+  /** The interface language now (`LocaleService.current`, D-61): `chat:state.locale`, read at every push / pull. */
+  readonly locale: () => Locale;
   /** The handoff drafts (M4-15); absent = no dev companion (a transfer answers `disabled`). */
   readonly drafts?: Pick<HandoffDrafts, 'transfer' | 'cancel' | 'list'>;
   readonly log: (line: string) => void;
@@ -656,6 +659,7 @@ export class ChatController implements ChatIpcHandlers {
       mode: this.#notice ? 'notice' : 'chat',
       ciFailure: this.#deps.ciFailure?.() ?? false,
       history: this.#deps.turns.history(),
+      locale: this.#deps.locale(),
     };
   }
 

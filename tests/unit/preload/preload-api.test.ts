@@ -97,6 +97,9 @@ const SAMPLE_ARGS: Record<string, unknown[]> = {
   close: [],
   getState: [],
   openSettings: ['memory'],
+  // settings, «General» (language switch LS-04)
+  getLocale: [],
+  setLocale: ['en'],
   // settings (M2-17)
   getAi: [],
   setAi: [{ preset: 'haiku' }],
@@ -229,6 +232,7 @@ describe('preload API shape [security]', () => {
       'deleteMemory',
       'getAi',
       'getDev',
+      'getLocale',
       'listMemory',
       'newPort',
       'onDevStatus',
@@ -240,6 +244,7 @@ describe('preload API shape [security]', () => {
       'setAi',
       'setDev',
       'setKey',
+      'setLocale',
       'testProvider',
       'updateMemory',
       'usage',

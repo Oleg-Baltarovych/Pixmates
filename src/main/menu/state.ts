@@ -19,6 +19,8 @@ export interface MenuStateInput {
   /** Whether the menu may offer a switch at all (false in the dev art lineup, like the tray). */
   readonly canSwitch: boolean;
   readonly anchor: MenuState['anchor'];
+  /** The interface language now (D-61). */
+  readonly locale: MenuState['locale'];
 }
 
 /**
@@ -57,5 +59,6 @@ export function menuState(input: MenuStateInput): MenuState | undefined {
     current: input.current,
     switching,
     anchor: input.anchor,
+    locale: input.locale,
   };
 }
