@@ -54,7 +54,7 @@ import { type PerfChatOpen, startPerfChatOpen } from './chat/perf-open.ts';
 import { registerChatIpc } from './chat/ipc.ts';
 import { handoffEventOf } from './chat/controller.ts';
 import { ChatTurns } from './chat/turns.ts';
-import { APP_LOCALE, createTranslator, type Locale } from './i18n.ts';
+import { createLocaleService, systemLocale } from './app/locale.ts';
 import { MenuService } from './menu/service.ts';
 import { menuState } from './menu/state.ts';
 import { IpcRouter } from './ipc/handle.ts';
@@ -293,10 +293,15 @@ function main(): void {
     const next = nextCharacter(switchable, stage.heading);
     if (next !== undefined) switchTo(next);
   };
-  // The app's locale (`APP_LOCALE`, `uk` = SPEC §11 default) until the settings get a language picker (M5); the tray,
-  // the template and notice lines, the chat prompt and every page read this one value.
-  const appLocale: Locale = APP_LOCALE;
-  const t = createTranslator(appLocale);
+  // The app's one locale (D-61): the Settings choice, else the Windows display language (asked once, after `ready`).
+  // The tray, the template and notice lines, the chat prompt and every page read it at use time; `t` is stable and
+  // follows a switch.
+  const locale = createLocaleService({
+    settings,
+    detect: () => systemLocale(app),
+    log,
+  });
+  const t = locale.t;
   const hotkeys = new HotkeyService(globalShortcut);
   let tray: TrayService | undefined;
   /** Read by the tray each time its menu opens (no snapshot to keep fresh). */
@@ -323,6 +328,14 @@ function main(): void {
   void registerLifecycle(app, {
     ready: () => {
       hardenSession(session.defaultSession);
+      locale.start();
+      // A switch in Settings (D-61): the tray tooltip and the chat bubble's state follow at once; template lines, notices
+      // and the AI reply language read the locale at use time; the menu gets it at its next open (it is never open
+      // while Settings has focus).
+      locale.onChange(() => {
+        tray?.refreshText();
+        chat?.stateChanged();
+      });
       const devOrigin = trustedDevServerUrl(paths);
       const allowedOrigins = devOrigin === undefined ? [APP_ORIGIN] : [APP_ORIGIN, devOrigin];
       handleAppProtocol(protocol, rendererRoot(paths), {
@@ -622,7 +635,7 @@ function main(): void {
             drafts.dropConversation(conversationId);
           },
         },
-        locale: () => appLocale,
+        locale: locale.current,
         now: () => Date.now(),
         tzOffsetMin,
         clock,
@@ -647,7 +660,7 @@ function main(): void {
           ? createHandoffSeeder({
               drafts,
               conversation: () => turns.currentConversation(),
-              locale: () => appLocale,
+              locale: locale.current,
               log,
             })
           : undefined;

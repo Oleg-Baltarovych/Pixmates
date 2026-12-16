@@ -3,7 +3,8 @@
 // the worker turns that into the AI SDK 7 call with `toModelPrompt`, in `model-prompt.ts` so the worker bundle never
 // loads the personas; `tools/eval.ts` may use them too):
 //   tools (the worker's) → `instructions` = base rules + persona + speech + reply language. Byte-stable per
-//   conversation (it depends only on the character, the locale and the reply mode), so Anthropic caches it; it carries
+//   conversation (it depends only on the character, the locale and the reply mode), so Anthropic caches it; a language
+//   switch mid-conversation (D-61, read per turn) changes it once (one more cache write, accepted); it carries
 //   a message-level `providerOptions.anthropic.cacheControl` (AI SDK 7 refuses a `system` message inside `messages`).
 //   → history, trimmed to `HISTORY_MAX_TOKENS` (newest first, starting on a user message, ending on a reply). An
 //   assistant reply whose turn was tainted (D-43) is replayed only as a `history` data block: it may echo outside text.
@@ -182,7 +183,8 @@ const RULES = [
 
 /**
  * The `instructions` text: base rules, the reply format of `replyMode`, the persona and its speech notes for `locale`,
- * the reply language. Depends on nothing else, so it is byte-identical for every turn of a conversation.
+ * the reply language. Depends on nothing else, so it is byte-identical for every turn of a conversation (unless the
+ * user switches the language, D-61: the prefix then changes once).
  */
 export function buildInstructions({ characterId, locale, replyMode }: InstructionsInput): string {
   const persona = PERSONAS[characterId];
