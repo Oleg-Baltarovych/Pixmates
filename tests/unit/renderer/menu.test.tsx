@@ -10,10 +10,12 @@ import { createTranslator, isMessageKey } from '../../../src/i18n/translator.ts'
 import { MenuApp } from '../../../src/renderer/menu/MenuApp.tsx';
 import { MENU_REASONS, type MenuAction, type MenuApi, type PayloadOf } from '../../../src/shared/ipc.ts';
 import { radialLayout } from '../../../src/shared/radial-layout.ts';
+import { createTranslators } from '../../../src/renderer/shared/locale.ts';
 
 type MenuState = PayloadOf<'menu:state'>;
 
 const t = createTranslator('uk');
+const translators = createTranslators();
 
 type BuiltinId = CharacterNameKey extends `character.${infer Id}.name` ? Id : never;
 
@@ -70,7 +72,7 @@ function fakeApi() {
 
 function setup(state: MenuState = makeState()) {
   const fake = fakeApi();
-  const view = render(<MenuApp api={fake.api} t={t} />);
+  const view = render(<MenuApp api={fake.api} translators={translators} />);
   fake.push(state);
   return { ...fake, view, user: userEvent.setup() };
 }
@@ -84,9 +86,23 @@ afterEach(() => {
 });
 
 describe('radial menu page', () => {
+  it('translates with the locale main names in the state, and sets the page language (D-61)', () => {
+    const fake = fakeApi();
+    render(<MenuApp api={fake.api} translators={translators} />);
+    fake.push(makeState({ locale: 'en' }));
+    const en = createTranslator('en');
+    expect(screen.getByRole('menu', { name: en('menu.label') })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: en('menu.item.settings') })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: t('menu.item.settings') })).toBeNull();
+    expect(document.documentElement.lang).toBe('en');
+    fake.push(makeState({ locale: 'uk' }));
+    expect(screen.getByRole('menuitem', { name: t('menu.item.settings') })).toBeTruthy();
+    expect(document.documentElement.lang).toBe('uk');
+  });
+
   it('shows a labelled menu of the four items once the state arrives, focus on the first', () => {
     const fake = fakeApi();
-    render(<MenuApp api={fake.api} t={t} />);
+    render(<MenuApp api={fake.api} translators={translators} />);
     expect(screen.queryByRole('menu')).toBeNull();
     fake.push(makeState());
     const menu = screen.getByRole('menu', { name: 'Меню персонажа' });
@@ -295,7 +311,7 @@ describe('radial menu page', () => {
     const fake = fakeApi();
     const view = render(
       <StrictMode>
-        <MenuApp api={fake.api} t={t} />
+        <MenuApp api={fake.api} translators={translators} />
       </StrictMode>,
     );
     expect(fake.listeners.size).toBe(1);

@@ -7,7 +7,8 @@
 // While the gallery is open the ring is `inert` (out of the tab order, the accessibility tree and clicks).
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { MENU_GALLERY } from '../../content/menu.ts';
-import type { Translate } from '../../i18n/translator.ts';
+import { LOCALES, type Translate } from '../../i18n/translator.ts';
+import { useDocumentLang, type Translators } from '../shared/locale.ts';
 import type { MenuAction, MenuApi, PayloadOf } from '../../shared/ipc.ts';
 import { galleryPanel, radialLayout, type Size } from '../../shared/radial-layout.ts';
 import { cx } from '../shared/cx.ts';
@@ -75,8 +76,11 @@ function moveFocus(key: string, shift: boolean, index: number, n: number, column
 /** `nameKey` is a message key by contract (`menu:state`), so every cell has a name. */
 const nameOf = (t: Translate, cell: Cell): string => t(cell.nameKey);
 
-export function MenuApp({ api, t }: { readonly api: MenuApi; readonly t: Translate }) {
+export function MenuApp({ api, translators }: { readonly api: MenuApi; readonly translators: Translators }) {
   const [state, setState] = useState<MenuState>();
+  // Main's locale (D-61); nothing renders before the first state, so the fallback is never seen.
+  const t = translators[state?.locale ?? LOCALES[0]];
+  useDocumentLang(state?.locale);
   const [focus, setFocus] = useState(0);
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [cellFocus, setCellFocus] = useState(0);

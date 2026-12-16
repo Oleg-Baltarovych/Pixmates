@@ -24,6 +24,9 @@ import type { CompanionStatus } from '../companion/lifecycle.ts';
 import { createDevSettings, type DevSettingsDeps } from '../companion/settings-ipc.ts';
 import { tzOffsetMin } from '../app/time.ts';
 import type { IpcRouter } from '../ipc/handle.ts';
+import { createLocaleService } from '../app/locale.ts';
+import { registerLocaleIpc } from '../app/locale-ipc.ts';
+import type { Locale } from '../i18n.ts';
 import type { StoredFact, UsageRow } from '../storage/db.ts';
 import { DEFAULT_SETTINGS, type Settings } from '../storage/settings.ts';
 import { CAPTURE_SCALES, captureWait, type CaptureScale, zoomToScale } from './capture-menu.ts';
@@ -70,6 +73,8 @@ export interface SettingsCaptureDeps {
   readonly ipc: IpcRouter;
   readonly open: () => void;
   readonly window: () => BrowserWindow | undefined;
+  /** Main's current locale: the page renders in it (`--capture-locale` overrides it, LS-07). */
+  readonly locale: Locale;
 }
 
 /** A «Dev companion» state: the fakes behind the real dev handlers. */
@@ -374,6 +379,23 @@ export function captureSettingsForDev(deps: SettingsCaptureDeps, dir: string): v
       current.changed();
     },
   });
+
+  // «General» (LS-04): the real handlers over an in-memory locale (a switch in a shot never reaches the settings file).
+  let fakeLocale: Locale | null = null;
+  registerLocaleIpc(
+    deps.ipc,
+    createLocaleService({
+      settings: {
+        get: () => ({ locale: fakeLocale }),
+        set: (change) => {
+          fakeLocale = change.locale;
+        },
+      },
+      detect: () => ({ locale: deps.locale, source: 'system' }),
+      log: () => undefined,
+    }),
+    () => performance.now(),
+  );
 
   // The dev section's handlers over the scenario's fakes (read through `currentDev` at call time).
   let currentDev = devDepsFor();

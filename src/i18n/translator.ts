@@ -10,9 +10,6 @@ import uk from './locales/uk.json' with { type: 'json' };
 export { isMessageKey, type MessageKey, type PluralKey } from './keys.ts';
 export { LOCALES, localeOfLanguages, type Locale } from './locale.ts';
 
-/** The pages' locale until they read it from their state (language switch LS-05; main no longer uses it). */
-export const APP_LOCALE: Locale = 'uk';
-
 /** Values to interpolate; a `PluralKey` needs a numeric `count` (it picks the plural form). */
 export type MessageValues = Readonly<Record<string, string | number>>;
 

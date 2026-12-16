@@ -10,7 +10,7 @@
 // (unless a section was asked for); the nav marks the section last gone to (`aria-current`).
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useStore } from 'zustand';
-import type { Locale, Translate } from '../../i18n/translator.ts';
+import { useDocumentLang, type Translators } from '../shared/locale.ts';
 import { Icon } from '../shared/icons.tsx';
 import shared from '../shared/shared.module.css';
 import { AI_HEADING_ID, AiSection } from './AiSection.tsx';
@@ -22,13 +22,15 @@ import type { Settings } from './store.ts';
 
 export function SettingsApp({
   settings,
-  t,
-  locale,
+  translators,
 }: {
   readonly settings: Settings;
-  readonly t: Translate;
-  readonly locale: Locale;
+  readonly translators: Translators;
 }) {
+  // Main's locale (D-61), read before mount and replaced by each `setLocale` answer.
+  const locale = useStore(settings.store, (s) => s.locale);
+  const t = translators[locale];
+  useDocumentLang(locale);
   const ai = useStore(settings.store, (s) => s.ai.kind);
   const factsShown = useStore(settings.store, (s) => s.facts !== undefined);
   const showSection = useStore(settings.store, (s) => s.showSection);

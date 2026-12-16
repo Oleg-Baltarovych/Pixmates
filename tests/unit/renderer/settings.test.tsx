@@ -12,8 +12,10 @@ import { createTranslator, type Locale, type MessageKey } from '../../../src/i18
 import { SettingsApp } from '../../../src/renderer/settings/SettingsApp.tsx';
 import { createSettings } from '../../../src/renderer/settings/store.ts';
 import type { IpcResult, ResponseOf, SettingsApi } from '../../../src/shared/ipc.ts';
+import { createTranslators } from '../../../src/renderer/shared/locale.ts';
 
 const t = createTranslator('uk');
+const translators = createTranslators();
 /** A fake key: never a real one. */
 const FAKE_KEY = 'sk-ant-FAKE-settings-ui-0123456789';
 const CUSTOM_URL = 'https://llm.example.test/v1';
@@ -205,10 +207,10 @@ function fakeApi(initial: { view?: AiView; usage?: Usage; facts?: Fact[] } = {})
 
 async function setup(initial: Parameters<typeof fakeApi>[0] = {}) {
   const fake = fakeApi(initial);
-  const settings = createSettings(fake.api);
+  const settings = createSettings(fake.api, { locale: 'uk' });
   const view = render(
     <StrictMode>
-      <SettingsApp settings={settings} t={t} locale="uk" />
+      <SettingsApp settings={settings} translators={translators} />
     </StrictMode>,
   );
   await act(async () => {
@@ -270,7 +272,7 @@ describe('settings: load', () => {
   it('a failed read shows an alert', async () => {
     const fake = fakeApi();
     fake.state.getFails = true;
-    render(<SettingsApp settings={createSettings(fake.api)} t={t} locale="uk" />);
+    render(<SettingsApp settings={createSettings(fake.api, { locale: 'uk' })} translators={translators} />);
     expect(await screen.findByRole('alert')).toHaveProperty('textContent', t('settings.loadFailed'));
   });
 });
@@ -791,9 +793,9 @@ describe('settings: memory editor', () => {
 
   it('a show-section that arrives before the page has loaded is applied once the memory is shown', async () => {
     const fake = fakeApi({ facts: [fact(1, 'Має кота')] });
-    const settings = createSettings(fake.api);
+    const settings = createSettings(fake.api, { locale: 'uk' });
     fake.showSection('memory');
-    render(<SettingsApp settings={settings} t={t} locale="uk" />);
+    render(<SettingsApp settings={settings} translators={translators} />);
     await act(async () => {
       await Promise.resolve();
     });

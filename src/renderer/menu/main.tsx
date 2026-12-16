@@ -2,16 +2,16 @@
 // page lives for one menu: subscribe, draw, send the choice.
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { APP_LOCALE, createTranslator } from '../../i18n/translator.ts';
+import { createTranslators } from '../shared/locale.ts';
 import { menuWindowApi } from '../shared/window-api.ts';
 import { MenuApp } from './MenuApp.tsx';
 
-// Main's locale (`APP_LOCALE`), like the chat and the settings.
-const t = createTranslator(APP_LOCALE);
+// Both locales; the page uses the one `menu:state` names (D-61).
+const translators = createTranslators();
 const root = document.getElementById('root');
 if (root)
   createRoot(root).render(
     <StrictMode>
-      <MenuApp api={menuWindowApi().menu} t={t} />
+      <MenuApp api={menuWindowApi().menu} translators={translators} />
     </StrictMode>,
   );

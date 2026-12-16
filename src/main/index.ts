@@ -511,6 +511,7 @@ function main(): void {
                   windows.showSettings();
                 },
                 window: () => windows.windowOf('settings'),
+                locale: locale.current(),
               },
               settingsCaptureDir,
             );
