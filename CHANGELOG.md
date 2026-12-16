@@ -24,8 +24,8 @@ The first public release for Windows 11 (x64).
   can see and edit, a daily token budget and a cost meter.
 - **Dev companion** (off until you switch it on): reactions to Claude Code hooks, an MCP server that lets the agent
   speak through the character, «why is CI red?» for a GitHub repository, and task handoff to Claude Code.
-- **Ukrainian** interface. Every line and menu also exists in English; the language switch comes in a later
-  release.
+- **Ukrainian and English** interface: the first run follows the Windows display language, and Settings → General
+  switches it live (menus, chat, the character's lines and the AI's reply language).
 - **Downloads:** a per-user installer (no administrator rights) and a zip that runs without installing. SHA-256
   checksums are published with every release.
 - A one-time welcome that shows how to open the chat and the menu.
