@@ -10,6 +10,7 @@
 // Case files are trusted repo input (reviewed like code): their regexes run as written (bounded length only).
 import { parse } from 'yaml';
 import { z } from 'zod';
+import { LOCALES } from '../../src/i18n/locale.ts';
 import { AI_LINE_MOMENTS } from '../../src/content/lines.ts';
 import { AI_ACTION_IDS, CHAT_EMOTIONS } from '../../src/content/ai-actions.ts';
 import {
@@ -353,7 +354,7 @@ export const caseSchema = z
   .object({
     description: text(300),
     character,
-    locale: z.enum(['uk', 'en']).default('uk'),
+    locale: z.enum(LOCALES).default('uk'),
     replyMode: z.enum(['native', 'tag']).optional(),
     /** Only on the mock (a scripted failure, cut or malformed output a live model cannot be made to produce). */
     mockOnly: z.boolean().default(false),

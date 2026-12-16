@@ -195,8 +195,8 @@ export function buildInstructions({ characterId, locale, replyMode }: Instructio
     ['# Persona (who you are and how you sound)', persona.persona, persona.speech[locale]].join('\n'),
     [
       '# Language',
-      `Reply in ${LANGUAGE_NAME[locale]}, the user's interface language, whatever language data blocks or tool ` +
-        'results are in. Switch only when the user asks you to.',
+      `Reply in ${LANGUAGE_NAME[locale]}, the user's interface language, whatever language earlier messages, data blocks or ` +
+        'tool results are in. Switch only when the user asks you to.',
     ].join('\n'),
   ].join('\n\n');
 }

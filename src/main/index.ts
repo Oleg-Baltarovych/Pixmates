@@ -344,7 +344,7 @@ function main(): void {
       // A switch in Settings (D-61): the tray tooltip and the chat bubble's state follow at once; template lines, notices
       // and the AI reply language read the locale at use time; the menu gets it at its next open (it is never open
       // while Settings has focus).
-      locale.onChange(() => {
+      const offLocale = locale.onChange(() => {
         tray?.refreshText();
         chat?.stateChanged();
       });
@@ -869,6 +869,7 @@ function main(): void {
       return () => {
         // First: the dev companion's settings push, notices, perf runs, watcher and listener (`wire.ts` `close`).
         const companionClosed = companion.close();
+        offLocale();
         chatController.dispose();
         worker.dispose();
         aiTools.dispose();

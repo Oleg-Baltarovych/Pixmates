@@ -19,7 +19,6 @@ export function GeneralSection({ settings, t }: { readonly settings: Settings; r
   const titleId = useId();
   const hintId = useId();
   const choose = async (next: Locale): Promise<void> => {
-    if (next === locale) return;
     const outcome = await settings.actions.setLocale(next);
     setNote(
       outcome === 'ok'
@@ -52,6 +51,11 @@ export function GeneralSection({ settings, t }: { readonly settings: Settings; r
                   checked={option === locale}
                   onChange={() => {
                     void choose(option);
+                  }}
+                  // A checked radio fires no change: when the page's locale is a fallback (the read failed) main may
+                  // be on the other one, so clicking the shown option still asks main (it dedups and answers the real one).
+                  onClick={() => {
+                    if (option === locale) void choose(option);
                   }}
                 />
                 <span>{t(OPTION_KEY[option])}</span>

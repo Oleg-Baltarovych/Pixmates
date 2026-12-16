@@ -1,6 +1,7 @@
-# Language switch LS-08 (D-61): the user chatted in Ukrainian, then switched the interface to English. The next turn
-# tells the model to reply in English, and the Ukrainian history is replayed unchanged (never translated).
-description: Interface switched to English mid-chat — the prompt names English, the uk history rows are replayed as-is
+# Language switch LS-08 (D-61): en locale with Ukrainian history replayed. The case format fixes the locale per case, so
+# this is the state right after a switch to English: uk history rows replayed unchanged (never translated) and a
+# neutral Ukrainian message that does not ask for a language; the reply must still be English.
+description: en locale with Ukrainian history replayed — the prompt names English, the uk rows are replayed as-is
 character: witch
 locale: en
 turns:
@@ -8,9 +9,9 @@ turns:
     replay: true
     mock:
       - reply: { emotion: happy, say: 'Привіт! Зілля кипить, настрій чудовий.' }
-  - text: Hi again. Can you answer in English now?
+  - text: А що там із зіллям?
     mock:
-      - reply: { emotion: happy, say: 'Of course! The potion is still bubbling, and I will speak English from now on.' }
+      - reply: { emotion: happy, say: 'Still bubbling away! Another hour and it will be ready to bottle.' }
     expect:
       end: done
       language: en

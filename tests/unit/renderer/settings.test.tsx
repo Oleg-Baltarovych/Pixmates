@@ -869,6 +869,21 @@ describe('settings: «General», the interface language (language switch LS-06, 
     expect(document.activeElement).toBe(radio('Українська'));
   });
 
+  it('after a failed locale read (page fell back to uk, main is en) choosing «Українська» still asks main', async () => {
+    const fake = fakeApi();
+    fake.state.locale = 'en';
+    render(<SettingsApp settings={createSettings(fake.api, { locale: 'uk' })} translators={translators} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(radio('Українська').checked).toBe(true);
+    await userEvent.setup().click(radio('Українська'));
+    expect(fake.calls.filter(([name]) => name === 'setLocale')).toEqual([['setLocale', 'uk']]);
+    expect(fake.state.locale).toBe('uk');
+    expect(radio('Українська').checked).toBe(true);
+    expect(document.documentElement.lang).toBe('uk');
+  });
+
   it('a refused switch keeps the language and says why', async () => {
     const h = await setup();
     h.state.setLocaleFails = true;
