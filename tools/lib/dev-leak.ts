@@ -56,6 +56,9 @@ export const DEV_MARKERS = [
   'capture-scenario',
   'capture-chat',
   'capture-settings',
+  // Dev `--capture-locale` (language switch LS-07) and its parser.
+  'capture-locale',
+  'captureLocaleArg',
   // The CI watcher's dev diagnostic line (src/main/companion/git-ci.ts `trace`, M4-25).
   '[dev] ci poll',
   // Exported names of src/main/dev/capture.ts.

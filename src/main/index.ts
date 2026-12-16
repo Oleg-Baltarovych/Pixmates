@@ -79,6 +79,7 @@ import { expectedPageUrl, rendererRoot, trustedDevServerUrl, type PathContext } 
 import { hardenSession, hardenWebContents } from './windows/secure.ts';
 // Pure and dev-only in use (inside `import.meta.env.DEV` blocks): a production build tree-shakes it (check-build).
 import { scenarioArg } from './dev/scenarios.ts';
+import { captureLocaleArg } from './dev/capture-locale.ts';
 import { createHandoffSeeder, handoffSeedOn } from './dev/handoff-seed.ts';
 
 /** `--name=value` switch of this process, or undefined. */
@@ -125,10 +126,19 @@ function main(): void {
   // The app's one locale (D-61): the Settings choice, else the Windows display language (asked once, after `ready`).
   // The tray, the template and notice lines, the chat prompt and every page read it at use time; `t` is stable and
   // follows a switch.
+  // Dev `--capture-locale=<uk|en>` (LS-07): the captures' language, in memory only. The literal `import.meta.env.DEV`
+  // lets a production build drop it.
+  const captureLocale = import.meta.env.DEV && dev ? captureLocaleArg(argValue('capture-locale')) : undefined;
+  if (captureLocale?.kind === 'error') {
+    console.error(`[dev] ${captureLocale.error}`);
+    app.exit(2);
+    return;
+  }
   const locale = createLocaleService({
     settings,
     detect: () => systemLocale(app),
     log,
+    override: captureLocale?.kind === 'locale' ? captureLocale.locale : undefined,
   });
   const t = locale.t;
   const db = openDb({ dir: userData, log, now: Date.now() });

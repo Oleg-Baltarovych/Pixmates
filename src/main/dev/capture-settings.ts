@@ -108,6 +108,8 @@ interface Scenario {
   readonly firstScreen?: boolean;
   /** Open the «Reset keys» confirmation (keyboard) and shoot it. */
   readonly confirm?: boolean;
+  /** First-screen shot only, with this element focused (CDP): the «General» radio (LS-07). */
+  readonly focus?: string;
 }
 
 const FACT_TEXTS = [
@@ -119,6 +121,8 @@ const FACT_TEXTS = [
 ] as const;
 
 const SCENARIOS: readonly Scenario[] = [
+  // «General» (language switch LS-07): the language row with the checked option focused.
+  { name: 'general', ai: {}, usage: 'none', focus: 'input[name="settings-locale"]:checked' },
   { name: 'empty', ai: {}, usage: 'none', firstScreen: true },
   {
     name: 'haiku',
@@ -486,6 +490,18 @@ export function captureSettingsForDev(deps: SettingsCaptureDeps, dir: string): v
                 press(win, 'Space');
                 await captureWait(SETTLE_MS);
               }
+              await shoot(win, `settings-${scenario.name}-${suffix}`);
+            } finally {
+              await close(win);
+            }
+            continue;
+          }
+          if (scenario.focus !== undefined) {
+            const win = await openShown(FIRST_SCREEN_HEIGHT, scale);
+            try {
+              win.focus();
+              await focusSelector(win, scenario.focus);
+              await captureWait(SETTLE_MS / 2);
               await shoot(win, `settings-${scenario.name}-${suffix}`);
             } finally {
               await close(win);
