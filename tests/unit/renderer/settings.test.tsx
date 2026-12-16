@@ -71,6 +71,7 @@ function fakeApi(initial: { view?: AiView; usage?: Usage; facts?: Fact[] } = {})
     clearAnswer: undefined as ResponseOf<'memory:clear'> | undefined,
     resetAnswer: { ok: true } as ResponseOf<'ai:reset-keys'>,
     locale: 'uk' as Locale,
+    setLocaleFails: false,
   };
   const calls: unknown[][] = [];
   const sectionListeners = new Set<(payload: { section: 'memory' }) => void>();
@@ -94,6 +95,7 @@ function fakeApi(initial: { view?: AiView; usage?: Usage; facts?: Fact[] } = {})
     getLocale: () => ok({ locale: state.locale }),
     setLocale: (locale) => {
       calls.push(['setLocale', locale]);
+      if (state.setLocaleFails) return Promise.resolve({ ok: false, code: 'rate-limited' });
       state.locale = locale;
       return ok({ locale });
     },
@@ -238,7 +240,8 @@ describe('settings: load', () => {
     }
     expect(screen.getByText(t('settings.provider.none'))).toBeTruthy();
     expect(screen.queryByLabelText(t('settings.key.label'))).toBeNull();
-    expect(screen.getByRole('button', { name: t('settings.nav.ai') }).getAttribute('aria-current')).toBe('true');
+    // The nav starts at «General», the first section (LS-06).
+    expect(screen.getByRole('button', { name: t('settings.nav.general') }).getAttribute('aria-current')).toBe('true');
   });
 
   it('the page has a (visually hidden) h1, which takes focus once loaded (M2-29 review)', async () => {
@@ -309,7 +312,8 @@ describe('settings: provider', () => {
   it('the advanced cards are their own radio group with their own label', async () => {
     await setup();
     const groups = screen.getAllByRole('radiogroup');
-    expect(groups).toHaveLength(2);
+    // The provider's two, and «General»'s language (LS-06).
+    expect(groups).toHaveLength(3);
     expect(screen.getByRole('radiogroup', { name: t('settings.provider.title') })).toBeTruthy();
     expect(screen.getByRole('radiogroup', { name: t('settings.provider.advancedGroup') })).toBeTruthy();
   });
@@ -810,5 +814,66 @@ describe('settings: memory editor', () => {
       await Promise.resolve();
     });
     expect(h.named('listMemory').length).toBeGreaterThan(before);
+  });
+});
+
+describe('settings: «General», the interface language (language switch LS-06, D-61)', () => {
+  const en = createTranslator('en');
+  const group = (tr = t): HTMLElement => screen.getByRole('radiogroup', { name: tr('settings.language.label') });
+
+  it('is the first section, shown before the AI view loads, with the current locale checked', () => {
+    const fake = fakeApi();
+    fake.state.getFails = true;
+    render(<SettingsApp settings={createSettings(fake.api, { locale: 'uk' })} translators={translators} />);
+    const nav = screen.getByRole('navigation', { name: t('settings.nav') });
+    expect(within(nav).getAllByRole('button')[0]?.textContent).toBe(t('settings.nav.general'));
+    expect(screen.getByRole('heading', { level: 2, name: t('settings.general.title') })).toBeTruthy();
+    const options = within(group()).getAllByRole<HTMLInputElement>('radio');
+    expect(options.map((o) => [o.closest('label')?.textContent, o.checked])).toEqual([
+      ['Українська', true],
+      ['English', false],
+    ]);
+    expect(group().getAttribute('aria-describedby')).toBe(
+      screen.getByText(t('settings.language.hint')).getAttribute('id'),
+    );
+  });
+
+  it('each option is named in its own language (endonym + lang)', async () => {
+    await setup();
+    expect(radio('Українська').closest('label')?.getAttribute('lang')).toBe('uk');
+    expect(radio('English').closest('label')?.getAttribute('lang')).toBe('en');
+  });
+
+  it('choosing English calls setLocale(en) and the whole page switches to English', async () => {
+    const h = await setup();
+    await h.user.click(radio('English'));
+    expect(h.named('setLocale')).toEqual([['setLocale', 'en']]);
+    expect(group(en)).toBeTruthy();
+    expect(radio('English').checked).toBe(true);
+    expect(screen.getByRole('button', { name: en('settings.nav.ai') })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: t('settings.nav.ai') })).toBeNull();
+    expect(document.documentElement.lang).toBe('en');
+    expect(document.title).toBe(en('settings.title'));
+  });
+
+  it('the arrow keys move and select; focus stays on the checked radio after the switch', async () => {
+    const h = await setup();
+    radio('Українська').focus();
+    await h.user.keyboard('{ArrowRight}');
+    expect(h.named('setLocale')).toEqual([['setLocale', 'en']]);
+    expect(radio('English').checked).toBe(true);
+    expect(document.activeElement).toBe(radio('English'));
+    await h.user.keyboard('{ArrowLeft}');
+    expect(h.named('setLocale').at(-1)).toEqual(['setLocale', 'uk']);
+    expect(radio('Українська').checked).toBe(true);
+    expect(document.activeElement).toBe(radio('Українська'));
+  });
+
+  it('a refused switch keeps the language and says why', async () => {
+    const h = await setup();
+    h.state.setLocaleFails = true;
+    await h.user.click(radio('English'));
+    expect(radio('Українська').checked).toBe(true);
+    expect(screen.getByText(t('settings.error.rate'))).toBeTruthy();
   });
 });

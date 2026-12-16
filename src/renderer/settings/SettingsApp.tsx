@@ -16,6 +16,7 @@ import shared from '../shared/shared.module.css';
 import { AI_HEADING_ID, AiSection } from './AiSection.tsx';
 import { ConfirmDialog, type ConfirmRequest } from './ConfirmDialog.tsx';
 import { DEV_HEADING_ID, DevSection } from './DevSection.tsx';
+import { GENERAL_HEADING_ID, GeneralSection } from './GeneralSection.tsx';
 import { MEMORY_HEADING_ID, MemoryEditor } from './MemoryEditor.tsx';
 import styles from './Settings.module.css';
 import type { Settings } from './store.ts';
@@ -34,7 +35,7 @@ export function SettingsApp({
   const ai = useStore(settings.store, (s) => s.ai.kind);
   const factsShown = useStore(settings.store, (s) => s.facts !== undefined);
   const showSection = useStore(settings.store, (s) => s.showSection);
-  const [current, setCurrent] = useState<'ai' | 'memory' | 'dev'>('ai');
+  const [current, setCurrent] = useState<'general' | 'ai' | 'memory' | 'dev'>('general');
   const titleRef = useRef<HTMLHeadingElement>(null);
   const greeted = useRef(false);
   const [confirming, setConfirming] = useState<{
@@ -127,6 +128,21 @@ export function SettingsApp({
               <button
                 type="button"
                 className={styles.navItem}
+                aria-current={current === 'general' ? true : undefined}
+                onClick={() => {
+                  // Focus scrolls the heading into view (it has tabIndex -1).
+                  document.getElementById(GENERAL_HEADING_ID)?.focus();
+                  setCurrent('general');
+                }}
+              >
+                <Icon name="globe" className={styles.navIcon} />
+                {t('settings.nav.general')}
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                className={styles.navItem}
                 aria-current={current === 'ai' ? true : undefined}
                 onClick={() => {
                   // Focus scrolls the heading into view (it has tabIndex -1).
@@ -171,6 +187,8 @@ export function SettingsApp({
           <h1 ref={titleRef} className={shared.visuallyHidden} tabIndex={-1}>
             {t('settings.title')}
           </h1>
+          {/* «General» needs no AI read: it renders at once. */}
+          <GeneralSection settings={settings} t={t} />
           {ai === 'loading' ? <p className={styles.prose}>{t('settings.loading')}</p> : null}
           {ai === 'failed' ? (
             <p role="alert" className={styles.prose}>

@@ -838,6 +838,62 @@
   }
 }
 
+/* --- segmented radiogroup (UI-GUIDE §3; «General» language, LS-06) --- */
+
+.segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-self: flex-start;
+  margin: var(--b);
+  background: var(--surface-2);
+  box-shadow: var(--pixel-box);
+}
+
+.segment {
+  position: relative;
+  display: inline-flex;
+}
+
+/* The native radio covers its option: clicks, arrows and the accessible checked state are the browser's own. */
+.segment input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.segment span {
+  display: block;
+  padding: 4px 12px;
+  font-family: var(--font-head);
+  font-size: 16px;
+  line-height: 22px;
+  font-synthesis: none;
+}
+
+.segment + .segment span {
+  box-shadow: -3px 0 0 var(--edge);
+}
+
+.segment:hover span {
+  background: var(--accent-soft);
+}
+
+.segment input:checked + span {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.segment input:focus-visible + span {
+  outline: 3px solid var(--focus);
+  outline-offset: -3px;
+}
+
+.segment input:checked:focus-visible + span {
+  outline-color: var(--focus-on-accent);
+}
+
 @media (forced-colors: active) {
   .card,
   .input,
@@ -851,8 +907,15 @@
   .tag,
   .switch,
   .code,
+  .segmented,
   .navItem[aria-current='true'] {
     outline: 3px solid CanvasText;
+  }
+
+  /* Checked option: system highlight, never only a colour the theme drops. */
+  .segment input:checked + span {
+    background: Highlight;
+    color: HighlightText;
   }
 
   .switchKnob {
@@ -905,5 +968,11 @@
   .statusLine:focus-visible,
   .code:focus-visible {
     outline-color: Highlight;
+  }
+
+  /* Inside a Highlight-filled option the ring must differ from the fill. */
+  .segment input:focus-visible + span,
+  .segment input:checked:focus-visible + span {
+    outline-color: CanvasText;
   }
 }
