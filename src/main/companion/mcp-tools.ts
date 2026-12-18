@@ -15,6 +15,7 @@ import { z } from 'zod';
 import { CHAT_EMOTIONS } from '../../content/ai-actions.ts';
 import { MCP_SAY_MAX, MCP_SAY_RATE, NOTIFY_TITLE_MAX } from '../../content/dev.ts';
 import { type DevSignal, NOTIFY_LEVELS } from '../../core/dev/signals.ts';
+import type { TokenVia } from '../../shared/claude-code.ts';
 import { cleanFactText } from '../../shared/text.ts';
 import { cleanedText } from '../../shared/tools.ts';
 import { rateBucket } from './guard.ts';
@@ -47,8 +48,11 @@ export interface McpToolDeps {
   readonly now: () => number;
   /** Wall clock (epoch ms) for the handoff queue (TTL, `taken_at`). */
   readonly wallNow: () => number;
-  /** The core decides whether and how the character reacts (`StageController.devEvent`). */
-  readonly signal: (signal: DevSignal) => void;
+  /**
+   * The core decides whether and how the character reacts (`StageController.devEvent`); `via` = the credential of the
+   * call (status only).
+   */
+  readonly signal: (signal: DevSignal, via: TokenVia) => void;
   readonly quotes: PendingQuotes;
   readonly handoffs: HandoffSource;
   /** Fixed lines only (route + tool name), never args, results or error text. */
@@ -64,7 +68,7 @@ export interface McpTool {
    * Runs with the arguments the SDK validated against `inputSchema`; returns the result text. Throws `McpToolRefusal`
    * (fixed text) when the call is refused; the SDK answers it as a tool error.
    */
-  readonly call: (args: unknown) => string;
+  readonly call: (args: unknown, via: TokenVia) => string;
 }
 
 /** A refused call; `message` is fixed text (the SDK puts it in the tool error result). */
@@ -133,15 +137,15 @@ function tool<S extends z.ZodType>(
   name: McpToolName,
   description: string,
   schema: S,
-  run: (args: z.output<S>) => string,
+  run: (args: z.output<S>, via: TokenVia) => string,
 ): McpTool {
   return {
     name,
     description,
     inputSchema: schema,
-    call: (args) => {
+    call: (args, via) => {
       try {
-        return run(schema.parse(args));
+        return run(schema.parse(args), via);
       } catch (error) {
         if (error instanceof McpToolRefusal) throw error;
         log(`[companion] /mcp tool ${name} failed`);
@@ -155,26 +159,26 @@ function tool<S extends z.ZodType>(
 export function createMcpTools({ now, wallNow, signal, quotes, handoffs, log }: McpToolDeps): readonly McpTool[] {
   const sayRate = rateBucket(MCP_SAY_RATE);
   return [
-    tool(log, 'say', 'Show a short message to the user as a quote from you.', SCHEMAS.say, ({ text }) => {
+    tool(log, 'say', 'Show a short message to the user as a quote from you.', SCHEMAS.say, ({ text }, via) => {
       if (!sayRate.take(now())) throw new McpToolRefusal(MCP_RESULT.sayRate);
       quotes.hold('quote', text);
-      signal({ source: 'mcp', kind: 'say' });
+      signal({ source: 'mcp', kind: 'say' }, via);
       return MCP_RESULT.sent;
     }),
-    tool(log, 'emote', 'Show an emotion on the desktop character.', SCHEMAS.emote, ({ emotion }) => {
-      signal({ source: 'mcp', kind: 'emote', emotion });
+    tool(log, 'emote', 'Show an emotion on the desktop character.', SCHEMAS.emote, ({ emotion }, via) => {
+      signal({ source: 'mcp', kind: 'emote', emotion }, via);
       return MCP_RESULT.sent;
     }),
-    tool(log, 'notify', 'Show a short notification to the user.', SCHEMAS.notify, ({ level, title }) => {
+    tool(log, 'notify', 'Show a short notification to the user.', SCHEMAS.notify, ({ level, title }, via) => {
       quotes.hold('notify', title);
-      signal({ source: 'mcp', kind: 'notify', level });
+      signal({ source: 'mcp', kind: 'notify', level }, via);
       return MCP_RESULT.sent;
     }),
-    tool(log, 'get_handoff', GET_HANDOFF_DESCRIPTION, SCHEMAS.get_handoff, () => {
+    tool(log, 'get_handoff', GET_HANDOFF_DESCRIPTION, SCHEMAS.get_handoff, (_args, via) => {
       const taken = handoffs.takeOldest(wallNow());
       if (taken === null) return JSON.stringify(NO_HANDOFF);
       quotes.hold('handoff-taken', taken.title);
-      signal({ source: 'handoff', kind: 'taken' });
+      signal({ source: 'handoff', kind: 'taken' }, via);
       return JSON.stringify(handoffResult(taken));
     }),
   ];

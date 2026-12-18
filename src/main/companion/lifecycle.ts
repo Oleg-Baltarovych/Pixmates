@@ -132,7 +132,7 @@ export function createCompanionServer({
     try {
       server = await startLocalServer({
         port: dev.port ?? 0,
-        token: () => token,
+        tokens: () => (token === null ? [] : [{ token, via: 'manual' }]),
         routes: () => routes,
         limits,
         now,

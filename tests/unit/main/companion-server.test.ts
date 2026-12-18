@@ -18,7 +18,7 @@ import {
   MCP_BODY_MAX,
   MCP_RATE,
 } from '../../../src/content/dev.ts';
-import type { RateBucket } from '../../../src/main/companion/guard.ts';
+import type { AcceptedToken, RateBucket } from '../../../src/main/companion/guard.ts';
 import { createHookRoutes } from '../../../src/main/companion/hooks-route.ts';
 import { sendWebResponse } from '../../../src/main/companion/bridge.ts';
 import { mcpRoute } from '../../../src/main/companion/mcp-route.ts';
@@ -31,6 +31,7 @@ import {
   startLocalServer,
   type WebRoute,
 } from '../../../src/main/companion/server.ts';
+import type { TokenVia } from '../../../src/shared/claude-code.ts';
 import { bareHook, HOOK_EVENT_NAMES, HOOK_EVENTS, type HookFields } from '../../../src/shared/hooks.ts';
 import {
   connectMcp,
@@ -43,6 +44,15 @@ import {
   tcp,
   TEST_TOKEN,
 } from './companion-client.ts';
+
+/** The listener's accepted tokens when only the stored (manual) token is in use. */
+const MANUAL_ONLY = (): readonly AcceptedToken[] => [{ token: TEST_TOKEN, via: 'manual' }];
+const PLUGIN_TOKEN = 'P'.repeat(43);
+/** Both credentials (ADR 021 §2): the stored token and the per-start plugin token. */
+const BOTH = (): readonly AcceptedToken[] => [
+  { token: TEST_TOKEN, via: 'manual' },
+  { token: PLUGIN_TOKEN, via: 'plugin' },
+];
 
 let servers: LocalServer[] = [];
 let logs: string[];
@@ -61,18 +71,26 @@ afterEach(async () => {
   servers = [];
 });
 
+/** `token` = one accepted token (`via: manual`; null = none); `tokens` = the whole list (wins over `token`). */
 async function serve({
   routes,
   token = () => TEST_TOKEN,
+  tokens,
   limits = LOCAL_SERVER,
 }: {
   readonly routes: readonly Route[];
   readonly token?: () => string | null;
+  readonly tokens?: () => readonly AcceptedToken[];
   readonly limits?: LocalServerLimits;
 }): Promise<number> {
   const server = await startLocalServer({
     port: 0,
-    token,
+    tokens:
+      tokens ??
+      (() => {
+        const t = token();
+        return t === null ? [] : [{ token: t, via: 'manual' }];
+      }),
     routes: () => routes,
     limits,
     now: () => clock,
@@ -250,7 +268,7 @@ describe('guard rungs, each alone (criterion 1)', () => {
     let routes: readonly Route[] = [mcpRoute(mcpDeps())];
     const server = await startLocalServer({
       port: 0,
-      token: () => TEST_TOKEN,
+      tokens: MANUAL_ONLY,
       routes: () => routes,
       limits: LOCAL_SERVER,
       now: () => clock,
@@ -615,7 +633,7 @@ describe('listener (M4-01 review)', () => {
   it('binds 127.0.0.1 only and stops accepting after close', async () => {
     const server = await startLocalServer({
       port: 0,
-      token: () => TEST_TOKEN,
+      tokens: MANUAL_ONLY,
       routes: () => [mcpRoute(mcpDeps())],
       limits: LOCAL_SERVER,
       now: () => clock,
@@ -660,7 +678,7 @@ describe('listener (M4-01 review)', () => {
     };
     const server = await startLocalServer({
       port: 0,
-      token: () => TEST_TOKEN,
+      tokens: MANUAL_ONLY,
       routes: () => [route],
       limits: LOCAL_SERVER,
       now: () => clock,
@@ -698,7 +716,7 @@ describe('listener (M4-01 review)', () => {
     };
     const server = await startLocalServer({
       port: 0,
-      token: () => TEST_TOKEN,
+      tokens: MANUAL_ONLY,
       routes: () => [route],
       limits: LOCAL_SERVER,
       now: () => clock,
@@ -799,6 +817,55 @@ describe('listener (M4-01 review)', () => {
   });
 });
 
+// ADR 021 §2, plan M4b criterion 3: the credential that matched reaches the route (status only; same access).
+describe('via: which credential authenticated (M4B-04)', () => {
+  it('a hook route receives via plugin / manual per request, and the sink gets it with the fields', async () => {
+    const vias: TokenVia[] = [];
+    const port = await serve({
+      routes: createHookRoutes((fields, via) => {
+        produced.push(fields);
+        vias.push(via);
+      }),
+      tokens: BOTH,
+    });
+    const send = (token: string): Promise<Outcome> =>
+      raw({ port, path: '/hook/stop', headers: goodHeaders(port, token) }, hookBody('stop'));
+    expect(await send(PLUGIN_TOKEN)).toEqual(EMPTY_204);
+    expect(await send(TEST_TOKEN)).toEqual(EMPTY_204);
+    expect(await send('z'.repeat(43))).toEqual({ status: 401, body: '' });
+    expect(vias).toEqual(['plugin', 'manual']);
+    expect(produced).toHaveLength(2);
+  });
+
+  it('an oversize hook body still carries its via', async () => {
+    const seen: [HookBody['kind'], TokenVia][] = [];
+    const [route] = createHookRoutes(() => undefined);
+    if (route === undefined) throw new Error('no hook route');
+    const port = await serve({
+      routes: [{ ...route, receive: (body, via) => seen.push([body.kind, via]) }],
+      tokens: BOTH,
+    });
+    await raw({ port, path: route.path, headers: goodHeaders(port, PLUGIN_TOKEN) }, `"${'p'.repeat(HOOK_BODY_MAX)}"`);
+    expect(seen).toEqual([['oversize', 'plugin']]);
+  });
+
+  it('an MCP tool call signals with the via of the token that made it', async () => {
+    const deps = mcpDeps();
+    const port = await serve({ routes: [mcpRoute(deps)], tokens: BOTH });
+    for (const [token, era] of [
+      [PLUGIN_TOKEN, 'modern'],
+      [TEST_TOKEN, 'modern'],
+      [PLUGIN_TOKEN, 'legacy'],
+    ] as const) {
+      const { client } = await connectMcp(port, era, token);
+      await client.callTool({ name: 'emote', arguments: { emotion: 'happy' } });
+      await client.close();
+    }
+    expect(deps.signals).toHaveLength(3);
+    expect(deps.vias).toEqual(['plugin', 'manual', 'plugin']);
+  });
+});
+
 // The `HookBody` seam M4-10 fills: an oversize body reaches the route as `oversize`, never as bytes.
 describe('hook route seam', () => {
   it('passes bytes within the cap and `oversize` past it', async () => {
@@ -838,7 +905,7 @@ describe('log throttle', () => {
     const routes = hookRoutes();
     const server = await startLocalServer({
       port: 0,
-      token: () => TEST_TOKEN,
+      tokens: MANUAL_ONLY,
       routes: () => routes,
       limits: LOCAL_SERVER,
       now: () => clock,
@@ -920,7 +987,7 @@ describe('web response bridge', () => {
     };
     const server = await startLocalServer({
       port: 0,
-      token: () => TEST_TOKEN,
+      tokens: MANUAL_ONLY,
       routes: () => [route],
       limits: LOCAL_SERVER,
       now: () => clock,

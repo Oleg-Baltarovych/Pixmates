@@ -24,6 +24,7 @@ import {
 import { createHookRoutes } from '../../../src/main/companion/hooks-route.ts';
 import { type LocalServer, startLocalServer } from '../../../src/main/companion/server.ts';
 import type { StageController } from '../../../src/main/stage/controller.ts';
+import type { TokenVia } from '../../../src/shared/claude-code.ts';
 import {
   bareHook,
   HOOK_EVENT_NAMES,
@@ -165,16 +166,36 @@ describe('createSessionSlots: session id → opaque slot', () => {
 describe('createHookSink', () => {
   const sink = () => {
     const signals: DevSignal[] = [];
+    const vias: TokenVia[] = [];
     let now = 0;
-    const onHook = createHookSink({ now: () => now, onSignal: (s) => signals.push(s) });
+    const hook = createHookSink({
+      now: () => now,
+      onSignal: (s, via) => {
+        signals.push(s);
+        vias.push(via);
+      },
+    });
     return {
       signals,
-      onHook,
+      vias,
+      /** A call made with the stored token unless `via` says otherwise. */
+      onHook: (fields: HookFields, via: TokenVia = 'manual') => {
+        hook(fields, via);
+      },
       at: (t: number) => {
         now = t;
       },
     };
   };
+
+  it('hands each signal on with the via of its call (M4B-04)', () => {
+    const { signals, vias, onHook } = sink();
+    onHook(fields('session-start'), 'plugin');
+    onHook(fields('stop'), 'manual');
+    onHook(bareHook('stop'), 'plugin');
+    expect(signals).toHaveLength(3);
+    expect(vias).toEqual(['plugin', 'manual', 'plugin']);
+  });
 
   it('one session: every signal on one slot; an ignored event sends nothing', () => {
     const { signals, onHook } = sink();
@@ -263,7 +284,7 @@ describe('hook POST on a real loopback server → StageController.devEvent → c
     });
     server = await startLocalServer({
       port: 0,
-      token: () => TOKEN,
+      tokens: () => [{ token: TOKEN, via: 'manual' }],
       routes: () => createHookRoutes(onHook),
       limits: LOCAL_SERVER,
       now: () => Date.now(),

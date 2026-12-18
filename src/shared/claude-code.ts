@@ -11,6 +11,13 @@ import { CONNECTION_FILE_MAX, DEV_PLUGIN_PORT } from '../content/dev.ts';
 export const CONNECTION_FILE_DIR = 'Pixmates';
 export const CONNECTION_FILE_NAME = 'claude-code.json';
 
+/**
+ * Which credential authenticated a listener request (ADR 021 §2): the per-start plugin token (the connection file) or
+ * the stored `devToken` (the manual M4 config). Status only; both grant the same access.
+ */
+export const TOKEN_VIAS = ['plugin', 'manual'] as const;
+export type TokenVia = (typeof TOKEN_VIAS)[number];
+
 /** The app ↔ plugin contract version; a plugin that does not know `v` sends nothing. */
 export const CONNECTION_FILE_VERSION = 1;
 

@@ -8,7 +8,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { LOCAL_SERVER_LOG_GAP_MS, type LocalServerLimits } from '../../content/dev.ts';
 import { sendWebResponse, toWebRequest } from './bridge.ts';
-import { createGuard, type GuardRoute, type RejectStatus } from './guard.ts';
+import type { TokenVia } from '../../shared/claude-code.ts';
+import { type AcceptedToken, createGuard, type GuardRoute, type RejectStatus } from './guard.ts';
 
 /** Never `0.0.0.0` or `localhost` (rules/dev.md). */
 export const LOOPBACK = '127.0.0.1';
@@ -16,13 +17,16 @@ export const LOOPBACK = '127.0.0.1';
 /** What a hook route receives: the body within its cap, or `oversize` (drained unread: the event without fields). */
 export type HookBody = { readonly kind: 'body'; readonly bytes: Uint8Array } | { readonly kind: 'oversize' };
 
-/** A hook path: `receive` runs once per served request; the answer is always an empty `204` (ADR 018 §2). */
+/**
+ * A hook path: `receive` runs once per served request, with the credential that authenticated it (`via`, status only);
+ * the answer is always an empty `204` (ADR 018 §2).
+ */
 export type HookRoute = Extract<GuardRoute, { readonly kind: 'hook' }> & {
-  readonly receive: (body: HookBody) => void;
+  readonly receive: (body: HookBody, via: TokenVia) => void;
 };
-/** A path served through a web `Request` / `Response` (the MCP SDK). */
+/** A path served through a web `Request` / `Response` (the MCP SDK); `via` as for a hook. */
 export type WebRoute = Extract<GuardRoute, { readonly kind: 'web' }> & {
-  readonly handle: (request: Request) => Promise<Response>;
+  readonly handle: (request: Request, via: TokenVia) => Promise<Response>;
 };
 export type Route = HookRoute | WebRoute;
 
@@ -38,8 +42,11 @@ export interface LocalServer {
 export interface LocalServerOptions {
   /** `0` = any free port. */
   readonly port: number;
-  /** Read per request: a rotated token applies without a restart; null = none (every request is `401`). */
-  readonly token: () => string | null;
+  /**
+   * Read per request: the accepted credentials (the stored token and the plugin token, ADR 021 §2); a rotated token
+   * applies without a restart; an empty list = none (every request is `401`).
+   */
+  readonly tokens: () => readonly AcceptedToken[];
   /** Read per request: the routes the enabled features serve (a route not listed is `404`). */
   readonly routes: () => readonly Route[];
   readonly limits: LocalServerLimits;
@@ -168,7 +175,7 @@ function createLogThrottle(log: (line: string) => void, now: () => number, gapMs
  */
 export async function startLocalServer({
   port,
-  token,
+  tokens,
   routes,
   limits,
   now,
@@ -196,18 +203,21 @@ export async function startLocalServer({
   // A TCP listen always yields an `AddressInfo`; a string would mean a pipe, which this never opens.
   if (address === null || typeof address === 'string') throw new Error('local server: no TCP address');
   const boundPort = address.port;
-  const guard = createGuard({ routes, port: boundPort, token });
+  const guard = createGuard({ routes, port: boundPort, tokens });
   const origin = `http://${LOOPBACK}:${String(boundPort)}`;
   const quiet = createLogThrottle(log, now, LOCAL_SERVER_LOG_GAP_MS);
   /** Request handlers that started and have not settled yet. */
   const inFlight = new Set<Promise<void>>();
 
-  /** A hook exchange: the body read against the caps, `receive` (null = dropped over the rate), an empty `204`. */
+  /**
+   * A hook exchange: the body read against the caps, `receive` with the matched `via` (null = dropped over the rate),
+   * an empty `204`.
+   */
   async function serveHook(
     req: IncomingMessage,
     res: ServerResponse,
     route: HookRoute,
-    receive: HookRoute['receive'] | null,
+    receive: { readonly via: TokenVia } | null,
   ): Promise<void> {
     const read = await readBody(req, receive === null ? 0 : route.bodyMax, route.drainMax);
     if (read.kind === 'aborted') {
@@ -215,12 +225,13 @@ export async function startLocalServer({
       req.socket.destroy();
       return;
     }
-    receive?.(read.kind === 'body' ? { kind: 'body', bytes: read.bytes } : { kind: 'oversize' });
+    if (receive !== null)
+      route.receive(read.kind === 'body' ? { kind: 'body', bytes: read.bytes } : { kind: 'oversize' }, receive.via);
     res.writeHead(204);
     res.end();
   }
 
-  async function serveWeb(req: IncomingMessage, res: ServerResponse, route: WebRoute): Promise<void> {
+  async function serveWeb(req: IncomingMessage, res: ServerResponse, route: WebRoute, via: TokenVia): Promise<void> {
     const read = await readBody(req, route.bodyMax, null);
     if (read.kind === 'aborted') {
       req.socket.destroy();
@@ -231,7 +242,7 @@ export async function startLocalServer({
       reject(req, res, 413);
       return;
     }
-    await sendWebResponse(res, await route.handle(toWebRequest(req, res, origin, read.bytes)));
+    await sendWebResponse(res, await route.handle(toWebRequest(req, res, origin, read.bytes), via));
   }
 
   // Attached right after the listen callback, before the event loop can deliver a first request: the exact `Host`
@@ -265,8 +276,13 @@ export async function startLocalServer({
     // same 500 as a rejection, instead of an uncaught exception in main and a hanging socket.
     const handled = Promise.resolve()
       .then(() => {
-        if (route.kind === 'web') return serveWeb(req, res, route);
-        return serveHook(req, res, route, verdict.kind === 'drop' ? null : route.receive);
+        if (verdict.kind === 'drop') {
+          // The guard drops hook routes only (a web route over its rate is `429`); anything else is a bug → 500.
+          if (route.kind !== 'hook') throw new Error('dropped web route');
+          return serveHook(req, res, route, null);
+        }
+        if (route.kind === 'web') return serveWeb(req, res, route, verdict.via);
+        return serveHook(req, res, route, { via: verdict.via });
       })
       .catch(() => {
         log(`[companion] ${route.path} 500`);
