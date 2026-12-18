@@ -30,5 +30,10 @@ The first public release for Windows 11 (x64).
   checksums are published with every release.
 - A one-time welcome that shows how to open the chat and the menu.
 
+### Known limitations
+
+- The character does not hide in fullscreen apps yet (video, games, presentations). Hide it from its menu or the
+  tray. Automatic hiding and a quiet mode are planned.
+
 [Unreleased]: https://github.com/Oleg-Baltarovych/Pixmates/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/Oleg-Baltarovych/Pixmates/releases/tag/v0.1.0
