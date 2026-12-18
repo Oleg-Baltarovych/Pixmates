@@ -99,6 +99,8 @@ Use the tag of the release you downloaded in `--source-ref`.
   ` --compat-mode` at the end of «Об'єкт» / "Target" (after the closing quote), → «OK». For the zip, make a shortcut
   first: right-click `Pixmates.exe` → «Показати більше параметрів» / "Show more options" → «Створити ярлик» /
   "Create shortcut".
+- **Fullscreen video or games:** in 0.1.0 the character does not hide in fullscreen yet (planned, see the Roadmap).
+  Hide it from its menu or the tray, and show it again the same way.
 
 ### Uninstall
 
