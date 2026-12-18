@@ -147,6 +147,19 @@ const ICONS = {
     '.########.',
     '..........',
   ],
+  /** A globe: outline, meridians and two parallels (settings nav «Загальне», language switch LS-06). */
+  globe: [
+    '...####...',
+    '.##.##.##.',
+    '.#.#..#.#.',
+    '##########',
+    '#..#..#..#',
+    '#..#..#..#',
+    '##########',
+    '.#.#..#.#.',
+    '.##.##.##.',
+    '...####...',
+  ],
   /** A terminal prompt `>_` (settings nav «Dev companion», M4-19). */
   terminal: [
     '##........',

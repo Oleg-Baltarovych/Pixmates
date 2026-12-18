@@ -27,6 +27,9 @@ export const CHANNEL = {
   chatOpenSettings: 'chat:open-settings',
   /** Main → settings (M2-23 review): bring a section into view (the chat's «Open memory»). */
   settingsShowSection: 'settings:show-section',
+  // Settings, «General» (language switch LS-04, D-61).
+  settingsLocaleGet: 'settings:locale-get',
+  settingsLocaleSet: 'settings:locale-set',
   // Settings, AI section (M2-17).
   aiGet: 'ai:get',
   aiSet: 'ai:set',

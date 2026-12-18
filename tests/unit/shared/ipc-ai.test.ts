@@ -298,6 +298,7 @@ describe('chat:state (main → chat)', () => {
     opaque: false,
     ciFailure: false,
     mode: 'chat',
+    locale: 'uk',
     history: [
       { id: 1, role: 'user', text: 'x'.repeat(USER_MESSAGE_MAX) },
       { id: 2, role: 'assistant', text: 'x'.repeat(SAY_MAX) },
@@ -316,6 +317,9 @@ describe('chat:state (main → chat)', () => {
     expect(accepts(s, { ...state, mode: 'notice' })).toBe(true);
     expect(accepts(s, { ...state, mode: 'popup' })).toBe(false);
     expect(accepts(s, { ...state, mode: undefined })).toBe(false);
+    // The interface language (LS-04, D-61): required, a closed enum.
+    expect(accepts(s, { ...state, locale: 'en' })).toBe(true);
+    for (const locale of ['de', 'uk-UA', '', undefined]) expect(accepts(s, { ...state, locale }), locale).toBe(false);
     // The dev flag is required (M4-15 ai review): the page must know which text it shows.
     const noDev = { kind: needed.kind, destination: needed.destination };
     expect(accepts(s, { ...state, status: { kind: 'enabled', disclosure: noDev } })).toBe(false);
@@ -355,6 +359,34 @@ describe('chat:state (main → chat)', () => {
       expect(accepts(s, bad), JSON.stringify(bad).slice(0, 120)).toBe(false);
     }
     expect(accepts(s, { ...state, history: rows(HISTORY_ROWS_MAX) })).toBe(true);
+  });
+});
+
+describe('settings:locale-get / settings:locale-set (language switch LS-04)', () => {
+  const get = IPC[CHANNEL.settingsLocaleGet];
+  const set = IPC[CHANNEL.settingsLocaleSet];
+
+  it('settings only, invoke', () => {
+    expect(get).toMatchObject({ kind: 'invoke', windows: ['settings'] });
+    expect(set).toMatchObject({ kind: 'invoke', windows: ['settings'] });
+  });
+
+  it('set takes exactly {locale: uk | en}', () => {
+    expect(accepts(set.request, { locale: 'uk' })).toBe(true);
+    expect(accepts(set.request, { locale: 'en' })).toBe(true);
+    for (const bad of [{ locale: 'de' }, { locale: 'EN' }, { locale: 'en-US' }, {}, { locale: 'en', system: true }]) {
+      expect(accepts(set.request, bad), JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it('get takes nothing; both answer {locale} only', () => {
+    expect(accepts(get.request, {})).toBe(true);
+    expect(accepts(get.request, { locale: 'en' })).toBe(false);
+    for (const response of [get.response, set.response]) {
+      expect(accepts(response, { locale: 'en' })).toBe(true);
+      expect(accepts(response, { locale: 'fr' })).toBe(false);
+      expect(accepts(response, { locale: 'en', source: 'system' })).toBe(false);
+    }
   });
 });
 

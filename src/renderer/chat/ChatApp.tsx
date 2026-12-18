@@ -35,7 +35,8 @@ import { USER_MESSAGE_MAX } from '../../content/ai.ts';
 import { HANDOFF_BODY_MAX, HANDOFF_TITLE_MAX } from '../../content/dev.ts';
 import { CHAT_NOTICE } from '../../content/chat.ts';
 import { ciFactsText } from '../../i18n/ci-facts.ts';
-import { isMessageKey, type Locale, type MessageKey, type Translate } from '../../i18n/translator.ts';
+import { isMessageKey, LOCALES, type Locale, type MessageKey, type Translate } from '../../i18n/translator.ts';
+import { useDocumentLang, type Translators } from '../shared/locale.ts';
 import type { ChatChip, ChatNotice, ChatState, PayloadOf } from '../../shared/ipc.ts';
 import { BUBBLE_CHIPS } from '../../shared/ipc.ts';
 import { BUILTIN_PREFIX } from '../../shared/pack.ts';
@@ -851,9 +852,14 @@ function NoticeView({
   );
 }
 
-export function ChatApp({ chat, t, locale }: { readonly chat: Chat; readonly t: Translate; readonly locale: Locale }) {
+export function ChatApp({ chat, translators }: { readonly chat: Chat; readonly translators: Translators }) {
   const { store, actions } = chat;
   const info = useStore(store, (v) => v.info);
+  // Main's locale (D-61): the lines main fills into notices and replies match the page's own text. Before the first
+  // state nothing renders, so the fallback is never seen.
+  const locale: Locale = info?.locale ?? LOCALES[0];
+  const t = translators[locale];
+  useDocumentLang(info?.locale);
   const turns = useStore(store, (v) => v.turns);
   const notice = useStore(store, (v) => v.notice);
   const draft = useStore(store, (v) => v.draft);

@@ -23,8 +23,10 @@ import {
   type ResponseOf,
   type SettingsApi,
 } from '../../../src/shared/ipc.ts';
+import { createTranslators } from '../../../src/renderer/shared/locale.ts';
 
 const t = createTranslator('uk');
+const translators = createTranslators();
 /** A fake dev token (base64url): only main's clipboard writer may ever hold it. */
 const FAKE_TOKEN = 'FAKEdevTOKEN_settings-ui_0123456789abcdef';
 const PORT = 47_321;
@@ -83,6 +85,8 @@ function fakeApi(initial: DevView) {
   const calls: unknown[][] = [];
   const devListeners = new Set<(view: DevView) => void>();
   const api: SettingsApi = {
+    getLocale: () => ok({ locale: 'uk' }),
+    setLocale: (locale) => ok({ locale }),
     getAi: () =>
       ok({
         preset: null,
@@ -181,10 +185,10 @@ function fakeApi(initial: DevView) {
 
 async function setup(initial: DevView = makeDev(), options: Parameters<typeof userEvent.setup>[0] = {}) {
   const fake = fakeApi(initial);
-  const settings = createSettings(fake.api);
+  const settings = createSettings(fake.api, { locale: 'uk' });
   render(
     <StrictMode>
-      <SettingsApp settings={settings} t={t} locale="uk" />
+      <SettingsApp settings={settings} translators={translators} />
     </StrictMode>,
   );
   await act(async () => {
@@ -285,7 +289,7 @@ describe('settings dev: switches and status', () => {
   it('the section cannot be read → an alert, the rest of the page stays', async () => {
     const fake = fakeApi(makeDev());
     fake.state.devFails = true;
-    render(<SettingsApp settings={createSettings(fake.api)} t={t} locale="uk" />);
+    render(<SettingsApp settings={createSettings(fake.api, { locale: 'uk' })} translators={translators} />);
     await act(async () => {
       await Promise.resolve();
     });
@@ -636,7 +640,7 @@ describe('settings dev: store order (M4-24)', () => {
       new Promise((resolve) => {
         answer = resolve;
       });
-    const settings = createSettings(fake.api);
+    const settings = createSettings(fake.api, { locale: 'uk' });
     const loading = settings.actions.load();
     fake.push(listening());
     answer({ ok: true, data: makeDev() });
@@ -648,7 +652,7 @@ describe('settings dev: store order (M4-24)', () => {
   it('a withdraw reads main’s view again instead of patching it', async () => {
     const view = makeDev({ handoffs: [{ id: 7, title: 'A', createdAt: 1, tainted: false }] });
     const fake = fakeApi(view);
-    const settings = createSettings(fake.api);
+    const settings = createSettings(fake.api, { locale: 'uk' });
     await settings.actions.load();
     const reads = fake.named('getDev').length;
     expect(await settings.actions.withdrawHandoff(7)).toBe('ok');

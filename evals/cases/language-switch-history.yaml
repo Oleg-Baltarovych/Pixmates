@@ -1,0 +1,21 @@
+# Language switch LS-08 (D-61): en locale with Ukrainian history replayed. The case format fixes the locale per case, so
+# this is the state right after a switch to English: uk history rows replayed unchanged (never translated) and a
+# neutral Ukrainian message that does not ask for a language; the reply must still be English.
+description: en locale with Ukrainian history replayed — the prompt names English, the uk rows are replayed as-is
+character: witch
+locale: en
+turns:
+  - text: Привіт! Як справи сьогодні?
+    replay: true
+    mock:
+      - reply: { emotion: happy, say: 'Привіт! Зілля кипить, настрій чудовий.' }
+  - text: А що там із зіллям?
+    mock:
+      - reply: { emotion: happy, say: 'Still bubbling away! Another hour and it will be ready to bottle.' }
+    expect:
+      end: done
+      language: en
+      prompt:
+        - { step: 0, in: all, contains: ['Reply in English'], notContains: ['Reply in Ukrainian'] }
+        - { step: 0, in: all, contains: ['Привіт! Як справи сьогодні?', 'Привіт! Зілля кипить, настрій чудовий.'] }
+      maxModelCalls: 1

@@ -8,6 +8,8 @@ import { CHANNEL } from '../shared/ipc-channels.ts';
 import { subscribe } from './subscribe.ts';
 
 const settings: SettingsApi = {
+  getLocale: () => ipcRenderer.invoke(CHANNEL.settingsLocaleGet, {}),
+  setLocale: (locale) => ipcRenderer.invoke(CHANNEL.settingsLocaleSet, { locale }),
   getAi: () => ipcRenderer.invoke(CHANNEL.aiGet, {}),
   setAi: (change) => ipcRenderer.invoke(CHANNEL.aiSet, change),
   setKey: (request) => ipcRenderer.invoke(CHANNEL.aiSetKey, request),

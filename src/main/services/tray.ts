@@ -55,6 +55,7 @@ function trayIcon(charactersRoot: string, pack: CharacterPack | undefined): Nati
 export class TrayService {
   readonly #tray: Tray;
   readonly #charactersRoot: string;
+  readonly #t: (key: MessageKey, values?: Record<string, string>) => string;
   /** The pack the icon shows; a re-commit of the same pack keeps the icon, a failed build leaves it unset (retried). */
   #iconOf: string | undefined;
 
@@ -67,6 +68,7 @@ export class TrayService {
     charactersRoot: string,
   ) {
     this.#charactersRoot = charactersRoot;
+    this.#t = t;
     const icon = trayIcon(charactersRoot, character);
     this.#iconOf = icon && character?.id;
     // The empty image only when the first icon cannot be built: a tray needs some image to exist.
@@ -88,6 +90,11 @@ export class TrayService {
     if (!icon) return; // keeps the previous image; the next commit of this pack tries again
     this.#iconOf = character.id;
     this.#tray.setImage(icon);
+  }
+
+  /** The locale changed (D-61): text set once (the tooltip) is set again; the menu is built at each open anyway. */
+  refreshText(): void {
+    this.#tray.setToolTip(this.#t('tray.tooltip'));
   }
 
   dispose(): void {

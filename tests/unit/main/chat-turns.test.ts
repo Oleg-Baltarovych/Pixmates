@@ -34,7 +34,8 @@ import {
 } from '../../../src/main/chat/turns.ts';
 import type { CiFailureText } from '../../../src/main/ai/ci-log.ts';
 import { dataBlock } from '../../../src/main/ai/untrusted.ts';
-import { createTranslator } from '../../../src/main/i18n.ts';
+import { createTranslator, type Locale } from '../../../src/main/i18n.ts';
+import { createLocaleService, type LocaleService } from '../../../src/main/app/locale.ts';
 import type { SystemReader } from '../../../src/main/sensors/system.ts';
 import type { KeyRead } from '../../../src/main/storage/secrets.ts';
 import { DEFAULT_SETTINGS, type Settings } from '../../../src/main/storage/settings.ts';
@@ -90,6 +91,8 @@ function harness(
     devFeatures?: Partial<Settings['dev']>;
     startConversation?: () => number | undefined;
     devTokens?: readonly string[];
+    /** Main's locale service (LS-03): its stable `t` and `current` instead of the fixed `uk`. */
+    locale?: LocaleService;
   } = {},
 ) {
   let settings: Settings = {
@@ -173,8 +176,8 @@ function harness(
     body: (event) => body.push(event),
     push: (payload) => stream.push(payload),
     stateChanged,
-    t,
-    locale: () => 'uk',
+    t: over.locale?.t ?? t,
+    locale: over.locale?.current ?? (() => 'uk'),
     now: () => Date.now(),
     tzOffsetMin: () => 120,
     clock: () => performance.now(),
@@ -1420,5 +1423,48 @@ describe('«Чому червоний?» (explain-ci, M4-15) and the dev tools',
     h.reply({ type: 'done', reply: { emotion: 'neutral', say: 'ok' } });
     h.turns.newChat();
     expect(dev.conversationEnded).toHaveBeenCalledWith(1);
+  });
+});
+
+describe('a language switch between turns (language switch LS-03, D-61)', () => {
+  const switchable = () => {
+    let stored: Locale | null = 'uk';
+    return createLocaleService({
+      settings: {
+        get: () => ({ locale: stored }),
+        set: (change) => {
+          stored = change.locale;
+        },
+      },
+      detect: () => ({ locale: 'uk', source: 'system' }),
+      log: () => undefined,
+    });
+  };
+
+  it('the next turn after set(en) tells the model to reply in English', async () => {
+    const locale = switchable();
+    const h = harness({ locale });
+    h.turns.start('r1', { kind: 'message', text: 'Привіт' });
+    await flush();
+    expect(h.lastTurn().system).toContain('Reply in Ukrainian');
+    h.reply({ type: 'done', reply: { emotion: 'happy', say: 'Вітаю' } });
+    await flush();
+    locale.set('en');
+    h.turns.start('r2', { kind: 'message', text: 'Hi' });
+    await flush();
+    expect(h.turnsPosted()).toHaveLength(2);
+    expect(h.lastTurn().system).toContain('Reply in English');
+    expect(h.lastTurn().system).not.toContain('Reply in Ukrainian');
+  });
+
+  it('a template-line end after set(en) uses the en line', async () => {
+    const locale = switchable();
+    const day = localDay(NOW, 120);
+    const h = harness({ locale, usage: { day, tokens: DEFAULT_SETTINGS.ai.dailyTokenBudget } });
+    locale.set('en');
+    h.turns.start('r1', { kind: 'message', text: 'a' });
+    await flush();
+    expect(h.of('error')[0]).toMatchObject({ code: 'budget', say: createTranslator('en')('line.maid.budget') });
+    expect(h.of('error')[0]?.say).not.toBe(t('line.maid.budget'));
   });
 });

@@ -172,6 +172,7 @@ const CHAT_STATE: ResponseOf<'chat:get-state'> = {
   nameKey: 'character.maid.name',
   side: 'left',
   opaque: false,
+  locale: 'uk',
   ciFailure: false,
   mode: 'chat',
   history: [],
@@ -275,8 +276,15 @@ describe('registration', () => {
         ([, def]) => def.kind !== 'event' && def.windows.some((w: WindowRole) => w === 'chat' || w === 'settings'),
       )
       .map(([name]) => name)
-      // The settings' dev companion channels have their own module (`companion-settings-ipc.test.ts`, M4-16).
-      .filter((name) => name !== CHANNEL.ping && !name.startsWith('dev:') && !name.startsWith('handoff:'));
+      // The settings' dev companion channels have their own module (`companion-settings-ipc.test.ts`, M4-16), the
+      // language ones too (`locale-ipc.test.ts`, LS-04).
+      .filter(
+        (name) =>
+          name !== CHANNEL.ping &&
+          !name.startsWith('dev:') &&
+          !name.startsWith('handoff:') &&
+          !name.startsWith('settings:locale-'),
+      );
     expect([...handlers.keys()].sort()).toEqual(expected.sort());
   });
 });

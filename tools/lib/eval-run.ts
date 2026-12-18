@@ -363,6 +363,8 @@ export async function runCase(c: EvalCase, provider: EvalProvider, mode: 'native
       dev: { ...devSetup.features, notices: false, port: null, repo: null },
       // No first-run welcome in an eval: chat turns only.
       welcomed: true,
+      // The case's language, as if chosen in Settings.
+      locale: c.locale,
     };
     const keyRead = (): KeyRead => {
       if (c.setup.provider === 'no-secrets') return { kind: 'no-secrets' };

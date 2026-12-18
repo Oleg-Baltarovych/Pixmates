@@ -15,6 +15,7 @@
 // the page: snippets come masked, and «Copy» asks main to write the real one to the clipboard. A repo pick answers the
 // resolved slug only; main stores it on `dev:confirm-repo` after the user confirmed what the page showed.
 import { createStore, type StoreApi } from 'zustand/vanilla';
+import type { Locale } from '../../i18n/translator.ts';
 import type {
   DevChange,
   DevSnippet,
@@ -71,6 +72,8 @@ export interface SettingsView {
     { readonly kind: 'loading' } | { readonly kind: 'failed' } | { readonly kind: 'ready'; readonly view: DevView };
   /** The latest «show this section» from main; `seq` grows per request, so the same section can be asked again. */
   readonly showSection: { readonly section: SettingsSection; readonly seq: number } | undefined;
+  /** The interface language main uses now (D-61): read before the page mounts, then each `setLocale` answer. */
+  readonly locale: Locale;
 }
 
 export interface SettingsActions {
@@ -80,6 +83,8 @@ export interface SettingsActions {
   refresh(): Promise<void>;
   /** The page's own «show this section» (the nav), through the same path as main's `settings:show-section`. */
   showSection(section: SettingsSection): void;
+  /** Switches the interface language; the page re-renders in main's answer (the locale now current). */
+  setLocale(locale: Locale): Promise<'ok' | CallFailure>;
   setAi(change: AiChange): Promise<SaveOutcome>;
   /** Saves a pasted key for the preset's slot; the custom endpoint's key goes with the destination the page shows. */
   setKey(preset: KeyedPreset, pasted: string): Promise<KeyOutcome>;
@@ -123,8 +128,9 @@ async function call<T>(promise: Promise<IpcResult<T>>): Promise<IpcResult<T> | u
   }
 }
 
-export function createSettings(api: SettingsApi): Settings {
+export function createSettings(api: SettingsApi, initial: { readonly locale: Locale }): Settings {
   const store = createStore<SettingsView>(() => ({
+    locale: initial.locale,
     ai: { kind: 'loading' },
     usage: undefined,
     facts: undefined,
@@ -138,7 +144,7 @@ export function createSettings(api: SettingsApi): Settings {
     show(section);
   });
   /** Per-slice request counters: an answer is applied only if no later request of its slice was sent. */
-  const latest = { ai: 0, usage: 0, memory: 0, dev: 0 };
+  const latest = { ai: 0, usage: 0, memory: 0, dev: 0, locale: 0 };
   /** Main's newest dev view (a push or a write's answer): any `dev:get` still in flight is older, so it is dropped. */
   const devReady = (view: DevView): void => {
     latest.dev += 1;
@@ -196,6 +202,13 @@ export function createSettings(api: SettingsApi): Settings {
       await Promise.all([readUsage(), readMemory()]);
     },
     showSection: show,
+    async setLocale(locale) {
+      const current = ticket('locale');
+      const result = await call(api.setLocale(locale));
+      if (result?.ok !== true) return failure(result);
+      if (current()) store.setState({ locale: result.data.locale });
+      return 'ok';
+    },
     async setAi(change) {
       const current = ticket('ai');
       const result = await call(api.setAi(change));

@@ -24,6 +24,7 @@ const h = vi.hoisted(() => {
     handlers: Map<string, () => void>;
     popped: unknown[];
     contextMenus: unknown[];
+    tooltips: string[];
     destroyed: boolean;
   }[] = [];
   /** Packs whose atlas read fails (as a missing file would, with a path in the message). */
@@ -47,13 +48,16 @@ vi.mock('electron', () => {
       handlers: new Map<string, () => void>(),
       popped: [] as unknown[],
       contextMenus: [] as unknown[],
+      tooltips: [] as string[],
       destroyed: false,
     };
     constructor(img: unknown) {
       this.state.image = img;
       h.trays.push(this.state);
     }
-    setToolTip(): void {}
+    setToolTip(text: string): void {
+      this.state.tooltips.push(text);
+    }
     on(event: string, handler: () => void): this {
       this.state.handlers.set(event, handler);
       return this;
@@ -216,6 +220,16 @@ describe('TrayService icon', () => {
     service.setCharacter(pack('com.someone.cat'));
     expect(warn).toHaveBeenCalledWith('[tray] com.someone.cat: no character icon (not-builtin)');
     expect(tagOf(tray().image)).toBe('pixmates.maid:crop');
+  });
+
+  it('refreshText sets the tooltip again from the translator as it is now (a locale switch, D-61)', () => {
+    let lang = 'uk';
+    const live = (key: Parameters<typeof t>[0]): string => `${lang}:${key}`;
+    const service = new TrayService(live, actions(), () => baseState, pack('pixmates.maid'), 'root');
+    expect(tray().tooltips).toEqual(['uk:tray.tooltip']);
+    lang = 'en';
+    service.refreshText();
+    expect(tray().tooltips).toEqual(['uk:tray.tooltip', 'en:tray.tooltip']);
   });
 
   it('dispose destroys the tray', () => {

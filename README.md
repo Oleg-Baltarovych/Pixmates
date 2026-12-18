@@ -37,7 +37,8 @@ and window edges, reacts to you and to your system, and talks in character throu
 ## Download
 
 **[Latest release](https://github.com/Oleg-Baltarovych/Pixmates/releases/latest)** · requires Windows 11 x64.
-Free, no account, nothing to set up. The interface of 0.1.0 is in Ukrainian (an English switch comes later). Each
+Free, no account, nothing to set up. The interface is in Ukrainian and English: it follows the Windows display
+language on first run, and Settings → General switches it at any time. Each
 release has two downloads with the same app inside:
 
 | File | What it is |
@@ -152,7 +153,7 @@ Planned for v1. ✅ done · 🚧 in progress · ⏳ planned.
 
 Eight original characters, four female and four male. They are not fan art and are not based on existing
 franchises ([ADR 005](docs/adr/005-original-characters-only.md)). Each one speaks in its own voice in Ukrainian
-and English (the app shows Ukrainian until the language switch lands), both through the model and through fixed
+and English (the interface language, switched in Settings), both through the model and through fixed
 template lines that work without any AI.
 
 | | | | |

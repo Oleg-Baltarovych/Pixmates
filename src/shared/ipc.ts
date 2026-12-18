@@ -27,6 +27,7 @@ import { PRESET_IDS, type PresetId } from '../content/providers.ts';
 import type { NotifyLevel } from '../core/dev/signals.ts';
 import type { ChatSide, FxMark } from '../core/types.ts';
 import { CHARACTER_NAME_KEYS } from '../i18n/keys.ts';
+import { LOCALES, type Locale } from '../i18n/locale.ts';
 import { TURN_END_CODES, apiKeySchema, baseUrlSchema, destinationSchema } from './ai-worker.ts';
 import { APP_SCHEME, CHARACTERS_HOST, FX_ATLAS_URL } from './app-scheme.ts';
 import { TOKEN_MASK } from './dev-config.ts';
@@ -281,6 +282,9 @@ const menuSwitching = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('failed'), key: packKey }).strict(),
 ]);
 
+/** The interface language (D-61): a closed enum, never a Windows language tag. */
+const locale = z.enum(LOCALES);
+
 const menuState = z
   .object({
     items: z
@@ -298,6 +302,8 @@ const menuState = z
      * the window is centred on it unless the work area clamps it, so the menu lays its arc out around this point.
      */
     anchor: z.object({ x: z.int().min(0).max(LIMITS.coordMax), y: z.int().min(0).max(LIMITS.coordMax) }).strict(),
+    /** The interface language main uses now (D-61): the page translates with it. */
+    locale,
   })
   .strict()
   .superRefine((m, ctx) => {
@@ -509,6 +515,8 @@ const chatState = z
      */
     ciFailure: z.boolean(),
     history: z.array(chatHistoryRow).max(HISTORY_ROWS_MAX),
+    /** The interface language main uses now (D-61): the bubble's own text, and the lines main fills, are in it. */
+    locale,
   })
   .strict();
 
@@ -977,6 +985,21 @@ export const IPC = {
    * Main re-parses it and opens it only if the host is on its allow-list (`app/external.ts`, M2-18).
    */
   [CHANNEL.openLink]: { kind: 'send', request: z.object({ url: link }).strict(), windows: ['chat', 'settings'] },
+  // --- settings, «General» (language switch LS-04, D-61) ---
+  /** The interface language main uses now (the stored choice, else the Windows language). */
+  [CHANNEL.settingsLocaleGet]: {
+    kind: 'invoke',
+    request: empty,
+    response: z.object({ locale }).strict(),
+    windows: ['settings'],
+  },
+  /** Stores the choice and applies it live (tray, chat, lines, AI reply language); answers what is now current. */
+  [CHANNEL.settingsLocaleSet]: {
+    kind: 'invoke',
+    request: z.object({ locale }).strict(),
+    response: z.object({ locale }).strict(),
+    windows: ['settings'],
+  },
   // --- settings, AI section (M2-17) ---
   [CHANNEL.aiGet]: { kind: 'invoke', request: empty, response: aiView, windows: ['settings'] },
   /**
@@ -1291,6 +1314,10 @@ export interface ChatApi {
 
 /** The settings window's slice (M2-17; the AI section and the memory editor, M2-23). */
 export interface SettingsApi {
+  /** `settings:locale-get`: the interface language now (D-61). */
+  getLocale(): Invoke<'settings:locale-get'>;
+  /** `settings:locale-set`: switch the interface language; answers the locale now current. */
+  setLocale(locale: Locale): Invoke<'settings:locale-set'>;
   getAi(): Invoke<'ai:get'>;
   setAi(change: AiSettingsChange): Invoke<'ai:set'>;
   /** Write-only: the answer says whether it was saved, never echoes the key. */

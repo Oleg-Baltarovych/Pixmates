@@ -6,6 +6,7 @@ import { MENU_ACTIONS, MENU_REOPEN_GAP_MS } from '../../content/menu.ts';
 import type { CharacterId, CoreState } from '../../core/types.ts';
 import { CHANNEL } from '../../shared/ipc.ts';
 import type { CharacterPack } from '../characters/registry.ts';
+import type { Locale } from '../i18n.ts';
 import { sendEvent, type IpcRouter, type RendererTarget } from '../ipc/handle.ts';
 import { RateGate } from '../../shared/rate-gate.ts';
 import type { MenuBounds, MenuHooks } from '../windows/manager.ts';
@@ -31,6 +32,8 @@ export interface MenuServiceDeps {
   readonly gallery: () => readonly CharacterPack[];
   /** Registered switch targets (`switchTargets`: none in the dev lineup); a `switch` action must name one of them. */
   readonly switchable: () => readonly CharacterId[];
+  /** The interface language now (`LocaleService.current`, D-61); the menu gets it at each open. */
+  readonly locale: () => Locale;
   /** Wall clock (`Date.now`) for the re-open gap. */
   readonly now: () => number;
   /** Monotonic clock (`performance.now`) for the open latency. */
@@ -49,6 +52,7 @@ interface MenuInputs {
   readonly switching: MenuSwitching;
   readonly switchable: readonly CharacterId[];
   readonly gallery: readonly CharacterPack[];
+  readonly locale: Locale;
 }
 
 interface OpenMenu {
@@ -172,6 +176,7 @@ export class MenuService {
       switching: this.#deps.stage.menuSwitch,
       switchable: this.#deps.switchable(),
       gallery: this.#deps.gallery(),
+      locale: this.#deps.locale(),
     };
     if (open.built && sameInputs(open.built, inputs)) return;
     const state = menuState({
@@ -180,6 +185,7 @@ export class MenuService {
       switching: inputs.switching,
       canSwitch: inputs.switchable.length > 0,
       anchor: open.placement.anchor,
+      locale: inputs.locale,
     });
     if (!state) return;
     const serialised = JSON.stringify(state);
@@ -202,4 +208,5 @@ const sameInputs = (a: MenuInputs, b: MenuInputs): boolean =>
   a.current === b.current &&
   sameSwitching(a.switching, b.switching) &&
   sameItems(a.switchable, b.switchable) &&
-  sameItems(a.gallery, b.gallery);
+  sameItems(a.gallery, b.gallery) &&
+  a.locale === b.locale;

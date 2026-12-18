@@ -14,10 +14,11 @@ const base = {
   switching: { kind: 'none' } as const,
   canSwitch: true,
   anchor,
+  locale: 'en' as const,
 };
 
 describe('menuState', () => {
-  it('lists every item (quiet disabled until M3), the gallery with idle thumbnails and the anchor', () => {
+  it('lists every item (quiet disabled until M3), the gallery with idle thumbnails, the anchor and the locale', () => {
     const state = menuState(base);
     expect(state).toEqual({
       items: [
@@ -42,6 +43,7 @@ describe('menuState', () => {
       current: 'pixmates.maid',
       switching: { kind: 'none' },
       anchor,
+      locale: 'en',
     });
     expect(IPC['menu:state'].payload.safeParse(state).success).toBe(true);
   });

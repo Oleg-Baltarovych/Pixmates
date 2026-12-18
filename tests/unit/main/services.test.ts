@@ -121,6 +121,27 @@ describe('locales', () => {
     expect(Object.keys(en).sort()).toEqual(Object.keys(uk).sort());
   });
 
+  // Language switch LS-06 (D-61): en is a full interface now, not a fallback.
+  it('every value is a non-empty string in both locales', () => {
+    for (const [name, table] of [
+      ['uk', uk],
+      ['en', en],
+    ] as const) {
+      const empty = Object.entries(table).filter(([, value]) => typeof value !== 'string' || value.trim() === '');
+      expect(empty, name).toEqual([]);
+    }
+  });
+
+  it('each key has the same {{placeholders}} in uk and en', () => {
+    const placeholders = (text: string): string[] =>
+      [...text.matchAll(/\{\{\s*([^}\s]+)\s*\}\}/gu)].map((m) => m[1] ?? '').sort();
+    const enTable: Record<string, string> = en;
+    const mismatched = Object.entries(uk as Record<string, string>).filter(
+      ([key, value]) => placeholders(value).join() !== placeholders(enTable[key] ?? '').join(),
+    );
+    expect(mismatched.map(([key]) => key)).toEqual([]);
+  });
+
   it('translates flat keys with interpolation', () => {
     const t = createTranslator('uk');
     expect(t('tray.size')).toBe('Розмір');

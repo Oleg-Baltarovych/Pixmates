@@ -12,10 +12,12 @@ import { HOTKEYS } from '../../../src/main/services/hotkeys.ts';
 import { ChatApp } from '../../../src/renderer/chat/ChatApp.tsx';
 import { createChat } from '../../../src/renderer/chat/store.ts';
 import type { ChatApi, ChatState, IpcResult, PayloadOf, ResponseOf } from '../../../src/shared/ipc.ts';
+import { createTranslators } from '../../../src/renderer/shared/locale.ts';
 
 type Stream = PayloadOf<'chat:stream'>;
 
 const t = createTranslator('uk');
+const translators = createTranslators();
 const DESTINATION = 'https://api.anthropic.com';
 
 const makeState = (over: Partial<ChatState> = {}): ChatState => ({
@@ -24,6 +26,7 @@ const makeState = (over: Partial<ChatState> = {}): ChatState => ({
   nameKey: 'character.maid.name',
   side: 'right',
   opaque: false,
+  locale: 'uk',
   ciFailure: false,
   mode: 'chat',
   history: [],
@@ -148,7 +151,7 @@ async function setup(initial?: ChatState) {
   });
   const view = render(
     <StrictMode>
-      <ChatApp chat={chat} t={t} locale="uk" />
+      <ChatApp chat={chat} translators={translators} />
     </StrictMode>,
   );
   // The `chat:get-state` pull resolves.
@@ -184,6 +187,21 @@ describe('chat bubble: load and state', () => {
     expect(document.activeElement).toBe(input());
   });
 
+  it("translates with the state's locale (D-61): the page text and the character's lines switch with it", async () => {
+    const h = await setup(makeState({ locale: 'en' }));
+    const en = createTranslator('en');
+    expect(screen.getByRole('textbox', { name: en('chat.input') })).toBeTruthy();
+    expect(screen.getByRole('log', { name: en('chat.log') })).toBeTruthy();
+    expect(screen.getByRole('button', { name: en('chat.send') })).toBeTruthy();
+    const enLog = screen.getByRole('log', { name: en('chat.log') });
+    expect(within(enLog).getByText(en('line.maid.greeting'))).toBeTruthy();
+    expect(within(enLog).queryByText(t('line.maid.greeting'))).toBeNull();
+    expect(document.documentElement.lang).toBe('en');
+    h.pushState(makeState({ locale: 'uk' }));
+    expect(input()).toBeTruthy();
+    expect(document.documentElement.lang).toBe('uk');
+  });
+
   it('draws nothing until a state arrives (a failed pull), then a pushed state', async () => {
     const fake = fakeApi(null);
     const chat = createChat({
@@ -193,7 +211,7 @@ describe('chat bubble: load and state', () => {
         f();
       },
     });
-    const { container } = render(<ChatApp chat={chat} t={t} locale="uk" />);
+    const { container } = render(<ChatApp chat={chat} translators={translators} />);
     await act(async () => {
       await Promise.resolve();
     });

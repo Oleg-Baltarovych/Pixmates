@@ -8,12 +8,14 @@ import userEvent from '@testing-library/user-event';
 import { StrictMode } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DAILY_BUDGET_MIN, MEASURED_HINT_MIN_MESSAGES, MEMORY_FACTS } from '../../../src/content/ai.ts';
-import { createTranslator, type MessageKey } from '../../../src/i18n/translator.ts';
+import { createTranslator, type Locale, type MessageKey } from '../../../src/i18n/translator.ts';
 import { SettingsApp } from '../../../src/renderer/settings/SettingsApp.tsx';
 import { createSettings } from '../../../src/renderer/settings/store.ts';
 import type { IpcResult, ResponseOf, SettingsApi } from '../../../src/shared/ipc.ts';
+import { createTranslators } from '../../../src/renderer/shared/locale.ts';
 
 const t = createTranslator('uk');
+const translators = createTranslators();
 /** A fake key: never a real one. */
 const FAKE_KEY = 'sk-ant-FAKE-settings-ui-0123456789';
 const CUSTOM_URL = 'https://llm.example.test/v1';
@@ -68,6 +70,8 @@ function fakeApi(initial: { view?: AiView; usage?: Usage; facts?: Fact[] } = {})
     updateAnswer: { ok: true } as ResponseOf<'memory:update'>,
     clearAnswer: undefined as ResponseOf<'memory:clear'> | undefined,
     resetAnswer: { ok: true } as ResponseOf<'ai:reset-keys'>,
+    locale: 'uk' as Locale,
+    setLocaleFails: false,
   };
   const calls: unknown[][] = [];
   const sectionListeners = new Set<(payload: { section: 'memory' }) => void>();
@@ -88,6 +92,13 @@ function fakeApi(initial: { view?: AiView; usage?: Usage; facts?: Fact[] } = {})
   };
   const notYet = (): Promise<{ ok: false; code: 'forbidden' }> => Promise.resolve({ ok: false, code: 'forbidden' });
   const api: SettingsApi = {
+    getLocale: () => ok({ locale: state.locale }),
+    setLocale: (locale) => {
+      calls.push(['setLocale', locale]);
+      if (state.setLocaleFails) return Promise.resolve({ ok: false, code: 'rate-limited' });
+      state.locale = locale;
+      return ok({ locale });
+    },
     getAi: () => {
       calls.push(['getAi']);
       return state.getFails ? Promise.resolve({ ok: false, code: 'internal' }) : later(() => state.view);
@@ -198,10 +209,10 @@ function fakeApi(initial: { view?: AiView; usage?: Usage; facts?: Fact[] } = {})
 
 async function setup(initial: Parameters<typeof fakeApi>[0] = {}) {
   const fake = fakeApi(initial);
-  const settings = createSettings(fake.api);
+  const settings = createSettings(fake.api, { locale: 'uk' });
   const view = render(
     <StrictMode>
-      <SettingsApp settings={settings} t={t} locale="uk" />
+      <SettingsApp settings={settings} translators={translators} />
     </StrictMode>,
   );
   await act(async () => {
@@ -229,7 +240,8 @@ describe('settings: load', () => {
     }
     expect(screen.getByText(t('settings.provider.none'))).toBeTruthy();
     expect(screen.queryByLabelText(t('settings.key.label'))).toBeNull();
-    expect(screen.getByRole('button', { name: t('settings.nav.ai') }).getAttribute('aria-current')).toBe('true');
+    // The nav starts at «General», the first section (LS-06).
+    expect(screen.getByRole('button', { name: t('settings.nav.general') }).getAttribute('aria-current')).toBe('true');
   });
 
   it('the page has a (visually hidden) h1, which takes focus once loaded (M2-29 review)', async () => {
@@ -263,7 +275,7 @@ describe('settings: load', () => {
   it('a failed read shows an alert', async () => {
     const fake = fakeApi();
     fake.state.getFails = true;
-    render(<SettingsApp settings={createSettings(fake.api)} t={t} locale="uk" />);
+    render(<SettingsApp settings={createSettings(fake.api, { locale: 'uk' })} translators={translators} />);
     expect(await screen.findByRole('alert')).toHaveProperty('textContent', t('settings.loadFailed'));
   });
 });
@@ -300,7 +312,8 @@ describe('settings: provider', () => {
   it('the advanced cards are their own radio group with their own label', async () => {
     await setup();
     const groups = screen.getAllByRole('radiogroup');
-    expect(groups).toHaveLength(2);
+    // The provider's two, and «General»'s language (LS-06).
+    expect(groups).toHaveLength(3);
     expect(screen.getByRole('radiogroup', { name: t('settings.provider.title') })).toBeTruthy();
     expect(screen.getByRole('radiogroup', { name: t('settings.provider.advancedGroup') })).toBeTruthy();
   });
@@ -784,9 +797,9 @@ describe('settings: memory editor', () => {
 
   it('a show-section that arrives before the page has loaded is applied once the memory is shown', async () => {
     const fake = fakeApi({ facts: [fact(1, 'Має кота')] });
-    const settings = createSettings(fake.api);
+    const settings = createSettings(fake.api, { locale: 'uk' });
     fake.showSection('memory');
-    render(<SettingsApp settings={settings} t={t} locale="uk" />);
+    render(<SettingsApp settings={settings} translators={translators} />);
     await act(async () => {
       await Promise.resolve();
     });
@@ -801,5 +814,81 @@ describe('settings: memory editor', () => {
       await Promise.resolve();
     });
     expect(h.named('listMemory').length).toBeGreaterThan(before);
+  });
+});
+
+describe('settings: «General», the interface language (language switch LS-06, D-61)', () => {
+  const en = createTranslator('en');
+  const group = (tr = t): HTMLElement => screen.getByRole('radiogroup', { name: tr('settings.language.label') });
+
+  it('is the first section, shown before the AI view loads, with the current locale checked', () => {
+    const fake = fakeApi();
+    fake.state.getFails = true;
+    render(<SettingsApp settings={createSettings(fake.api, { locale: 'uk' })} translators={translators} />);
+    const nav = screen.getByRole('navigation', { name: t('settings.nav') });
+    expect(within(nav).getAllByRole('button')[0]?.textContent).toBe(t('settings.nav.general'));
+    expect(screen.getByRole('heading', { level: 2, name: t('settings.general.title') })).toBeTruthy();
+    const options = within(group()).getAllByRole<HTMLInputElement>('radio');
+    expect(options.map((o) => [o.closest('label')?.textContent, o.checked])).toEqual([
+      ['Українська', true],
+      ['English', false],
+    ]);
+    expect(group().getAttribute('aria-describedby')).toBe(
+      screen.getByText(t('settings.language.hint')).getAttribute('id'),
+    );
+  });
+
+  it('each option is named in its own language (endonym + lang)', async () => {
+    await setup();
+    expect(radio('Українська').closest('label')?.getAttribute('lang')).toBe('uk');
+    expect(radio('English').closest('label')?.getAttribute('lang')).toBe('en');
+  });
+
+  it('choosing English calls setLocale(en) and the whole page switches to English', async () => {
+    const h = await setup();
+    await h.user.click(radio('English'));
+    expect(h.named('setLocale')).toEqual([['setLocale', 'en']]);
+    expect(group(en)).toBeTruthy();
+    expect(radio('English').checked).toBe(true);
+    expect(screen.getByRole('button', { name: en('settings.nav.ai') })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: t('settings.nav.ai') })).toBeNull();
+    expect(document.documentElement.lang).toBe('en');
+    expect(document.title).toBe(en('settings.title'));
+  });
+
+  it('the arrow keys move and select; focus stays on the checked radio after the switch', async () => {
+    const h = await setup();
+    radio('Українська').focus();
+    await h.user.keyboard('{ArrowRight}');
+    expect(h.named('setLocale')).toEqual([['setLocale', 'en']]);
+    expect(radio('English').checked).toBe(true);
+    expect(document.activeElement).toBe(radio('English'));
+    await h.user.keyboard('{ArrowLeft}');
+    expect(h.named('setLocale').at(-1)).toEqual(['setLocale', 'uk']);
+    expect(radio('Українська').checked).toBe(true);
+    expect(document.activeElement).toBe(radio('Українська'));
+  });
+
+  it('after a failed locale read (page fell back to uk, main is en) choosing «Українська» still asks main', async () => {
+    const fake = fakeApi();
+    fake.state.locale = 'en';
+    render(<SettingsApp settings={createSettings(fake.api, { locale: 'uk' })} translators={translators} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(radio('Українська').checked).toBe(true);
+    await userEvent.setup().click(radio('Українська'));
+    expect(fake.calls.filter(([name]) => name === 'setLocale')).toEqual([['setLocale', 'uk']]);
+    expect(fake.state.locale).toBe('uk');
+    expect(radio('Українська').checked).toBe(true);
+    expect(document.documentElement.lang).toBe('uk');
+  });
+
+  it('a refused switch keeps the language and says why', async () => {
+    const h = await setup();
+    h.state.setLocaleFails = true;
+    await h.user.click(radio('English'));
+    expect(radio('Українська').checked).toBe(true);
+    expect(screen.getByText(t('settings.error.rate'))).toBeTruthy();
   });
 });
