@@ -1,6 +1,6 @@
 # Language switch uk / en before v0.1.0 (plan)
 
-- Status: **approved by the owner 2026-12-16 (D-61).** Owner decision **D-61** (2026-12-15): the interface language can be
+- Status: **done: LS-01…LS-10 ✅ (LS-09 by the owner 2026-12-18).** Approved by the owner 2026-12-16 (D-61). Owner decision **D-61** (2026-12-15): the interface language can be
   chosen in Settings **before** `v0.1.0`. This was M5 scope and is now pulled forward. MD-14 (tag + publish) waits for
   this plan.
 - SPEC refs (v1.40): §2 (i18n row: «`uk` (за замовч.)»), §6.5 (prompt = «мова інтерфейсу»), §8 (tray), §9 (AI «мова»
@@ -182,7 +182,7 @@
 | LS-06 | `GeneralSection` + nav item + `globe` icon + 6 keys uk / en; locale placeholder test | AC 6, 7 |
 | LS-07 | Dev `--capture-locale`; `--capture-settings` shot `general`; run captures uk + en → `ui-reviewer` | AC 9 |
 | LS-08 | Eval case `language-switch-history` (persona-designer); `pnpm eval` mock green | AC 8 |
-| LS-09 | **Owner re-check** before `/release-check` (`pnpm dist`, installed build): (a) the existing profile stays `uk`; (b) `--user-data-dir=<temp>` follows the Windows language (log line `[i18n] locale … (system)`); (c) Settings → English: tray menu + tooltip, radial menu, chat bubble, the next character line and the welcome card in a fresh temp profile are en; (d) with a key, the next reply is in English and old messages are unchanged; (e) restart keeps en; back to uk | owner ✅ |
+| LS-09 | **Owner re-check** before `/release-check` (`pnpm dist`, installed build): (a) the existing profile stays `uk`; (b) `--user-data-dir=<temp>` follows the Windows language (log line `[i18n] locale … (system)`); (c) Settings → English: tray menu + tooltip, radial menu, chat bubble, the next character line and the welcome card in a fresh temp profile are en; (d) with a key, the next reply is in English and old messages are unchanged; (e) restart keeps en; back to uk | ✅ owner 2026-12-18: installed CI build of `6f8dbae`; (a) stays uk, (c) live switch, (e) restart keeps en, back to uk; (b) by tests + captures, (d) skipped (no key) |
 | LS-10 | Docs (architect after approval): SPEC v1.41 §2 (default = Windows language), §9 (one «Мова» row in a new «Загальне»; AI «мова» removed), §6.5, §12 (M-DIST + language switch; M5 loses «uk/en»), D-61 in SPEC-REVIEW. Lead (outside `docs/`): README l. 40 / 154–155 and CHANGELOG `[0.1.0]` → «Ukrainian and English, switch in Settings; follows Windows on first run» (re-check the release date at MD-14). CONTEXT: status, gotchas (`APP_LOCALE` gone, the delegating `t`, `--capture-locale`) | `pnpm check`; `release-notes --check-tag` on the date |
 
 Order: LS-01 → 02 → 03 → 04 → 05 → 06 → 07 / 08 → 10 → 09 → MD-14. One branch `feat/language-switch` and one PR,
