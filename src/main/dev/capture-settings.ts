@@ -235,7 +235,10 @@ function devDepsFor(dev: DevScenario = {}): DevSettingsDeps {
       // The capture never copies; the mask stands in for the token (the page gets masked snippets anyway).
       config: () => (server.kind === 'listening' ? { port: server.port, token: 'capture-token' } : null),
       configEpoch: () => (dev.copyAgain === true ? 1 : 0),
+      pluginConfig: () => null,
     },
+    connectionFile: { state: () => 'off', check: () => Promise.resolve('off') },
+    claudeCode: () => ({ last: null, both: false }),
     gitCi: () => ({
       sync: () => undefined,
       status: () => ({
@@ -418,7 +421,13 @@ export function captureSettingsForDev(deps: SettingsCaptureDeps, dir: string): v
       rotateToken: () => currentDev.companion.rotateToken(),
       config: () => currentDev.companion.config(),
       configEpoch: () => currentDev.companion.configEpoch(),
+      pluginConfig: () => currentDev.companion.pluginConfig(),
     },
+    connectionFile: {
+      state: () => currentDev.connectionFile.state(),
+      check: (expected) => currentDev.connectionFile.check(expected),
+    },
+    claudeCode: () => currentDev.claudeCode(),
     gitCi: () => currentDev.gitCi(),
     handoffs: {
       listForSettings: (now) => currentDev.handoffs.listForSettings(now),

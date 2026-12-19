@@ -192,6 +192,70 @@ describe('connection file remove (criterion 4)', () => {
   });
 });
 
+// `dev:check-connection` (plan M4b Design (c), M4B-06): main re-reads the file and compares it with the live plugin
+// config — port, pid, features and the token (by digest). The answer is a code only; the token is never logged.
+describe('connection file check (dev:check-connection)', () => {
+  it('the file as written → written; nothing is changed on disk', async () => {
+    const { file, files } = setup();
+    await file.write(CONFIG);
+    expect(await file.check(CONFIG)).toBe('written');
+    expect(files.get(PATH)).toBe(textOf(CONFIG));
+  });
+
+  it('a file that is gone → missing; after a failed write it stays failed', async () => {
+    const { file, files, fail } = setup();
+    await file.write(CONFIG);
+    files.delete(PATH);
+    expect(await file.check(CONFIG)).toBe('missing');
+    fail.set('rename', 'EPERM');
+    await file.write(CONFIG);
+    expect(await file.check(CONFIG)).toBe('failed');
+  });
+
+  it.each([
+    ['another port', textOf({ ...CONFIG, port: 47_312 })],
+    ['another pid (another instance)', textOf(CONFIG, PID + 1)],
+    ['another token', textOf({ ...CONFIG, token: 'U'.repeat(43) })],
+    ['other features', textOf({ ...CONFIG, mcp: true })],
+    ['bad JSON', '{"v":1,'],
+    ['an unknown version', textOf(CONFIG).replace('"v":1', '"v":2')],
+    ['oversize', `${textOf(CONFIG)}${' '.repeat(5_000)}`],
+  ])('%s → mismatch', async (_, text) => {
+    const { file, files } = setup();
+    await file.write(CONFIG);
+    files.set(PATH, text);
+    expect(await file.check(CONFIG)).toBe('mismatch');
+  });
+
+  it('nothing listens (no expected config) → off, whatever is on disk', async () => {
+    const { file, files } = setup();
+    expect(await file.check(null)).toBe('off');
+    files.set(PATH, textOf(CONFIG, PID + 1));
+    expect(await file.check(null)).toBe('off');
+  });
+
+  it('a temp profile never reads: temp-profile', async () => {
+    const { file, ops } = setup(null);
+    expect(await file.check(CONFIG)).toBe('temp-profile');
+    expect(ops).toEqual([]);
+  });
+
+  it('a read error → failed, one log line with the code only (never the token)', async () => {
+    const { file, fail, logs } = setup();
+    await file.write(CONFIG);
+    fail.set('read', 'EACCES');
+    expect(await file.check(CONFIG)).toBe('failed');
+    expect(logs).toEqual(['[companion] connection file not checked (EACCES)']);
+    expect(logs.join('')).not.toContain(TOKEN);
+  });
+
+  it('runs after a write in flight (serialized)', async () => {
+    const { file } = setup();
+    void file.write(CONFIG);
+    expect(await file.check(CONFIG)).toBe('written');
+  });
+});
+
 describe('temp profile / perf / capture (criterion 4)', () => {
   it('with no path nothing touches the fs and the state says temp-profile', async () => {
     const { file, ops } = setup(null);

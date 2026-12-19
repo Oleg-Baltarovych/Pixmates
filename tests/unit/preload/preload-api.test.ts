@@ -128,6 +128,7 @@ const SAMPLE_ARGS: Record<string, unknown[]> = {
   confirmRepo: [],
   clearRepo: [],
   checkGh: [],
+  checkConnection: [],
   withdrawHandoff: [2],
 };
 
@@ -223,6 +224,7 @@ describe('preload API shape [security]', () => {
     expect(Object.keys(api).sort()).toEqual(['ping', 'settings']);
     const names = Object.keys(recordOf(api.settings, 'settings')).sort();
     expect(names).toEqual([
+      'checkConnection',
       'checkGh',
       'clearKey',
       'clearMemory',

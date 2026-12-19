@@ -14,6 +14,7 @@ import { createTranslator, type MessageKey } from '../../../src/i18n/translator.
 import { COPY_FEEDBACK_MS } from '../../../src/renderer/shared/feedback.ts';
 import { SettingsApp } from '../../../src/renderer/settings/SettingsApp.tsx';
 import { createSettings } from '../../../src/renderer/settings/store.ts';
+import { CLAUDE_CODE_COMMANDS } from '../../../src/shared/claude-code.ts';
 import { devSnippets, TOKEN_MASK } from '../../../src/shared/dev-config.ts';
 import {
   DEV_PICK_CODES,
@@ -36,7 +37,12 @@ type DevView = ResponseOf<'dev:get'>;
 const masked = devSnippets(PORT, TOKEN_MASK);
 const real = devSnippets(PORT, FAKE_TOKEN);
 if (masked.kind !== 'ready' || real.kind !== 'ready') throw new Error('snippets');
-const realText: Record<DevSnippet, string> = { hooks: real.hooks, 'mcp-add': real.mcpAdd };
+const realText: Record<DevSnippet, string> = {
+  hooks: real.hooks,
+  'mcp-add': real.mcpAdd,
+  'plugin-marketplace': CLAUDE_CODE_COMMANDS.marketplace,
+  'plugin-install': CLAUDE_CODE_COMMANDS.install,
+};
 
 const makeDev = (over: Partial<DevView> = {}): DevView => ({
   hooks: false,
@@ -53,6 +59,7 @@ const makeDev = (over: Partial<DevView> = {}): DevView => ({
   snippets: { kind: 'no-token' },
   copyAgain: false,
   handoffs: [],
+  claudeCode: { file: 'off', mcpPort: 'default', last: null, both: false },
   ...over,
 });
 
@@ -159,6 +166,10 @@ function fakeApi(initial: DevView) {
     checkGh: () => {
       calls.push(['checkGh']);
       state.dev = { ...state.dev, gh: 'ok' };
+      return ok(state.dev);
+    },
+    checkConnection: () => {
+      calls.push(['checkConnection']);
       return ok(state.dev);
     },
     withdrawHandoff: (id) => {

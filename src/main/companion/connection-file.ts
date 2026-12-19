@@ -11,6 +11,9 @@
 // - Never on a temp profile or under the perf / capture switches (`connectionFileAllowed`): `path` null = no fs call.
 // - Never throws; a failure is the state `failed` and one log line with the error code only (never the token, the
 //   path or an error message).
+// - `check(expected)` (`dev:check-connection`, M4B-06) re-reads the file (capped, zod-checked, never logged) and compares
+//   it with the live plugin config: port, pid, features, and the token by SHA-256 digest in constant time.
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { mkdir, open, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { CONNECTION_FILE_MAX } from '../../content/dev.ts';
@@ -30,6 +33,11 @@ export interface PluginConfig {
  * writes one; `failed`: the last write did not land (the file may be stale or missing).
  */
 export type ConnectionFileState = 'written' | 'off' | 'temp-profile' | 'failed';
+/**
+ * What `check` finds: the states above, plus `missing` (a write landed but the file is gone now) and `mismatch` (the
+ * file on disk is not this listener's: other port, pid, features or token, or unreadable as `v1`).
+ */
+export type ConnectionCheck = ConnectionFileState | 'missing' | 'mismatch';
 
 /** The few fs calls the writer needs (injected in tests). Each rejects with a Node error carrying `code`. */
 export interface ConnectionFs {
@@ -97,7 +105,16 @@ export interface ConnectionFile {
   /** Removes the file if its `pid` is ours; settles once done. */
   remove(): Promise<void>;
   state(): ConnectionFileState;
+  /**
+   * The file on disk against `expected` (the live plugin config; null = nothing listens → `off`). Runs after any write
+   * or removal in flight; changes nothing on disk.
+   */
+  check(expected: PluginConfig | null): Promise<ConnectionCheck>;
 }
+
+const digest = (text: string): Buffer => createHash('sha256').update(text, 'utf8').digest();
+/** Constant-time token compare (equal-length digests). */
+const sameToken = (a: string, b: string): boolean => timingSafeEqual(digest(a), digest(b));
 
 export function createConnectionFile({
   path,
@@ -155,9 +172,41 @@ export function createConnectionFile({
     state = 'off';
   };
 
+  const check = async (target: string, expected: PluginConfig): Promise<ConnectionCheck> => {
+    let text: string | null;
+    try {
+      text = await fs.read(target, CONNECTION_FILE_MAX);
+    } catch (error) {
+      log(`[companion] connection file not checked (${codeOf(error)})`);
+      return 'failed';
+    }
+    if (text === null) return state === 'failed' ? 'failed' : 'missing';
+    const file = parseConnectionFile(text);
+    // Every field is compared (no early exit before the token digest).
+    const same =
+      file !== null &&
+      [
+        file.pid === pid,
+        file.port === expected.port,
+        file.hooks === expected.hooks,
+        file.mcp === expected.mcp,
+        sameToken(file.token, expected.token),
+      ].every(Boolean);
+    return same ? 'written' : 'mismatch';
+  };
+
   return {
     write: (config) => serial((target) => write(target, config)),
     remove: () => serial(remove),
     state: () => state,
+    check: async (expected) => {
+      if (path === null) return 'temp-profile';
+      if (expected === null) return 'off';
+      let result: ConnectionCheck = 'failed';
+      await serial(async (target) => {
+        result = await check(target, expected);
+      });
+      return result;
+    },
   };
 }

@@ -22,6 +22,7 @@ import { clipboard, dialog } from 'electron';
 import { DEV_PLUGIN_PORT, LOCAL_SERVER, LOCAL_SERVER_CLOSE_MAX_MS } from '../../content/dev.ts';
 import { ciPresenceOf } from '../../core/dev/ci.ts';
 import type { DevSignal, Notice } from '../../core/dev/signals.ts';
+import type { TokenVia } from '../../shared/claude-code.ts';
 import type { WelcomeNotice } from '../../core/types.ts';
 import { CHANNEL } from '../../shared/ipc.ts';
 import { settledWithin } from '../app/lifecycle.ts';
@@ -32,7 +33,7 @@ import type { Db } from '../storage/db.ts';
 import type { SecretsStore } from '../storage/secrets.ts';
 import type { SettingsStore } from '../storage/settings.ts';
 import type { WindowManager } from '../windows/manager.ts';
-import { type ConnectionFile, createConnectionFile, nodeConnectionFs } from './connection-file.ts';
+import { createConnectionFile, nodeConnectionFs } from './connection-file.ts';
 import { createDevEvents } from './dev-events.ts';
 import type { LastAgentEvent } from './dev-status.ts';
 import { createExecRunner } from './exec.ts';
@@ -89,8 +90,6 @@ export interface DevCompanion {
   notice(notice: Notice | WelcomeNotice): void;
   /** The listener's live tokens, stored and plugin (the prompt / clipboard masks, M4-18, ADR 021 §2); main only. */
   liveTokens(): readonly string[];
-  /** The connection file (its state for the settings view, M4B-06). */
-  readonly connectionFile: ConnectionFile;
   /** Quit: everything stopped in order; settles once the listener closed, bounded by `LOCAL_SERVER_CLOSE_MAX_MS`. */
   close(): Promise<void>;
 }
@@ -148,8 +147,8 @@ export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
     },
     wallNow,
   });
-  const onEvent = (signal: DevSignal, from: 'hook' | 'mcp'): void => {
-    events.onEvent(signal, from);
+  const onEvent = (signal: DevSignal, from: 'hook' | 'mcp', via: TokenVia): void => {
+    events.onEvent(signal, from, via);
   };
 
   // stdout, not `log` (stderr): `tools/perf.ts` reads the `PERF_DEV_LOG` marks from the app's stdout.
@@ -201,16 +200,16 @@ export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
     hookRoutes: createHookRoutes(
       createHookSink({
         now: clock,
-        onSignal: (signal) => {
-          onEvent(signal, 'hook');
+        onSignal: (signal, via) => {
+          onEvent(signal, 'hook', via);
         },
       }),
     ),
     mcpRoute: mcpRoute({
       now: clock,
       wallNow,
-      signal: (signal) => {
-        onEvent(signal, 'mcp');
+      signal: (signal, via) => {
+        onEvent(signal, 'mcp', via);
       },
       quotes,
       // The card of a taken handoff (by its row id) and the settings' queue follow the take.
@@ -242,6 +241,8 @@ export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
       });
     },
     lastEventAt: () => events.lastEventAt(),
+    claudeCode: () => events.claudeCode(),
+    connectionFile,
     devChanged: deps.devChanged,
     withdrawn: (handoffId) => {
       chat.handoff({ state: 'withdrawn', handoffId });
@@ -267,7 +268,6 @@ export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
     },
     liveTokens: () =>
       [companion.config()?.token, companion.pluginConfig()?.token].filter((token) => token !== undefined),
-    connectionFile,
     close() {
       closed = true;
       events.close();
