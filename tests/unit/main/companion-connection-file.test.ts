@@ -14,8 +14,9 @@ import {
 } from '../../../src/main/companion/connection-file.ts';
 import { serializeConnectionFile } from '../../../src/shared/claude-code.ts';
 
-const DIR = 'C:\\Users\\u\\AppData\\Roaming\\Pixmates';
-const PATH = `${DIR}\\claude-code.json`;
+// Built with the host's separator: the writer takes `dirname` of the path, and CI runs these tests on Linux.
+const DIR = join('C:', 'Users', 'u', 'AppData', 'Roaming', 'Pixmates');
+const PATH = join(DIR, 'claude-code.json');
 const PID = 4242;
 const TOKEN = 'T'.repeat(43);
 const CONFIG: PluginConfig = { port: 47_311, token: TOKEN, hooks: true, mcp: false };
