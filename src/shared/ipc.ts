@@ -30,6 +30,7 @@ import { CHARACTER_NAME_KEYS } from '../i18n/keys.ts';
 import { LOCALES, type Locale } from '../i18n/locale.ts';
 import { TURN_END_CODES, apiKeySchema, baseUrlSchema, destinationSchema } from './ai-worker.ts';
 import { APP_SCHEME, CHARACTERS_HOST, FX_ATLAS_URL } from './app-scheme.ts';
+import { TOKEN_VIAS } from './claude-code.ts';
 import { TOKEN_MASK } from './dev-config.ts';
 import { CHANNEL } from './ipc-channels.ts';
 import { AI_WORKER_LIMITS, CODE_BLOCKS_MAX, COORD_MAX_DIP, MOTION_LIMITS, SCALE_MAX, capFling } from './limits.ts';
@@ -633,8 +634,19 @@ export const DEV_CONFIRM_CODES = ['no-pending', 'superseded'] as const;
 export const DEV_COPY_CODES = ['not-listening'] as const;
 /** «Rotate token» refusals (`companion/lifecycle.ts` `RotateResult`, type test). */
 export const DEV_ROTATE_CODES = ['no-secrets', 'locked', 'write-failed'] as const;
-/** The two snippets the page shows and «Copy» writes. */
-export const DEV_SNIPPETS = ['hooks', 'mcp-add'] as const;
+/**
+ * What «Copy» writes: the two manual configs (masked on the page; main writes the real text) and the two plugin commands
+ * (constants of `shared/claude-code.ts`, no token in them; M4b).
+ */
+export const DEV_SNIPPETS = ['hooks', 'mcp-add', 'plugin-marketplace', 'plugin-install'] as const;
+/**
+ * The Claude Code connection file as the settings show it (`connection-file.ts` `ConnectionCheck`, type test):
+ * `written` / `off` / `temp-profile` / `failed` from the writer, `missing` / `mismatch` only after
+ * `dev:check-connection` re-read it.
+ */
+export const CLAUDE_CODE_FILE_STATES = ['written', 'off', 'temp-profile', 'failed', 'missing', 'mismatch'] as const;
+/** Whether the listener is on the port the plugin's `.mcp.json` names (`DEV_PLUGIN_PORT`). */
+export const CLAUDE_CODE_MCP_PORTS = ['default', 'other'] as const;
 
 const port = z.int().min(1).max(0xffff);
 /** A base64url character (the dev token's alphabet). */
@@ -747,7 +759,10 @@ const devRepo = z
  * listener; `token` = whether a token can be made or read (enabling is pointless without it); `repo.branch` = the last
  * probe's branch (absent: not probed, detached or CI off); `issue` = what the watcher or the probe ran into;
  * `lastEventAt` = the last hook / MCP event (wall ms); `snippets` masked (`no-token` while nothing listens);
- * `copyAgain` = the token was replaced or the port changed since the configs were copied; `handoffs` = the ready queue.
+ * `copyAgain` = the token was replaced or the port changed since the configs were copied; `handoffs` = the ready queue;
+ * `claudeCode` (M4b) = the plugin connection: the file's state, whether the listener is on the plugin port, the last
+ * event's credential (`via`) and `both` (plugin and manual config both sent within `DEV_VIA_BOTH_WINDOW_MS`). Codes only;
+ * the page translates.
  */
 const devView = z
   .object({
@@ -779,6 +794,17 @@ const devView = z
     handoffs: z
       .array(z.object({ id: rowId, title: handoffTitle, createdAt: stamp, tainted: z.boolean() }).strict())
       .max(HANDOFF_QUEUE_MAX),
+    claudeCode: z
+      .object({
+        file: z.enum(CLAUDE_CODE_FILE_STATES),
+        mcpPort: z.enum(CLAUDE_CODE_MCP_PORTS),
+        last: z
+          .object({ at: stamp, via: z.enum(TOKEN_VIAS) })
+          .strict()
+          .nullable(),
+        both: z.boolean(),
+      })
+      .strict(),
   })
   .strict();
 
@@ -1144,7 +1170,10 @@ export const IPC = {
   [CHANNEL.devGet]: { kind: 'invoke', request: empty, response: devView, windows: ['settings'] },
   /** Writes the features, then starts / stops the listener and the CI watcher to match; answers the new view. */
   [CHANNEL.devSet]: { kind: 'invoke', request: devSet, response: devView, windows: ['settings'] },
-  /** Main writes the real snippet (token included) to the clipboard; nothing of it comes back. */
+  /**
+   * Main writes the real snippet (token included) or a plugin command to the clipboard; nothing of it comes back. The
+   * plugin commands copy whether or not anything listens.
+   */
   [CHANNEL.devCopy]: {
     kind: 'invoke',
     request: z.object({ snippet: z.enum(DEV_SNIPPETS) }).strict(),
@@ -1193,6 +1222,11 @@ export const IPC = {
   [CHANNEL.devClearRepo]: { kind: 'invoke', request: empty, response: devView, windows: ['settings'] },
   /** `gh auth status` now (the page's «Check again»). */
   [CHANNEL.devCheckGh]: { kind: 'invoke', request: empty, response: devView, windows: ['settings'] },
+  /**
+   * «Перевірити з'єднання» (M4b): main re-reads the connection file and compares it with the live plugin config (port,
+   * pid, features, token digest); the view's `claudeCode.file` says what it found. Nothing of the file comes back.
+   */
+  [CHANNEL.devCheckConnection]: { kind: 'invoke', request: empty, response: devView, windows: ['settings'] },
   /** main → settings: the section changed (listener, watcher, last event, queue); coalesced, only on a change. */
   [CHANNEL.devStatus]: { kind: 'event', payload: devView, windows: ['settings'] },
   /** Withdraws a ready handoff before Claude Code takes it. */
@@ -1345,6 +1379,7 @@ export interface SettingsApi {
   confirmRepo(): Invoke<'dev:confirm-repo'>;
   clearRepo(): Invoke<'dev:clear-repo'>;
   checkGh(): Invoke<'dev:check-gh'>;
+  checkConnection(): Invoke<'dev:check-connection'>;
   withdrawHandoff(id: number): Invoke<'handoff:withdraw'>;
   onDevStatus(listener: (payload: PayloadOf<'dev:status'>) => void): () => void;
 }

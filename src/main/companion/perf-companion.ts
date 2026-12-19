@@ -139,7 +139,8 @@ export function startPerfDevCompanion({
   };
   const started = startLocalServer({
     port: 0,
-    token: () => token,
+    // One per-run token; the via it reports is status only and nothing here reads it.
+    tokens: () => [{ token, via: 'manual' }],
     routes: () => routes,
     limits: LOCAL_SERVER,
     now,

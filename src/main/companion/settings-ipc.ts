@@ -13,16 +13,25 @@
 // - `dev:status` (main → settings): the same view, pushed by `changed()` only while the settings window exists, only
 //   when it differs from the last view the page got, at most once per `DEV_STATUS_PUSH_GAP_MS` (a burst of hook events
 //   arms one trailing timer; nothing runs while nothing changes).
+// - Claude Code (plan M4b Design (c)): `claudeCode` = the connection file's writer state, whether the listener is on
+//   `DEV_PLUGIN_PORT`, and the last event's `via` / `both`. `dev:check-connection` re-reads the file against the
+//   published plugin config (`connection-file.ts` `check`); its finding (`missing` / `mismatch` / …) shows until the
+//   published config or the writer state moves, then the writer state shows again. `dev:copy` also writes the two
+//   plugin commands (constants, no token; whether or not anything listens).
 // Rate gates: `dev:get` `IPC_READ_RATE` (its git probe reused for `DEV_PROBE_CACHE_MS`); writes (set, copy, rotate, new port, confirm, clear, withdraw)
-// `SETTINGS_WRITE_RATE`; `dev:pick-repo` / `dev:check-gh` (they run git / gh) `DEV_PROBE_RATE`.
+// `SETTINGS_WRITE_RATE`; `dev:pick-repo` / `dev:check-gh` (they run git / gh) one `DEV_PROBE_RATE` budget;
+// `dev:check-connection` (a file read) its own `DEV_PROBE_RATE` budget.
 import { IPC_READ_RATE, SETTINGS_WRITE_RATE } from '../../content/ai.ts';
-import { DEV_PROBE_CACHE_MS, DEV_PROBE_RATE, DEV_STATUS_PUSH_GAP_MS } from '../../content/dev.ts';
+import { DEV_PLUGIN_PORT, DEV_PROBE_CACHE_MS, DEV_PROBE_RATE, DEV_STATUS_PUSH_GAP_MS } from '../../content/dev.ts';
+import { CLAUDE_CODE_COMMANDS } from '../../shared/claude-code.ts';
 import { devSnippets, TOKEN_MASK } from '../../shared/dev-config.ts';
-import { CHANNEL, type DevSnippet, type DevView, type ResponseOf } from '../../shared/ipc.ts';
+import { CHANNEL, type DevView, type ResponseOf } from '../../shared/ipc.ts';
 import { rateOf, type IpcRouter } from '../ipc/handle.ts';
 import type { HandoffStore } from '../storage/db.ts';
 import type { SecretsStore } from '../storage/secrets.ts';
 import type { SettingsStore } from '../storage/settings.ts';
+import type { ConnectionCheck, ConnectionFile, ConnectionFileState, PluginConfig } from './connection-file.ts';
+import type { ViaStatus } from './dev-events.ts';
 import type { GitCi, GitProbe } from './git-ci.ts';
 import type { CompanionServer } from './lifecycle.ts';
 import { clearStoredRepo } from './repo-pick.ts';
@@ -38,7 +47,12 @@ export interface DevSettingsDeps {
   readonly settings: Pick<SettingsStore, 'get' | 'set'>;
   /** Only whether a token can be made: never the token. */
   readonly secrets: Pick<SecretsStore, 'devTokenState'>;
-  readonly companion: Pick<CompanionServer, 'status' | 'sync' | 'newPort' | 'rotateToken' | 'config' | 'configEpoch'>;
+  readonly companion: Pick<
+    CompanionServer,
+    'status' | 'sync' | 'newPort' | 'rotateToken' | 'config' | 'configEpoch' | 'pluginConfig'
+  >;
+  /** The Claude Code connection file: its writer state and the re-read check. */
+  readonly connectionFile: Pick<ConnectionFile, 'state' | 'check'>;
   /** The watcher; undefined when its runner could not be built (the feature stays off). */
   readonly gitCi: () => DevGitCi | undefined;
   readonly handoffs: Pick<HandoffStore, 'listForSettings' | 'withdraw'>;
@@ -48,6 +62,8 @@ export interface DevSettingsDeps {
   readonly writeClipboard: (text: string) => void;
   /** The last hook / MCP event, wall ms; null when none came since launch. */
   readonly lastEventAt: () => number | null;
+  /** The last event's credential and «both» (`dev-events.ts`). */
+  readonly claudeCode: () => ViaStatus;
   /** The dev features changed: the chat's state (the disclosure's dev line). */
   readonly devChanged: () => void;
   /** A ready handoff was withdrawn: the chat's card (`chat:handoff withdrawn`). */
@@ -74,8 +90,20 @@ export interface DevSettings {
 export function createDevSettings(deps: DevSettingsDeps): DevSettings {
   const { settings, companion, handoffs } = deps;
   const schedule = deps.schedule ?? timerSchedule;
-  /** The config epoch each snippet was last copied at (0 = the launch's config, never copied). */
-  const copiedAt: Record<DevSnippet, number> = { hooks: 0, 'mcp-add': 0 };
+  /** The config epoch each manual snippet was last copied at (0 = the launch's config, never copied). */
+  const copiedAt: Record<'hooks' | 'mcp-add', number> = { hooks: 0, 'mcp-add': 0 };
+  /** The last `dev:check-connection` finding, valid while the published config and the writer state it saw hold. */
+  let checked: {
+    readonly file: ConnectionCheck;
+    readonly config: PluginConfig | null;
+    readonly state: ConnectionFileState;
+  } | null = null;
+  const fileView = (): ConnectionCheck => {
+    const state = deps.connectionFile.state();
+    if (checked !== null && checked.config === companion.pluginConfig() && checked.state === state) return checked.file;
+    checked = null;
+    return state;
+  };
   /** The last probe of the stored repo (`dev:get` while CI is on): its branch, or its issue. */
   let lastProbe: { readonly path: string; readonly at: number; readonly probe: GitProbe } | null = null;
   /** The probe running now: concurrent `dev:get` calls wait for it instead of starting their own (M4-24). */
@@ -120,6 +148,11 @@ export function createDevSettings(deps: DevSettingsDeps): DevSettings {
         .listForSettings(deps.now())
         .filter((item) => item.status === 'ready')
         .map(({ id, title, createdAt, tainted }) => ({ id, title, createdAt, tainted })),
+      claudeCode: {
+        file: fileView(),
+        mcpPort: status.kind === 'listening' && status.port !== DEV_PLUGIN_PORT ? 'other' : 'default',
+        ...deps.claudeCode(),
+      },
     };
   };
 
@@ -195,6 +228,7 @@ export function createDevSettings(deps: DevSettingsDeps): DevSettings {
     const reads = { rate: rateOf(IPC_READ_RATE, deps.clock) };
     const writes = { rate: rateOf(SETTINGS_WRITE_RATE, deps.clock) };
     const probes = { rate: rateOf(DEV_PROBE_RATE, deps.clock) };
+    const fileChecks = { rate: rateOf(DEV_PROBE_RATE, deps.clock) };
 
     ipc.handle(
       CHANNEL.devGet,
@@ -228,6 +262,12 @@ export function createDevSettings(deps: DevSettingsDeps): DevSettings {
     ipc.handle(
       CHANNEL.devCopy,
       ({ snippet }): ResponseOf<'dev:copy'> => {
+        if (snippet === 'plugin-marketplace' || snippet === 'plugin-install') {
+          deps.writeClipboard(
+            snippet === 'plugin-marketplace' ? CLAUDE_CODE_COMMANDS.marketplace : CLAUDE_CODE_COMMANDS.install,
+          );
+          return { ok: true };
+        }
         const config = companion.config();
         if (config === null) return { ok: false, code: 'not-listening' };
         const real = devSnippets(config.port, config.token);
@@ -303,6 +343,17 @@ export function createDevSettings(deps: DevSettingsDeps): DevSettings {
         return answer();
       },
       probes,
+    );
+    ipc.handle(
+      CHANNEL.devCheckConnection,
+      async () => {
+        // A config published while the check ran no longer matches `checked.config`: the writer state shows instead.
+        const config = companion.pluginConfig();
+        const file = await deps.connectionFile.check(config);
+        checked = { file, config, state: deps.connectionFile.state() };
+        return answer();
+      },
+      fileChecks,
     );
     ipc.handle(
       CHANNEL.handoffWithdraw,

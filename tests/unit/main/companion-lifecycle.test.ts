@@ -6,10 +6,12 @@ import { createServer, type Server } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { LOCAL_SERVER, LOCAL_SERVER_CLOSE_MAX_MS } from '../../../src/content/dev.ts';
 import { createHookRoutes } from '../../../src/main/companion/hooks-route.ts';
+import type { PluginConfig } from '../../../src/main/companion/connection-file.ts';
 import { type CompanionServer, createCompanionServer } from '../../../src/main/companion/lifecycle.ts';
 import { mcpRoute } from '../../../src/main/companion/mcp-route.ts';
 import type { DevTokenResult } from '../../../src/main/storage/secrets.ts';
 import { DEFAULT_SETTINGS, type Settings } from '../../../src/main/storage/settings.ts';
+import { PLUGIN_TOKEN_PATTERN, type TokenVia } from '../../../src/shared/claude-code.ts';
 import { goodHeaders, mcpDeps, type Outcome, raw, settlesWithin, TEST_TOKEN } from './companion-client.ts';
 
 const OTHER_TOKEN = 'b'.repeat(43);
@@ -21,6 +23,10 @@ let rotation: DevTokenResult;
 let logs: string[];
 let companion: CompanionServer;
 let squatters: Server[];
+/** Every config the lifecycle published for the connection file (`onConfig`), in order. */
+let configs: (PluginConfig | null)[];
+/** The via of each served hook call. */
+let vias: TokenVia[];
 
 const fakeSettings = {
   get: () => settings,
@@ -52,16 +58,27 @@ beforeEach(() => {
   rotation = { ok: true, token: OTHER_TOKEN, replaced: false };
   logs = [];
   squatters = [];
-  companion = createCompanionServer({
+  configs = [];
+  vias = [];
+  companion = makeCompanion();
+});
+
+/** The lifecycle under test; `preferredPort` 0 = no preferred port (the M4 tests: any free port). */
+function makeCompanion(preferredPort = 0): CompanionServer {
+  return createCompanionServer({
     settings: fakeSettings,
     secrets: fakeSecrets,
-    hookRoutes: createHookRoutes(() => undefined),
+    hookRoutes: createHookRoutes((_fields, via) => vias.push(via)),
     mcpRoute: mcpRoute(mcpDeps()),
     limits: LOCAL_SERVER,
+    preferredPort,
+    onConfig: (config) => {
+      configs.push(config);
+    },
     now: () => 0,
     log: (line) => logs.push(line),
   });
-});
+}
 
 afterEach(async () => {
   await companion.close();
@@ -305,6 +322,8 @@ describe('companion lifecycle', () => {
           },
         },
         limits: LOCAL_SERVER,
+        preferredPort: 0,
+        onConfig: () => undefined,
         now: () => 0,
         log: (line) => logs.push(line),
       });
@@ -337,5 +356,241 @@ describe('companion lifecycle', () => {
     expect(companion.status()).toEqual({ kind: 'off' });
     expect(await hook(port)).toEqual({ closed: true });
     expect(await companion.sync()).toEqual({ kind: 'off' });
+  });
+});
+
+/** A port that was free a moment ago (bound and released): the preferred port in a test, never 47311. */
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen({ host: '127.0.0.1', port: 0 }, resolve));
+  const address = server.address();
+  if (address === null || typeof address === 'string') throw new Error('no address');
+  await new Promise((resolve) => server.close(resolve));
+  return address.port;
+}
+
+/** The last published config, which must be a live one. */
+const lastConfig = (): PluginConfig => {
+  const config = configs.at(-1);
+  if (config === undefined || config === null) throw new Error(`no live config: ${String(config)}`);
+  return config;
+};
+
+describe('plugin token (ADR 021 §2, criterion 3 / 4)', () => {
+  it('a per-start plugin token (43 base64url) is accepted beside the stored token, each with its via', async () => {
+    enable({ hooks: true });
+    const port = portOf(await companion.sync());
+    const { token } = lastConfig();
+    expect(token).toMatch(PLUGIN_TOKEN_PATTERN);
+    expect(token).not.toBe(TEST_TOKEN);
+    expect(await hook(port, token)).toEqual({ status: 204, body: '' });
+    expect(await hook(port, TEST_TOKEN)).toEqual({ status: 204, body: '' });
+    expect(await hook(port, 'z'.repeat(43))).toEqual({ status: 401, body: '' });
+    expect(vias).toEqual(['plugin', 'manual']);
+  });
+
+  it('each listener start mints a new plugin token; the old one is refused', async () => {
+    enable({ hooks: true });
+    const port = portOf(await companion.sync());
+    const first = lastConfig().token;
+    enable({ hooks: false });
+    await companion.sync();
+    enable({ hooks: true });
+    expect(portOf(await companion.sync())).toBe(port);
+    const second = lastConfig().token;
+    expect(second).not.toBe(first);
+    expect(await hook(port, first)).toEqual({ status: 401, body: '' });
+    expect(await hook(port, second)).toEqual({ status: 204, body: '' });
+  });
+
+  it('rotateToken rotates both tokens from the next request and republishes the config', async () => {
+    enable({ hooks: true });
+    const port = portOf(await companion.sync());
+    const before = lastConfig().token;
+    expect(await companion.rotateToken()).toEqual({ ok: true });
+    const after = lastConfig();
+    expect(after).toEqual({ port, token: after.token, hooks: true, mcp: false });
+    expect(after.token).toMatch(PLUGIN_TOKEN_PATTERN);
+    expect(after.token).not.toBe(before);
+    expect(await hook(port, before)).toEqual({ status: 401, body: '' });
+    expect(await hook(port, TEST_TOKEN)).toEqual({ status: 401, body: '' });
+    expect(await hook(port, after.token)).toEqual({ status: 204, body: '' });
+    expect(await hook(port, OTHER_TOKEN)).toEqual({ status: 204, body: '' });
+  });
+
+  it('a failed stored rotation changes neither token and publishes nothing', async () => {
+    enable({ hooks: true });
+    const port = portOf(await companion.sync());
+    const published = configs.length;
+    const { token } = lastConfig();
+    rotation = { ok: false, code: 'write-failed' };
+    expect(await companion.rotateToken()).toEqual({ ok: false, code: 'write-failed' });
+    expect(configs).toHaveLength(published);
+    expect(await hook(port, token)).toEqual({ status: 204, body: '' });
+  });
+
+  it('the plugin token and config never reach a log line', async () => {
+    enable({ hooks: true, mcp: true });
+    await companion.sync();
+    await companion.rotateToken();
+    await companion.newPort();
+    for (const config of configs) if (config !== null) expect(logs.join(' ')).not.toContain(config.token);
+  });
+
+  it('pluginConfig (main-only: the masks) is the last published config, null when not listening', async () => {
+    expect(companion.pluginConfig()).toBeNull();
+    enable({ mcp: true });
+    await companion.sync();
+    expect(companion.pluginConfig()).toEqual(lastConfig());
+    enable({ mcp: false });
+    await companion.sync();
+    expect(companion.pluginConfig()).toBeNull();
+  });
+});
+
+describe('onConfig → the connection file (criterion 4)', () => {
+  it('publishes on start, a route toggle, a rotation and a new port; null when both features go off', async () => {
+    enable({ hooks: true });
+    const port = portOf(await companion.sync());
+    expect(configs).toEqual([{ port, token: lastConfig().token, hooks: true, mcp: false }]);
+    enable({ mcp: true });
+    await companion.sync();
+    expect(configs.at(-1)).toEqual({ port, token: configs[0]?.token, hooks: true, mcp: true });
+    await companion.rotateToken();
+    expect(lastConfig().token).not.toBe(configs[0]?.token);
+    const moved = portOf(await companion.newPort());
+    expect(lastConfig()).toMatchObject({ port: moved, hooks: true, mcp: true });
+    enable({ hooks: false, mcp: false });
+    await companion.sync();
+    expect(configs.at(-1)).toBeNull();
+  });
+
+  it('a sync that changes nothing publishes nothing', async () => {
+    enable({ hooks: true });
+    await companion.sync();
+    await companion.sync();
+    expect(configs).toHaveLength(1);
+  });
+
+  it('newPort publishes null for the stopped listener before the new config', async () => {
+    enable({ hooks: true });
+    await companion.sync();
+    configs = [];
+    await companion.newPort();
+    expect(configs[0]).toBeNull();
+    expect(configs).toHaveLength(2);
+    expect(configs[1]).not.toBeNull();
+  });
+
+  it('port-busy and no-secrets publish no live config', async () => {
+    const held = await squat('127.0.0.1');
+    enable({ hooks: true, port: held });
+    expect(await companion.sync()).toEqual({ kind: 'port-busy' });
+    tokenRead = { ok: false, code: 'locked' };
+    enable({ port: null });
+    expect(await companion.sync()).toEqual({ kind: 'no-secrets' });
+    expect(configs.filter((config) => config !== null)).toEqual([]);
+  });
+
+  it('no-secrets after a live listener (failed new-port rotation) → null', async () => {
+    enable({ hooks: true });
+    await companion.sync();
+    rotation = { ok: false, code: 'locked' };
+    expect(await companion.newPort()).toEqual({ kind: 'no-secrets' });
+    expect(configs.at(-1)).toBeNull();
+  });
+
+  it('close (quit) publishes null after the listener is closed, and the close waits for onConfig', async () => {
+    let release = (): void => undefined;
+    const removed: string[] = [];
+    const slow = createCompanionServer({
+      settings: fakeSettings,
+      secrets: fakeSecrets,
+      hookRoutes: createHookRoutes(() => undefined),
+      mcpRoute: mcpRoute(mcpDeps()),
+      limits: LOCAL_SERVER,
+      preferredPort: 0,
+      onConfig: (config) =>
+        config === null
+          ? new Promise<void>((resolve) => {
+              release = () => {
+                removed.push('removed');
+                resolve();
+              };
+            })
+          : undefined,
+      now: () => 0,
+      log: (line) => logs.push(line),
+    });
+    enable({ hooks: true });
+    const port = portOf(await slow.sync());
+    let closed = false;
+    const closing = slow.close().then(() => {
+      closed = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The listener is already closed when the file is removed.
+    expect(await hook(port)).toEqual({ closed: true });
+    expect(closed).toBe(false);
+    release();
+    await closing;
+    expect(removed).toEqual(['removed']);
+  });
+});
+
+describe('port preference (ADR 021 §3, criterion 5)', () => {
+  it('first enable binds the preferred port when it is free and stores it', async () => {
+    const preferred = await freePort();
+    const pc = makeCompanion(preferred);
+    try {
+      enable({ hooks: true });
+      expect(await pc.sync()).toEqual({ kind: 'listening', port: preferred });
+      expect(settings.dev.port).toBe(preferred);
+    } finally {
+      await pc.close();
+    }
+  });
+
+  it('first enable falls back to any free port when the preferred one is held', async () => {
+    const preferred = await squat('127.0.0.1');
+    const pc = makeCompanion(preferred);
+    try {
+      enable({ hooks: true });
+      const port = portOf(await pc.sync());
+      expect(port).not.toBe(preferred);
+      expect(settings.dev.port).toBe(port);
+      expect(logs).toEqual([]);
+    } finally {
+      await pc.close();
+    }
+  });
+
+  it('newPort prefers the preferred port once it is free', async () => {
+    const preferred = await squat('127.0.0.1');
+    const pc = makeCompanion(preferred);
+    try {
+      enable({ hooks: true });
+      const fallback = portOf(await pc.sync());
+      await new Promise((resolve) => squatters[0]?.close(resolve));
+      squatters = [];
+      expect(await pc.newPort()).toEqual({ kind: 'listening', port: preferred });
+      expect(settings.dev.port).toBe(preferred);
+      expect(preferred).not.toBe(fallback);
+    } finally {
+      await pc.close();
+    }
+  });
+
+  it('a stored non-default port is kept even when the preferred port is free', async () => {
+    const preferred = await freePort();
+    const stored = await freePort();
+    const pc = makeCompanion(preferred);
+    try {
+      enable({ hooks: true, port: stored });
+      expect(await pc.sync()).toEqual({ kind: 'listening', port: stored });
+      expect(settings.dev.port).toBe(stored);
+    } finally {
+      await pc.close();
+    }
   });
 });

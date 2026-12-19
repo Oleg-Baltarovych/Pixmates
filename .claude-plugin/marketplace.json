@@ -1,0 +1,15 @@
+{
+  "name": "pixmates",
+  "owner": { "name": "Oleg Baltarovych", "url": "https://github.com/Oleg-Baltarovych" },
+  "metadata": {
+    "description": "Pixmates: Windows desktop companions that react to your Claude Code sessions."
+  },
+  "plugins": [
+    {
+      "name": "pixmates",
+      "source": "./plugins/pixmates",
+      "description": "Connects Claude Code to the Pixmates Dev companion: hook events and the Pixmates MCP server, no config to paste.",
+      "category": "productivity"
+    }
+  ]
+}
