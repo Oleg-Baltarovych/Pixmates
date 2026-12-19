@@ -10,16 +10,21 @@
 // section by keyboard (Shift+Tab from the page title to the nav's last item, Space, End) and, for the repo shots, focuses
 // «Choose repository» by its selector (`[data-pick-repo]`, through the DevTools protocol's DOM domain: no script runs in
 // the page, M4-24) and presses it with Space. Then the app quits.
+// M4B-08: `dev-cc-*` shots set the Claude Code status behind the real handlers (connection file state, last event's
+// via, both) in a taller window, so the whole section (its «Connect to Claude Code» row first) is in the picture.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { app, nativeTheme, type BrowserWindow } from 'electron';
 import { MEMORY_FACTS } from '../../content/ai.ts';
+import { DEV_PLUGIN_PORT } from '../../content/dev.ts';
 import { localDay } from '../../core/clock.ts';
 import { destinationOf } from '../../shared/ai-worker.ts';
 import { registerAiSettingsIpc, type AiSettingsDeps } from '../ai-host/settings-ipc.ts';
 import { gitBranchOf } from '../companion/exec.ts';
 import type { GhState, WatchIssue } from '../companion/git-ci.ts';
 import type { RepoPick } from '../companion/repo-pick.ts';
+import type { ConnectionFileState } from '../companion/connection-file.ts';
+import type { TokenVia } from '../../shared/claude-code.ts';
 import type { CompanionStatus } from '../companion/lifecycle.ts';
 import { createDevSettings, type DevSettingsDeps } from '../companion/settings-ipc.ts';
 import { tzOffsetMin } from '../app/time.ts';
@@ -40,6 +45,8 @@ const FULL_HEIGHT = 2300;
 const FIRST_SCREEN_HEIGHT = 720;
 /** The «Dev companion» shots: the page scrolled to its end shows the whole section. */
 const DEV_HEIGHT = 1600;
+/** The `dev-cc-*` shots: the section with the «Connect to Claude Code» row and the server row, end to end. */
+const DEV_CC_HEIGHT = 2100;
 /** «Choose repository» (DevSection's `data-pick-repo`). */
 const PICK_SELECTOR = 'button[data-pick-repo]';
 
@@ -90,6 +97,12 @@ interface DevScenario {
   readonly handoffs?: number;
   /** What the folder dialog + resolve answers; set = the shot presses «Choose repository». */
   readonly pick?: RepoPick;
+  /** M4B-08: the Claude Code status; set = the shot uses `DEV_CC_HEIGHT` (the plugin row makes the section taller). */
+  readonly claudeCode?: {
+    readonly file?: ConnectionFileState;
+    readonly last?: { readonly agoMs: number; readonly via: TokenVia };
+    readonly both?: boolean;
+  };
 }
 
 interface Scenario {
@@ -119,6 +132,21 @@ const FACT_TEXTS = [
   'Готується до релізу Pixmates у грудні.',
   'П’є зелений чай без цукру.',
 ] as const;
+
+/** A `dev-cc-*` shot: its name, the Claude Code status, the port the fake listener is on. */
+type CcShot = readonly [string, NonNullable<DevScenario['claudeCode']>, number];
+
+/** The plugin's port (`DEV_PLUGIN_PORT`): the cc shots listen there unless they show «another port». */
+const CC_PORT = DEV_PLUGIN_PORT;
+
+const CC_SHOTS: readonly CcShot[] = [
+  ['none', {}, CC_PORT],
+  ['plugin', { last: { agoMs: 2 * 60_000, via: 'plugin' } }, CC_PORT],
+  ['manual', { last: { agoMs: 5 * 60_000, via: 'manual' } }, CC_PORT],
+  ['both', { last: { agoMs: 60_000, via: 'manual' }, both: true }, CC_PORT],
+  ['other-port', { last: { agoMs: 3 * 60_000, via: 'plugin' } }, 47_321],
+  ['failed', { file: 'failed' }, CC_PORT],
+];
 
 const SCENARIOS: readonly Scenario[] = [
   // «General» (language switch LS-07): the language row with the checked option focused.
@@ -200,6 +228,18 @@ const SCENARIOS: readonly Scenario[] = [
       lastEventAgoMs: 30 * 60_000,
     },
   },
+  // M4B-08: «Connect to Claude Code» (plan M4b criterion 7).
+  ...CC_SHOTS.map(([name, claudeCode, port]): Scenario => ({
+    name: `dev-cc-${name}`,
+    ai: {},
+    dev: {
+      features: { hooks: true, mcp: true },
+      server: { kind: 'listening', port },
+      gh: 'ok',
+      ...(claudeCode.last === undefined ? {} : { lastEventAgoMs: claudeCode.last.agoMs }),
+      claudeCode,
+    },
+  })),
 ];
 
 const HANDOFF_TITLES = [
@@ -237,8 +277,17 @@ function devDepsFor(dev: DevScenario = {}): DevSettingsDeps {
       configEpoch: () => (dev.copyAgain === true ? 1 : 0),
       pluginConfig: () => null,
     },
-    connectionFile: { state: () => 'off', check: () => Promise.resolve('off') },
-    claudeCode: () => ({ last: null, both: false }),
+    connectionFile: {
+      state: () => dev.claudeCode?.file ?? 'written',
+      check: () => Promise.resolve(dev.claudeCode?.file ?? 'written'),
+    },
+    claudeCode: () => {
+      const last = dev.claudeCode?.last;
+      return {
+        last: last === undefined ? null : { at: now - last.agoMs, via: last.via },
+        both: dev.claudeCode?.both === true,
+      };
+    },
     gitCi: () => ({
       sync: () => undefined,
       status: () => ({
@@ -485,7 +534,7 @@ export function captureSettingsForDev(deps: SettingsCaptureDeps, dir: string): v
           current = depsFor(scenario);
           currentDev = devDepsFor(scenario.dev);
           if (scenario.dev !== undefined) {
-            const win = await openShown(DEV_HEIGHT, scale);
+            const win = await openShown(scenario.dev.claudeCode === undefined ? DEV_HEIGHT : DEV_CC_HEIGHT, scale);
             try {
               win.focus();
               // The page title has focus; Shift+Tab = the nav's last item («Dev companion»), Space focuses the section.
