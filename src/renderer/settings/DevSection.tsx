@@ -243,12 +243,19 @@ function Snippet({
     };
   }, [result]);
   const hooks = snippet === 'hooks';
+  // A plugin command is one line to paste: it scrolls sideways instead of wrapping inside a name (M4B-08 review).
+  const command = snippet === 'plugin-marketplace' || snippet === 'plugin-install';
   return (
     <div className={styles.snippet}>
       <p id={labelId} className={styles.snippetLabel}>
         {t(SNIPPET_LABELS[snippet])}
       </p>
-      <pre className={cx(styles.code, hooks && styles.codeTall)} role="region" tabIndex={0} aria-labelledby={labelId}>
+      <pre
+        className={cx(styles.code, hooks && styles.codeTall, command && styles.codeCommand)}
+        role="region"
+        tabIndex={0}
+        aria-labelledby={labelId}
+      >
         {text}
       </pre>
       <div className={cx(styles.actions, styles.copyLine)}>
@@ -300,6 +307,7 @@ function ClaudeCodeRow({
   readonly confirm: (request: ConfirmRequest) => void;
 }) {
   const [busy, run] = useBusy();
+  const [moving, setMoving] = useState(false);
   const [note, setNote] = useState<Note>();
   const titleRef = useRef<HTMLHeadingElement>(null);
   const { claudeCode: cc, server } = view;
@@ -328,14 +336,20 @@ function ClaudeCodeRow({
     });
   };
   const usePort = (): void => {
+    if (moving) return;
     confirm({
       title: 'settings.dev.cc.usePort.confirm.title',
       body: 'settings.dev.cc.usePort.confirm.body',
       bodyValues: { default: DEV_PLUGIN_PORT },
       confirm: 'settings.dev.cc.usePort.confirm.confirm',
       onConfirm: async () => {
-        const outcome = await settings.actions.newPort();
-        setNote(outcome === 'ok' ? { key: 'settings.dev.cc.usePort.done', tone: 'ok' } : failureNote(outcome));
+        setMoving(true);
+        try {
+          const outcome = await settings.actions.newPort();
+          setNote(outcome === 'ok' ? { key: 'settings.dev.cc.usePort.done', tone: 'ok' } : failureNote(outcome));
+        } finally {
+          setMoving(false);
+        }
       },
       // The button goes away once the plugin port listens: the row's title takes focus.
       fallbackFocus: () => titleRef.current,
@@ -358,7 +372,7 @@ function ClaudeCodeRow({
             {t('settings.dev.cc.port.other', { port: otherPort, default: DEV_PLUGIN_PORT })}
           </p>
           <div className={styles.actions}>
-            <button type="button" className={styles.button} onClick={usePort}>
+            <button type="button" className={styles.button} aria-disabled={moving} onClick={usePort}>
               {t('settings.dev.cc.usePort', { default: DEV_PLUGIN_PORT })}
             </button>
           </div>

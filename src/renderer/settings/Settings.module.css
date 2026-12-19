@@ -790,6 +790,14 @@
   max-height: calc(11.5 * 1.5em + 2 * var(--sp-3));
 }
 
+/* A plugin command (M4B-08 review): one line, never broken inside a name; the box scrolls sideways (it is focusable,
+   so the keyboard scrolls it too). */
+.codeCommand {
+  white-space: pre;
+  overflow-x: auto;
+  overflow-wrap: normal;
+}
+
 .code:focus-visible {
   outline: 3px solid var(--focus-on-code);
   outline-offset: 3px;

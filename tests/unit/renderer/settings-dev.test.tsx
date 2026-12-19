@@ -524,6 +524,26 @@ describe('settings dev: Claude Code (M4b)', () => {
     expect(h.named('newPort')).toHaveLength(1);
   });
 
+  it('«Use port» is busy while the move runs: a second press opens nothing', async () => {
+    const h = await setup(cc({ mcpPort: 'other' }));
+    let finish: (value: IpcResult<DevView>) => void = () => undefined;
+    h.api.newPort = () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      });
+    const use = row().getByRole('button', { name: t('settings.dev.cc.usePort', { default: DEV_PLUGIN_PORT }) });
+    await h.user.click(use);
+    await h.user.click(screen.getByRole('button', { name: t('settings.dev.cc.usePort.confirm.confirm') }));
+    expect(use.getAttribute('aria-disabled')).toBe('true');
+    await h.user.click(use);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await act(async () => {
+      finish({ ok: true, data: cc({ mcpPort: 'other' }) });
+      await Promise.resolve();
+    });
+    expect(use.getAttribute('aria-disabled')).toBe('false');
+  });
+
   it('«Check connection» asks main; in place → a ✓ note, a problem → the file line', async () => {
     const h = await setup(cc({}));
     await h.user.click(row().getByRole('button', { name: t('settings.dev.cc.check') }));
