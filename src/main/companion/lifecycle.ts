@@ -9,7 +9,9 @@
 //   the listener never starts: `no-secrets`) and a plugin token minted at each listener start (memory only, ADR 021
 //   §2). The listener accepts both (`via` manual / plugin). «Rotate token» rotates both.
 // - `onConfig`: the plugin config (port, plugin token, features) after every change, null when nothing listens; it
-//   drives the connection file (`connection-file.ts`) and is awaited, so a close settles after the file is removed.
+//   drives the connection file (`connection-file.ts`) and is awaited. One that did not land (false) is handed again at
+//   the next call, and the first call always publishes (a file left from before is unknown). A close publishes null
+//   right after the listener stops accepting, before its in-flight handlers end (M4B-10 review S3).
 // Calls are serialized, so a toggle during a start never leaves two listeners. M4-16 drives it from the settings IPC.
 import { randomBytes } from 'node:crypto';
 import { LOCAL_SERVER_CLOSE_MAX_MS, type LocalServerLimits } from '../../content/dev.ts';
@@ -75,9 +77,9 @@ export interface CompanionOptions {
   readonly preferredPort: number;
   /**
    * The plugin config after each change (deduplicated), null when nothing listens; awaited inside the serialized
-   * calls. Must not throw.
+   * calls. Resolves true once the file is as wanted; false = hand it again at the next call. Must not throw.
    */
-  readonly onConfig: (config: PluginConfig | null) => void | Promise<void>;
+  readonly onConfig: (config: PluginConfig | null) => boolean | Promise<boolean>;
   readonly now: () => number;
   /** Fixed text, route + status and error codes only. */
   readonly log: (line: string) => void;
@@ -117,6 +119,8 @@ export function createCompanionServer({
   let closed = false;
   let epoch = 0;
   let published: PluginConfig | null = null;
+  /** Whether `onConfig` took the last config; false at first, so the first call always publishes. */
+  let landed = false;
   let queue: Promise<unknown> = Promise.resolve();
 
   const accepted = (): readonly AcceptedToken[] => [
@@ -129,12 +133,15 @@ export function createCompanionServer({
       ? { port: status.port, token: pluginToken, hooks: features.hooks, mcp: features.mcp }
       : null;
 
-  /** Hands a changed plugin config to `onConfig` (the connection file); nothing when it did not change. */
+  /**
+   * Hands a changed plugin config to `onConfig` (the connection file); nothing when it did not change and the last one
+   * landed.
+   */
   const publish = async (): Promise<void> => {
     const next = pluginConfig();
-    if (sameConfig(next, published)) return;
+    if (landed && sameConfig(next, published)) return;
     published = next;
-    await onConfig(next);
+    landed = await onConfig(next);
   };
 
   /** Every public call: one at a time, and the config published once it is done. */
@@ -258,8 +265,12 @@ export function createCompanionServer({
     close: () =>
       serial(async () => {
         closed = true;
-        await stop();
+        // `stop` stops accepting and drops both tokens at once; the file goes before the (bounded) wait for in-flight
+        // handlers, so the quit's own bound of the same length never cuts the removal off (M4B-10 review S3).
+        const stopping = stop();
         status = { kind: 'off' };
+        await publish();
+        await stopping;
       }),
     config: () => (status.kind === 'listening' && token !== null ? { port: status.port, token } : null),
     pluginConfig: () => published,

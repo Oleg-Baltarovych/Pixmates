@@ -6,18 +6,31 @@
 //   removed first and the temp created exclusively (`wx`), so a write never follows a link (as `secrets.ts`, M4-08).
 //   `mode` does nothing on NTFS; the profile ACL of `%APPDATA%` is the boundary (ADR 021 §1 «No custom ACL»).
 // - Writes and removals are serialized; a later call runs after the one before it settled.
-// - Removed only when its `pid` is ours, so the file of another running instance survives; an unreadable or oversize
-//   file is not ours either.
+// - Swept at creation (M4B-10 review S2): only the default profile writes the file (`connectionFileAllowed`) and this
+//   writer is created after the single-instance lock, so a file already there is a crash leftover whose pid Windows
+//   may have handed to another process. It is removed, whatever its pid.
+// - Later removed only when its `pid` is ours; an unreadable file counts as ours (it may be), an oversize or
+//   unparseable one does not.
+// - A removal that fails (EBUSY / EPERM, e.g. an antivirus) must not leave a live file behind while settings say off
+//   (M4B-10 review S1): the tombstone (`CONNECTION_FILE_TOMBSTONE`, refused by the scripts) is renamed over it; if that
+//   fails too the state is `failed`, the call reports false (the lifecycle retries at its next call) and the next
+//   removal takes the file whatever its pid.
 // - Never on a temp profile or under the perf / capture switches (`connectionFileAllowed`): `path` null = no fs call.
 // - Never throws; a failure is the state `failed` and one log line with the error code only (never the token, the
 //   path or an error message).
 // - `check(expected)` (`dev:check-connection`, M4B-06) re-reads the file (capped, zod-checked, never logged) and compares
-//   it with the live plugin config: port, pid, features, and the token by SHA-256 digest in constant time.
+//   it with the live plugin config: port, pid, features, and the token by SHA-256 digest in constant time. With nothing
+//   listening (`expected` null) any `v1` file still on disk is a `mismatch`.
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { mkdir, open, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { CONNECTION_FILE_MAX } from '../../content/dev.ts';
-import { CONNECTION_FILE_VERSION, parseConnectionFile, serializeConnectionFile } from '../../shared/claude-code.ts';
+import {
+  CONNECTION_FILE_TOMBSTONE,
+  CONNECTION_FILE_VERSION,
+  parseConnectionFile,
+  serializeConnectionFile,
+} from '../../shared/claude-code.ts';
 
 /** What the lifecycle publishes while the listener runs with a feature on: the file minus `v` and `pid`. */
 export interface PluginConfig {
@@ -29,8 +42,9 @@ export interface PluginConfig {
 }
 
 /**
- * `written`: the last write landed; `off`: no file of ours (never written, or removed); `temp-profile`: this run never
- * writes one; `failed`: the last write did not land (the file may be stale or missing).
+ * `written`: the last write landed; `off`: no live file of ours (never written, removed or tombstoned); `temp-profile`:
+ * this run never writes one; `failed`: the last write, removal or sweep did not land (the file may be stale or
+ * missing).
  */
 export type ConnectionFileState = 'written' | 'off' | 'temp-profile' | 'failed';
 /**
@@ -100,14 +114,14 @@ export function connectionFileAllowed(argv: readonly string[], tempProfile: bool
 }
 
 export interface ConnectionFile {
-  /** Writes (or rewrites) the file for `config`; settles once it landed or failed. */
-  write(config: PluginConfig): Promise<void>;
-  /** Removes the file if its `pid` is ours; settles once done. */
-  remove(): Promise<void>;
+  /** Writes (or rewrites) the file for `config`; settles once it landed (true) or failed (false). */
+  write(config: PluginConfig): Promise<boolean>;
+  /** Removes the file if its `pid` is ours (else leaves it); false only when a file of ours is still live. */
+  remove(): Promise<boolean>;
   state(): ConnectionFileState;
   /**
-   * The file on disk against `expected` (the live plugin config; null = nothing listens → `off`). Runs after any write
-   * or removal in flight; changes nothing on disk.
+   * The file on disk against `expected` (the live plugin config; null = nothing listens: `off`, or `mismatch` while a
+   * `v1` file is still there). Runs after any write, removal or sweep in flight; changes nothing on disk.
    */
   check(expected: PluginConfig | null): Promise<ConnectionCheck>;
 }
@@ -130,49 +144,90 @@ export function createConnectionFile({
   readonly log: (line: string) => void;
 }): ConnectionFile {
   let state: ConnectionFileState = path === null ? 'temp-profile' : 'off';
-  let queue: Promise<void> = Promise.resolve();
-  /** Runs `run` after every call before it; never rejects. */
-  const serial = (run: (path: string) => Promise<void>): Promise<void> => {
-    if (path === null) return Promise.resolve();
+  /** The sweep or a removal could not clear the file: the next removal takes it whatever its pid. */
+  let force = false;
+  let queue: Promise<unknown> = Promise.resolve();
+  /** Runs `run` after every call before it (none of them rejects); `fallback` with no path (no fs call at all). */
+  const serial = <T>(fallback: T, run: (path: string) => Promise<T>): Promise<T> => {
+    if (path === null) return Promise.resolve(fallback);
     const next = queue.then(() => run(path));
     queue = next;
     return next;
   };
 
-  const write = async (target: string, config: PluginConfig): Promise<void> => {
-    let text: string;
-    try {
-      text = serializeConnectionFile({ v: CONNECTION_FILE_VERSION, pid, ...config });
-    } catch {
-      state = 'failed';
-      log('[companion] connection file not written (invalid)');
-      return;
-    }
+  /** `text` into `target` through a fresh temp and an atomic rename; throws the fs error (the temp cleaned up). */
+  const replace = async (target: string, text: string): Promise<void> => {
     const tmp = `${target}.tmp`;
     try {
       await fs.mkdir(dirname(target));
       await fs.remove(tmp);
       await fs.writeNew(tmp, text);
       await fs.rename(tmp, target);
+    } catch (error) {
+      await fs.remove(tmp).catch(() => undefined);
+      throw error;
+    }
+  };
+
+  const write = async (target: string, config: PluginConfig): Promise<boolean> => {
+    let text: string;
+    try {
+      text = serializeConnectionFile({ v: CONNECTION_FILE_VERSION, pid, ...config });
+    } catch {
+      state = 'failed';
+      log('[companion] connection file not written (invalid)');
+      return false;
+    }
+    try {
+      await replace(target, text);
       state = 'written';
+      force = false;
+      return true;
     } catch (error) {
       state = 'failed';
       log(`[companion] connection file not written (${codeOf(error)})`);
-      await fs.remove(tmp).catch(() => undefined);
+      return false;
     }
   };
 
-  const remove = async (target: string): Promise<void> => {
+  /** Deletes `target`; failing that, renames the tombstone over it. False when the file may still be live. */
+  const clear = async (target: string): Promise<boolean> => {
     try {
-      const text = await fs.read(target, CONNECTION_FILE_MAX);
-      if (text !== null && parseConnectionFile(text)?.pid === pid) await fs.remove(target);
+      await fs.remove(target);
+      return true;
     } catch (error) {
       log(`[companion] connection file not removed (${codeOf(error)})`);
     }
-    state = 'off';
+    try {
+      await replace(target, CONNECTION_FILE_TOMBSTONE);
+      log('[companion] connection file replaced by a tombstone');
+      return true;
+    } catch (error) {
+      log(`[companion] connection file tombstone not written (${codeOf(error)})`);
+      return false;
+    }
   };
 
-  const check = async (target: string, expected: PluginConfig): Promise<ConnectionCheck> => {
+  const remove = async (target: string): Promise<boolean> => {
+    let ours: boolean;
+    try {
+      const text = await fs.read(target, CONNECTION_FILE_MAX);
+      ours = text !== null && (force || parseConnectionFile(text)?.pid === pid);
+    } catch (error) {
+      log(`[companion] connection file not read (${codeOf(error)})`);
+      ours = true;
+    }
+    if (ours && !(await clear(target))) {
+      state = 'failed';
+      force = true;
+      return false;
+    }
+    state = 'off';
+    force = false;
+    return true;
+  };
+
+  const check = async (target: string, expected: PluginConfig | null): Promise<ConnectionCheck> => {
     let text: string | null;
     try {
       text = await fs.read(target, CONNECTION_FILE_MAX);
@@ -180,8 +235,9 @@ export function createConnectionFile({
       log(`[companion] connection file not checked (${codeOf(error)})`);
       return 'failed';
     }
+    const file = text === null ? null : parseConnectionFile(text);
+    if (expected === null) return file === null ? 'off' : 'mismatch';
     if (text === null) return state === 'failed' ? 'failed' : 'missing';
-    const file = parseConnectionFile(text);
     // Every field is compared (no early exit before the token digest).
     const same =
       file !== null &&
@@ -195,18 +251,14 @@ export function createConnectionFile({
     return same ? 'written' : 'mismatch';
   };
 
+  // The creation sweep (S2): whatever is on disk now is a leftover.
+  force = true;
+  void serial(true, remove);
+
   return {
-    write: (config) => serial((target) => write(target, config)),
-    remove: () => serial(remove),
+    write: (config) => serial(true, (target) => write(target, config)),
+    remove: () => serial(true, remove),
     state: () => state,
-    check: async (expected) => {
-      if (path === null) return 'temp-profile';
-      if (expected === null) return 'off';
-      let result: ConnectionCheck = 'failed';
-      await serial(async (target) => {
-        result = await check(target, expected);
-      });
-      return result;
-    },
+    check: (expected) => serial<ConnectionCheck>('temp-profile', (target) => check(target, expected)),
   };
 }

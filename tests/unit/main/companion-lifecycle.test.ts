@@ -25,6 +25,8 @@ let companion: CompanionServer;
 let squatters: Server[];
 /** Every config the lifecycle published for the connection file (`onConfig`), in order. */
 let configs: (PluginConfig | null)[];
+/** What the fake connection file answers `onConfig` (false = the file is not as wanted yet). */
+let landed: boolean;
 /** The via of each served hook call. */
 let vias: TokenVia[];
 
@@ -59,6 +61,7 @@ beforeEach(() => {
   logs = [];
   squatters = [];
   configs = [];
+  landed = true;
   vias = [];
   companion = makeCompanion();
 });
@@ -74,6 +77,7 @@ function makeCompanion(preferredPort = 0): CompanionServer {
     preferredPort,
     onConfig: (config) => {
       configs.push(config);
+      return landed;
     },
     now: () => 0,
     log: (line) => logs.push(line),
@@ -323,7 +327,7 @@ describe('companion lifecycle', () => {
         },
         limits: LOCAL_SERVER,
         preferredPort: 0,
-        onConfig: () => undefined,
+        onConfig: () => true,
         now: () => 0,
         log: (line) => logs.push(line),
       });
@@ -500,6 +504,75 @@ describe('onConfig → the connection file (criterion 4)', () => {
     expect(configs.at(-1)).toBeNull();
   });
 
+  it('a first sync with both features off still publishes null once (the file left from before is unknown)', async () => {
+    await companion.sync();
+    expect(configs).toEqual([null]);
+    await companion.sync();
+    expect(configs).toEqual([null]);
+  });
+
+  // M4B-10 review S1: a removal that did not land (the file may still be live) is retried by the next call.
+  it('a publish that did not land is retried at the next call, even with nothing changed', async () => {
+    enable({ hooks: true });
+    await companion.sync();
+    landed = false;
+    enable({ hooks: false });
+    await companion.sync();
+    expect(configs.slice(-1)).toEqual([null]);
+    await companion.sync();
+    expect(configs.slice(-2)).toEqual([null, null]);
+    landed = true;
+    await companion.sync();
+    await companion.sync();
+    expect(configs.slice(-3)).toEqual([null, null, null]);
+    expect(configs).toHaveLength(4);
+  });
+
+  // M4B-10 review S3: the quit's outer bound is the same `LOCAL_SERVER_CLOSE_MAX_MS`; the file must not wait for a hung
+  // handler, or the quit cuts the removal off.
+  it(
+    'close publishes null at once, without waiting for an in-flight handler that never settles',
+    async () => {
+      let entered = (): void => undefined;
+      const inside = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      const published: { config: PluginConfig | null; at: number }[] = [];
+      const stuck = createCompanionServer({
+        settings: fakeSettings,
+        secrets: fakeSecrets,
+        hookRoutes: createHookRoutes(() => undefined),
+        mcpRoute: {
+          ...mcpRoute(mcpDeps()),
+          handle: () => {
+            entered();
+            return new Promise<Response>(() => undefined);
+          },
+        },
+        limits: LOCAL_SERVER,
+        preferredPort: 0,
+        onConfig: (config) => {
+          published.push({ config, at: performance.now() });
+          return true;
+        },
+        now: () => 0,
+        log: (line) => logs.push(line),
+      });
+      enable({ hooks: true, mcp: true });
+      const port = portOf(await stuck.sync());
+      void mcp(port);
+      await inside;
+      const started = performance.now();
+      const closing = stuck.close();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(published.at(-1)?.config).toBeNull();
+      expect((published.at(-1)?.at ?? Infinity) - started).toBeLessThan(LOCAL_SERVER_CLOSE_MAX_MS / 2);
+      expect(await hook(port)).toEqual({ closed: true });
+      await settlesWithin(closing, LOCAL_SERVER_CLOSE_MAX_MS + 1_000);
+    },
+    (LOCAL_SERVER_CLOSE_MAX_MS + 1_000) * 2,
+  );
+
   it('close (quit) publishes null after the listener is closed, and the close waits for onConfig', async () => {
     let release = (): void => undefined;
     const removed: string[] = [];
@@ -512,13 +585,13 @@ describe('onConfig → the connection file (criterion 4)', () => {
       preferredPort: 0,
       onConfig: (config) =>
         config === null
-          ? new Promise<void>((resolve) => {
+          ? new Promise<boolean>((resolve) => {
               release = () => {
                 removed.push('removed');
-                resolve();
+                resolve(true);
               };
             })
-          : undefined,
+          : true,
       now: () => 0,
       log: (line) => logs.push(line),
     });

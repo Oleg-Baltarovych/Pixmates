@@ -277,7 +277,8 @@ export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
       gitCi?.close();
       // The quit waits for the listener (and any MCP call already past its body read) before `beforeQuit` closes the
       // DB, so a `get_handoff` in flight never meets a closed DB; bounded, so a hung close cannot hold the quit. The
-      // companion's close removes the connection file after the listener closed (its pid checked). A perf CI pick still
+      // companion's close removes the connection file as soon as the listener stops accepting, before it waits for
+      // in-flight handlers (its pid checked), so this bound never cuts the removal off. A perf CI pick still
       // running (its git / gh children were just killed) is waited for in the same bound.
       return settledWithin(Promise.all([companion.close(), perfCi]), LOCAL_SERVER_CLOSE_MAX_MS).then((result) => {
         if (result === 'timed-out') log('[companion] close timed out');

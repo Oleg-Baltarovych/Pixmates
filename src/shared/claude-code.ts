@@ -29,6 +29,13 @@ const PORT_MAX = 0xffff;
 const PID_MAX = 0xffff_ffff;
 
 /**
+ * What main renames over the file when it cannot delete it (M4B-10 review S1): not `v1` (no `v`, no token), so
+ * `parseConnectionFile` and the scripts' anchored pattern both refuse it and nothing is sent. The v1 schema is
+ * unchanged («both off» is still no state a v1 file holds); the next write replaces it, the next start sweeps it.
+ */
+export const CONNECTION_FILE_TOMBSTONE = '{"off":true}';
+
+/**
  * The file as main writes it. Strict: an unknown key is refused. At least one feature is on: the file exists only while
  * the listener runs with hooks or MCP (ADR 021 §1), so «both off» is not a state it can hold.
  */
