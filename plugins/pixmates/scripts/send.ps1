@@ -1,7 +1,7 @@
 # Pixmates hook sender (ADR 021 section 4). Claude Code runs it per hook event (exec form, see hooks/hooks.json):
 #   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File send.ps1 <event>
 # It forwards the hook's stdin bytes, unparsed, to http://127.0.0.1:<port>/hook/<event> with the Bearer token from
-# %APPDATA%\Pixmates\claude-code.json, only while that file is valid, its pid is alive and hooks are on.
+# %APPDATA%\Pixmates\claude-code.json, only while that file is valid, its pid is a live Pixmates and hooks are on.
 # Contract: never evaluate input, print nothing, always exit 0. Exit 2 or JSON on stdout could block Stop or decide a
 # PermissionRequest; this script must never do either. Any failure means: nothing is sent.
 # Windows PowerShell 5.1 compatible, ASCII only. Numbers mirror src/content/dev.ts (tests/unit/plugin/scripts.test.ts).
@@ -24,8 +24,10 @@ $FileDir = 'Pixmates'
 $FileName = 'claude-code.json'
 $FileMax = 4096
 $FilePattern = '^\{"v":1,"port":([1-9][0-9]{0,4}),"token":"([A-Za-z0-9_-]{43})","pid":([1-9][0-9]{0,9}),"hooks":(true|false),"mcp":(true|false)\}\z'
+# The process that writes the file: the installed app's Pixmates.exe.
+$ProcessName = 'Pixmates'
 
-# @{ Port; Token } when the file is valid, its pid is alive and $Feature ('hooks' or 'mcp') is on; else $null.
+# @{ Port; Token } when the file is valid, its pid is a live Pixmates and $Feature ('hooks' or 'mcp') is on; else $null.
 # Throws when the file cannot be read (missing, locked): callers treat that as $null.
 function Read-Connection([string]$Feature) {
   $base = [Environment]::GetEnvironmentVariable('APPDATA')
@@ -52,12 +54,19 @@ function Read-Connection([string]$Feature) {
   $filePid = [long]$match.Groups[3].Value
   $on = @{ hooks = $match.Groups[4].Value; mcp = $match.Groups[5].Value }
   if ($port -gt 65535 -or $filePid -gt [int]::MaxValue -or $on[$Feature] -cne 'true') { return $null }
-  # Liveness: a file left by a crashed Pixmates names a dead pid; send nothing then.
+  # Liveness: a file left by a crashed Pixmates names a dead pid, or one Windows has since given to another process.
+  # Only a live process named Pixmates (Pixmates.exe, the installed app) counts; a dev run (electron.exe) never does.
   try {
-    [Diagnostics.Process]::GetProcessById([int]$filePid).Dispose()
+    $process = [Diagnostics.Process]::GetProcessById([int]$filePid)
+    try {
+      $name = $process.ProcessName
+    } finally {
+      $process.Dispose()
+    }
   } catch {
     return $null
   }
+  if ($name -ne $ProcessName) { return $null }
   return @{ Port = $port; Token = $match.Groups[2].Value }
 }
 # <<< connection file v1

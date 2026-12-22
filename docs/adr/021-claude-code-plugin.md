@@ -157,6 +157,11 @@ trust prompt.
   - Mitigation: if M4B-00 confirms it, the helper exits non-zero with no output when not connected, so Claude Code
     skips the server. Otherwise this stays a **residual**, the same as ADR 018's stored-port residual (less likely
     there because the port was random).
+  - 2026-12-22 (M4B-10 review): a stale file no longer outlives its writer silently. The scripts accept its pid only
+    as a live process named `Pixmates` (a reused pid or a dev `electron.exe` gets nothing); main sweeps any file at
+    start (default profile, after the single-instance lock), and a failed delete renames a token-less tombstone over
+    it, else stays `failed` and is retried. Residual: a pid reused by another `Pixmates.exe` (a second user's
+    Pixmates cannot write here; ours is single-instance).
 - **Web pages:** unchanged. Loopback only, exact `Host`, any `Origin` → 403, Bearer.
 - **Payload handling:** unchanged. Hook bodies reach the same zod path. Only enums, slots and capped names are kept,
   the answer is always 204, and nothing goes into a prompt.

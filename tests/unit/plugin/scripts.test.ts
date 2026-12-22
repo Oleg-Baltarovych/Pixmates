@@ -3,9 +3,11 @@
 // and `shared/claude-code.ts`; the connection-file block is the same text in both scripts; no construct that evaluates
 // input. On Windows only (CI windows `build`, M4B-09): real `powershell.exe` against the real `startLocalServer` +
 // guard, with a temp `APPDATA` whose path has spaces and Cyrillic — delivery, rotation, every refused file, a dead pid,
-// a dead port and a silent server within the time bound, exit 0 with nothing on stdout / stderr; the helper also through
-// `cmd.exe /d /s /c` with the exact `.mcp.json` command line (Claude Code runs it under cmd, M4B-00 finding B).
-import { spawn } from 'node:child_process';
+// a live pid that is not a `Pixmates` process (M4B-10 review S2), the tombstone, a dead port and a silent server within
+// the time bound, exit 0 with nothing on stdout / stderr; the helper also through `cmd.exe /d /s /c` with the exact
+// `.mcp.json` command line (Claude Code runs it under cmd, M4B-00 finding B), `%` in the plugin root included.
+// The live «Pixmates» is a copy of this test's own node.exe named `Pixmates.exe`, idling until the file ends.
+import { type ChildProcess, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
@@ -28,6 +30,7 @@ import { MCP_SERVER_NAME } from '../../../src/shared/dev-config.ts';
 import {
   CONNECTION_FILE_DIR,
   CONNECTION_FILE_NAME,
+  CONNECTION_FILE_TOMBSTONE,
   type ConnectionFile,
   serializeConnectionFile,
   type TokenVia,
@@ -36,6 +39,7 @@ import { HOOK_EVENT_NAMES, HOOK_EVENTS, type HookEvent, type HookFields } from '
 
 const PLUGIN_DIR = join(import.meta.dirname, '..', '..', '..', 'plugins', 'pixmates');
 const SCRIPTS_DIR = join(PLUGIN_DIR, 'scripts');
+const PACKAGE_JSON = join(import.meta.dirname, '..', '..', '..', 'package.json');
 const SEND = join(SCRIPTS_DIR, 'send.ps1');
 const HEADERS = join(SCRIPTS_DIR, 'mcp-headers.ps1');
 const sendText = readFileSync(SEND, 'utf8');
@@ -61,16 +65,52 @@ const blockOf = (text: string): string => {
   return match[1];
 };
 
-/** The script's file pattern as a JS regex (.NET `\z` = JS `$` without the multiline flag). */
-const filePattern = (): RegExp =>
-  new RegExp(quoted(scriptValue(blockOf(sendText), 'FilePattern')).replace(/\\z$/, '$'));
+/**
+ * The script's file pattern as a JS regex: the final .NET `\z` becomes JS `$` (the same without the multiline flag).
+ * Any other .NET-only construct would change meaning in JS, so the translated source must hold none.
+ */
+const filePattern = (): RegExp => {
+  const source = quoted(scriptValue(blockOf(sendText), 'FilePattern')).replace(/\\z$/, '$');
+  for (const construct of ['\\z', '\\Z', '\\A', '(?<', '(?('])
+    if (source.includes(construct)) throw new Error(`.NET-only ${construct} in the pattern`);
+  return new RegExp(source);
+};
+
+/** The pid every valid test file names: the fake live Pixmates on Windows, this process elsewhere (pattern tests). */
+let livePid = process.pid;
+/** The fake Pixmates: a copy of node.exe named Pixmates.exe (the scripts check the process name, not the path). */
+let fakePixmates: ChildProcess | undefined;
+let fakeDir = '';
+beforeAll(async () => {
+  if (process.platform !== 'win32') return;
+  fakeDir = mkdtempSync(join(tmpdir(), 'pixmates-fake-'));
+  const exe = join(fakeDir, 'Pixmates.exe');
+  cpSync(process.execPath, exe);
+  const child = spawn(exe, ['-e', 'setInterval(() => undefined, 60_000)'], { windowsHide: true, stdio: 'ignore' });
+  fakePixmates = child;
+  await new Promise<void>((resolve, reject) => {
+    child.once('spawn', resolve);
+    child.once('error', reject);
+  });
+  if (child.pid === undefined) throw new Error('no pid');
+  livePid = child.pid;
+}, 60_000);
+afterAll(async () => {
+  const child = fakePixmates;
+  if (child !== undefined && child.exitCode === null) {
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    child.kill();
+    await exited;
+  }
+  if (fakeDir !== '') rmSync(fakeDir, { recursive: true, force: true });
+});
 
 const newToken = (): string => randomBytes(32).toString('base64url');
 const fileOf = (over: Partial<ConnectionFile> = {}): ConnectionFile => ({
   v: 1,
   port: 47_311,
   token: newToken(),
-  pid: process.pid,
+  pid: livePid,
   hooks: true,
   mcp: true,
   ...over,
@@ -102,6 +142,11 @@ describe('script constants are tied to the app (ADR 021 §4)', () => {
     expect(quoted(scriptValue(block, 'FileDir'))).toBe(CONNECTION_FILE_DIR);
     expect(quoted(scriptValue(block, 'FileName'))).toBe(CONNECTION_FILE_NAME);
     expect(Number(scriptValue(block, 'FileMax'))).toBe(CONNECTION_FILE_MAX);
+  });
+
+  it('the pid must be a live process named like the installed app (productName → Pixmates.exe)', () => {
+    const { productName } = z.object({ productName: z.string() }).parse(JSON.parse(readFileSync(PACKAGE_JSON, 'utf8')));
+    expect(quoted(scriptValue(blockOf(sendText), 'ProcessName'))).toBe(productName);
   });
 
   it('the file is opened shared for read, write and delete (Pixmates replaces it by rename while a script reads)', () => {
@@ -166,6 +211,9 @@ interface Run {
   readonly stderr: string;
   readonly ms: number;
 }
+
+/** Slack over connect + I/O for a slow CI runner; a hang would still blow far past it. */
+const TIMING_MARGIN_MS = 1_000;
 
 const PS_ARGS = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File'] as const;
 
@@ -378,6 +426,11 @@ describe.runIf(process.platform === 'win32')('send.ps1 on Windows PowerShell (cr
         ),
     ],
     ['a dead pid', async (port, token) => serializeConnectionFile(fileOf({ port, token, pid: await deadPid() }))],
+    [
+      'a live pid that is not Pixmates (a reused pid)',
+      (port, token) => Promise.resolve(serializeConnectionFile(fileOf({ port, token, pid: process.pid }))),
+    ],
+    ['the tombstone', () => Promise.resolve(CONNECTION_FILE_TOMBSTONE)],
     ['hooks false', (port, token) => Promise.resolve(serializeConnectionFile(fileOf({ port, token, hooks: false })))],
     [
       'a file over CONNECTION_FILE_MAX',
@@ -408,40 +461,54 @@ describe.runIf(process.platform === 'win32')('send.ps1 on Windows PowerShell (cr
     expect(s.got).toHaveLength(0);
   });
 
-  it('a dead port or a silent listener costs at most connect + I/O timeouts', async () => {
-    const budget = PLUGIN_SCRIPT_CONNECT_MS + PLUGIN_SCRIPT_IO_MS;
-    // PowerShell's own start, measured on a run that exits before any network call.
-    const baseline = await send(['stop'], payload('stop'));
-    expect(quiet(baseline)).toStrictEqual(SILENT);
+  // The aim is catching a hang, not timing PowerShell: the baseline is the median of 3 runs that exit before any file
+  // or network call (a refused event), and the bound has a margin for a slow runner.
+  it(
+    'a dead port or a silent listener costs at most connect + I/O timeouts (+ margin)',
+    { timeout: 120_000 },
+    async () => {
+      const budget = PLUGIN_SCRIPT_CONNECT_MS + PLUGIN_SCRIPT_IO_MS + TIMING_MARGIN_MS;
+      const starts: number[] = [];
+      for (let i = 0; i < 3; i++) {
+        const start = await send(['user-prompt-submit'], payload('stop'));
+        expect(quiet(start)).toStrictEqual(SILENT);
+        starts.push(start.ms);
+      }
+      const baseline = { ms: [...starts].sort((a, b) => a - b)[1] ?? Infinity };
 
-    writeFile(serializeConnectionFile(fileOf({ port: await freePort() })));
-    const dead = await send(['session-end'], payload('session-end'));
-    expect(quiet(dead)).toStrictEqual(SILENT);
-    expect(dead.ms - baseline.ms).toBeLessThan(budget);
+      writeFile(serializeConnectionFile(fileOf({ port: await freePort() })));
+      const dead = await send(['session-end'], payload('session-end'));
+      expect(quiet(dead)).toStrictEqual(SILENT);
+      expect(dead.ms - baseline.ms).toBeLessThan(budget);
 
-    // Accepts the connection, reads the request, never answers.
-    const held: Socket[] = [];
-    const silent = createServer((socket) => {
-      held.push(socket);
-      socket.resume();
-    });
-    sockets.push(silent);
-    await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
-    const address = silent.address();
-    if (address === null || typeof address === 'string') throw new Error('no port');
-    writeFile(serializeConnectionFile(fileOf({ port: address.port })));
-    const hung = await send(['stop'], payload('stop'));
-    for (const socket of held) socket.destroy();
-    expect(quiet(hung)).toStrictEqual(SILENT);
-    expect(held.length).toBeGreaterThan(0);
-    expect(hung.ms - baseline.ms).toBeLessThan(budget);
-  });
+      // Accepts the connection, reads the request, never answers.
+      const held: Socket[] = [];
+      const silent = createServer((socket) => {
+        held.push(socket);
+        socket.resume();
+      });
+      sockets.push(silent);
+      await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
+      const address = silent.address();
+      if (address === null || typeof address === 'string') throw new Error('no port');
+      writeFile(serializeConnectionFile(fileOf({ port: address.port })));
+      const hung = await send(['stop'], payload('stop'));
+      for (const socket of held) socket.destroy();
+      expect(quiet(hung)).toStrictEqual(SILENT);
+      expect(held.length).toBeGreaterThan(0);
+      expect(hung.ms - baseline.ms).toBeLessThan(budget);
+    },
+  );
 });
 
 const mcpJson = z
   .object({ mcpServers: z.record(z.string(), z.object({ headersHelper: z.string() }).loose()) })
   .parse(JSON.parse(readFileSync(join(PLUGIN_DIR, '.mcp.json'), 'utf8')));
-const HELPER_LINE = mcpJson.mcpServers[MCP_SERVER_NAME]?.headersHelper ?? '';
+const HELPER_LINE = ((): string => {
+  const line = mcpJson.mcpServers[MCP_SERVER_NAME]?.headersHelper;
+  if (line === undefined) throw new Error(`.mcp.json has no ${MCP_SERVER_NAME} headersHelper`);
+  return line;
+})();
 
 describe.runIf(process.platform === 'win32')('mcp-headers.ps1 on Windows PowerShell (criterion 2)', () => {
   let root = '';
@@ -471,8 +538,8 @@ describe.runIf(process.platform === 'win32')('mcp-headers.ps1 on Windows PowerSh
   const helper = (url: string | null): Promise<Run> =>
     run('powershell.exe', [...PS_ARGS, HEADERS], scriptEnv(appData, urlEnv(url)));
   /** Exactly what Claude Code runs: the `.mcp.json` line, plugin root substituted, through `cmd.exe /d /s /c`. */
-  const helperViaCmd = (url: string): Promise<Run> => {
-    const line = HELPER_LINE.replace('${CLAUDE_PLUGIN_ROOT}', pluginRoot);
+  const helperViaCmd = (url: string, root = pluginRoot): Promise<Run> => {
+    const line = HELPER_LINE.replace('${CLAUDE_PLUGIN_ROOT}', root);
     return run('cmd.exe', ['/d', '/s', '/c', `"${line}"`], scriptEnv(appData, urlEnv(url)), new Uint8Array(), true);
   };
   const header = (token: string): string => JSON.stringify({ Authorization: `Bearer ${token}` });
@@ -500,6 +567,26 @@ describe.runIf(process.platform === 'win32')('mcp-headers.ps1 on Windows PowerSh
     });
   });
 
+  // M4B-10 review S4: cmd.exe expands `%NAME%` even inside the quotes. A lone `%` passes; a defined `%NAME%` in the
+  // plugin root breaks the path, so the helper does not run and no header is printed. Only someone who can set the
+  // user's environment can arrange that: same user, no new capability (README «Good to know»).
+  it('a plugin root with % through cmd.exe: a lone % works, a defined %NAME% is expanded (no header)', async () => {
+    const file = fileOf({ port: 47_398 });
+    writeFile(file);
+    const percent = join(root, '100% cache', 'pixmates');
+    cpSync(SCRIPTS_DIR, join(percent, 'scripts'), { recursive: true });
+    expect(quiet(await helperViaCmd('http://127.0.0.1:47398/mcp', percent))).toStrictEqual({
+      code: 0,
+      stdout: header(file.token),
+      stderr: '',
+    });
+    const variable = join(root, '%APPDATA% cache', 'pixmates');
+    cpSync(SCRIPTS_DIR, join(variable, 'scripts'), { recursive: true });
+    const expanded = await helperViaCmd('http://127.0.0.1:47398/mcp', variable);
+    expect(expanded.code).not.toBe(0);
+    expect(expanded.stdout).not.toContain('Bearer');
+  });
+
   const empty: [string, () => Promise<ConnectionFile | null>, string | null][] = [
     ['no file', () => Promise.resolve(null), 'http://127.0.0.1:47311/mcp'],
     ['mcp off', () => Promise.resolve(fileOf({ mcp: false })), 'http://127.0.0.1:47311/mcp'],
@@ -510,6 +597,11 @@ describe.runIf(process.platform === 'win32')('mcp-headers.ps1 on Windows PowerSh
     ['no URL', () => Promise.resolve(fileOf()), null],
     ['a URL that is not one', () => Promise.resolve(fileOf()), 'not a url'],
     ['a dead pid', async () => fileOf({ pid: await deadPid() }), 'http://127.0.0.1:47311/mcp'],
+    [
+      'a live pid that is not Pixmates',
+      () => Promise.resolve(fileOf({ pid: process.pid })),
+      'http://127.0.0.1:47311/mcp',
+    ],
   ];
 
   it.each(empty)('prints {} with %s', async (_name, file, url) => {

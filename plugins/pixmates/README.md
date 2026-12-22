@@ -38,8 +38,10 @@ the whole repo (≈ 19 MB).
   token, only when the running Pixmates listens on that very port.
 - **Where the token lives** — Pixmates writes `%APPDATA%\Pixmates\claude-code.json` (port, a token made fresh at
   every Pixmates start, its process id, which features are on) while the Dev companion listens, and deletes it when
-  it stops. The scripts read it on every event and send nothing when it is missing, invalid or stale (Pixmates not
-  running). The file never holds the token you copy for the manual setup.
+  it stops (if Windows refuses the delete, it overwrites the file with one that holds no token). The scripts read it
+  on every event and send nothing when it is missing, invalid or stale: its process id must belong to a running
+  `Pixmates.exe`. So the plugin talks only to the installed app, not to a development run (`electron.exe`). The file
+  never holds the token you copy for the manual setup.
 
 ## Cost
 
@@ -50,10 +52,14 @@ the whole repo (≈ 19 MB).
 
 ## Good to know
 
-- **Pixmates started after Claude Code?** Hooks work at once. MCP shows `pixmates` as failed: run `/mcp` → `pixmates`
-  → Reconnect once (or `/mcp reconnect all`).
+- **Pixmates started after Claude Code?** Hooks work at once. MCP shows `plugin:pixmates:pixmates` as failed: run
+  `/mcp` → `plugin:pixmates:pixmates` → Reconnect once (or `/mcp reconnect all`).
 - **Port 47311 taken on your PC?** Pixmates settings say so and show its port. Set a user environment variable
   `PIXMATES_MCP_PORT` to that port and restart Claude Code. Hooks follow any port without it.
+- **A `%` in your user folder name?** Claude Code runs the token helper through `cmd.exe`, which expands `%NAME%`
+  in the plugin path when such a variable exists. Then the helper does not start and MCP gets no token (hooks are not
+  affected). Only something that already runs as you can set such a variable, so this gives nobody new access; use the
+  manual setup if it happens.
 - **Plugin and manual config both set up?** Every event arrives twice; settings show «both». Remove one of them.
 - **Group Policy or antivirus blocks PowerShell scripts** (`-ExecutionPolicy Bypass`), or an admin allows only
   managed hooks: use the manual setup instead. Pixmates settings → Dev companion → «Ручне налаштування» / "Manual
@@ -76,7 +82,7 @@ claude plugin uninstall pixmates@pixmates
 claude plugin marketplace remove pixmates
 ```
 
-After this no Pixmates hook runs and Claude Code lists no `pixmates` MCP server. Claude Code keeps a copy of the
+After this no Pixmates hook runs and Claude Code lists no `plugin:pixmates:pixmates` MCP server. Claude Code keeps a copy of the
 plugin files in `~/.claude/plugins/cache/` for at least 14 days and then removes it; the copy does nothing.
 Pixmates deletes `%APPDATA%\Pixmates\claude-code.json` itself when the Dev companion stops.
 

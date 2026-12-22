@@ -1,9 +1,9 @@
 # Pixmates MCP headersHelper (ADR 021 section 4). Claude Code runs the line in .mcp.json at each (re)connect and after
 # a 401 / 403 on a tool call; on Windows under cmd.exe (M4B-00 finding B):
 #   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "<plugin root>/scripts/mcp-headers.ps1"
-# It prints {"Authorization":"Bearer <token>"} only when %APPDATA%\Pixmates\claude-code.json is valid, its pid is alive,
-# mcp is on and CLAUDE_CODE_MCP_SERVER_URL is http://127.0.0.1 on the file's port (a process squatting the plugin port
-# while Pixmates is off never gets a token). Otherwise it prints {}. It always exits 0: a non-zero exit does not skip
+# It prints {"Authorization":"Bearer <token>"} only when %APPDATA%\Pixmates\claude-code.json is valid, its pid is a
+# live Pixmates, mcp is on and CLAUDE_CODE_MCP_SERVER_URL is http://127.0.0.1 on the file's port (a process squatting
+# the plugin port while Pixmates is off never gets a token). Otherwise it prints {}. It always exits 0: a non-zero exit does not skip
 # the server, it only shows up as a failure (M4B-00 finding A). It never logs; the token goes to stdout only.
 # Windows PowerShell 5.1 compatible, ASCII only (tests/unit/plugin/scripts.test.ts).
 
@@ -16,8 +16,10 @@ $FileDir = 'Pixmates'
 $FileName = 'claude-code.json'
 $FileMax = 4096
 $FilePattern = '^\{"v":1,"port":([1-9][0-9]{0,4}),"token":"([A-Za-z0-9_-]{43})","pid":([1-9][0-9]{0,9}),"hooks":(true|false),"mcp":(true|false)\}\z'
+# The process that writes the file: the installed app's Pixmates.exe.
+$ProcessName = 'Pixmates'
 
-# @{ Port; Token } when the file is valid, its pid is alive and $Feature ('hooks' or 'mcp') is on; else $null.
+# @{ Port; Token } when the file is valid, its pid is a live Pixmates and $Feature ('hooks' or 'mcp') is on; else $null.
 # Throws when the file cannot be read (missing, locked): callers treat that as $null.
 function Read-Connection([string]$Feature) {
   $base = [Environment]::GetEnvironmentVariable('APPDATA')
@@ -44,12 +46,19 @@ function Read-Connection([string]$Feature) {
   $filePid = [long]$match.Groups[3].Value
   $on = @{ hooks = $match.Groups[4].Value; mcp = $match.Groups[5].Value }
   if ($port -gt 65535 -or $filePid -gt [int]::MaxValue -or $on[$Feature] -cne 'true') { return $null }
-  # Liveness: a file left by a crashed Pixmates names a dead pid; send nothing then.
+  # Liveness: a file left by a crashed Pixmates names a dead pid, or one Windows has since given to another process.
+  # Only a live process named Pixmates (Pixmates.exe, the installed app) counts; a dev run (electron.exe) never does.
   try {
-    [Diagnostics.Process]::GetProcessById([int]$filePid).Dispose()
+    $process = [Diagnostics.Process]::GetProcessById([int]$filePid)
+    try {
+      $name = $process.ProcessName
+    } finally {
+      $process.Dispose()
+    }
   } catch {
     return $null
   }
+  if ($name -ne $ProcessName) { return $null }
   return @{ Port = $port; Token = $match.Groups[2].Value }
 }
 # <<< connection file v1
