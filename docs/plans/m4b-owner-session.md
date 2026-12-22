@@ -8,7 +8,8 @@
 >
 > **Чому інсталятор, а не `pnpm dev`:** перевіряємо те, що отримає користувач. Pixmates у цій збірці запускається з меню
 > «Пуск», без змінної `ELECTRON_RUN_AS_NODE` з терміналу Claude Code. Файл підключення лежить у справжньому
-> `%APPDATA%\Pixmates\`. Інсталятор оновить встановлену 0.1.0 (номер версії в цій збірці теж 0.1.0, так задумано).
+> `%APPDATA%\Pixmates\`. Скрипти плагіна довіряють лише процесу `Pixmates.exe`, тож `pnpm dev` (`electron.exe`) вони
+> ігнорують. Інсталятор оновить встановлену 0.1.0 (номер версії в цій збірці теж 0.1.0, так задумано).
 >
 > **Режим auto-allow:** запитів дозволу не буде, і жоден крок на них не розраховує.
 > Репліки персонажа мають спільну паузу 10 хв, тому друга репліка підряд може не з'явитися, і це норма. Анімації
@@ -62,7 +63,8 @@ Test-Path "$env:APPDATA\Pixmates\claude-code.json"
 
 ## 2. Встановити плагін (3 хв)
 Натисни «Копіювати» біля кроку 1, встав у PowerShell і **не виконуй**. Порівняй з командою нижче. Різниця має бути
-лише в `#feat/m4b`. До злиття маркетплейс живе на гілці, а в `main` його ще немає:
+лише в `#feat/m4b`. До злиття маркетплейс живе на гілці, а в `main` його ще немає, тому зітри вставлене й **виконай
+саме ці дві команди** (з `#feat/m4b`):
 ```powershell
 claude plugin marketplace add Oleg-Baltarovych/pixmates#feat/m4b --sparse .claude-plugin plugins
 claude plugin install pixmates@pixmates
@@ -78,7 +80,7 @@ New-Item -ItemType Directory -Force "$env:USERPROFILE\pixmates-m4b-play" | Out-N
 Set-Location "$env:USERPROFILE\pixmates-m4b-play"
 claude
 ```
-Набери `/mcp`. Очікується: `pixmates` (може називатися `plugin:pixmates:pixmates`) підключено ✓. Вийди з меню через Esc.
+Набери `/mcp`. Очікується: `plugin:pixmates:pixmates` підключено ✓. Вийди з меню через Esc.
 Персонаж: `wave` на старті сесії (не пізніше першої відповіді).
 
 3.2 Напиши: `Create a file hello.txt with the text hi, then tell me you are done.`
@@ -107,8 +109,9 @@ Set-Location "$env:USERPROFILE\pixmates-m4b-play"; claude -p "say hi"
 передач немає.
 
 ## 5. «Змінити токен» без повторної вставки (3 хв)
-5.1 Налаштування → «Змінити токен» → «Змінити». Надішли: точний текст діалогу й повідомлення після нього. Текст
-говорить про ручні конфіги, а для плагіна вставляти нічого не треба. Чи це зрозуміло?
+5.1 Налаштування → «Змінити токен» → «Змінити». Очікується: діалог каже, що плагін підхопить новий токен сам, а ручні
+конфіги треба вставити знову; повідомлення після нього: «Токен змінено. Плагін уже знає новий сам, а ручні конфіги
+скопіюй ще раз.» Надішли: чи це зрозуміло.
 5.2 У тій самій сесії: `Call the pixmates say tool with the text "Після нового токена".`
 Очікується: бульбашка з'являється без жодної дії від тебе (без `/mcp`, без перезапуску).
 5.3 Напиши `hi`. Очікується: після відповіді `happy` (хуки працюють з новим токеном).
@@ -127,11 +130,12 @@ Stop-Process -Name Pixmates -Force
 
 ## 7. Pixmates стартує після Claude Code (4 хв)
 Pixmates зараз закритий після 6.4.
-7.1 `Set-Location "$env:USERPROFILE\pixmates-m4b-play"; claude`, потім `/mcp`. Очікується: `pixmates` ✗ (failed). Esc.
+7.1 `Set-Location "$env:USERPROFILE\pixmates-m4b-play"; claude`, потім `/mcp`. Очікується: `plugin:pixmates:pixmates` ✗
+(failed). Esc.
 7.2 Запусти Pixmates з меню «Пуск». У сесії напиши `hi`. Очікується: `happy` після відповіді (хуки працюють одразу).
-7.3 Налаштування → Dev companion. Очікується: підказка «Якщо Pixmates запустився після Claude Code… вибери pixmates →
-Reconnect».
-7.4 `/mcp` → `pixmates` → Reconnect. Потім: `Call the pixmates say tool with the text "Підключився".`
+7.3 Налаштування → Dev companion. Очікується: підказка «Якщо Pixmates запустився після Claude Code… вибери
+plugin:pixmates:pixmates → Reconnect».
+7.4 `/mcp` → `plugin:pixmates:pixmates` → Reconnect. Потім: `Call the pixmates say tool with the text "Підключився".`
 Очікується: ✓ connected, бульбашка з'являється.
 
 ## 8. Ручне налаштування як запасний шлях (1 хв)
@@ -146,7 +150,7 @@ claude plugin uninstall pixmates@pixmates
 claude plugin marketplace remove pixmates
 claude mcp list
 ```
-Очікується: перші дві команди без помилок, `claude mcp list` без `pixmates`.
+Очікується: перші дві команди без помилок, `claude mcp list` без `plugin:pixmates:pixmates`.
 
 9.2 Перевір, що хуки більше не працюють: запам'ятай «Остання подія» в налаштуваннях, потім
 `Set-Location "$env:USERPROFILE\pixmates-m4b-play"; claude -p "say hi"`.

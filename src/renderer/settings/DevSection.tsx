@@ -15,7 +15,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useStore } from 'zustand';
 import type { Locale, MessageKey, Translate } from '../../i18n/translator.ts';
 import { DEV_PLUGIN_PORT } from '../../content/dev.ts';
-import { CLAUDE_CODE_COMMANDS } from '../../shared/claude-code.ts';
+import { CLAUDE_CODE_COMMANDS, PLUGIN_MCP_SERVER_ID } from '../../shared/claude-code.ts';
 import type { DevSnippet } from '../../shared/ipc.ts';
 import { cx } from '../shared/cx.ts';
 import { COPY_FEEDBACK_MS } from '../shared/feedback.ts';
@@ -379,7 +379,12 @@ function ClaudeCodeRow({
         </div>
       )}
       {view.mcp ? (
-        <p className={styles.rowDesc}>{withSlots(t, 'settings.dev.cc.status.mcpReconnect', { cmd: cmd('/mcp') })}</p>
+        <p className={styles.rowDesc}>
+          {withSlots(t, 'settings.dev.cc.status.mcpReconnect', {
+            cmd: cmd('/mcp'),
+            server: cmd(PLUGIN_MCP_SERVER_ID),
+          })}
+        </p>
       ) : null}
       <div className={styles.actions}>
         <button type="button" className={styles.button} aria-disabled={busy} onClick={check}>

@@ -503,6 +503,8 @@ describe('settings dev: Claude Code (M4b)', () => {
     await setup(cc({}));
     const hint = row().getByText((_, el) => el?.tagName === 'P' && el.textContent.includes('Reconnect'));
     expect(within(hint).getByText('/mcp').tagName).toBe('CODE');
+    // The name `/mcp` lists for a plugin server (M4B-00 probe: `plugin:<plugin>:<server>`).
+    expect(within(hint).getByText('plugin:pixmates:pixmates').tagName).toBe('CODE');
     cleanup();
     await setup(cc({}, { mcp: false }));
     expect(row().queryByText('/mcp')).toBeNull();
@@ -807,10 +809,12 @@ describe('settings dev: wording (M4-24)', () => {
     }
   });
 
-  it('switch states are spelled out; the rotate confirmation says the old configs stop working', () => {
+  it('switch states are spelled out; rotating: the plugin follows by itself, only manual configs need a re-paste', () => {
     expect([uk('settings.dev.on'), uk('settings.dev.off')]).toEqual(['увімкнено', 'вимкнено']);
-    expect(uk('settings.dev.rotate.confirm.body')).toMatch(/Старі конфіги/u);
-    expect(en('settings.dev.rotate.confirm.body')).toMatch(/old configs/u);
+    for (const key of ['settings.dev.rotate.confirm.body', 'settings.dev.rotate.done'] as const) {
+      expect(uk(key)).toMatch(/плагін.*сам.*ручні конфіги/isu);
+      expect(en(key)).toMatch(/plugin.*itself.*manual configs/isu);
+    }
     expect(uk('settings.dev.code.unsupported-git')).toContain('2.42');
     expect(en('settings.dev.code.unsupported-git')).toContain('2.42');
   });

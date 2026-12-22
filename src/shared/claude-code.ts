@@ -6,6 +6,7 @@
 // The file holds the per-start plugin token only, never the stored `devToken`; main never logs its content.
 import { z } from 'zod';
 import { CONNECTION_FILE_MAX, DEV_PLUGIN_PORT } from '../content/dev.ts';
+import { MCP_SERVER_NAME } from './dev-config.ts';
 
 /** `app.getPath('appData')` + this folder + this name; never `userData` (temp / perf profiles must not clobber it). */
 export const CONNECTION_FILE_DIR = 'Pixmates';
@@ -78,6 +79,8 @@ export function parseConnectionFile(text: string): ConnectionFile | null {
 export const PLUGIN_NAME = 'pixmates';
 export const MARKETPLACE_NAME = 'pixmates';
 export const PLUGIN_ID = `${PLUGIN_NAME}@${MARKETPLACE_NAME}`;
+/** The name Claude Code's `/mcp` lists the plugin's server under: `plugin:<plugin>:<.mcp.json key>` (M4B-00 probe). */
+export const PLUGIN_MCP_SERVER_ID = `plugin:${PLUGIN_NAME}:${MCP_SERVER_NAME}`;
 /** The GitHub repo that hosts the marketplace, and the only folders the sparse checkout takes (M4B-00: ≈ 0.56 MB). */
 const MARKETPLACE_REPO = 'Oleg-Baltarovych/pixmates';
 const MARKETPLACE_SPARSE_PATHS = ['.claude-plugin', 'plugins'] as const;

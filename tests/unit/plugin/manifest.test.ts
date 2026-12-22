@@ -8,7 +8,12 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { DEV_PLUGIN_PORT, PLUGIN_HOOK_TIMEOUT_S } from '../../../src/content/dev.ts';
 import { MCP_SERVER_NAME } from '../../../src/shared/dev-config.ts';
-import { MARKETPLACE_NAME, PLUGIN_MCP_URL, PLUGIN_NAME } from '../../../src/shared/claude-code.ts';
+import {
+  MARKETPLACE_NAME,
+  PLUGIN_MCP_SERVER_ID,
+  PLUGIN_MCP_URL,
+  PLUGIN_NAME,
+} from '../../../src/shared/claude-code.ts';
 import { HOOK_EVENT_NAMES, HOOK_EVENTS, type HookEvent } from '../../../src/shared/hooks.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..');
@@ -132,6 +137,12 @@ describe('.mcp.json (M4B-02, criterion 1)', () => {
   it('points at 127.0.0.1 on DEV_PLUGIN_PORT, overridable by PIXMATES_MCP_PORT', () => {
     expect(server.url).toBe(PLUGIN_MCP_URL);
     expect(server.url).toContain(`:-${String(DEV_PLUGIN_PORT)}}`);
+  });
+
+  it('/mcp lists it as plugin:<plugin>:<server key> (M4B-00 probe), the name settings show', () => {
+    expect(Object.keys(mcpServers)).toEqual([MCP_SERVER_NAME]);
+    expect(PLUGIN_MCP_SERVER_ID).toBe(`plugin:${PLUGIN_NAME}:${MCP_SERVER_NAME}`);
+    expect(PLUGIN_MCP_SERVER_ID).toBe('plugin:pixmates:pixmates');
   });
 
   it('gets its header from mcp-headers.ps1, one command line cmd.exe runs', () => {
