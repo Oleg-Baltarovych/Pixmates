@@ -76,6 +76,13 @@ New or now explicit:
 - Admin `allowManagedHooksOnly` / `strictPluginOnlyCustomization` can block plugin hooks: the manual config is the
   fallback.
 
+Live on the owner box (M4B-00 owner probe 2026-12-22, Claude Code 2.1.345 → 2.1.355; plan «§ M4B-00 results»):
+- On Windows the headersHelper shell is `cmd.exe` (`powershell.exe < cmd.exe < claude.exe`).
+- A token rotation **and a server restart while a session is connected** recover by themselves: 401 → helper re-run →
+  retry, ≈ 0.6 s, no `/mcp` → Reconnect. Reconnect is needed only when the server was not running when Claude Code
+  started.
+- `SessionEnd` against a dead port: ≈ 0.65 s script time, no message, exit not delayed.
+
 ## Decision
 1. **Connection file** `%APPDATA%\Pixmates\claude-code.json`, written by main with a temp file + rename:
    `{"v":1,"port":<int>,"token":"<43 base64url>","pid":<int>,"hooks":<bool>,"mcp":<bool>}`.
