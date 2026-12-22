@@ -7,7 +7,8 @@
 **Original pixel-art desktop companions for Windows: a character lives on top of your windows, walks the taskbar
 and window edges, reacts to you and to your system, and talks in character through an LLM.**
 
-![Status: in development](https://img.shields.io/badge/status-in%20development-F59E0B)
+[![Release](https://img.shields.io/github/v/release/Oleg-Baltarovych/Pixmates?label=release&color=22C55E)](https://github.com/Oleg-Baltarovych/Pixmates/releases/latest)
+![Status: active development](https://img.shields.io/badge/status-active%20development-F59E0B)
 [![CI](https://github.com/Oleg-Baltarovych/Pixmates/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Oleg-Baltarovych/Pixmates/actions/workflows/ci.yml)
 ![TypeScript strict](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)
 ![Electron 45](https://img.shields.io/badge/Electron-45-47848F?logo=electron&logoColor=white)
@@ -19,12 +20,10 @@ and window edges, reacts to you and to your system, and talks in character throu
 
 </div>
 
-> 🚧 **In development.** M0 (scaffold), M-ART (all 8 characters) and M1 (the behaviour core) are done: the
-> character lives on your desktop — walks the taskbar and window tops, sleeps, reacts to the cursor, can be dragged,
-> flung and switched from the tray or a radial menu. M2 (AI chat in character) is built and waits for the live model
-> evaluation and the owner's session. M4 (Dev companion for Claude Code) is code-complete and waits for the owner's
-> hands-on session. M-DIST packages it for download: an installer and a zip on GitHub Releases, starting with
-> v0.1.0, an early preview. Expect breaking changes until v1.
+> 🚀 **v0.1.0 is out** (December 2026): the living character, the AI chat in character and the Dev companion for
+> Claude Code ship in the first release, in Ukrainian and English. Next: **v0.2.0** connects Claude Code in one click
+> (a Claude Code plugin), then an MCP client, system sensors and focus tools on the way to v1. Expect changes until
+> v1.
 
 <p align="center">
   <img src="docs/media/cast.gif" alt="The eight Pixmates characters: idle, walk, happy">
@@ -33,6 +32,28 @@ and window edges, reacts to you and to your system, and talks in character throu
 <p align="center">
   <img src="docs/media/maid-walk.gif" alt="Nyx the maid turns, walks right at the app's real travel speed, turns back and walks home mirrored" width="448">
 </p>
+
+## At a glance
+
+- **What it is:** a Windows 11 desktop app. A pixel-art character lives on a transparent, click-through overlay on
+  top of your windows, reacts to you, chats in character through Claude, a local Ollama model or any
+  OpenAI-compatible endpoint, and follows your Claude Code sessions.
+- **Who built it:** a solo project by Oleg Baltarovych — product, architecture decisions, art direction, review and
+  acceptance. Built AI-assisted with Claude Code through a planned workflow of specialised agents
+  ([AI-WORKFLOW](docs/AI-WORKFLOW.md)).
+- **In numbers:** 8 original characters generated entirely by code · 6,300+ unit tests · 52 LLM eval cases ·
+  22 architecture decision records · idle under 0.6 % CPU and ≈ 270 MB for the whole packaged app · releases with
+  SHA-256 checksums and signed build provenance.
+- **Stack:** TypeScript (strict) · Electron 45 · PixiJS 8 · React 19 · zod · Vercel AI SDK · MCP · SQLite ·
+  Vitest · GitHub Actions.
+
+<p align="center">
+  <img src="docs/media/chat-uk.png" alt="The chat bubble beside the character: a Markdown answer with a code block and quick-action chips (Ukrainian interface)" width="330">
+  &nbsp;&nbsp;
+  <img src="docs/media/notice-ci.png" alt="A notice bubble: the character names the failed CI job and step" width="330">
+</p>
+<p align="center"><sub>Left: the chat bubble with a Markdown reply (Ukrainian interface). Right: «why is CI red?» —
+the failed job and step, named without any model.</sub></p>
 
 ## Download
 
@@ -130,14 +151,14 @@ Planned for v1. ✅ done · 🚧 in progress · ⏳ planned.
 - ⏳ **Notices your system** — CPU, battery and fullscreen; keeps quiet when you focus, with throttled reactions
   so it never nags.
 - ⏳ **Helps you focus** — Pomodoro timers and reminders, delivered in character.
-- 🚧 **Talks in character** (built, live evaluation pending) — a chat bubble beside the character
+- ✅ **Talks in character** (in v0.1.0; live-model evaluation pending) — a chat bubble beside the character
   (`Ctrl+Shift+Space` or the tray). Pick Claude Haiku or Opus, a local Ollama model, or any OpenAI-compatible
   endpoint; nothing is pre-selected and nothing leaves the machine before you confirm where it goes. Replies are
   structured `{say, emotion, action}`, so the character thinks, reacts and gestures while it answers. Read-only
   system tools («what is slowing my PC?» reads real process numbers), «explain the copied error» from the clipboard
   only on request, memory facts you can see, edit and undo, a daily token budget and a cost meter in settings.
-- 🚧 **Dev companion** (built, owner session pending) — the character lives through your Claude Code session. Every
-  part is off until you switch it on in settings, which generate the configs for you to paste:
+- ✅ **Dev companion** (in v0.1.0) — the character lives through your Claude Code session. Every part is off until
+  you switch it on in settings, which generate the configs for you to paste:
   - **Hooks** — Claude Code posts its events to a loopback listener; the character looks worried when the agent
     needs you, cheers when it is done, sweats when it fails and «calls helpers» for subagents. Pixmates always
     answers an empty `204`, so it can never allow, deny or inject anything.
@@ -148,7 +169,11 @@ Planned for v1. ✅ done · 🚧 in progress · ⏳ planned.
   - **Handoff** — ask in chat and the character drafts a task card; edit it, press «Передати», and Claude Code takes
     it exactly once through `get_handoff`. A draft made after untrusted data (a CI log) is flagged on both ends.
   - Notices pop up in a small unfocused bubble sized to its text, read time by length.
-- ⏳ **Your own characters** — import character packs; uk and en UI.
+- 🚧 **Claude Code in one click** (v0.2.0) — a Claude Code plugin from this repository: two commands once, and a new
+  token or a Pixmates restart never needs a paste again.
+- ✅ **Ukrainian and English** — the first run follows the Windows display language; Settings → General switches it
+  live, including the character's lines and the AI's reply language.
+- ⏳ **Your own characters** — import character packs and GIFs, with validation.
 - ✅ **Eight original characters** — generated entirely by code, deterministic, reviewed on the real overlay.
 
 ## The cast
@@ -247,7 +272,7 @@ flowchart LR
   < 2 % CPU and ≤ 350 MB. `pnpm perf` gates both: idle **0.15–0.57 % CPU, 264–271 MB** for every character, AI
   loaded **318–321 MB**, and back to **252 MB** after the AI process unloads. With the Dev companion on, after the
   first MCP call: ≤ 295 MB (measured **274–289 MB**, CPU ≤ 0.45 %).
-- **Evals, not vibes** — `pnpm eval` runs 51 YAML cases (all 8 characters, uk and en: tool use with numbers only
+- **Evals, not vibes** — `pnpm eval` runs 52 YAML cases (all 8 characters, uk and en: tool use with numbers only
   from tool output, clipboard, CI-log and prompt injection, handoff drafts, memory, budget, language) through the real chat pipeline in
   plain Node. A scripted mock model runs them in CI; live runs on Haiku need an explicit flag and a spend cap.
   Measured cost per message: _pending the first live run_. <!-- M2-27: fill in $/message and cache hit -->
@@ -263,7 +288,7 @@ flowchart LR
   lead developer, test writer, persona designer, five read-only reviewers, QA lead), procedures as skills, and
   hooks that flag core-purity and Electron-hardening violations after each edit. Described in
   [`docs/AI-WORKFLOW.md`](docs/AI-WORKFLOW.md).
-- **CI on every PR** — typecheck, 1,000+ tests, lint, format, `pnpm audit`, a Windows packaged build with a layout
+- **CI on every PR** — typecheck, 6,300+ tests, lint, format, `pnpm audit`, a Windows packaged build with a layout
   check and a gitleaks scan. pnpm blocks dependency build scripts and versions younger than 3 days.
 
 ## Roadmap
@@ -273,11 +298,13 @@ flowchart LR
 | M0 | Scaffold, typed IPC, hardening, CI, perf harness, spikes (overlay, RAM/CPU, SQLite, GPU transparency) | ✅ done |
 | M-ART | Palette, rig, 16 animations, all 8 characters, FX atlas, stage loads packs | ✅ done |
 | M1 | Behaviour core: state machine, physics, window surfaces, cursor, drag/fling, sleep, tray, radial menu, character switch | ✅ done |
-| M2 | AI: 3 providers, `{say, emotion, action}` replies, tools, memory, token budget, evals | 🚧 built; live eval and owner session pending |
-| M3 | Sensors, quiet mode, throttled reactions, Pomodoro, reminders | ⏳ |
-| M4 | Dev companion: Claude Code hooks, MCP server, git/CI, «why is CI red?», handoff to Claude Code | 🚧 built; owner session and live eval pending |
-| M-DIST | Downloadable builds: per-user installer + zip, tag → draft GitHub Release with SHA-256 and provenance, first-run welcome | 🚧 built; first release v0.1.0 pending |
-| M5 | Pack import, settings, uk/en | ⏳ |
+| M2 | AI: 3 providers, `{say, emotion, action}` replies, tools, memory, token budget, evals | ✅ in v0.1.0; live eval pending |
+| M4 | Dev companion: Claude Code hooks, MCP server, git/CI, «why is CI red?», handoff to Claude Code | ✅ in v0.1.0 |
+| M-DIST | Downloadable builds: per-user installer + zip, tag → draft GitHub Release with SHA-256 and provenance, first-run welcome, uk / en switch | ✅ v0.1.0 released |
+| M4b | Claude Code in one click: a plugin and marketplace in this repo, connection file, «check connection» | 🚧 v0.2.0 |
+| M-MCP | MCP client: connect your own MCP servers, per-call confirmations, morning brief | ⏳ |
+| M3 | Sensors, fullscreen hiding, quiet mode, throttled reactions, Pomodoro, reminders | ⏳ |
+| M5 | Character pack and GIF import | ⏳ |
 | M6 | Auto-update, autolaunch, code signing (if free), e2e smoke, arm64 | ⏳ |
 
 ## Project structure
