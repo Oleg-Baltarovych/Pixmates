@@ -29,12 +29,12 @@ Token budget rules:
 | Agent | Model | Access | Owns | Never does |
 |---|---|---|---|---|
 | `architect` | opus | read + write `docs/` only | plans, ADRs, SPEC/CONTEXT, process boundaries, IPC contracts, core state design, DB schema | application code |
-| `lead-developer` | inherit | full (no git commit/push) | implementing approved plans across core/main/preload/renderer, screenshots, perf runs | redesign without the architect, commits |
+| `lead-developer` | inherit | full (git commit/push only when the owner authorised it in the session) | implementing approved plans across core/main/preload/renderer, screenshots, perf runs | redesign without the architect, unauthorised commits, merges |
 | `test-writer` | sonnet | edits tests only, runs tests | test-first core logic, IPC contract tests, main-process logic, migrations, Electron e2e | production code |
 | `persona-designer` | sonnet | edits `src/content/` + `evals/` only, runs `pnpm eval` | character personas, lines uk/en, activities, reaction thresholds/cooldowns, eval cases | logic, protected characters |
 | `code-reviewer` | sonnet | read-only | core purity, process boundaries, effects, typed IPC, resource cleanup, types, tests | edits |
 | `electron-security-reviewer` | opus | read-only (+ audit/grep) | hardening, IPC validation, pack import (zip-slip), local servers, `safeStorage`, supply chain, CI/release | edits |
-| `ai-reviewer` | opus | read-only (+ `pnpm eval --provider mock`) | prompt injection, tool scope, data in prompts, budgets, structured output, persona consistency, eval coverage | edits |
+| `ai-reviewer` | opus | read-only (+ `pnpm eval -- --provider=mock`) | prompt injection, tool scope, data in prompts, budgets, structured output, persona consistency, eval coverage | edits |
 | `ui-reviewer` | sonnet | read-only | chat/settings UX, i18n/plurals, a11y, states, Markdown safety | edits |
 | `art-director` | opus | read-only (+ screenshots) | rig, sprites and characters on real wallpapers: silhouette, readability, palette, animation feel, originality | edits |
 | `qa-lead` | sonnet | read-only + runs checks | final acceptance: every AC has code + a test, screenshot, eval or perf number; findings resolved | fixes |
@@ -68,7 +68,7 @@ Procedures (model-invocable, used inside flows):
 
 ## Efficiency rules (owner, 2026-11-25)
 - **Fresh agent per task.** Start a new subagent with a short brief (goal, files, gates, what is ruled out) for each task. Resume an existing agent only for a short follow-up on the same task; never carry one agent across many tasks (context bloat makes every turn slow and triggers API timeouts).
-- **Scope, not call caps.** Bound a brief by task scope ("do MA-66 only"), not by an artificial tool-call limit. Agents commit and push each green step, so an interruption loses little.
+- **Scope, not call caps.** Bound a brief by task scope ("do MA-66 only"), not by an artificial tool-call limit. When the owner has authorised it in the session, agents commit and push each green step to the feature branch, so an interruption loses little; nothing is committed to `main` directly, and a merge happens only with the owner's approval (CLAUDE.md «Git»).
 - **Owner sees early.** Art: art-director round 1 → owner. At most 2 art-director rounds per character. A style question that changes many characters gets a quick side-by-side spike before any full redraw.
 - **Art tasks skip the architect.** A character redraw works straight from `docs/art/<id>.md` + ART-BIBLE; the architect is for new systems, IPC/DB contracts and SPEC/ADR changes.
 - **Use the shared tools, don't rewrite them:** `pnpm check` (fail-fast gate), `pnpm sprites:compare <id> [--base <ref>]` (before/after lineups), the committed sprite fingerprint (other packs changing fails `pnpm test`).
@@ -80,7 +80,7 @@ Procedures (model-invocable, used inside flows):
 
 ## Guardrails (`.claude/settings.json`, `.claude/hooks/`)
 - `guard-paths.mjs` blocks:
-  - any access to `.env*`, certificates and key files;
+  - any access to `.env` / `.env.*` (except `.env.example`), certificates and key files (`*.pfx`, `*.p12`, `*.p8`, `*.cer`, `*.pem`, `*.key`), including a Grep / Glob aimed at them by path or file glob;
   - edits to generated `resources/characters/` and to committed DB fixtures;
   - any write to `skins-local/` (personal packs, ADR 005).
 - `core-purity.mjs` runs after each edit in `src/core/`. It flags Electron/Node/DOM/Pixi/React/AI imports, clock reads, `Math.random` and timers.
@@ -89,7 +89,7 @@ Procedures (model-invocable, used inside flows):
 - Permissions:
   - allowed: checks, tests, sprites, mock evals, perf, read-only git;
   - ask first: dependency changes, live evals (they cost money), `electron-builder --publish`, commits, pushes, GitHub repo/PR/release creation;
-  - denied: force-push, hard reset, `git clean`.
+  - denied: force-push, hard reset, `git clean`, branch deletion.
 
 ## Plugins & external skills
 Enabled at project scope (`enabledPlugins`, `extraKnownMarketplaces` in `.claude/settings.json`). On a fresh clone: trust the folder, then

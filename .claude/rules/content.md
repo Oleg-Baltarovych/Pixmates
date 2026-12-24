@@ -12,4 +12,4 @@ paths:
 - Anti-spam defaults (SPEC §4.1): reaction cooldown ≥ 30 min by default; global ≤ 1 unsolicited line per 10 min. Deviations need a plan reference.
 - Variety: no single idle activity > 30% of expected idle time; signature activities weighted so each appears at least once per ~30 min of idle.
 - A content-integrity test checks that referenced animations, emotions, line keys and activity ids exist (with fallbacks).
-- Persona or line change → update eval cases and run `pnpm eval --provider mock`.
+- Persona or line change → update eval cases and run `pnpm eval -- --provider=mock`.

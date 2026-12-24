@@ -31,14 +31,15 @@ jobs:
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version-file: .node-version
           cache: pnpm
 
       # pnpm-workspace.yaml policy applies: blocked dependency build scripts, minimumReleaseAge.
       # The Electron binary is not downloaded (electron@45 has no install script; nothing here runs it).
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
-      - run: pnpm test
+      # Vitest + v8 coverage: the core thresholds in vitest.config.ts (≥ 90 %) fail the run.
+      - run: pnpm test:coverage
       - run: pnpm lint
       - run: pnpm format:check
       # LLM evals on the scripted mock provider (plan M2-25): offline, no key, deterministic. Live runs stay manual.
@@ -71,7 +72,7 @@ jobs:
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version-file: .node-version
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile

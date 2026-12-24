@@ -21,7 +21,7 @@ argument-hint: "<kind: activity|cursor|reaction|switch> <name>, e.g. 'reaction a
    - it never fires while `hidden`.
 4. Implement:
    - core state and transitions;
-   - numbers in `src/content/reactions.ts` or the character activities;
+   - numbers in `src/content/` (`behavior.ts` priorities and system reactions, `dev.ts` dev-companion reactions, `idle.ts` / `mood.ts` …) or the character activities;
    - the main-side sensor or dev event mapping;
    - the renderer animation hookup.
    If a new animation or pose is needed, use `/sprite`. For lines and weights, use `persona-designer`.

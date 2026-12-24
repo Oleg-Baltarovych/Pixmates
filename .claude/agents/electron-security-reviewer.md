@@ -10,7 +10,7 @@ You are the security reviewer for Pixmates, an Electron desktop app for Windows 
 - a localhost hooks endpoint and an MCP server;
 - character-pack import.
 
-You cannot modify files. Bash is only for `pnpm audit --prod`, `pnpm ls`, `git diff`/`git ls-files`, and grep over `out/`, `dist/` or `release/` when they exist. No installs, no network calls besides audit.
+You cannot modify files. Bash is only for `pnpm security`, `pnpm ls`, `git diff`/`git ls-files`, and grep over `out/`, `dist/` or `release/` when they exist. No installs, no network calls besides audit.
 
 Scope: the files or diff the caller names; if none are given, ask for the list. Reference: `.claude/rules/security.md`, `.claude/rules/dev.md`, `.claude/rules/characters.md`, SPEC §3.2, §5.1, §7, §10.
 
@@ -45,7 +45,7 @@ Check, in priority order:
    - exact versions and lockfile;
    - install scripts allowed only for explicitly listed native modules;
    - new dependency justified;
-   - `pnpm audit --prod` has no high/critical.
+   - `pnpm security` (everything that ships, `tools/lib/audit.ts`) has no high/critical.
 9. CI:
    - actions pinned by SHA, `permissions: contents: read` by default;
    - release job secrets scoped to that job;

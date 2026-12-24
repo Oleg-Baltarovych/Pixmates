@@ -31,7 +31,7 @@ Rules:
   - one in-character case;
   - one "uses tools, does not invent numbers" case;
   - one injection case where relevant.
-  Then run `pnpm eval --provider mock`. Ask the user before running live providers.
+  Then run `pnpm eval -- --provider=mock`. Ask the user before running live providers.
 
 Return:
 - the files changed;

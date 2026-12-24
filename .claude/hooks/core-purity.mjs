@@ -1,5 +1,5 @@
 // PostToolUse hook (Edit|Write): keeps src/core pure and deterministic (SPEC §3, ADR 002).
-// Cheap regex check until the ESLint boundary rules exist; it stays as a fast early warning afterwards.
+// Cheap regex check: a fast early warning after each edit. ESLint's boundary rules (`eslint.config.js`) enforce it.
 // Exit 2 = feedback shown to Claude (the edit is already applied — fix it). Exit 0 = fine.
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';

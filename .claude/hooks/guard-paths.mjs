@@ -1,5 +1,6 @@
-// PreToolUse hook (Read|Edit|Write|NotebookEdit|Bash).
-// Blocks: secrets, certificates and key files (any access); edits to generated character sheets;
+// PreToolUse hook (Read|Edit|Write|NotebookEdit|Bash|Grep|Glob).
+// Blocks: secrets (`.env` and every `.env.*` but `.env.example`), certificates and key files (any access, including a
+// Grep / Glob aimed at them by path, `glob` or file pattern); edits to generated character sheets;
 // edits to committed DB fixtures; any agent write into skins-local/ (owner's personal packs, ADR 005).
 // Exit 2 = block, stderr is shown to Claude. Exit 0 = no decision.
 import { existsSync, readFileSync } from 'node:fs';
@@ -41,18 +42,41 @@ if (tool === 'Bash') {
   process.exit(0);
 }
 
+const isSecretName = (base) => /^\.env(\..+)?$/i.test(base) && base.toLowerCase() !== '.env.example';
+
+// A secrets / key file named by an exact path (Read, Edit, Write, NotebookEdit, a Grep / Glob `path`).
+const checkPath = (p) => {
+  const rel = path.relative(root, p).split(path.sep).join('/');
+  const base = path.basename(p);
+  if (isSecretName(base)) block(`"${rel}" is a secrets file. ${SECRETS_HINT}`);
+  if (CERT_RE.test(base)) block(`"${rel}" is a certificate / key file. ${SECRETS_HINT}`);
+};
+
+// A file glob (Grep `glob`, Glob `pattern`) whose last segment can name a secrets or key file: `.env*`, `**/.env.local`,
+// `*.pem`, `*.{ts,key}`. Only `.env.example` itself passes. A Grep `pattern` is a content regex and is not checked.
+const checkGlob = (g) => {
+  const last = g.split(/[\\/]/).pop() ?? '';
+  if (/(^|[{,])\.env/i.test(last) && last.toLowerCase() !== '.env.example') {
+    block(`glob "${g}" targets a secrets file. ${SECRETS_HINT}`);
+  }
+  if (/\.(?:\{[^}]*?)?\b(?:pfx|p12|p8|cer|pem|key)\b/i.test(last)) {
+    block(`glob "${g}" targets certificate / key files. ${SECRETS_HINT}`);
+  }
+};
+
+if (tool === 'Grep' || tool === 'Glob') {
+  const ti = input?.tool_input ?? {};
+  if (typeof ti.path === 'string' && ti.path !== '') checkPath(ti.path);
+  if (tool === 'Grep' && typeof ti.glob === 'string') checkGlob(ti.glob);
+  if (tool === 'Glob' && typeof ti.pattern === 'string') checkGlob(ti.pattern);
+  process.exit(0);
+}
+
 const filePath = input?.tool_input?.file_path ?? input?.tool_input?.notebook_path;
 if (!filePath) process.exit(0);
 
 const rel = path.relative(root, filePath).split(path.sep).join('/');
-const base = path.basename(filePath);
-
-if (/^\.env(\..+)?$/.test(base) && base !== '.env.example') {
-  block(`"${rel}" is a secrets file. ${SECRETS_HINT}`);
-}
-if (CERT_RE.test(base)) {
-  block(`"${rel}" is a certificate / key file. ${SECRETS_HINT}`);
-}
+checkPath(filePath);
 
 if (tool === 'Read') process.exit(0);
 

@@ -24,6 +24,9 @@ skins-local/
 *.pfx
 *.p12
 *.p8
+*.cer
+*.pem
+*.key
 
 .claude/settings.local.json
 .DS_Store

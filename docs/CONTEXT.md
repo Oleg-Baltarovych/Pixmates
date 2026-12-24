@@ -132,6 +132,7 @@ Owner decisions (full text `docs/SPEC-REVIEW.md`; history `docs/plans/context-ar
 - SQLite only in `storage/db.ts`, `DB_VERSION` 3; a migration = `migrations/NNN-*.ts` + new fixture `tests/fixtures/db/vN.sql` (fixtures immutable). Settings file version 5 (v4 `welcomed`, v5 `locale`).
 - koffi only via `sensors/koffi.ts` `loadKoffi()` (`koffi.config` nowhere else); never `koffi.unregister` the WinEvent callback.
 - Packs: intended change → `pnpm sprites:lock` + `pnpm showcase`, commit both; tests never read `resources/` (build packs in-test via `tests/fixtures/builtin-packs.ts`); `assets-src/` is integer / seeded math only. Rig rules: `docs/art/RIG.md`.
+- Tooling: `.claude/hooks/guard-paths.mjs` also checks Grep / Glob (`path`, Grep `glob`, Glob `pattern`; not a Grep content regex) and matches `<word>.key` in Bash as a key file (keep `x.key` out of inline shell scripts). CI pins Node via `.node-version` and runs `pnpm test:coverage` (core thresholds fail the job).
 - Perf: gpu-process private swings 87…142 MB between launches (repeat before trusting a drop); report name = UTC date (same-day rerun overwrites); `--skip-build` reuses a possibly stale `release/win-unpacked`.
 
 ## 6. SPEC section index (`docs/SPEC.md`)
