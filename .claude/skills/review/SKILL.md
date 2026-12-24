@@ -12,9 +12,9 @@ argument-hint: "[base ref, default: main]"
    | Touched paths | Agent |
    |---|---|
    | `src/core/**`, `src/content/**` (logic-facing data), `src/main/**`, `src/renderer/stage/**`, `src/shared/**`, `tools/**` | `code-reviewer` |
-   | `src/main/**`, `src/preload/**`, `src/shared/ipc.ts`, `src/main/characters/**`, `src/main/dev/**`, `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.npmrc`, `electron-builder.yml`, `electron.vite.config.ts`, `.github/**` | `electron-security-reviewer` (run `pnpm build` first so it can grep the output) |
-   | `src/main/ai/**`, `src/main/dev/**`, `src/content/characters/**` (personas, lines), `evals/**` | `ai-reviewer` |
-   | `src/renderer/chat/**`, `src/renderer/settings/**`, `src/i18n/**` | `ui-reviewer` |
+   | `src/main/**`, `src/preload/**`, `src/shared/ipc.ts`, `src/main/characters/**`, `src/main/companion/**` (local server, hooks, MCP), `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.npmrc`, `electron-builder.yml`, `electron.vite.config.ts`, `.github/**` | `electron-security-reviewer` (run `pnpm build` first so it can grep the output) |
+   | `src/main/ai/**`, `src/main/ai-host/**`, `src/core/ai/**`, `src/core/tools/**`, `src/shared/tools.ts`, `src/shared/ai-worker.ts`, `src/main/companion/**` (dev-companion events, MCP), `src/content/ai.ts`, `src/content/dev.ts`, `src/content/characters/**` (personas, lines), `evals/**` | `ai-reviewer` |
+   | `src/renderer/chat/**`, `src/renderer/settings/**`, `src/renderer/menu/**`, `src/i18n/**` | `ui-reviewer` |
    | `assets-src/**`, `src/renderer/stage/**` (visual), `docs/art/**` | `art-director` (first produce contact sheets with `pnpm sprites:sheet <id>` plus stage screenshots over light and dark wallpapers, and pass their paths) |
    | test files only | `code-reviewer` (test-quality focus) |
 

@@ -4,7 +4,7 @@ paths:
 ---
 # Core rules — SPEC §0, §3, §4; ADR 002
 
-- Pure TypeScript. No imports from `electron`, `node:*` / Node built-ins, DOM, `pixi.js`, `react`, `systeminformation`, `get-windows`, `ai` / `@ai-sdk/*`, `src/main`, `src/renderer`, `src/preload`. Core may import only from `src/shared` and `src/content`. The `core-purity.mjs` hook warns; ESLint enforces after M0.
+- Pure TypeScript. No imports from `electron`, `node:*` / Node built-ins, DOM, `pixi.js`, `react`, `systeminformation`, `get-windows`, `ai` / `@ai-sdk/*`, `src/main`, `src/renderer`, `src/preload`. Core may import only from `src/shared` and `src/content`. The `core-purity.mjs` hook warns after each edit; ESLint's boundary rules enforce it (`pnpm lint`).
 - Deterministic: time enters only as `now: number` (ms). Randomness comes only from `core/rng.ts` (seeded), with the RNG state stored in core state. Same state + same events → same state + effects.
 - Shape: `step(state, event, now) => { state, effects }`.
   - Events are a discriminated union of plain data: sensor snapshots, input, timer, dev events.

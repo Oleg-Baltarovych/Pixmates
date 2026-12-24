@@ -37,11 +37,12 @@ jobs:
       # No `version` input: the action reads `packageManager` (pnpm@12.21.0) from package.json.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      # Exact minor (plan § Risks, reproducibility). No cache of any kind: a store cache is shared with PR runs, and
-      # package-manager-cache: false stops the automatic one setup-node turns on from `packageManager`.
+      # Exact minor from .node-version, shared with ci.yml (plan § Risks, reproducibility). No cache of any kind: a
+      # store cache is shared with PR runs, and package-manager-cache: false stops the automatic one setup-node turns on
+      # from `packageManager`.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '24.24'
+          node-version-file: .node-version
           package-manager-cache: false
 
       # Fail fast: vX.Y.Z or vX.Y.Z-rc.N, X.Y.Z = package.json version, CHANGELOG section present (MD-04).

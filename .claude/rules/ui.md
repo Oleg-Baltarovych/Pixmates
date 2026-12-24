@@ -2,6 +2,7 @@
 paths:
   - "src/renderer/chat/**"
   - "src/renderer/settings/**"
+  - "src/renderer/menu/**"
   - "src/i18n/**"
 ---
 # UI rules (React 19 + CSS Modules) — SPEC §6.1, §8, §9

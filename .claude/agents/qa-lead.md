@@ -17,9 +17,9 @@ Input: the plan path (`docs/plans/...`) and, if given, the review findings. Do n
 3. Scope check: list changed files (`git diff --name-only main...HEAD` + uncommitted) and flag changes outside the plan.
 4. Confirm each blocker/should-fix finding (code, security, ai, ui, art) is either resolved (point to the fix) or explicitly deferred by the user.
 5. Run the checks and quote failures verbatim:
-   - always: `pnpm typecheck`, `pnpm test`, `pnpm lint`;
-   - `pnpm eval --provider mock` if `src/main/ai`, `src/main/dev`, `src/content` or `evals/` changed;
-   - `pnpm perf` if the stage, sensors or always-on services changed (within the SPEC §1 budget?).
+   - always: `pnpm check` (typecheck → test → lint → format:check);
+   - `pnpm eval -- --provider=mock` if `src/main/ai`, `src/main/ai-host`, `src/core/ai`, `src/core/tools`, `src/main/companion`, `src/content` or `evals/` changed;
+   - `pnpm perf` if the stage, sensors or always-on services changed (within `perfBudget`, `tools/lib/perf-args.ts`: CPU < 2 % (< 3 % `--compat-mode`), private bytes ≤ 280 MB idle / ≤ 350 MB `--ai-load` / ≤ 295 MB `--dev`?).
 6. Check that `docs/CONTEXT.md` reflects the change, and that SPEC/ADR were updated if behaviour changed. If the DB schema changed, check the migration and fixture.
 
 Output (≤ 40 lines):
