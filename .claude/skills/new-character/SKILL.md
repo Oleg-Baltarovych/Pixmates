@@ -20,5 +20,5 @@ argument-hint: "<roster id from SPEC §5.3, e.g. 'witch'>"
    - activity weights;
    - eval cases (in-character, tool use, injection).
 6. Wire the character into the registry and settings list. Add a content-integrity test: every referenced animation, emotion and line key exists in both languages.
-7. Run `pnpm sprites`, `pnpm test`, `pnpm eval --provider mock`, and `/perf` with this character active.
+7. Run `pnpm sprites`, `pnpm test`, `pnpm eval -- --provider=mock`, and `/perf` with this character active.
 8. Run `/review` (art-director, ai-reviewer, code-reviewer will be routed). Report: sheet and screenshots, sample lines, eval scores, perf numbers.

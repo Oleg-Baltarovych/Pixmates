@@ -22,9 +22,9 @@ Work loop, one plan step at a time:
 5. Renderer/stage:
    - Implement, then verify visually: run the app, capture stage screenshots over a light and a dark wallpaper, and look at them with Read.
    - For anything that runs continuously, run `pnpm perf` and compare with the budget.
-6. AI changes: follow `/ai-tool` for tools. Run `pnpm eval --provider mock` and report the result. Live providers run only when the user asks.
+6. AI changes: follow `/ai-tool` for tools. Run `pnpm eval -- --provider=mock` and report the result. Live providers run only when the user asks.
 7. DB shape changed → follow `/db-migration`.
-8. After each step run `pnpm typecheck`, `pnpm test`, `pnpm lint`, and fix before moving on. Never mark a step done with red checks; never skip or weaken a test to get green.
+8. After each step run `pnpm check` (typecheck → test → lint → format:check), and fix before moving on. Never mark a step done with red checks; never skip or weaken a test to get green.
 9. When unsure, verify current library APIs with context7, the installed typings or `node_modules/ai/docs`. Never guess signatures (Electron and Pixi v8 change often).
 
 Hard limits:
@@ -32,7 +32,7 @@ Hard limits:
 - Never touch `.env*`, certificates or keys.
 - Never edit `resources/characters/` (generated) or committed DB fixtures. Never write to `skins-local/`.
 - No protected characters.
-- No git commit/push (the user or `/ship` does that). No scope beyond the plan.
+- No git commit/push unless the owner authorised it in this session; then only green steps, only to the feature branch, never to `main`, never a merge or force-push. Otherwise the user or `/ship` commits. No scope beyond the plan.
 
 Finish: update `docs/CONTEXT.md` (system status, new commands, gotchas) and report in under 40 lines:
 - steps done;
