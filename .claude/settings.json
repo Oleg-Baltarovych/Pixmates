@@ -3,6 +3,9 @@
   "permissions": {
     "allow": [
       "Bash(pnpm install)",
+      "Bash(pnpm check)",
+      "Bash(pnpm test:coverage)",
+      "Bash(pnpm test:coverage *)",
       "Bash(pnpm dev *)",
       "Bash(pnpm lint *)",
       "Bash(pnpm typecheck *)",
@@ -13,6 +16,12 @@
       "Bash(pnpm e2e *)",
       "Bash(pnpm format *)",
       "Bash(pnpm security *)",
+      "Bash(pnpm eval)",
+      "Bash(pnpm eval -- --provider=mock)",
+      "Bash(pnpm eval -- --provider=mock *)",
+      "Bash(pnpm eval --provider=mock)",
+      "Bash(pnpm eval --provider=mock *)",
+      "Bash(pnpm eval --provider mock)",
       "Bash(pnpm eval --provider mock *)",
       "Bash(pnpm audit *)",
       "Bash(pnpm ls *)",
@@ -24,7 +33,10 @@
       "Bash(git diff *)",
       "Bash(git log *)",
       "Bash(git show *)",
-      "Bash(git branch *)",
+      "Bash(git branch --list*)",
+      "Bash(git branch --show-current)",
+      "Bash(git branch -a)",
+      "Bash(git branch -v*)",
       "Bash(git ls-files *)"
     ],
     "deny": [
@@ -37,6 +49,9 @@
       "Read(**/*.pfx)",
       "Read(**/*.p12)",
       "Read(**/*.p8)",
+      "Read(**/*.cer)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)",
       "Edit(**/.env)",
       "Edit(**/.env.local)",
       "Edit(**/.env.*.local)",
@@ -46,10 +61,18 @@
       "Edit(**/*.pfx)",
       "Edit(**/*.p12)",
       "Edit(**/*.p8)",
+      "Edit(**/*.cer)",
+      "Edit(**/*.pem)",
+      "Edit(**/*.key)",
       "Edit(skins-local/**)",
       "Write(skins-local/**)",
       "Bash(git push --force *)",
       "Bash(git push -f *)",
+      "Bash(git push * --force*)",
+      "Bash(git push * -f*)",
+      "Bash(git push *--force-with-lease*)",
+      "Bash(git branch -D*)",
+      "Bash(git branch -d*)",
       "Bash(git reset --hard *)",
       "Bash(git clean *)"
     ],
@@ -59,7 +82,9 @@
       "Bash(pnpm update *)",
       "Bash(pnpm dlx *)",
       "Bash(npx *)",
-      "Bash(pnpm eval *)",
+      "Bash(pnpm eval *--live*)",
+      "Bash(pnpm eval *haiku*)",
+      "Bash(pnpm eval *ollama*)",
       "Bash(pnpm dist *)",
       "Bash(*electron-builder*--publish*)",
       "Bash(git commit *)",
@@ -76,7 +101,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Read|Edit|Write|NotebookEdit|Bash",
+        "matcher": "Read|Edit|Write|NotebookEdit|Bash|Grep|Glob",
         "hooks": [
           {
             "type": "command",
