@@ -41,7 +41,7 @@ and window edges, reacts to you and to your system, and talks in character throu
 - **Who built it:** a solo project by Oleg Baltarovych — product, architecture decisions, art direction, review and
   acceptance. Built AI-assisted with Claude Code through a planned workflow of specialised agents
   ([AI-WORKFLOW](docs/AI-WORKFLOW.md)).
-- **In numbers:** 8 original characters generated entirely by code · 6,300+ unit tests · 52 LLM eval cases ·
+- **In numbers:** 8 original characters generated entirely by code · 6,300+ unit tests · 52 scripted LLM-pipeline evals ·
   22 architecture decision records · idle under 0.6 % CPU and ≈ 270 MB for the whole packaged app · releases with
   SHA-256 checksums and signed build provenance.
 - **Stack:** TypeScript (strict) · Electron 45 · PixiJS 8 · React 19 · zod · Vercel AI SDK · MCP · SQLite ·
@@ -151,7 +151,7 @@ Planned for v1. ✅ done · 🚧 in progress · ⏳ planned.
 - ⏳ **Notices your system** — CPU, battery and fullscreen; keeps quiet when you focus, with throttled reactions
   so it never nags.
 - ⏳ **Helps you focus** — Pomodoro timers and reminders, delivered in character.
-- ✅ **Talks in character** (in v0.1.0; live-model evaluation pending) — a chat bubble beside the character
+- ✅ **Talks in character** (in v0.1.0) — a chat bubble beside the character
   (`Ctrl+Shift+Space` or the tray). Pick Claude Haiku or Opus, a local Ollama model, or any OpenAI-compatible
   endpoint; nothing is pre-selected and nothing leaves the machine before you confirm where it goes. Replies are
   structured `{say, emotion, action}`, so the character thinks, reacts and gestures while it answers. Read-only
@@ -272,10 +272,13 @@ flowchart LR
   < 2 % CPU and ≤ 350 MB. `pnpm perf` gates both: idle **0.15–0.57 % CPU, 264–271 MB** for every character, AI
   loaded **318–321 MB**, and back to **252 MB** after the AI process unloads. With the Dev companion on, after the
   first MCP call: ≤ 295 MB (measured **274–289 MB**, CPU ≤ 0.45 %).
-- **Evals, not vibes** — `pnpm eval` runs 52 YAML cases (all 8 characters, uk and en: tool use with numbers only
+- **Pipeline evals in CI** — `pnpm eval` runs 52 YAML cases (all 8 characters, uk and en: tool use with numbers only
   from tool output, clipboard, CI-log and prompt injection, handoff drafts, memory, budget, language) through the real chat pipeline in
-  plain Node. A scripted mock model runs them in CI; live runs on Haiku need an explicit flag and a spend cap.
-  Measured cost per message: _pending the first live run_. <!-- M2-27: fill in $/message and cache hit -->
+  plain Node. In CI the model is a scripted mock, on purpose: free, fast and deterministic. That tests the code around
+  the model (which tools it is offered, how untrusted data is delimited, limits, fallbacks), not the quality of a real
+  model's answers, which has not been measured yet. The same cases can run live on Haiku or Ollama behind an explicit
+  `--live` flag and a spend cap. Estimated cost on Haiku: roughly $0.0005–0.001 per message, calculated from list
+  prices, not measured. <!-- M2-27: replace with the measured $/message and cache hit -->
 - **The model is not trusted either** — replies are validated against the character's emotions and actions (a bad
   one falls back, never crashes), tool calls are re-checked in main against the turn's offered tools, argument
   schemas, a pure policy function and per-turn caps, and after untrusted content enters a turn the
@@ -298,7 +301,7 @@ flowchart LR
 | M0 | Scaffold, typed IPC, hardening, CI, perf harness, spikes (overlay, RAM/CPU, SQLite, GPU transparency) | ✅ done |
 | M-ART | Palette, rig, 16 animations, all 8 characters, FX atlas, stage loads packs | ✅ done |
 | M1 | Behaviour core: state machine, physics, window surfaces, cursor, drag/fling, sleep, tray, radial menu, character switch | ✅ done |
-| M2 | AI: 3 providers, `{say, emotion, action}` replies, tools, memory, token budget, evals | ✅ in v0.1.0; live eval pending |
+| M2 | AI: 3 providers, `{say, emotion, action}` replies, tools, memory, token budget, scripted evals | ✅ in v0.1.0 |
 | M4 | Dev companion: Claude Code hooks, MCP server, git/CI, «why is CI red?», handoff to Claude Code | ✅ in v0.1.0 |
 | M-DIST | Downloadable builds: per-user installer + zip, tag → draft GitHub Release with SHA-256 and provenance, first-run welcome, uk / en switch | ✅ v0.1.0 released |
 | M4b | Claude Code in one click: a plugin and marketplace in this repo, connection file, «check connection» | 🚧 v0.2.0 |
