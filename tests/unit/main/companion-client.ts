@@ -7,6 +7,7 @@ import { connect, type Socket } from 'node:net';
 import type { DevSignal } from '../../../src/core/dev/signals.ts';
 import { type HandoffSource, type McpToolDeps, NO_HANDOFFS } from '../../../src/main/companion/mcp-tools.ts';
 import { createPendingQuotes, type PendingQuotes } from '../../../src/main/companion/pending-quotes.ts';
+import type { TokenVia } from '../../../src/shared/claude-code.ts';
 
 export const TEST_TOKEN = 'a'.repeat(43);
 
@@ -122,20 +123,27 @@ export function mcpDeps({
   handoffs = NO_HANDOFFS,
 }: { readonly now?: () => number; readonly handoffs?: HandoffSource } = {}): McpToolDeps & {
   readonly signals: DevSignal[];
+  /** Which credential authenticated each signal's call (in the same order as `signals`). */
+  readonly vias: TokenVia[];
   readonly quotes: PendingQuotes;
   readonly logs: string[];
 } {
   const signals: DevSignal[] = [];
+  const vias: TokenVia[] = [];
   const logs: string[] = [];
   return {
     log: (line) => logs.push(line),
     logs,
     now,
     wallNow: () => 0,
-    signal: (signal) => signals.push(signal),
+    signal: (signal, via) => {
+      signals.push(signal);
+      vias.push(via);
+    },
     quotes: createPendingQuotes(),
     handoffs,
     signals,
+    vias,
   };
 }
 
@@ -148,10 +156,14 @@ export const MODERN_ERA = '2026-07-28';
  * The official client connected to `/mcp` on `port`: `modern` pins 2026-07-28 (plain JSON answers), `legacy` lets it
  * negotiate a 2025 era (the SDK's SSE fallback). `types` collects each answer's content type.
  */
-export async function connectMcp(port: number, era: McpEra): Promise<{ client: Client; types: string[] }> {
+export async function connectMcp(
+  port: number,
+  era: McpEra,
+  token = TEST_TOKEN,
+): Promise<{ client: Client; types: string[] }> {
   const types: string[] = [];
   const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${String(port)}/mcp`), {
-    requestInit: { headers: { Authorization: `Bearer ${TEST_TOKEN}` } },
+    requestInit: { headers: { Authorization: `Bearer ${token}` } },
     fetch: async (input, init) => {
       const response = await fetch(input, init);
       types.push(response.headers.get('content-type') ?? '');

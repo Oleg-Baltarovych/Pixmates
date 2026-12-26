@@ -790,6 +790,14 @@
   max-height: calc(11.5 * 1.5em + 2 * var(--sp-3));
 }
 
+/* A plugin command (M4B-08 review): one line, never broken inside a name; the box scrolls sideways (it is focusable,
+   so the keyboard scrolls it too). */
+.codeCommand {
+  white-space: pre;
+  overflow-x: auto;
+  overflow-wrap: normal;
+}
+
 .code:focus-visible {
   outline: 3px solid var(--focus-on-code);
   outline-offset: 3px;
@@ -975,4 +983,43 @@
   .segment input:checked:focus-visible + span {
     outline-color: CanvasText;
   }
+}
+
+/* --- «Connect to Claude Code» (M4b) --- */
+
+/* The plugin's update / uninstall commands: small print under the row, each command on its own wrapping line. */
+.ccMaintain {
+  margin: var(--sp-2) 0 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.ccMaintain dt {
+  margin-top: var(--sp-2);
+}
+
+.ccMaintain dt:first-child {
+  margin-top: 0;
+}
+
+.ccMaintain dd {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+/* The manual M4 configs, collapsed under the plugin row: one divider for the summary, none above the row inside. */
+.manual {
+  padding: var(--sp-4) 0;
+  border-top: 3px dotted color-mix(in srgb, var(--ink) 25%, transparent);
+}
+
+.manual[open] > .summary::before {
+  content: '▾' / '';
+}
+
+.manual > .row {
+  padding-bottom: 0;
+  border-top: 0;
 }

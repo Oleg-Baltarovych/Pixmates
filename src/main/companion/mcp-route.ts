@@ -4,6 +4,7 @@
 // A body with a `__proto__` key anywhere is refused here, before the SDK (M4-11 review m4): the SDK's zod `record`
 // for tool `arguments` drops such a key silently, so no tool schema could see it and refuse the call.
 import { MCP_BODY_MAX, MCP_RATE } from '../../content/dev.ts';
+import type { TokenVia } from '../../shared/claude-code.ts';
 import { rateBucket } from './guard.ts';
 import { createMcpTools, type McpTool, type McpToolDeps } from './mcp-tools.ts';
 import type { WebRoute } from './server.ts';
@@ -37,10 +38,12 @@ function protoKeyRequestId(text: string): string | number | null | undefined {
 const protoKeyResponse = (id: string | number | null): Response =>
   Response.json({ jsonrpc: '2.0', id, error: { code: INVALID_PARAMS, message: PROTO_KEY_REFUSAL } }, { status: 400 });
 
+type McpFetch = (request: Request, via: TokenVia) => Promise<Response>;
+
 /** The `/mcp` handler; the SDK chunk is imported on its first call and reused after. */
-export function createMcpRoute(tools: readonly McpTool[]): (request: Request) => Promise<Response> {
-  let loading: Promise<(request: Request) => Promise<Response>> | undefined;
-  return async (request) => {
+export function createMcpRoute(tools: readonly McpTool[]): McpFetch {
+  let loading: Promise<McpFetch> | undefined;
+  return async (request, via) => {
     const refusedId = protoKeyRequestId(await request.clone().text());
     if (refusedId !== undefined) return protoKeyResponse(refusedId);
     loading ??= import('./mcp-server.ts').then(
@@ -52,7 +55,7 @@ export function createMcpRoute(tools: readonly McpTool[]): (request: Request) =>
       },
     );
     const fetch = await loading;
-    return fetch(request);
+    return fetch(request, via);
   };
 }
 

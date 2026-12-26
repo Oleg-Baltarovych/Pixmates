@@ -12,7 +12,9 @@ afterEach(() => {
 describe('createMcpRoute', () => {
   it('retries the SDK chunk import after a failed load, then reuses the loaded handler', async () => {
     let imports = 0;
-    const fetch = vi.fn(() => Promise.resolve(new Response(null, { status: 202 })));
+    const fetch = vi.fn<(request: Request, via: string) => Promise<Response>>(() =>
+      Promise.resolve(new Response(null, { status: 202 })),
+    );
     vi.doMock(MCP_SERVER, () => {
       imports++;
       if (imports === 1) throw new Error('chunk missing');
@@ -22,10 +24,12 @@ describe('createMcpRoute', () => {
     const route = createMcpRoute([]);
     const request = (): Request => new Request('http://127.0.0.1/mcp', { method: 'POST' });
 
-    await expect(route(request())).rejects.toThrow();
-    expect((await route(request())).status).toBe(202);
-    expect((await route(request())).status).toBe(202);
+    await expect(route(request(), 'manual')).rejects.toThrow();
+    expect((await route(request(), 'plugin')).status).toBe(202);
+    expect((await route(request(), 'manual')).status).toBe(202);
     expect(imports).toBe(2);
     expect(fetch).toHaveBeenCalledTimes(2);
+    // The via reaches the chunk's handler with each request (the tools signal with it).
+    expect(fetch.mock.calls.map((call) => call.slice(1))).toEqual([['plugin'], ['manual']]);
   });
 });

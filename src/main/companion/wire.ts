@@ -7,6 +7,9 @@
 //   (asleep / locked / suspended pause it via the stage's `syncDev`); hook signals keep its active cadence. The
 //   runner's cwd is the app's own folder (never the repo). A runner that cannot be built (a non drive-absolute install
 //   path) leaves the feature off rather than failing the launch; `startGitCi` closes a half-started one;
+// - the Claude Code connection file (ADR 021 §1, M4B-05): written from the listener's plugin config, removed when
+//   nothing listens and at quit after the listener closed (only if its pid is ours); never on a temp profile or under
+//   the perf / capture switches (`connectionFilePath` null);
 // - the notices (M4-17) and the settings' «Dev companion» channels (M4-16);
 // - `--perf-dev-companion` (M4-01 spike, M4-23 `pnpm perf --dev`): its own loopback listener (per-run token) up, one
 //   hook burst into the stage, then one MCP call to itself that loads the SDK chunk, so «listening», «after the burst»
@@ -16,9 +19,10 @@
 // `close()` is the one teardown of all of it, in its order.
 import { dirname } from 'node:path';
 import { clipboard, dialog } from 'electron';
-import { LOCAL_SERVER, LOCAL_SERVER_CLOSE_MAX_MS } from '../../content/dev.ts';
+import { DEV_PLUGIN_PORT, LOCAL_SERVER, LOCAL_SERVER_CLOSE_MAX_MS } from '../../content/dev.ts';
 import { ciPresenceOf } from '../../core/dev/ci.ts';
 import type { DevSignal, Notice } from '../../core/dev/signals.ts';
+import type { TokenVia } from '../../shared/claude-code.ts';
 import type { WelcomeNotice } from '../../core/types.ts';
 import { CHANNEL } from '../../shared/ipc.ts';
 import { settledWithin } from '../app/lifecycle.ts';
@@ -29,6 +33,7 @@ import type { Db } from '../storage/db.ts';
 import type { SecretsStore } from '../storage/secrets.ts';
 import type { SettingsStore } from '../storage/settings.ts';
 import type { WindowManager } from '../windows/manager.ts';
+import { createConnectionFile, nodeConnectionFs } from './connection-file.ts';
 import { createDevEvents } from './dev-events.ts';
 import type { LastAgentEvent } from './dev-status.ts';
 import { createExecRunner } from './exec.ts';
@@ -59,6 +64,11 @@ export interface DevCompanionDeps {
   readonly forceNotices: boolean;
   /** `isTempProfile`: the perf switches run only on a temp profile. */
   readonly tempProfile: boolean;
+  /**
+   * `<appData>/Pixmates/claude-code.json`, or null when this run must not write it (`connectionFileAllowed`: a temp
+   * profile, a perf or capture switch).
+   */
+  readonly connectionFilePath: string | null;
   readonly argv: readonly string[];
   readonly env: NodeJS.ProcessEnv;
   /** Monotonic clock (ms). */
@@ -78,8 +88,8 @@ export interface DevCompanion {
   changed(): void;
   /** The core's `Notice` effect (a dev notice or the first-run welcome, MD-07); nothing after `close()`. */
   notice(notice: Notice | WelcomeNotice): void;
-  /** The listener's live token (the clipboard mask, M4-18). */
-  liveToken(): string | undefined;
+  /** The listener's live tokens, stored and plugin (the prompt / clipboard masks, M4-18, ADR 021 §2); main only. */
+  liveTokens(): readonly string[];
   /** Quit: everything stopped in order; settles once the listener closed, bounded by `LOCAL_SERVER_CLOSE_MAX_MS`. */
   close(): Promise<void>;
 }
@@ -137,8 +147,8 @@ export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
     },
     wallNow,
   });
-  const onEvent = (signal: DevSignal, from: 'hook' | 'mcp'): void => {
-    events.onEvent(signal, from);
+  const onEvent = (signal: DevSignal, from: 'hook' | 'mcp', via: TokenVia): void => {
+    events.onEvent(signal, from, via);
   };
 
   // stdout, not `log` (stderr): `tools/perf.ts` reads the `PERF_DEV_LOG` marks from the app's stdout.
@@ -178,22 +188,28 @@ export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
     newId: deps.newId,
     log,
   });
+  const connectionFile = createConnectionFile({
+    path: deps.connectionFilePath,
+    pid: process.pid,
+    fs: nodeConnectionFs,
+    log,
+  });
   const companion = createCompanionServer({
     settings,
     secrets,
     hookRoutes: createHookRoutes(
       createHookSink({
         now: clock,
-        onSignal: (signal) => {
-          onEvent(signal, 'hook');
+        onSignal: (signal, via) => {
+          onEvent(signal, 'hook', via);
         },
       }),
     ),
     mcpRoute: mcpRoute({
       now: clock,
       wallNow,
-      signal: (signal) => {
-        onEvent(signal, 'mcp');
+      signal: (signal, via) => {
+        onEvent(signal, 'mcp', via);
       },
       quotes,
       // The card of a taken handoff (by its row id) and the settings' queue follow the take.
@@ -201,6 +217,8 @@ export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
       log,
     }),
     limits: LOCAL_SERVER,
+    preferredPort: DEV_PLUGIN_PORT,
+    onConfig: (config) => (config === null ? connectionFile.remove() : connectionFile.write(config)),
     now: clock,
     log,
   });
@@ -223,6 +241,8 @@ export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
       });
     },
     lastEventAt: () => events.lastEventAt(),
+    claudeCode: () => events.claudeCode(),
+    connectionFile,
     devChanged: deps.devChanged,
     withdrawn: (handoffId) => {
       chat.handoff({ state: 'withdrawn', handoffId });
@@ -246,7 +266,8 @@ export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
     notice: (notice) => {
       if (!closed) notices.notice(notice);
     },
-    liveToken: () => companion.config()?.token,
+    liveTokens: () =>
+      [companion.config()?.token, companion.pluginConfig()?.token].filter((token) => token !== undefined),
     close() {
       closed = true;
       events.close();
@@ -255,8 +276,10 @@ export function startDevCompanion(deps: DevCompanionDeps): DevCompanion {
       // The watcher's timer and any running git / gh child end here (the runner kills its children).
       gitCi?.close();
       // The quit waits for the listener (and any MCP call already past its body read) before `beforeQuit` closes the
-      // DB, so a `get_handoff` in flight never meets a closed DB; bounded, so a hung close cannot hold the quit. A perf
-      // CI pick still running (its git / gh children were just killed) is waited for in the same bound.
+      // DB, so a `get_handoff` in flight never meets a closed DB; bounded, so a hung close cannot hold the quit. The
+      // companion's close removes the connection file as soon as the listener stops accepting, before it waits for
+      // in-flight handlers (its pid checked), so this bound never cuts the removal off. A perf CI pick still
+      // running (its git / gh children were just killed) is waited for in the same bound.
       return settledWithin(Promise.all([companion.close(), perfCi]), LOCAL_SERVER_CLOSE_MAX_MS).then((result) => {
         if (result === 'timed-out') log('[companion] close timed out');
       });

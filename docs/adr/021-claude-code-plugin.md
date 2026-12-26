@@ -1,6 +1,7 @@
 # 021. One-click Claude Code connection: a `pixmates` plugin that reads a per-start connection file
 
-- Status: Accepted (D-57, owner 2026-12-10; proposed D-54; plan `docs/plans/2026-12-10-m4b.md`)
+- Status: Accepted (D-57, owner 2026-12-10; proposed D-54; plan `docs/plans/2026-12-10-m4b.md`). Re-checked
+  2026-12-18 (plan rev. 2, pending owner approval): `SessionEnd` budget, script timeouts, `SessionStart`, `--sparse`.
 - Date: 2026-12-10
 - Amends: ADR 018 §1 (port choice), §2 (hooks transport: command hooks via the plugin), §4 (two accepted
   credentials), §5 (a second, per-start token in a plain file). ADR 018's manual config stays as the fallback.
@@ -32,6 +33,55 @@ Facts measured by the spike and re-read in the docs (code.claude.com plugins ref
   With a 500 ms timeout it is ≈ 0.9 s.
 - `claude plugin validate` passes on the spike files. `userConfig` with `sensitive: true` is substituted into MCP
   `headers` as `${user_config.KEY}` (stored in the OS credential store), but not into `headersHelper`.
+
+### Re-check 2026-12-18 (plan rev. 2; Claude Code changelog up to 2.1.352, 2026-12-17)
+Re-read in the official docs on 2026-12-18. Unchanged:
+- http hook `url` takes no variables; only `headers` interpolate, and only names listed in `allowedEnvVars`
+  ([hooks § HTTP hook fields](https://code.claude.com/docs/en/hooks#http-hook-fields)).
+- Exec form = `args` set, no shell. On Windows `command` must be a real `.exe`; substituted paths keep backslashes
+  ([hooks](https://code.claude.com/docs/en/hooks), [plugins reference § Environment
+  variables](https://code.claude.com/docs/en/plugins-reference)).
+- In `-p`, async hooks still running at teardown are killed (`cancelled`).
+- Third-party marketplaces have auto-update off by default; `version` pins
+  ([install § Keep plugins updated](https://code.claude.com/docs/en/plugins/install#keep-plugins-updated)).
+- Plugin `headersHelper` needs no folder trust. The trust rule covers only project `.mcp.json` / local scope.
+  Credential-looking variables are removed from its environment
+  ([mcp § Use dynamic headers](https://code.claude.com/docs/en/mcp#use-dynamic-headers-for-custom-authentication)).
+
+New or now explicit:
+- **`SessionEnd` hooks share a 1.5 s default budget. Timeouts on plugin-provided hooks do not raise it**; only the
+  user's `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS` does ([hooks](https://code.claude.com/docs/en/hooks)). → §4: the
+  script bounds itself to ≤ 1.0 s (connect 500 ms + I/O 500 ms), and `SessionEnd` has no `timeout`.
+- **`SessionStart` runs only `command` and `mcp_tool` hooks.** So the plugin's command hook delivers a real session
+  start, which the http snippet cannot (D-60).
+- **headersHelper:**
+  - it runs **in a shell** and is abandoned after 10 s;
+  - it runs fresh at session start and on every reconnect;
+  - after a 401 / 403 on a tool call it is re-run and the call is retried once;
+  - an `Authorization` header from it disables the OAuth fallback.
+  - Not documented: what a non-zero exit does (still M4B-00).
+- **A failed remote server needs `/mcp` → Reconnect** (or `/mcp reconnect all`, ≥ 2.1.284) in an interactive
+  session. The 15-minute «recent failure» skip applies to **stdio** plugin servers only
+  ([mcp § Stdio servers that exit or fail to start](https://code.claude.com/docs/en/mcp)).
+- **`claude plugin marketplace add <src> --sparse <paths...>`** limits the git checkout to the named folders (`github`
+  / `git` sources) ([plugins CLI reference](https://code.claude.com/docs/en/plugins/cli-reference#plugin-marketplace-add),
+  [marketplace reference § sparsePaths](https://code.claude.com/docs/en/plugins/marketplace-reference)).
+- **`engines`** needs Claude Code ≥ 2.1.323, and 2.0.15…2.1.75 reject the manifest with it. **`network`** needs
+  ≥ 2.1.328 (older versions strip it). **`validate --strict`** turns warnings into failures; since 2.1.281 it also
+  checks `.mcp.json` ([plugins reference](https://code.claude.com/docs/en/plugins-reference)).
+- **Uninstall** leaves the cached copy under `~/.claude/plugins/cache/` for ≥ 14 days
+  ([plugins security](https://code.claude.com/docs/en/plugins/security)).
+- Changelog 2.1.345 (2026-12-10): a background hook that fails is now shown, so «always exit 0» matters more.
+  2.1.345 also adds `model` / `context_window` to Stop and tool hook input; `parseHook` strips unknown keys.
+- Admin `allowManagedHooksOnly` / `strictPluginOnlyCustomization` can block plugin hooks: the manual config is the
+  fallback.
+
+Live on the owner box (M4B-00 owner probe 2026-12-22, Claude Code 2.1.345 → 2.1.355; plan «§ M4B-00 results»):
+- On Windows the headersHelper shell is `cmd.exe` (`powershell.exe < cmd.exe < claude.exe`).
+- A token rotation **and a server restart while a session is connected** recover by themselves: 401 → helper re-run →
+  retry, ≈ 0.6 s, no `/mcp` → Reconnect. Reconnect is needed only when the server was not running when Claude Code
+  started.
+- `SessionEnd` against a dead port: ≈ 0.65 s script time, no message, exit not delayed.
 
 ## Decision
 1. **Connection file** `%APPDATA%\Pixmates\claude-code.json`, written by main with a temp file + rename:
@@ -70,15 +120,17 @@ Facts measured by the spike and re-read in the docs (code.claude.com plugins ref
      Bypass -File ${CLAUDE_PLUGIN_ROOT}/scripts/send.ps1 <kebab path>`.
      - **Async:** `SessionStart`, `PermissionRequest`, `Notification`, `SubagentStart`, `SubagentStop`,
        `PostToolUseFailure`.
-     - **Sync, `timeout: 5`:** `Stop`, `StopFailure`, `SessionEnd`; these end a turn or a process, and an async hook
-       would be cancelled at exit. The script bounds itself to ≈ 1.3 s.
+     - **Sync:** `Stop`, `StopFailure` (`timeout: 5`) and `SessionEnd` (no `timeout`: it shares Claude Code's 1.5 s
+       budget, which a plugin cannot raise). These events end a turn or a process, and an async hook would be
+       cancelled at exit. The script bounds itself to ≤ 1.0 s (re-check 2026-12-18; was ≈ 1.3 s).
+     - `SessionStart` is included: command hooks run on it, `http` hooks do not (D-60).
    - Scripts:
      - **Never evaluate input.** stdin bytes are forwarded unparsed (capped at `HOOK_DRAIN_MAX`, else nothing is
        sent). The event argument must be one of the 9 fixed paths. No `Invoke-Expression`, no modules, no dot-source.
      - **The file is validated:** ≤ 4 KiB, `v` = 1, port 1…65535, token `^[A-Za-z0-9_-]{43}$`, `hooks` / `mcp` true.
      - **Liveness:** the pid is alive (`[Diagnostics.Process]::GetProcessById`), else nothing is sent.
-     - **Request:** `HttpWebRequest` to `127.0.0.1` only, `Proxy = $null`, no redirects, 1 s connect / IO
-       timeout.
+     - **Request:** `HttpWebRequest` to `127.0.0.1` only, `Proxy = $null`, no redirects, 500 ms connect + 500 ms
+       I/O timeout.
      - **Always exit 0 and print nothing.** Exit 2 or JSON on stdout could block `Stop` or decide a
        `PermissionRequest`; the script must never do either.
    - `mcp-headers.ps1`: returns `{"Authorization":"Bearer …"}` only when the file is valid and alive, `mcp` is true,
@@ -105,6 +157,11 @@ trust prompt.
   - Mitigation: if M4B-00 confirms it, the helper exits non-zero with no output when not connected, so Claude Code
     skips the server. Otherwise this stays a **residual**, the same as ADR 018's stored-port residual (less likely
     there because the port was random).
+  - 2026-12-22 (M4B-10 review): a stale file no longer outlives its writer silently. The scripts accept its pid only
+    as a live process named `Pixmates` (a reused pid or a dev `electron.exe` gets nothing); main sweeps any file at
+    start (default profile, after the single-instance lock), and a failed delete renames a token-less tombstone over
+    it, else stays `failed` and is retried. Residual: a pid reused by another `Pixmates.exe` (a second user's
+    Pixmates cannot write here; ours is single-instance).
 - **Web pages:** unchanged. Loopback only, exact `Host`, any `Origin` → 403, Bearer.
 - **Payload handling:** unchanged. Hook bodies reach the same zod path. Only enums, slots and capped names are kept,
   the answer is always 204, and nothing goes into a prompt.
@@ -124,12 +181,14 @@ trust prompt.
   - No `safeStorage` secret on disk in plain text.
 - Negative:
   - One PowerShell process per hook event in the user's session (≈ 180 ms CPU, ≈ 3 per turn).
-  - Sync `Stop` / `StopFailure` / `SessionEnd` add ≈ 0.35 s each (≈ 0.9–1.3 s on a stale file after a crash).
+  - Sync `Stop` / `StopFailure` / `SessionEnd` add ≈ 0.35 s each (≤ 1.0 s on a stale file after a crash).
   - Group Policy that pins the execution policy, or an EDR that flags `-ExecutionPolicy Bypass`, can block the
     script. The fallback is the manual config.
   - MCP via the plugin needs port 47311 or a user variable.
-  - The marketplace clone is the whole app repo (needs `git`; size measured at M4B-00).
-  - Claude Code shows the `pixmates` MCP server as failed while Pixmates is off.
+  - The marketplace needs `git`. The install command uses `--sparse .claude-plugin plugins`, so only those folders
+    are checked out (size measured at M4B-00).
+  - Claude Code shows the `pixmates` MCP server as failed while Pixmates is off. If Pixmates starts after Claude
+    Code, the user runs `/mcp` → Reconnect once (hooks work without it).
 - Pixmates idle cost: none measurable (a few small file writes on state changes, two digest compares per request).
 - Follow-ups: owner amends `.claude/rules/dev.md` (connection file, two credentials, plugin scripts);
   `electron-security-reviewer` on the guard, file writer and scripts.

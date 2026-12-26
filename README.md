@@ -123,14 +123,40 @@ Use the tag of the release you downloaded in `--source-ref`.
 - **Fullscreen video or games:** in 0.1.0 the character does not hide in fullscreen yet (planned, see the Roadmap).
   Hide it from its menu or the tray, and show it again the same way.
 
+### Dev companion
+
+Off until you switch it on: Settings → Dev companion → **Hooks** and/or **MCP server**. Then connect Claude Code
+one of two ways.
+
+**The plugin (from v0.2.0, not released yet).** Run two commands once, in any terminal:
+
+```text
+claude plugin marketplace add Oleg-Baltarovych/pixmates --sparse .claude-plugin plugins
+claude plugin install pixmates@pixmates
+```
+
+Restart Claude Code; Settings → Dev companion → «Перевірити з'єднання» / "Check connection" shows the status. The
+plugin follows Pixmates' port and token by itself, so a new token or a Pixmates restart never needs a paste.
+
+- **Pixmates started after Claude Code?** Hooks work at once; for MCP run `/mcp` → `plugin:pixmates:pixmates` →
+  Reconnect once.
+- **Installed app only.** The plugin talks to the packaged `Pixmates.exe` (installer or zip), never to a
+  development run from source.
+- Privacy, cost, port and update details: [plugins/pixmates/README.md](plugins/pixmates/README.md).
+
+**Manual setup (v0.1.0, or when PowerShell scripts are blocked).** Settings → Dev companion → «Ручне
+налаштування» / "Manual setup" shows the hooks block for `~/.claude/settings.json` and the `claude mcp add` line
+with your token. Paste them again after «Змінити токен» / "Change token".
+
 ### Uninstall
 
 - **Installer:** Settings → Apps → Installed apps → Pixmates → «Видалити» / "Uninstall".
 - **Zip:** quit Pixmates from the tray and delete the folder.
 - Your data stays in `%APPDATA%\Pixmates` (settings, chat history, memory, encrypted API keys), so a reinstall
   keeps it. To remove it, delete that folder by hand. The installer and the zip share it.
-- If you set up the Dev companion, also remove it from Claude Code: delete the Pixmates hooks from
-  `~/.claude/settings.json` and run `claude mcp remove pixmates --scope user`.
+- If you set up the Dev companion, also remove it from Claude Code. Plugin: `claude plugin uninstall
+  pixmates@pixmates`, then `claude plugin marketplace remove pixmates`. Manual setup: delete the Pixmates hooks
+  from `~/.claude/settings.json` and run `claude mcp remove pixmates --scope user`.
 
 ## Why
 

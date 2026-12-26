@@ -13,7 +13,10 @@ import ukJson from '../../../src/i18n/locales/uk.json' with { type: 'json' };
 import { createTranslator, type MessageKey } from '../../../src/i18n/translator.ts';
 import { COPY_FEEDBACK_MS } from '../../../src/renderer/shared/feedback.ts';
 import { SettingsApp } from '../../../src/renderer/settings/SettingsApp.tsx';
+import { formatWhen } from '../../../src/renderer/settings/format.ts';
 import { createSettings } from '../../../src/renderer/settings/store.ts';
+import { DEV_PLUGIN_PORT } from '../../../src/content/dev.ts';
+import { CLAUDE_CODE_COMMANDS } from '../../../src/shared/claude-code.ts';
 import { devSnippets, TOKEN_MASK } from '../../../src/shared/dev-config.ts';
 import {
   DEV_PICK_CODES,
@@ -36,7 +39,12 @@ type DevView = ResponseOf<'dev:get'>;
 const masked = devSnippets(PORT, TOKEN_MASK);
 const real = devSnippets(PORT, FAKE_TOKEN);
 if (masked.kind !== 'ready' || real.kind !== 'ready') throw new Error('snippets');
-const realText: Record<DevSnippet, string> = { hooks: real.hooks, 'mcp-add': real.mcpAdd };
+const realText: Record<DevSnippet, string> = {
+  hooks: real.hooks,
+  'mcp-add': real.mcpAdd,
+  'plugin-marketplace': CLAUDE_CODE_COMMANDS.marketplace,
+  'plugin-install': CLAUDE_CODE_COMMANDS.install,
+};
 
 const makeDev = (over: Partial<DevView> = {}): DevView => ({
   hooks: false,
@@ -53,6 +61,7 @@ const makeDev = (over: Partial<DevView> = {}): DevView => ({
   snippets: { kind: 'no-token' },
   copyAgain: false,
   handoffs: [],
+  claudeCode: { file: 'off', mcpPort: 'default', last: null, both: false },
   ...over,
 });
 
@@ -79,6 +88,8 @@ function fakeApi(initial: DevView) {
     pickAnswer: { ok: true, repo: REPO } as ResponseOf<'dev:pick-repo'>,
     confirmAnswer: undefined as ResponseOf<'dev:confirm-repo'> | undefined,
     withdrawAnswer: undefined as boolean | undefined,
+    /** What `dev:check-connection` finds (main's re-read of the connection file). */
+    checkFile: 'written' as DevView['claudeCode']['file'],
     /** What main's clipboard writer received (the page never sees it). */
     clipboard: [] as string[],
   };
@@ -161,6 +172,11 @@ function fakeApi(initial: DevView) {
       state.dev = { ...state.dev, gh: 'ok' };
       return ok(state.dev);
     },
+    checkConnection: () => {
+      calls.push(['checkConnection']);
+      state.dev = { ...state.dev, claudeCode: { ...state.dev.claudeCode, file: state.checkFile } };
+      return ok(state.dev);
+    },
     withdrawHandoff: (id) => {
       calls.push(['withdrawHandoff', id]);
       const withdrawn = state.withdrawAnswer ?? state.dev.handoffs.some((h) => h.id === id);
@@ -201,6 +217,13 @@ const section = (): HTMLElement => screen.getByRole('region', { name: t('setting
 const inDev = () => within(section());
 const toggle = (title: MessageKey): HTMLElement => inDev().getByRole('switch', { name: t(title) });
 const button = (name: MessageKey): HTMLElement => inDev().getByRole('button', { name: t(name) });
+/** The collapsed «Manual setup» (M4b): the M4 configs live inside it. */
+const manualSetup = (): HTMLDetailsElement => {
+  const details = inDev().getByText(t('settings.dev.cc.manual.title')).closest('details');
+  if (details === null) throw new Error('no manual setup details');
+  return details;
+};
+const inManual = () => within(manualSetup());
 const statuses = (): string[] =>
   inDev()
     .queryAllByRole('status')
@@ -322,9 +345,9 @@ describe('settings dev: switches and status', () => {
 describe('settings dev: configs and token', () => {
   it('shows each enabled feature’s config masked; «Copy» asks main and shows «Copied» for a moment', async () => {
     const h = await setup(listening());
-    expect(inDev().getByLabelText(t('settings.dev.snippet.hooks')).textContent).toBe(masked.hooks);
-    expect(inDev().getByLabelText(t('settings.dev.snippet.mcp')).textContent).toBe(masked.mcpAdd);
-    const copies = inDev().getAllByRole('button', { name: t('settings.dev.copy') });
+    expect(inManual().getByLabelText(t('settings.dev.snippet.hooks')).textContent).toBe(masked.hooks);
+    expect(inManual().getByLabelText(t('settings.dev.snippet.mcp')).textContent).toBe(masked.mcpAdd);
+    const copies = inManual().getAllByRole('button', { name: t('settings.dev.copy') });
     expect(copies).toHaveLength(2);
     vi.useFakeTimers();
     await act(async () => {
@@ -360,7 +383,7 @@ describe('settings dev: configs and token', () => {
   it('a refused copy says why', async () => {
     const h = await setup(listening());
     h.state.copyAnswer = { ok: false, code: 'not-listening' };
-    await h.user.click(inDev().getAllByRole('button', { name: t('settings.dev.copy') })[0] as HTMLElement);
+    await h.user.click(inManual().getAllByRole('button', { name: t('settings.dev.copy') })[0] as HTMLElement);
     expect(statuses()).toContain(`✗ ${t('settings.dev.copy.not-listening')}`);
   });
 
@@ -399,6 +422,169 @@ describe('settings dev: configs and token', () => {
     expect(statuses()).toContain(`✗ ${t(`settings.dev.rotate.${code}`)}`);
   });
 });
+
+// Plan M4b criterion 7: the plugin row, its status codes in words, «Check connection», the manual configs collapsed.
+describe('settings dev: Claude Code (M4b)', () => {
+  const cc = (claudeCode: Partial<DevView['claudeCode']>, over: Partial<DevView> = {}): DevView =>
+    listening({ claudeCode: { file: 'written', mcpPort: 'default', last: null, both: false, ...claudeCode }, ...over });
+  const row = () => {
+    const title = inDev().getByRole('heading', { name: t('settings.dev.cc.title') });
+    const element = title.closest('div')?.parentElement;
+    if (element === null || element === undefined) throw new Error('no Claude Code row');
+    return within(element);
+  };
+
+  it('shows only while hooks or MCP is on, first after the switches', async () => {
+    await setup();
+    expect(inDev().queryByRole('heading', { name: t('settings.dev.cc.title') })).toBeNull();
+    cleanup();
+    await setup(listening({ mcp: false }));
+    const headings = inDev()
+      .getAllByRole('heading', { level: 3 })
+      .map((h) => h.textContent);
+    expect(headings.indexOf(t('settings.dev.cc.title'))).toBe(headings.indexOf(t('settings.dev.notices.title')) + 1);
+  });
+
+  it('the two commands as text, each with «Copy» → dev:copy plugin-marketplace | plugin-install', async () => {
+    const h = await setup(cc({}));
+    expect(row().getByLabelText(t('settings.dev.cc.step.marketplace')).textContent).toBe(
+      CLAUDE_CODE_COMMANDS.marketplace,
+    );
+    expect(row().getByLabelText(t('settings.dev.cc.step.install')).textContent).toBe(CLAUDE_CODE_COMMANDS.install);
+    const copies = row().getAllByRole('button', { name: t('settings.dev.copy') });
+    expect(copies).toHaveLength(2);
+    for (const copy of copies) await h.user.click(copy);
+    expect(h.named('copySnippet')).toEqual([
+      ['copySnippet', 'plugin-marketplace'],
+      ['copySnippet', 'plugin-install'],
+    ]);
+    expect(row().getByText(t('settings.dev.cc.restartHint'))).toBeTruthy();
+    for (const line of [...CLAUDE_CODE_COMMANDS.update, ...CLAUDE_CODE_COMMANDS.uninstall])
+      expect(row().getByText(line)).toBeTruthy();
+  });
+
+  it('status in words: none, plugin, manual (with the time), both', async () => {
+    const at = Date.UTC(2026, 11, 19, 10, 5);
+    const time = formatWhen('uk', at);
+    await setup(cc({}));
+    expect(statuses()).toContain(t('settings.dev.cc.status.none'));
+    cleanup();
+    await setup(cc({ last: { at, via: 'plugin' } }));
+    expect(statuses()).toContain(t('settings.dev.cc.status.plugin', { time }));
+    cleanup();
+    const h = await setup(cc({ last: { at, via: 'manual' } }));
+    expect(statuses()).toContain(t('settings.dev.cc.status.manual', { time }));
+    expect(statuses()).not.toContain(`✗ ${t('settings.dev.cc.status.both')}`);
+    act(() => {
+      h.push(cc({ last: { at, via: 'plugin' }, both: true }));
+    });
+    expect(statuses()).toContain(`✗ ${t('settings.dev.cc.status.both')}`);
+  });
+
+  it.each([
+    ['failed', 'settings.dev.cc.file.failed'],
+    ['temp-profile', 'settings.dev.cc.file.tempProfile'],
+    ['missing', 'settings.dev.cc.file.missing'],
+    ['mismatch', 'settings.dev.cc.file.mismatch'],
+  ] as const)('file %s says what to do', async (file, key) => {
+    await setup(cc({ file }));
+    expect(statuses()).toContain(`✗ ${t(key)}`);
+  });
+
+  it('file written / off: no file line', async () => {
+    for (const file of ['written', 'off'] as const) {
+      await setup(cc({ file }));
+      expect(statuses().filter((s) => s.startsWith('✗'))).toEqual([]);
+      cleanup();
+    }
+  });
+
+  it('the /mcp → Reconnect hint shows with MCP on only', async () => {
+    await setup(cc({}));
+    const hint = row().getByText((_, el) => el?.tagName === 'P' && el.textContent.includes('Reconnect'));
+    expect(within(hint).getByText('/mcp').tagName).toBe('CODE');
+    // The name `/mcp` lists for a plugin server (M4B-00 probe: `plugin:<plugin>:<server>`).
+    expect(within(hint).getByText('plugin:pixmates:pixmates').tagName).toBe('CODE');
+    cleanup();
+    await setup(cc({}, { mcp: false }));
+    expect(row().queryByText('/mcp')).toBeNull();
+  });
+
+  it('another port: says both ports; «Use port 47311» asks first, then takes a new port once', async () => {
+    const h = await setup(cc({ mcpPort: 'other' }));
+    expect(row().getByText(t('settings.dev.cc.port.other', { port: PORT, default: DEV_PLUGIN_PORT }))).toBeTruthy();
+    const use = row().getByRole('button', { name: t('settings.dev.cc.usePort', { default: DEV_PLUGIN_PORT }) });
+    await h.user.click(use);
+    const dialog = screen.getByRole('alertdialog', { name: t('settings.dev.cc.usePort.confirm.title') });
+    expect(
+      within(dialog).getByText(t('settings.dev.cc.usePort.confirm.body', { default: DEV_PLUGIN_PORT })),
+    ).toBeTruthy();
+    await h.user.click(within(dialog).getByRole('button', { name: t('settings.cancel') }));
+    expect(h.named('newPort')).toHaveLength(0);
+    await h.user.click(use);
+    await h.user.click(screen.getByRole('button', { name: t('settings.dev.cc.usePort.confirm.confirm') }));
+    expect(h.named('newPort')).toHaveLength(1);
+  });
+
+  it('«Use port» is busy while the move runs: a second press opens nothing', async () => {
+    const h = await setup(cc({ mcpPort: 'other' }));
+    let finish: (value: IpcResult<DevView>) => void = () => undefined;
+    h.api.newPort = () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      });
+    const use = row().getByRole('button', { name: t('settings.dev.cc.usePort', { default: DEV_PLUGIN_PORT }) });
+    await h.user.click(use);
+    await h.user.click(screen.getByRole('button', { name: t('settings.dev.cc.usePort.confirm.confirm') }));
+    expect(use.getAttribute('aria-disabled')).toBe('true');
+    await h.user.click(use);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await act(async () => {
+      finish({ ok: true, data: cc({ mcpPort: 'other' }) });
+      await Promise.resolve();
+    });
+    expect(use.getAttribute('aria-disabled')).toBe('false');
+  });
+
+  it('«Check connection» asks main; in place → a ✓ note, a problem → the file line', async () => {
+    const h = await setup(cc({}));
+    await h.user.click(row().getByRole('button', { name: t('settings.dev.cc.check') }));
+    expect(h.named('checkConnection')).toHaveLength(1);
+    expect(statuses()).toContain(`✓ ${t('settings.dev.cc.checkOk')}`);
+    h.state.checkFile = 'mismatch';
+    await h.user.click(row().getByRole('button', { name: t('settings.dev.cc.check') }));
+    expect(statuses()).toContain(`✗ ${t('settings.dev.cc.file.mismatch')}`);
+    expect(statuses()).not.toContain(`✓ ${t('settings.dev.cc.checkOk')}`);
+  });
+
+  it('the manual configs sit in a collapsed <details>; «copy again» opens it', async () => {
+    const h = await setup(cc({}));
+    expect(manualSetup().open).toBe(false);
+    expect(within(manualSetup()).getByText(t('settings.dev.config.title'))).toBeTruthy();
+    act(() => {
+      h.push(cc({}, { copyAgain: true }));
+    });
+    expect(manualSetup().open).toBe(true);
+  });
+
+  it('no token character anywhere in the row or the page', async () => {
+    const h = await setup(cc({ last: { at: 5, via: 'plugin' } }));
+    for (const copy of row().getAllByRole('button', { name: t('settings.dev.copy') })) await h.user.click(copy);
+    expect(document.documentElement.outerHTML).not.toContain(FAKE_TOKEN);
+  });
+
+  it('follows a live locale switch: the row re-renders in English', async () => {
+    const h = await setup(cc({ last: { at: 5, via: 'plugin' } }));
+    const en = createTranslator('en');
+    await h.user.click(screen.getByRole('radio', { name: 'English' }));
+    expect(inDevEn().getByRole('heading', { name: en('settings.dev.cc.title') })).toBeTruthy();
+    expect(screen.getByRole('button', { name: en('settings.dev.cc.check') })).toBeTruthy();
+    expect(screen.getByText(en('settings.dev.cc.manual.title'))).toBeTruthy();
+    expect(screen.queryByText(t('settings.dev.cc.title'))).toBeNull();
+  });
+});
+
+const inDevEn = () => within(screen.getByRole('region', { name: createTranslator('en')('settings.dev.title') }));
 
 describe('settings dev: repository', () => {
   it('pick → the resolved slug and folder are shown for confirmation; nothing stored until «Yes, watch»', async () => {
@@ -623,10 +809,12 @@ describe('settings dev: wording (M4-24)', () => {
     }
   });
 
-  it('switch states are spelled out; the rotate confirmation says the old configs stop working', () => {
+  it('switch states are spelled out; rotating: the plugin follows by itself, only manual configs need a re-paste', () => {
     expect([uk('settings.dev.on'), uk('settings.dev.off')]).toEqual(['увімкнено', 'вимкнено']);
-    expect(uk('settings.dev.rotate.confirm.body')).toMatch(/Старі конфіги/u);
-    expect(en('settings.dev.rotate.confirm.body')).toMatch(/old configs/u);
+    for (const key of ['settings.dev.rotate.confirm.body', 'settings.dev.rotate.done'] as const) {
+      expect(uk(key)).toMatch(/плагін.*сам.*ручні конфіги/isu);
+      expect(en(key)).toMatch(/plugin.*itself.*manual configs/isu);
+    }
     expect(uk('settings.dev.code.unsupported-git')).toContain('2.42');
     expect(en('settings.dev.code.unsupported-git')).toContain('2.42');
   });
