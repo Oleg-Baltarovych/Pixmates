@@ -33,6 +33,7 @@ Select-String -Path "$env:USERPROFILE\.claude\settings.json" -Pattern '127\.0\.0
 Якщо рядки є, відкрий `notepad "$env:USERPROFILE\.claude\settings.json"` і видали з ключа `"hooks"` кожен запис
 `{"type": "http", "url": "http://127.0.0.1:…/hook/…", …}` разом з його обгорткою події. Інші хуки не чіпай. Якщо в
 `"hooks"` нічого не лишилося, видали і сам ключ. Збережи файл і повтори команду. Очікується: нічого.
+Те саме перевір у папці кожного проєкту, де вмикав хуки: `.claude\settings.json` і `.claude\settings.local.json`.
 
 0.3 Чи є ручний MCP-сервер:
 ```powershell
@@ -195,7 +196,7 @@ Remove-Item -Recurse -Force "$env:USERPROFILE\pixmates-m4b-play"
 
 | Крок | Результат |
 |---|---|
-| 0.2 | ✅ ручних хуків немає; 0.3: ручний MCP `pixmates` (user scope, порт 64081) є, прибирає власник |
+| 0.2 | ❌ хибний висновок: перевірено не всі файли, див. «Сесія власника 2026-12-30»; 0.3: ручний MCP `pixmates` (user scope, порт 64081) є, прибирає власник |
 | 2, 9.1 | ✅ ізольований `CLAUDE_CONFIG_DIR`: add `#feat/m4b --sparse`, install, uninstall, remove |
 | 3.1 | ✅ MCP connected; `wave` після перезапуску Pixmates (після `happy`; пауза привітання 10 хв) |
 | 3.2 / 3.3 / 3.4 | ✅ `happy` + серце / `worried` + крапля / `think` + бульбашка |
@@ -207,3 +208,23 @@ Remove-Item -Recurse -Force "$env:USERPROFILE\pixmates-m4b-play"
 | 1.2 порт 47311, 3.5, 4.1, 5, 6.1 (трей), 7.4 Reconnect, 8, 9.3 | — власник |
 
 Знахідка: ручний запис MCP з тією самою адресою перекриває MCP плагіна (Claude Code лишає одну з двох), тому 0.3 обов'язковий.
+
+## Сесія власника 2026-12-30 (частина B)
+Та сама збірка, справжній конфіг Claude Code власника, порт **47311** (без `PIXMATES_MCP_PORT`).
+
+| Крок | Результат |
+|---|---|
+| 0.3 | ✅ ручний MCP `pixmates` прибрано |
+| 1.2 | ✅ порт перемкнуто кнопкою; слухає `127.0.0.1:47311` |
+| 2 | ✅ `marketplace add #feat/m4b --sparse` + `install` у справжній конфіг; `/mcp` ✓ |
+| 3.5, 4.1 | ✅ «Connected through the plugin. Last event: …»; «The connection file is in place» |
+| 5 | ✅ після «Change token» `say` пройшов, бульбашка з'явилася |
+| 6.1, 7.4 | ✅ зі слів власника: вихід через трей і Reconnect пройшли |
+| 8 | ✅ ручне налаштування: порт 47311, токен прихований |
+| 9.3 | — плагін лишається встановленим до злиття; видалення перевірено 2026-12-27 в ізольованому конфігу |
+
+Знахідки:
+- **Ручні хуки були** в `.claude/settings.local.json` цього репо (9 записів, порт 64081). Після зміни порту вони давали
+  «Stop hook failed … ECONNREFUSED 127.0.0.1:64081» у кожній сесії. Прибрано 2026-12-30 з дозволу власника.
+- `claude plugin install` попереджає «A hook may approve or rewrite every tool call»: Claude Code не може перевірити
+  скрипт на `PermissionRequest`. Скрипт нічого не друкує й завжди завершується з 0. Пояснення додано в README плагіна.

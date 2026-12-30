@@ -10,6 +10,8 @@ Needs Pixmates **0.2.0** or later (Windows 11), `git` (the marketplace is a git 
 
 ## Install
 
+Used the manual setup before? Remove it first (see [Good to know](#good-to-know)).
+
 1. In Pixmates: Settings → Dev companion → switch on **Hooks** and/or **MCP server**.
 2. In a terminal, run the two commands settings show (once):
 
@@ -19,6 +21,10 @@ Needs Pixmates **0.2.0** or later (Windows 11), `git` (the marketplace is a git 
    ```
 
    `--sparse` checks out only the plugin folders (≈ 0.6 MB), not the whole app repo.
+   The install warns that "a hook may approve or rewrite every tool call". Claude Code says this about any script on
+   `PermissionRequest`, because it cannot check what the script does. This one only tells Pixmates that Claude is
+   waiting: it prints nothing and always exits 0, so it cannot approve or change a call.
+
 3. Restart Claude Code. Settings → Dev companion → «Перевірити з'єднання» / "Check connection" shows the status.
 
 `claude plugin install pixmates --marketplace Oleg-Baltarovych/pixmates` does both steps in one command, but it clones
@@ -61,6 +67,9 @@ the whole repo (≈ 19 MB).
   affected). Only something that already runs as you can set such a variable, so this gives nobody new access; use the
   manual setup if it happens.
 - **Plugin and manual config both set up?** Every event arrives twice; settings show «both». Remove one of them.
+- **"Stop hook failed … ECONNREFUSED 127.0.0.1"?** That is a leftover manual hook on an old port, not the plugin.
+  Delete the `http://127.0.0.1:…/hook/…` entries from `~/.claude/settings.json` and from `.claude/settings.json` and
+  `.claude/settings.local.json` in your projects. For MCP run `claude mcp remove pixmates --scope user`.
 - **Group Policy or antivirus blocks PowerShell scripts** (`-ExecutionPolicy Bypass`), or an admin allows only
   managed hooks: use the manual setup instead. Pixmates settings → Dev companion → «Ручне налаштування» / "Manual
   setup" has the hooks block and the `claude mcp add` line.
