@@ -44,14 +44,16 @@ the whole repo (≈ 19 MB).
   token, only when the running Pixmates listens on that very port.
 - **Where the token lives** — Pixmates writes `%APPDATA%\Pixmates\claude-code.json` (port, a token made fresh at
   every Pixmates start, its process id, which features are on) while the Dev companion listens, and deletes it when
-  it stops (if Windows refuses the delete, it overwrites the file with one that holds no token). The scripts read it
+  it stops (if Windows refuses the delete, it overwrites the file with one that holds no token; a file left by a Windows
+  shutdown is ignored and removed at the next start). The scripts read it
   on every event and send nothing when it is missing, invalid or stale: its process id must belong to a running
   `Pixmates.exe`. So the plugin talks only to the installed app, not to a development run (`electron.exe`). The file
   never holds the token you copy for the manual setup.
 
 ## Cost
 
-- No money, no tokens: nothing here calls a model.
+- No money: nothing here calls a model. Hooks use no tokens. With the MCP server on, its four tool definitions and any
+  tool calls count toward your normal Claude Code usage.
 - One short Windows PowerShell process per hook event (≈ 0.2 s of CPU, about three per turn). Six events run in the
   background. `Stop`, `StopFailure` and `SessionEnd` wait for it: ≈ 0.35 s each, at most 1 s when Pixmates was closed
   without cleaning up.
@@ -62,6 +64,8 @@ the whole repo (≈ 19 MB).
   `/mcp` → `plugin:pixmates:pixmates` → Reconnect once (or `/mcp reconnect all`).
 - **Port 47311 taken on your PC?** Pixmates settings say so and show its port. Set a user environment variable
   `PIXMATES_MCP_PORT` to that port and restart Claude Code. Hooks follow any port without it.
+- **Windows not on drive C:?** The plugin starts PowerShell by its full path, `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`,
+  so that a file with the same name in a project folder can never run instead. On another drive use the manual setup.
 - **A `%` in your user folder name?** Claude Code runs the token helper through `cmd.exe`, which expands `%NAME%`
   in the plugin path when such a variable exists. Then the helper does not start and MCP gets no token (hooks are not
   affected). Only something that already runs as you can set such a variable, so this gives nobody new access; use the

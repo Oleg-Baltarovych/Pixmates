@@ -27,12 +27,16 @@ const appVersion = z.object({ version: z.string() }).parse(readJson('package.jso
 const SYNC_EVENTS: readonly HookEvent[] = ['stop', 'stop-failure', 'session-end'];
 const TIMED_EVENTS: readonly HookEvent[] = ['stop', 'stop-failure'];
 
+/**
+ * Absolute: a bare name can resolve from the current folder, which for a hook is the repo the user opened (a planted
+ * `powershell.exe` would run). Claude Code blocks that lookup itself today; the plugin does not rely on it.
+ */
+const POWERSHELL = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
 /** Exec form: no shell; `${CLAUDE_PLUGIN_ROOT}` is substituted per argument (spaces safe). */
 const PS_ARGS = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File'] as const;
 const SEND_SCRIPT = '${CLAUDE_PLUGIN_ROOT}/scripts/send.ps1';
 /** Runs under `cmd.exe` on Windows (M4B-00 B): one quoted path, no shell syntax besides it. */
-const HEADERS_HELPER =
-  'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${CLAUDE_PLUGIN_ROOT}/scripts/mcp-headers.ps1"';
+const HEADERS_HELPER = `${POWERSHELL} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "\${CLAUDE_PLUGIN_ROOT}/scripts/mcp-headers.ps1"`;
 
 const marketplaceSchema = z
   .object({
@@ -70,7 +74,7 @@ const pluginSchema = z
 const commandHookSchema = z
   .object({
     type: z.literal('command'),
-    command: z.literal('powershell.exe'),
+    command: z.literal(POWERSHELL),
     args: z.array(z.string()),
     async: z.literal(true).optional(),
     timeout: z.number().int().positive().optional(),

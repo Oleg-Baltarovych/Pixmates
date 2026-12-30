@@ -132,7 +132,7 @@ Found in the agent run 2026-12-27 and the owner session 2026-12-30 (`docs/plans/
 4. **Plugin in this repo.** `.claude-plugin/marketplace.json` (marketplace `pixmates`) at the repo root, plugin at
    `plugins/pixmates/`: `.claude-plugin/plugin.json`, `hooks/hooks.json`, `.mcp.json`, `scripts/send.ps1`,
    `scripts/mcp-headers.ps1`, `README.md` (what is sent where, privacy, uninstall).
-   - Hooks: the same 9 events as ADR 018 §2, exec form `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy
+   - Hooks: the same 9 events as ADR 018 §2, exec form `<PowerShell> -NoProfile -NonInteractive -ExecutionPolicy
      Bypass -File ${CLAUDE_PLUGIN_ROOT}/scripts/send.ps1 <kebab path>`.
      - **Async:** `SessionStart`, `PermissionRequest`, `Notification`, `SubagentStart`, `SubagentStop`,
        `PostToolUseFailure`.
@@ -180,7 +180,8 @@ trust prompt.
     exist (M4B-00 finding A). It is likelier than ADR 018's stored-port residual, because 47311 is public, but milder:
     the squatter gets no token.
 - **Stale file.** The process-name check, the sweep and the tombstone (§1, §4) cover a crash and a failed delete.
-  Residual: the pid is reused by another process named `Pixmates`. The token in the file is dead by then (`401`).
+  Residual: the pid is reused by another process named `Pixmates`. The token in the file is dead by then (`401`), but whoever
+  also holds the old port would receive the hook bodies. It needs a crash, a pid match and a second local account.
 - **`%` in the plugin path.** `cmd.exe` expands a defined `%NAME%` in the `headersHelper` line even inside quotes. Then
   the helper does not start and MCP gets no token; hooks (exec form, no shell) are not affected. Accepted: only a process
   that already runs as the user can set such a variable. The way out is the manual config (README; a test pins it).
@@ -192,6 +193,11 @@ trust prompt.
     listens on the old port, so «both» stays off.
   - Residual: whoever binds the old port receives those hook bodies and a token that the port move already rotated.
     Same class as ADR 018's stored-port residual; the fix is to delete the entries.
+- **Planted `powershell.exe`.** A hook runs in the folder the user opened, and Windows can resolve a bare program name from
+  the current folder first. Tested 2026-12-30 with a marker exe in that folder: it runs from a plain `cmd` or Node
+  `spawn`, but not from Claude Code 2.1.358, which sets `NoDefaultCurrentDirectoryInExePath`. The plugin does not rely
+  on that: `hooks.json` and `.mcp.json` name `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe` (a test pins it).
+  Windows on another drive needs the manual config.
 - **Install warning on `PermissionRequest`.** Accepted, not worked around: the event gives the «needs you» reaction. The
   hook is `async`, prints nothing and always exits 0, so it cannot decide a call. The plugin README explains it.
 - **Web pages:** unchanged. Loopback only, exact `Host`, any `Origin` → 403, Bearer.

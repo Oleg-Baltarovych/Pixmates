@@ -125,7 +125,8 @@ Use the tag of the release you downloaded in `--source-ref`.
 ### Dev companion
 
 Off until you switch it on: Settings → Dev companion → **Hooks** and/or **MCP server**. Then connect Claude Code
-one of two ways.
+one of two ways. Set it up by hand in 0.1.0? [Remove that config](plugins/pixmates/README.md#good-to-know) first, and
+press «Використати порт 47311» / "Use port 47311" if settings offer it.
 
 **The plugin (v0.2.0 or later).** Run two commands once, in any terminal:
 
@@ -301,7 +302,7 @@ flowchart LR
   from tool output, clipboard, CI-log and prompt injection, handoff drafts, memory, budget, language) through the real chat pipeline in
   plain Node. In CI the model is a scripted mock, on purpose: free, fast and deterministic. That tests the code around
   the model (which tools it is offered, how untrusted data is delimited, limits, fallbacks), not the quality of a real
-  model's answers, which has not been measured yet. The same cases can run live on Haiku or Ollama behind an explicit
+  model's answers, which has not been measured yet. Most of the same cases can run live on Haiku or Ollama behind an explicit
   `--live` flag and a spend cap. Estimated cost on Haiku: roughly $0.0005–0.001 per message, calculated from list
   prices, not measured. <!-- M2-27: replace with the measured $/message and cache hit -->
 - **The model is not trusted either** — replies are validated against the character's emotions and actions (a bad
