@@ -5,12 +5,12 @@
 > Last updated: 2026-12-30 (M4B-12 owner session ✅, M4B-13 docs ✅, M4B-08 review ✅). Before: 2026-12-24 (CONTEXT shrunk; logs moved to the plans).
 
 ## 1. Status
-- Branch `feat/m4b`. Commands: CLAUDE.md «Commands» (kept in sync with `package.json`). SPEC v1.43, ART-BIBLE v1. MVP for the portfolio = M0 + M-ART + M1 + M2.
+- M4b is on `main` (PR #25, `034e21e`); release branch `chore/release-0.2.0`. Commands: CLAUDE.md «Commands» (kept in sync with `package.json`). SPEC v1.43, ART-BIBLE v1. MVP for the portfolio = M0 + M-ART + M1 + M2.
 - Milestone order (D-63, SPEC §12): M4 ✅ → M-DIST ✅ → **M4b** → M3 (starts with a focus-session prototype, then a 5-day owner trial) → M-MCP → M5 → M6; M1b motion art pass unscheduled.
 - Released: **`v0.1.0`** 2026-12-18 (M-DIST, tag on `8e4ee60`; known limitation: no fullscreen hiding until M3). Next: `v0.2.0` = M4b.
 - **M4b (now)** — Claude Code one-click plugin (D-54; plan `docs/plans/2026-12-10-m4b.md` rev. 2 approved D-62; ADR 021; owner script `docs/plans/m4b-owner-session.md`):
   - M4B-00…13 ✅; detail in the plan's step table and «Results log».
-  - Open: M4B-14 release PR `0.2.0` + tag (`rules/release.md`) · small UI follow-ups in the plan's «Results log».
+  - Open: M4B-14 release PR `0.2.0` (version, CHANGELOG, README ready) → `/release-check` → owner tags + publishes (`rules/release.md`) · small UI follow-ups in the plan's «Results log».
 - Open follow-ups (not scheduled unless noted):
   - M2-27 live Haiku eval ($/message, cache hit, measured prefix → ADR 017 placeholders) + M2-31 owner session; M4-27 live dev evals — one PR once the owner has a key (D-49).
   - Radial «Поговорити» deferred (D-45): 5 items overlap in ADR 015's 490-DIP menu → architect / owner call.
@@ -56,7 +56,7 @@ skins-local/   owner's personal packs — git-ignored, agents never write here
 | M4 Dev companion (hooks, MCP server, git/CI + explain, handoff) | ✅ merged (PR #12); M4-27 waits for a key | `src/main/companion/`, `src/core/dev/`, `src/content/dev.ts`, migration 003 · ADR 018/019 · `2026-12-04-m4.md` |
 | Language switch uk / en (D-61) | ✅ PR #21, in v0.1.0 | `src/i18n/locale.ts`, `main/app/locale.ts`, `GeneralSection.tsx` · `2026-12-15-language-switch.md` |
 | M-DIST NSIS + zip, draft release + provenance, first-run welcome | ✅ `v0.1.0` | `electron-builder.yml`, `release.yml`, `check-packaged.ps1`, `tools/release-notes.ts`, `main/app/first-run.ts` · ADR 020 · `2026-12-10-m-dist.md` |
-| M4b Claude Code plugin | 🚧 built; M4B-14 open | `plugins/pixmates/`, `shared/claude-code.ts`, `companion/connection-file.ts`, `tests/unit/plugin/` · ADR 021 · `2026-12-10-m4b.md` |
+| M4b Claude Code plugin | ✅ merged (PR #25); M4B-14 release open | `plugins/pixmates/`, `shared/claude-code.ts`, `companion/connection-file.ts`, `tests/unit/plugin/` · ADR 021 · `2026-12-10-m4b.md` |
 | M-MCP MCP client + morning brief | ⏳ plan approved D-58 | ADR 013 / 022 · `2026-12-10-m-mcp.md` |
 | M3 sensors, quiet mode, reactions, Pomodoro · M5 pack import, full settings · M6 auto-update, autolaunch, e2e, signing if free | ⏳ | SPEC §12 |
 

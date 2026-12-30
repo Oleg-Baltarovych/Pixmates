@@ -20,10 +20,9 @@ and window edges, reacts to you and to your system, and talks in character throu
 
 </div>
 
-> 🚀 **v0.1.0 is out** (December 2026): the living character, the AI chat in character and the Dev companion for
-> Claude Code ship in the first release, in Ukrainian and English. Next: **v0.2.0** connects Claude Code in one click
-> (a Claude Code plugin), then focus tools, fullscreen hiding and an MCP client on the way to v1. Expect changes until
-> v1.
+> 🚀 **v0.2.0 is out** (December 2026): Claude Code connects through a plugin, with two commands and nothing to paste.
+> It joins the living character, the AI chat in character and the Dev companion from v0.1.0. Next: focus tools and
+> fullscreen hiding, then an MCP client on the way to v1. Expect changes until v1.
 
 <p align="center">
   <img src="docs/media/cast.gif" alt="The eight Pixmates characters: idle, walk, happy">
@@ -64,8 +63,8 @@ release has two downloads with the same app inside:
 
 | File | What it is |
 | --- | --- |
-| `Pixmates-Setup-0.1.0.exe` | **Installer (recommended).** Installs for your user only, no administrator rights, adds Start-menu and desktop shortcuts, starts Pixmates when it is done. |
-| `Pixmates-0.1.0-win-x64.zip` | **No install.** Right-click the zip → «Видобути все…» / "Extract All…", then run `Pixmates.exe` from the extracted folder. Never run it from inside the zip. |
+| `Pixmates-Setup-0.2.0.exe` | **Installer (recommended).** Installs for your user only, no administrator rights, adds Start-menu and desktop shortcuts, starts Pixmates when it is done. |
+| `Pixmates-0.2.0-win-x64.zip` | **No install.** Right-click the zip → «Видобути все…» / "Extract All…", then run `Pixmates.exe` from the extracted folder. Never run it from inside the zip. |
 
 The version in the file names changes with each release.
 
@@ -93,7 +92,7 @@ Every release lists the SHA-256 of both files in its notes and in `SHA256SUMS.tx
 with the download:
 
 ```powershell
-Get-FileHash .\Pixmates-Setup-0.1.0.exe -Algorithm SHA256
+Get-FileHash .\Pixmates-Setup-0.2.0.exe -Algorithm SHA256
 ```
 
 The hash must equal the line for that file in `SHA256SUMS.txt` (letter case does not matter).
@@ -102,8 +101,8 @@ The files are also attested: GitHub records that they were built by this reposit
 release tag. With the [GitHub CLI](https://cli.github.com/):
 
 ```powershell
-gh attestation verify .\Pixmates-Setup-0.1.0.exe --repo Oleg-Baltarovych/Pixmates `
-  --signer-workflow Oleg-Baltarovych/Pixmates/.github/workflows/release.yml --source-ref refs/tags/v0.1.0
+gh attestation verify .\Pixmates-Setup-0.2.0.exe --repo Oleg-Baltarovych/Pixmates `
+  --signer-workflow Oleg-Baltarovych/Pixmates/.github/workflows/release.yml --source-ref refs/tags/v0.2.0
 ```
 
 Use the tag of the release you downloaded in `--source-ref`.
@@ -120,7 +119,7 @@ Use the tag of the release you downloaded in `--source-ref`.
   ` --compat-mode` at the end of «Об'єкт» / "Target" (after the closing quote), → «OK». For the zip, make a shortcut
   first: right-click `Pixmates.exe` → «Показати більше параметрів» / "Show more options" → «Створити ярлик» /
   "Create shortcut".
-- **Fullscreen video or games:** in 0.1.0 the character does not hide in fullscreen yet (planned, see the Roadmap).
+- **Fullscreen video or games:** the character does not hide in fullscreen yet (planned, see the Roadmap).
   Hide it from its menu or the tray, and show it again the same way.
 
 ### Dev companion
@@ -128,7 +127,7 @@ Use the tag of the release you downloaded in `--source-ref`.
 Off until you switch it on: Settings → Dev companion → **Hooks** and/or **MCP server**. Then connect Claude Code
 one of two ways.
 
-**The plugin (from v0.2.0, not released yet).** Run two commands once, in any terminal:
+**The plugin (v0.2.0 or later).** Run two commands once, in any terminal:
 
 ```text
 claude plugin marketplace add Oleg-Baltarovych/pixmates --sparse .claude-plugin plugins
@@ -195,7 +194,7 @@ Planned for v1. ✅ done · 🚧 in progress · ⏳ planned.
   - **Handoff** — ask in chat and the character drafts a task card; edit it, press «Передати», and Claude Code takes
     it exactly once through `get_handoff`. A draft made after untrusted data (a CI log) is flagged on both ends.
   - Notices pop up in a small unfocused bubble sized to its text, read time by length.
-- 🚧 **Claude Code in one click** (v0.2.0) — a Claude Code plugin from this repository: two commands once, and a new
+- ✅ **Claude Code in one click** (in v0.2.0) — a Claude Code plugin from this repository: two commands once, and a new
   token or a Pixmates restart never needs a paste again.
 - ✅ **Ukrainian and English** — the first run follows the Windows display language; Settings → General switches it
   live, including the character's lines and the AI's reply language.
@@ -330,7 +329,7 @@ flowchart LR
 | M2 | AI: 3 providers, `{say, emotion, action}` replies, tools, memory, token budget, scripted evals | ✅ in v0.1.0 |
 | M4 | Dev companion: Claude Code hooks, MCP server, git/CI, «why is CI red?», handoff to Claude Code | ✅ in v0.1.0 |
 | M-DIST | Downloadable builds: per-user installer + zip, tag → draft GitHub Release with SHA-256 and provenance, first-run welcome, uk / en switch | ✅ v0.1.0 released |
-| M4b | Claude Code in one click: a plugin and marketplace in this repo, connection file, «check connection» | 🚧 v0.2.0 |
+| M4b | Claude Code in one click: a plugin and marketplace in this repo, connection file, «check connection» | ✅ in v0.2.0 |
 | M3 | Sensors, fullscreen hiding, quiet mode, throttled reactions, Pomodoro, reminders | ⏳ |
 | M-MCP | MCP client: connect your own MCP servers, per-call confirmations, morning brief | ⏳ |
 | M5 | Character pack and GIF import | ⏳ |
