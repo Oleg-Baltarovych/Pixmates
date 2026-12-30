@@ -3,7 +3,7 @@
     "pixmates": {
       "type": "http",
       "url": "http://127.0.0.1:${PIXMATES_MCP_PORT:-47311}/mcp",
-      "headersHelper": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/mcp-headers.ps1\""
+      "headersHelper": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/mcp-headers.ps1\""
     }
   }
 }

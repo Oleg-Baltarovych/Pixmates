@@ -14,8 +14,8 @@ Connect Claude Code to Pixmates with two terminal commands and nothing to paste.
 ### Added
 
 - **Claude Code plugin `pixmates`:** installs from this repository and brings both the hooks and the MCP server. It
-  finds Pixmates' port and token by itself, also after a restart or «Change token». Windows PowerShell 5.1 and `git`
-  are needed.
+  finds Pixmates' port and token by itself, also after a restart or «Change token». It needs `git` and Windows on
+  drive C: (elsewhere use the manual setup).
 - **Settings → Dev companion → Connect to Claude Code:** the two install commands with «Copy», the connection status
   and «Check connection».
 - With the plugin the character greets a Claude Code session as soon as it starts, not at its first event.
