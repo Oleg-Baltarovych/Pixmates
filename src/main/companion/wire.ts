@@ -8,7 +8,7 @@
 //   runner's cwd is the app's own folder (never the repo). A runner that cannot be built (a non drive-absolute install
 //   path) leaves the feature off rather than failing the launch; `startGitCi` closes a half-started one;
 // - the Claude Code connection file (ADR 021 §1, M4B-05): written from the listener's plugin config, removed when
-//   nothing listens and at quit after the listener closed (only if its pid is ours); never on a temp profile or under
+//   nothing listens and at quit once the listener stops accepting (only if its pid is ours); never on a temp profile or under
 //   the perf / capture switches (`connectionFilePath` null);
 // - the notices (M4-17) and the settings' «Dev companion» channels (M4-16);
 // - `--perf-dev-companion` (M4-01 spike, M4-23 `pnpm perf --dev`): its own loopback listener (per-run token) up, one

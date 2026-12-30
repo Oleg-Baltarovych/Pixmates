@@ -2,22 +2,22 @@
 
 > Current state only, one terse line per system / milestone / gotcha (≤ 150 lines, `/sync-context`). Update it in the commit that changes structure, systems, commands or decisions.
 > Build logs, review trails, perf / eval numbers → the milestone plan's «Results log» in `docs/plans/`; cross-milestone text → `docs/plans/context-archive.md`; older trims → `docs/CONTEXT-HISTORY.md`.
-> Last updated: 2026-12-24 (CONTEXT shrunk; logs moved to the plans). Before: 2026-12-22 (M4B-11 README + perf ✅, M4B-10 review fixes ✅).
+> Last updated: 2026-12-30 (M4B-12 owner session ✅, M4B-13 docs ✅). Before: 2026-12-24 (CONTEXT shrunk; logs moved to the plans).
 
 ## 1. Status
-- Branch `feat/m4b`. Commands: CLAUDE.md «Commands» (kept in sync with `package.json`). SPEC v1.42, ART-BIBLE v1. MVP for the portfolio = M0 + M-ART + M1 + M2.
+- Branch `feat/m4b`. Commands: CLAUDE.md «Commands» (kept in sync with `package.json`). SPEC v1.43, ART-BIBLE v1. MVP for the portfolio = M0 + M-ART + M1 + M2.
 - Milestone order (D-55, SPEC §12): M4 ✅ → M-DIST ✅ → **M4b** → M-MCP → M3 → M5 → M6; M1b motion art pass unscheduled.
 - Released: **`v0.1.0`** 2026-12-18 (M-DIST, tag on `8e4ee60`; known limitation: no fullscreen hiding until M3). Next: `v0.2.0` = M4b.
 - **M4b (now)** — Claude Code one-click plugin (D-54; plan `docs/plans/2026-12-10-m4b.md` rev. 2 approved D-62; ADR 021; owner script `docs/plans/m4b-owner-session.md`):
-  - M4B-00…11 ✅ (re-check + owner probe, plugin files, PS scripts, guard `via`, plugin token + port 47311 + `connection-file.ts`, `dev:check-connection`, settings row, captures, CI, security fixes, README + perf `--dev` 286.4 MB); detail in the plan's step table.
-  - Open: M4B-08 `ui-reviewer` pass · M4B-13 docs (ADR 021 as built, ADR 018 note, SPEC §7 / §9 / §10 / §12, proposed `rules/dev.md` diff) · M4B-14 release PR `0.2.0` + tag (`rules/release.md`).
+  - M4B-00…13 ✅ except the M4B-08 review; detail in the plan's step table and «Results log».
+  - Open: M4B-14 release PR `0.2.0` + tag (`rules/release.md`) · M4B-08 `ui-reviewer` verdict on the Dev companion section (none recorded in the docs).
 - Open follow-ups (not scheduled unless noted):
   - M2-27 live Haiku eval ($/message, cache hit, measured prefix → ADR 017 placeholders) + M2-31 owner session; M4-27 live dev evals — one PR once the owner has a key (D-49).
   - Radial «Поговорити» deferred (D-45): 5 items overlap in ADR 015's 490-DIP menu → architect / owner call.
   - M1 plan § follow-ups: tucked floor-sleep art, «?» on white, owner desktop GIF, owner mouse-move CPU check. Art: costume richness for maid / kitsune / witch (Q-D20-2); `legRim` px unlocked.
   - M-DIST candidates: list at the end of `2026-12-10-m-dist.md` (Windows unit tests in `ci.yml`, drop `elevate.exe` in M6, …).
   - M5: `CHAT_EMOTIONS` per pack before imported packs ship (M2-29 review).
-  - Owner rule edits: `.claude/rules/security.md` (`--user-data-dir` wording, list `--perf-dev-ci-repo=`), `.claude/rules/main.md` window lifecycle → ADR 017 wording; M-MCP plan «Rule proposals».
+  - Owner rule edits: `.claude/rules/dev.md` (M4b: connection file, two tokens, plugin scripts; M4B-13 diff), `.claude/rules/security.md` (`--user-data-dir` wording, list `--perf-dev-ci-repo=`), `.claude/rules/main.md` window lifecycle → ADR 017 wording; M-MCP plan «Rule proposals».
 - Roster v1 = 8 (D-18), all signed off (MA-33): `maid`, `kitsune`, `witch`, `goth`, `ronin`, `coder`, `knight`, `vampire`. Art gates: other packs unchanged (lock), ≤ 2 art-director rounds, owner sees round 1, check against the whole lineup.
 - Repo: public `github.com/Oleg-Baltarovych/pixmates`; commits from the GitHub noreply address (repo-local `user.email`); LF via `.gitattributes`.
 
@@ -56,7 +56,7 @@ skins-local/   owner's personal packs — git-ignored, agents never write here
 | M4 Dev companion (hooks, MCP server, git/CI + explain, handoff) | ✅ merged (PR #12); M4-27 waits for a key | `src/main/companion/`, `src/core/dev/`, `src/content/dev.ts`, migration 003 · ADR 018/019 · `2026-12-04-m4.md` |
 | Language switch uk / en (D-61) | ✅ PR #21, in v0.1.0 | `src/i18n/locale.ts`, `main/app/locale.ts`, `GeneralSection.tsx` · `2026-12-15-language-switch.md` |
 | M-DIST NSIS + zip, draft release + provenance, first-run welcome | ✅ `v0.1.0` | `electron-builder.yml`, `release.yml`, `check-packaged.ps1`, `tools/release-notes.ts`, `main/app/first-run.ts` · ADR 020 · `2026-12-10-m-dist.md` |
-| M4b Claude Code plugin | 🚧 M4B-13…14 open | `plugins/pixmates/`, `shared/claude-code.ts`, `companion/connection-file.ts`, `tests/unit/plugin/` · ADR 021 · `2026-12-10-m4b.md` |
+| M4b Claude Code plugin | 🚧 built; M4B-14 + M4B-08 review open | `plugins/pixmates/`, `shared/claude-code.ts`, `companion/connection-file.ts`, `tests/unit/plugin/` · ADR 021 · `2026-12-10-m4b.md` |
 | M-MCP MCP client + morning brief | ⏳ plan approved D-58 | ADR 013 / 022 · `2026-12-10-m-mcp.md` |
 | M3 sensors, quiet mode, reactions, Pomodoro · M5 pack import, full settings · M6 auto-update, autolaunch, e2e, signing if free | ⏳ | SPEC §12 |
 
@@ -127,6 +127,7 @@ Owner decisions (full text `docs/SPEC-REVIEW.md`; history `docs/plans/context-ar
 - Wire text cleaners: `cleanedText(clean, max)` behind a raw cap, linear only (no end-anchored regex after a run).
 - `child_process` only in `companion/exec.ts` (M-MCP adds `mcp-host/launch.ts`, ADR 022); env allow-list ⇒ `GH_TOKEN` / proxies never reach `gh`; git < 2.42 refused.
 - Plugin scripts: the `# >>> connection file v1` block is byte-identical in both, numbers copied from `content/dev.ts` (tests); PS 5.1 pitfalls `$PID` / `$Event` / `$input`, `\z` not `$`, `[regex]::Match`; cmd.exe expands `%NAME%` in the helper path; test on `pnpm dist:dir` / the installer (scripts trust only a live `Pixmates` process).
+- Leftover manual Claude Code config: an MCP entry with the same URL hides the plugin's; http hooks on an old port fail in every session (look in each project's `.claude/settings.local.json` too).
 
 **Storage / native / art**
 - SQLite only in `storage/db.ts`, `DB_VERSION` 3; a migration = `migrations/NNN-*.ts` + new fixture `tests/fixtures/db/vN.sql` (fixtures immutable). Settings file version 5 (v4 `welcomed`, v5 `locale`).

@@ -6,7 +6,7 @@ tools (`say`, `emote`, `notify`, `get_handoff`). Nothing to paste: the plugin fo
 itself, also after «Змінити токен» / "Change token" or a Pixmates restart.
 
 Needs Pixmates **0.2.0** or later (Windows 11), `git` (the marketplace is a git repo) and Windows PowerShell 5.1
-(built into Windows). Tested with Claude Code 2.1.345.
+(built into Windows). Tested with Claude Code 2.1.355.
 
 ## Install
 
@@ -66,7 +66,8 @@ the whole repo (≈ 19 MB).
   in the plugin path when such a variable exists. Then the helper does not start and MCP gets no token (hooks are not
   affected). Only something that already runs as you can set such a variable, so this gives nobody new access; use the
   manual setup if it happens.
-- **Plugin and manual config both set up?** Every event arrives twice; settings show «both». Remove one of them.
+- **Plugin and manual config both set up?** Events can arrive twice; settings show «both». A manual `pixmates` MCP
+  entry with the same URL also hides the plugin's server. Remove the manual config (next point).
 - **"Stop hook failed … ECONNREFUSED 127.0.0.1"?** That is a leftover manual hook on an old port, not the plugin.
   Delete the `http://127.0.0.1:…/hook/…` entries from `~/.claude/settings.json` and from `.claude/settings.json` and
   `.claude/settings.local.json` in your projects. For MCP run `claude mcp remove pixmates --scope user`.

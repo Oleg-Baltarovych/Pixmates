@@ -556,7 +556,7 @@
   "settings.dev.cc.status.none": "No events from Claude Code yet.",
   "settings.dev.cc.status.plugin": "Connected through the plugin. Last event: {{time}}.",
   "settings.dev.cc.status.manual": "Connected by the manual configs. Last event: {{time}}.",
-  "settings.dev.cc.status.both": "Events come from both the plugin and the manual configs, so each one arrives twice. Remove the manual hooks and the pixmates MCP server from Claude Code.",
+  "settings.dev.cc.status.both": "Claude Code uses both the plugin and the manual configs, so events can arrive twice. Remove the manual hooks and the pixmates MCP server from Claude Code.",
   "settings.dev.cc.status.mcpReconnect": "If Pixmates started after Claude Code, the plugin’s MCP won’t connect by itself: in Claude Code run {{cmd}}, pick {{server}} → Reconnect. Hooks work either way.",
   "settings.dev.cc.file.failed": "The connection file couldn’t be written, so the plugin can’t see Pixmates. Turn hooks or MCP off and on again.",
   "settings.dev.cc.file.tempProfile": "Pixmates runs on a temporary profile: no connection file is written, so the plugin won’t connect. The manual configs work.",

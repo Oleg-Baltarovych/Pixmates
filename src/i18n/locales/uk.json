@@ -556,7 +556,7 @@
   "settings.dev.cc.status.none": "Подій від Claude Code ще не було.",
   "settings.dev.cc.status.plugin": "Підключено через плагін. Остання подія: {{time}}.",
   "settings.dev.cc.status.manual": "Підключено ручними конфігами. Остання подія: {{time}}.",
-  "settings.dev.cc.status.both": "Події приходять і від плагіна, і від ручних конфігів, тож кожна двічі. Прибери з Claude Code ручні хуки й MCP-сервер pixmates.",
+  "settings.dev.cc.status.both": "Claude Code використовує і плагін, і ручні конфіги, тож події можуть приходити двічі. Прибери з Claude Code ручні хуки й MCP-сервер pixmates.",
   "settings.dev.cc.status.mcpReconnect": "Якщо Pixmates запустився після Claude Code, MCP плагіна сам не під’єднається: у Claude Code виконай {{cmd}}, вибери {{server}} → Reconnect. Хуки працюють і без цього.",
   "settings.dev.cc.file.failed": "Не вдалося записати файл підключення, тож плагін не бачить Pixmates. Вимкни й увімкни хуки або MCP.",
   "settings.dev.cc.file.tempProfile": "Pixmates працює з тимчасовим профілем: файл підключення не пишеться, і плагін не під’єднається. Ручні конфіги працюють.",
