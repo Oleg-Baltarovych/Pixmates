@@ -133,8 +133,8 @@ const FACT_TEXTS = [
   'П’є зелений чай без цукру.',
 ] as const;
 
-/** A `dev-cc-*` shot: its name, the Claude Code status, the port the fake listener is on. */
-type CcShot = readonly [string, NonNullable<DevScenario['claudeCode']>, number];
+/** A `dev-cc-*` shot: its name, the Claude Code status, the port the fake listener is on (or no listener). */
+type CcShot = readonly [string, NonNullable<DevScenario['claudeCode']>, number | 'port-busy'];
 
 /** The plugin's port (`DEV_PLUGIN_PORT`): the cc shots listen there unless they show «another port». */
 const CC_PORT = DEV_PLUGIN_PORT;
@@ -146,6 +146,7 @@ const CC_SHOTS: readonly CcShot[] = [
   ['both', { last: { agoMs: 60_000, via: 'manual' }, both: true }, CC_PORT],
   ['other-port', { last: { agoMs: 3 * 60_000, via: 'plugin' } }, 47_321],
   ['failed', { file: 'failed' }, CC_PORT],
+  ['not-running', { file: 'off' }, 'port-busy'],
 ];
 
 const SCENARIOS: readonly Scenario[] = [
@@ -234,7 +235,7 @@ const SCENARIOS: readonly Scenario[] = [
     ai: {},
     dev: {
       features: { hooks: true, mcp: true },
-      server: { kind: 'listening', port },
+      server: port === 'port-busy' ? { kind: 'port-busy' } : { kind: 'listening', port },
       gh: 'ok',
       ...(claudeCode.last === undefined ? {} : { lastEventAgoMs: claudeCode.last.agoMs }),
       claudeCode,

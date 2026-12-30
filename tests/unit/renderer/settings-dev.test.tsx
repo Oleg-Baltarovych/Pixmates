@@ -90,6 +90,8 @@ function fakeApi(initial: DevView) {
     withdrawAnswer: undefined as boolean | undefined,
     /** What `dev:check-connection` finds (main's re-read of the connection file). */
     checkFile: 'written' as DevView['claudeCode']['file'],
+    /** Where `dev:new-port` ends: main answers a view whether or not the move worked. */
+    movedTo: { kind: 'listening', port: PORT } as DevView['server'],
     /** What main's clipboard writer received (the page never sees it). */
     clipboard: [] as string[],
   };
@@ -149,7 +151,7 @@ function fakeApi(initial: DevView) {
     },
     newPort: () => {
       calls.push(['newPort']);
-      state.dev = listening({ copyAgain: true });
+      state.dev = listening({ server: state.movedTo, copyAgain: true });
       return ok(state.dev);
     },
     pickRepo: () => {
@@ -307,6 +309,15 @@ describe('settings dev: switches and status', () => {
         .hasAttribute('tabindex'),
     ).toBe(false);
     expect(inDev().getByText(t('settings.dev.copyAgain.title'))).toBeTruthy();
+  });
+
+  it('«New port» that ends without a listening server says nothing about success', async () => {
+    const h = await setup(makeDev({ hooks: true, server: { kind: 'port-busy' } }));
+    const stopped = makeDev({ hooks: true, server: { kind: 'no-secrets' } });
+    h.api.newPort = () => Promise.resolve({ ok: true, data: stopped });
+    await h.user.click(button('settings.dev.newPort'));
+    expect(statuses()).toContain(t('settings.dev.server.no-secrets'));
+    expect(statuses()).not.toContain(`✓ ${t('settings.dev.newPort.done')}`);
   });
 
   it('the section cannot be read → an alert, the rest of the page stays', async () => {
@@ -524,6 +535,87 @@ describe('settings dev: Claude Code (M4b)', () => {
     await h.user.click(use);
     await h.user.click(screen.getByRole('button', { name: t('settings.dev.cc.usePort.confirm.confirm') }));
     expect(h.named('newPort')).toHaveLength(1);
+  });
+
+  it.each(['port-busy', 'no-secrets', 'off'] as const)(
+    'server %s with a feature on: the row says the plugin cannot connect, also after «Check connection»',
+    async (kind) => {
+      const h = await setup(cc({ file: 'off' }, { server: { kind } }));
+      h.state.checkFile = 'off';
+      const line = `✗ ${t('settings.dev.cc.notRunning')}`;
+      expect(
+        row()
+          .getAllByRole('status')
+          .map((el) => el.textContent),
+      ).toContain(line);
+      await h.user.click(row().getByRole('button', { name: t('settings.dev.cc.check') }));
+      expect(
+        row()
+          .getAllByRole('status')
+          .map((el) => el.textContent),
+      ).toContain(line);
+      act(() => {
+        h.push(cc({}));
+      });
+      expect(statuses()).not.toContain(line);
+    },
+  );
+
+  const move = async (h: Awaited<ReturnType<typeof setup>>): Promise<void> => {
+    await h.user.click(row().getByRole('button', { name: t('settings.dev.cc.usePort', { default: DEV_PLUGIN_PORT }) }));
+    await h.user.click(screen.getByRole('button', { name: t('settings.dev.cc.usePort.confirm.confirm') }));
+  };
+
+  it('«Use port 47311» says done only when the server listens there', async () => {
+    const h = await setup(cc({ mcpPort: 'other' }));
+    h.state.movedTo = { kind: 'listening', port: DEV_PLUGIN_PORT };
+    await move(h);
+    expect(statuses()).toContain(`✓ ${t('settings.dev.cc.usePort.done')}`);
+  });
+
+  it('«Use port 47311» while it is still taken: says so with the port it got, not done', async () => {
+    const h = await setup(cc({ mcpPort: 'other' }));
+    h.state.movedTo = { kind: 'listening', port: 50_123 };
+    await move(h);
+    expect(statuses()).toContain(`✗ ${t('settings.dev.cc.usePort.taken', { port: 50_123, default: DEV_PLUGIN_PORT })}`);
+    expect(statuses()).not.toContain(`✓ ${t('settings.dev.cc.usePort.done')}`);
+  });
+
+  it.each(['no-secrets', 'port-busy'] as const)(
+    '«Use port 47311» that stops the server (%s): not done',
+    async (kind) => {
+      const h = await setup(cc({ mcpPort: 'other' }));
+      h.state.movedTo = { kind };
+      await move(h);
+      expect(statuses()).toContain(`✗ ${t('settings.dev.cc.usePort.stopped', { default: DEV_PLUGIN_PORT })}`);
+      expect(statuses()).not.toContain(`✓ ${t('settings.dev.cc.usePort.done')}`);
+    },
+  );
+
+  it.each([
+    ['internal', 'settings.dev.cc.requestFailed'],
+    ['rate-limited', 'settings.dev.code.rate-limited'],
+  ] as const)('a check or a move main refused (%s) does not talk about saving', async (code, key) => {
+    const h = await setup(cc({ mcpPort: 'other' }));
+    h.api.checkConnection = () => Promise.resolve({ ok: false, code });
+    h.api.newPort = () => Promise.resolve({ ok: false, code });
+    await h.user.click(row().getByRole('button', { name: t('settings.dev.cc.check') }));
+    expect(statuses()).toContain(`✗ ${t(key)}`);
+    h.api.checkConnection = () => ok(h.state.dev);
+    await h.user.click(row().getByRole('button', { name: t('settings.dev.cc.check') }));
+    expect(statuses()).not.toContain(`✗ ${t(key)}`);
+    await move(h);
+    expect(statuses()).toContain(`✗ ${t(key)}`);
+  });
+
+  it('the «file is in place» note goes away when the file does', async () => {
+    const h = await setup(cc({}));
+    await h.user.click(row().getByRole('button', { name: t('settings.dev.cc.check') }));
+    expect(statuses()).toContain(`✓ ${t('settings.dev.cc.checkOk')}`);
+    act(() => {
+      h.push(cc({ file: 'failed' }));
+    });
+    expect(statuses()).not.toContain(`✓ ${t('settings.dev.cc.checkOk')}`);
   });
 
   it('«Use port» is busy while the move runs: a second press opens nothing', async () => {
