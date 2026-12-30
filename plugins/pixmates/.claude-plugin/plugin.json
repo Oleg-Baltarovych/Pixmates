@@ -1,0 +1,11 @@
+{
+  "name": "pixmates",
+  "version": "0.1.0",
+  "description": "Connects Claude Code to the Pixmates Dev companion on this Windows PC: hook events and the Pixmates MCP server over 127.0.0.1, no config to paste.",
+  "author": { "name": "Oleg Baltarovych", "url": "https://github.com/Oleg-Baltarovych" },
+  "license": "MIT",
+  "homepage": "https://github.com/Oleg-Baltarovych/Pixmates/tree/main/plugins/pixmates",
+  "repository": "https://github.com/Oleg-Baltarovych/Pixmates",
+  "keywords": ["pixmates", "desktop-companion", "hooks", "mcp", "windows"],
+  "network": { "hosts": ["127.0.0.1"] }
+}

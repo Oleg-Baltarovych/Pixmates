@@ -16,6 +16,7 @@
 // Nothing here logs; the session id is never stored beyond the map, never written to disk.
 import { DEV_SLOT_MINT_RATE, DEV_SLOT_TTL_MS, DEV_SLOTS_MAX } from '../../content/dev.ts';
 import type { AgentKind, DevSignal, SlotId } from '../../core/dev/signals.ts';
+import type { TokenVia } from '../../shared/claude-code.ts';
 import type { HookFields, NotificationType } from '../../shared/hooks.ts';
 import { rateBucket } from './guard.ts';
 import type { HookSink } from './hooks-route.ts';
@@ -102,13 +103,14 @@ export function createHookSink({
   onSignal,
 }: {
   readonly now: () => number;
-  readonly onSignal: (signal: DevSignal) => void;
+  /** The signal and the credential its call used (`via`, status only). */
+  readonly onSignal: (signal: DevSignal, via: TokenVia) => void;
 }): HookSink {
   const slots = createSessionSlots();
-  return (fields) => {
+  return (fields, via) => {
     const kind = agentKindOf(fields);
     if (kind === null) return;
     const slot = fields.session === null ? BARE_SLOT : slots.slotOf(fields.session, now(), kind === 'session-end');
-    onSignal({ source: 'agent', kind, slot });
+    onSignal({ source: 'agent', kind, slot }, via);
   };
 }

@@ -513,6 +513,23 @@ describe('a new session greets on its first hook', () => {
     expect(reactionOf(run.state)).toBe('agent.helpers-start');
   });
 
+  // Plan M4b criterion 6 (D-60, ADR 021 §4): the plugin sends a real `SessionStart`, then the session's `Stop` (done)
+  // in the same slot — whether the stop comes after the wave or cuts into it, the session greets exactly once.
+  it('a plugin session (session-start, then stop) greets exactly once', () => {
+    for (const stopAt of [1_000 + greet.holdMs + 100, 1_500]) {
+      const run = drive(
+        calm(),
+        [
+          [1_000, agent('session-start', 's1')],
+          [stopAt, agent('done', 's1')],
+        ],
+        1_000 + 60_000,
+      );
+      expect(greetsAt(run), String(stopAt)).toEqual([1_000]);
+      expect(reactionsIn(run), String(stopAt)).toEqual(['agent.session-start', 'agent.done']);
+    }
+  });
+
   it('only the first sighting greets: a known slot never does, even after the greeting cooled down', () => {
     const run = drive(calm(), [
       [1_000, agent('helpers-stop', 'a')],

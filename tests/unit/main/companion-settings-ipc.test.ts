@@ -5,7 +5,18 @@
 // only on a change, only to a live settings window, coalesced.
 import { describe, expect, it, vi } from 'vitest';
 import { IPC_READ_RATE, SETTINGS_WRITE_RATE } from '../../../src/content/ai.ts';
-import { DEV_PROBE_CACHE_MS, DEV_PROBE_RATE, DEV_STATUS_PUSH_GAP_MS } from '../../../src/content/dev.ts';
+import {
+  DEV_PLUGIN_PORT,
+  DEV_PROBE_CACHE_MS,
+  DEV_PROBE_RATE,
+  DEV_STATUS_PUSH_GAP_MS,
+} from '../../../src/content/dev.ts';
+import type {
+  ConnectionCheck,
+  ConnectionFileState,
+  PluginConfig,
+} from '../../../src/main/companion/connection-file.ts';
+import type { ViaStatus } from '../../../src/main/companion/dev-events.ts';
 import type { GitCiStatus, GitProbe } from '../../../src/main/companion/git-ci.ts';
 import type { RepoConfirm, RepoPick } from '../../../src/main/companion/repo-pick.ts';
 import { gitBranchOf } from '../../../src/main/companion/exec.ts';
@@ -14,6 +25,7 @@ import { createDevSettings, type DevGitCi, type DevSettingsDeps } from '../../..
 import { IpcRouter, type IpcMainLike, type SenderRegistry } from '../../../src/main/ipc/handle.ts';
 import type { HandoffListItem } from '../../../src/main/storage/db.ts';
 import { DEFAULT_SETTINGS, type Settings } from '../../../src/main/storage/settings.ts';
+import { CLAUDE_CODE_COMMANDS } from '../../../src/shared/claude-code.ts';
 import { TOKEN_MASK } from '../../../src/shared/dev-config.ts';
 import { CHANNEL, IPC, type DevView } from '../../../src/shared/ipc.ts';
 import { WINDOW_ROLES, type WindowRole } from '../../../src/shared/windows.ts';
@@ -114,7 +126,17 @@ function rig(dev: Partial<Settings['dev']> = {}, over: Partial<DevSettingsDeps> 
     }),
     config: () => (server.kind === 'listening' ? { port: server.port, token } : null),
     configEpoch: () => epoch,
+    pluginConfig: (): PluginConfig | null => plugin,
   };
+  /** The published plugin config (the lifecycle hands out the same object until it changes). */
+  let plugin: PluginConfig | null = { port: PORT, token: 'p'.repeat(43), hooks: true, mcp: true };
+  let fileState: ConnectionFileState = 'written';
+  let checkAnswer: ConnectionCheck = 'written';
+  const connectionFile = {
+    state: () => fileState,
+    check: vi.fn<(expected: PluginConfig | null) => Promise<ConnectionCheck>>(() => Promise.resolve(checkAnswer)),
+  };
+  let via: ViaStatus = { last: null, both: false };
   const git = fakeGitCi(settings);
   const queue: HandoffListItem[] = [
     { id: 1, title: 'Fix the date test', createdAt: 1_000, tainted: true, status: 'ready' },
@@ -147,6 +169,8 @@ function rig(dev: Partial<Settings['dev']> = {}, over: Partial<DevSettingsDeps> 
     pickFolder: () => Promise.resolve(folder),
     writeClipboard: (text) => clipboard.push(text),
     lastEventAt: () => lastEventAt,
+    claudeCode: () => via,
+    connectionFile,
     devChanged,
     withdrawn: (id) => withdrawn.push(id),
     push: (view) => pushed.push(view),
@@ -198,6 +222,19 @@ function rig(dev: Partial<Settings['dev']> = {}, over: Partial<DevSettingsDeps> 
     setServer: (value: CompanionStatus) => {
       server = value;
     },
+    connectionFile,
+    setPlugin: (value: PluginConfig | null) => {
+      plugin = value;
+    },
+    setFileState: (value: ConnectionFileState) => {
+      fileState = value;
+    },
+    setCheck: (value: ConnectionCheck) => {
+      checkAnswer = value;
+    },
+    setVia: (value: ViaStatus) => {
+      via = value;
+    },
   };
 }
 
@@ -212,6 +249,7 @@ const SAMPLES: Record<string, unknown> = {
   [CHANNEL.devConfirmRepo]: {},
   [CHANNEL.devClearRepo]: {},
   [CHANNEL.devCheckGh]: {},
+  [CHANNEL.devCheckConnection]: {},
   [CHANNEL.handoffWithdraw]: { id: 1 },
 };
 
@@ -239,6 +277,7 @@ describe('registration and senders [security]', () => {
       expect(r.companion.rotateToken).not.toHaveBeenCalled();
       expect(r.git.ci.resolveRepo).not.toHaveBeenCalled();
       expect(r.handoffs.withdraw).not.toHaveBeenCalled();
+      expect(r.connectionFile.check).not.toHaveBeenCalled();
     },
   );
 });
@@ -483,6 +522,7 @@ describe('rate gates', () => {
     [CHANNEL.devGet, {}, IPC_READ_RATE.burst],
     [CHANNEL.devSet, { notices: true }, SETTINGS_WRITE_RATE.burst],
     [CHANNEL.devCheckGh, {}, DEV_PROBE_RATE.burst],
+    [CHANNEL.devCheckConnection, {}, DEV_PROBE_RATE.burst],
   ] as const)('%s: past its burst → rate-limited', async (channel, payload, burst) => {
     const r = rig();
     for (let i = 0; i < burst; i++) expect(await r.call(channel, payload)).toMatchObject({ ok: true });
@@ -493,6 +533,68 @@ describe('rate gates', () => {
     const r = rig({ ci: true });
     for (let i = 0; i < DEV_PROBE_RATE.burst; i++) await r.call(CHANNEL.devPickRepo, {});
     expect(await r.call(CHANNEL.devCheckGh, {})).toEqual({ ok: false, code: 'rate-limited' });
+  });
+});
+
+// Plan M4b Design (c), criteria 7 / 8: the Claude Code status in the view and «Перевірити з'єднання».
+describe('Claude Code connection (M4b)', () => {
+  it('the view carries the file state, the port kind and the last via / both, codes only', async () => {
+    const r = rig({ hooks: true, mcp: true });
+    expect(((await r.data(CHANNEL.devGet)) as DevView).claudeCode).toEqual({
+      file: 'written',
+      mcpPort: 'other',
+      last: null,
+      both: false,
+    });
+    r.setServer({ kind: 'listening', port: DEV_PLUGIN_PORT });
+    r.setFileState('failed');
+    r.setVia({ last: { at: 1_500, via: 'manual' }, both: true });
+    expect(((await r.data(CHANNEL.devGet)) as DevView).claudeCode).toEqual({
+      file: 'failed',
+      mcpPort: 'default',
+      last: { at: 1_500, via: 'manual' },
+      both: true,
+    });
+    // Nothing listens: no port to warn about.
+    r.setServer({ kind: 'off' });
+    expect(((await r.data(CHANNEL.devGet)) as DevView).claudeCode.mcpPort).toBe('default');
+  });
+
+  it('dev:check-connection checks the file against the live plugin config and answers the view', async () => {
+    const r = rig({ hooks: true, mcp: true });
+    r.setCheck('mismatch');
+    const view = (await r.data(CHANNEL.devCheckConnection)) as DevView;
+    expect(r.connectionFile.check).toHaveBeenCalledWith(r.companion.pluginConfig());
+    expect(view.claudeCode.file).toBe('mismatch');
+    // The answer holds no plugin token.
+    expect(JSON.stringify(view)).not.toContain('p'.repeat(43));
+  });
+
+  it('the check result stays until the config or the file state moves, then the writer state shows again', async () => {
+    const r = rig({ hooks: true, mcp: true });
+    r.setCheck('missing');
+    await r.data(CHANNEL.devCheckConnection);
+    expect(((await r.data(CHANNEL.devGet)) as DevView).claudeCode.file).toBe('missing');
+    r.setPlugin({ port: PORT, token: 'q'.repeat(43), hooks: true, mcp: true });
+    expect(((await r.data(CHANNEL.devGet)) as DevView).claudeCode.file).toBe('written');
+    await r.data(CHANNEL.devCheckConnection);
+    r.setFileState('failed');
+    expect(((await r.data(CHANNEL.devGet)) as DevView).claudeCode.file).toBe('failed');
+  });
+
+  it('dev:copy writes the plugin commands as they are, even while nothing listens; copyAgain unaffected', async () => {
+    const r = rig();
+    r.setServer({ kind: 'off' });
+    expect(await r.data(CHANNEL.devCopy, { snippet: 'plugin-marketplace' })).toEqual({ ok: true });
+    expect(await r.data(CHANNEL.devCopy, { snippet: 'plugin-install' })).toEqual({ ok: true });
+    expect(r.clipboard).toEqual([CLAUDE_CODE_COMMANDS.marketplace, CLAUDE_CODE_COMMANDS.install]);
+    expect(((await r.data(CHANNEL.devGet)) as DevView).copyAgain).toBe(false);
+  });
+
+  it('check-connection has its own probe budget (a pick does not use it up)', async () => {
+    const r = rig({ ci: true });
+    for (let i = 0; i < DEV_PROBE_RATE.burst; i++) await r.call(CHANNEL.devPickRepo, {});
+    expect(await r.call(CHANNEL.devCheckConnection, {})).toMatchObject({ ok: true });
   });
 });
 

@@ -10,13 +10,19 @@ import type { NotifyLevel } from '../../../src/core/dev/signals.ts';
 import type { GhState, WatchIssue } from '../../../src/main/companion/git-ci.ts';
 import type { RepoConfirm, RepoIssue, RepoPickCode } from '../../../src/main/companion/repo-pick.ts';
 import type { TransferCode } from '../../../src/main/companion/handoffs.ts';
+import type { ConnectionCheck } from '../../../src/main/companion/connection-file.ts';
+import type { ViaStatus } from '../../../src/main/companion/dev-events.ts';
 import type { CompanionStatus, RotateResult } from '../../../src/main/companion/lifecycle.ts';
 import { REPO_PATH_MAX, REPO_SLUG_MAX } from '../../../src/main/companion/repo-rules.ts';
 import type { DevTokenState } from '../../../src/main/storage/secrets.ts';
 import { devSnippets, TOKEN_MASK } from '../../../src/shared/dev-config.ts';
+import { TOKEN_VIAS } from '../../../src/shared/claude-code.ts';
 import {
   CHANNEL,
   CHAT_CHIPS,
+  CLAUDE_CODE_FILE_STATES,
+  CLAUDE_CODE_MCP_PORTS,
+  DEV_SNIPPETS,
   BUBBLE_CHIPS,
   DEV_CONFIRM_CODES,
   DEV_PICK_CODES,
@@ -66,6 +72,7 @@ const view = (over: Partial<DevView> = {}): DevView => ({
   snippets: { kind: 'ready', hooks: masked.hooks, mcpAdd: masked.mcpAdd },
   copyAgain: false,
   handoffs: [{ id: 1, title: 'Fix the date test', createdAt: 1_765_000_000_000, tainted: true }],
+  claudeCode: { file: 'written', mcpPort: 'default', last: { at: 1_765_000_000_000, via: 'plugin' }, both: false },
   ...over,
 });
 
@@ -82,6 +89,8 @@ describe('type parity with main (M4-16)', () => {
     expectTypeOf<(typeof DEV_ROTATE_CODES)[number]>().toEqualTypeOf<Codes<RotateResult>>();
     expectTypeOf<(typeof NOTIFY_LEVEL_VALUES)[number]>().toEqualTypeOf<NotifyLevel>();
     expectTypeOf<DeepWritable<DevView['server']>>().toEqualTypeOf<DeepWritable<CompanionStatus>>();
+    expectTypeOf<(typeof CLAUDE_CODE_FILE_STATES)[number]>().toEqualTypeOf<ConnectionCheck>();
+    expectTypeOf<DeepWritable<Pick<DevView['claudeCode'], 'last' | 'both'>>>().toEqualTypeOf<DeepWritable<ViaStatus>>();
   });
 
   it('the repo bounds are the settings rules’ (Node-free copy)', () => {
@@ -153,6 +162,46 @@ describe('dev:get / dev:status view (main → settings)', () => {
   });
 });
 
+// Plan M4b criterion 8: `DevView.claudeCode` (codes only, nothing of the connection file).
+describe('dev view: claudeCode (M4b)', () => {
+  const schema = IPC[CHANNEL.devGet].response;
+  const cc = (over: Partial<DevView['claudeCode']>): DevView =>
+    view({ claudeCode: { file: 'off', mcpPort: 'default', last: null, both: false, ...over } });
+
+  it('accepts every file state, both ports, both vias, no last event and both', () => {
+    for (const file of CLAUDE_CODE_FILE_STATES) expect(accepts(schema, cc({ file })), file).toBe(true);
+    for (const mcpPort of CLAUDE_CODE_MCP_PORTS) expect(accepts(schema, cc({ mcpPort })), mcpPort).toBe(true);
+    for (const via of TOKEN_VIAS) expect(accepts(schema, cc({ last: { at: 5, via }, both: true })), via).toBe(true);
+    expect(accepts(IPC[CHANNEL.devStatus].payload, cc({ file: 'mismatch' }))).toBe(true);
+  });
+
+  it('refuses a missing block, unknown codes, extra fields and anything of the file [security]', () => {
+    const without = Object.fromEntries(Object.entries(view()).filter(([key]) => key !== 'claudeCode'));
+    expect(accepts(schema, without)).toBe(false);
+    const bad = (claudeCode: unknown): boolean => accepts(schema, { ...view(), claudeCode });
+    const base = { file: 'written', mcpPort: 'default', last: null, both: false };
+    expect(bad({ ...base, file: 'stale' })).toBe(false);
+    expect(bad({ ...base, mcpPort: 47_311 })).toBe(false);
+    expect(bad({ ...base, last: { at: 1, via: 'other' } })).toBe(false);
+    expect(bad({ ...base, last: { at: -1, via: 'plugin' } })).toBe(false);
+    expect(bad({ ...base, last: { at: 1, via: 'plugin', token: TOKEN } })).toBe(false);
+    expect(bad({ ...base, token: TOKEN })).toBe(false);
+    expect(bad({ ...base, pid: 4242 })).toBe(false);
+    expect(bad({ ...base, path: 'C:\\Users\\u\\AppData\\Roaming\\Pixmates\\claude-code.json' })).toBe(false);
+    expect(bad({ ...base, both: 'yes' })).toBe(false);
+  });
+
+  it('dev:check-connection: empty request, the view back; the settings window only', () => {
+    const def = IPC[CHANNEL.devCheckConnection];
+    expect(def.kind).toBe('invoke');
+    expect(def.windows).toEqual(['settings']);
+    expect(accepts(def.request, {})).toBe(true);
+    expect(accepts(def.request, { path: 'C:\\x' })).toBe(false);
+    expect(accepts(def.request, { token: TOKEN })).toBe(false);
+    expect(accepts(def.response, view({ claudeCode: { ...view().claudeCode, file: 'missing' } }))).toBe(true);
+  });
+});
+
 describe('settings → main dev requests carry no path, slug or token', () => {
   it('dev:set: at least one known feature; no port, repo or token', () => {
     const schema = IPC[CHANNEL.devSet].request;
@@ -168,6 +217,11 @@ describe('settings → main dev requests carry no path, slug or token', () => {
     expect(accepts(IPC[CHANNEL.devCopy].request, { snippet: 'hooks' })).toBe(true);
     expect(accepts(IPC[CHANNEL.devCopy].request, { snippet: 'mcp-add' })).toBe(true);
     expect(accepts(IPC[CHANNEL.devCopy].request, { snippet: 'token' })).toBe(false);
+    // M4b: the two plugin commands (constants; main copies them as they are).
+    expect(DEV_SNIPPETS).toEqual(['hooks', 'mcp-add', 'plugin-marketplace', 'plugin-install']);
+    for (const snippet of DEV_SNIPPETS) expect(accepts(IPC[CHANNEL.devCopy].request, { snippet }), snippet).toBe(true);
+    expect(accepts(IPC[CHANNEL.devCopy].request, { snippet: 'plugin-update' })).toBe(false);
+    expect(accepts(IPC[CHANNEL.devCopy].request, { snippet: 'plugin-install', text: 'claude' })).toBe(false);
     expect(accepts(IPC[CHANNEL.devCopy].response, { ok: true })).toBe(true);
     expect(accepts(IPC[CHANNEL.devCopy].response, { ok: true, text: real.mcpAdd })).toBe(false);
   });

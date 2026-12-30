@@ -76,6 +76,28 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
+      # Plan M4B-09: the plugin tests on real Windows PowerShell 5.1 + cmd.exe (the Linux Check job skips the
+      # win32-only script tests (M4B-03) by `describe.runIf`; the manifest test runs on both).
+      - run: pnpm vitest run tests/unit/plugin
+      # Plan M4B-00 item 7: DEV_PLUGIN_PORT must sit outside the runner's TCP excluded port ranges (Hyper-V / WinNAT
+      # reservations). A CI step, not a test: the ranges are host state that moves after a reboot on a dev box.
+      - name: Plugin port outside excluded port ranges
+        shell: pwsh
+        run: |
+          $m = Select-String -Path src/content/dev.ts -Pattern '^export const DEV_PLUGIN_PORT = ([\d_]+);'
+          if (-not $m) { Write-Error 'DEV_PLUGIN_PORT not found in src/content/dev.ts'; exit 1 }
+          $port = [int]($m.Matches[0].Groups[1].Value -replace '_', '')
+          $out = netsh int ipv4 show excludedportrange protocol=tcp
+          if ($LASTEXITCODE -ne 0) { Write-Error "netsh failed ($LASTEXITCODE)"; exit 1 }
+          $out | Write-Output
+          foreach ($line in $out) {
+            if ($line -match '^\s*(\d+)\s+(\d+)') {
+              if ($port -ge [int]$Matches[1] -and $port -le [int]$Matches[2]) {
+                Write-Error "port $port is inside the excluded range $($Matches[1])-$($Matches[2])"; exit 1
+              }
+            }
+          }
+          Write-Output "port $port is outside every excluded TCP range"
       # electron-vite build + electron-builder --win nsis zip --publish never (electron-builder fetches its own Electron
       # zip through @electron/get and flips the fuses). Unsigned (D-55).
       - run: pnpm dist

@@ -6,9 +6,16 @@
 // Claude Code event and the handoffs waiting for Claude Code with «Withdraw» (confirmed). Main pushes the view
 // (`dev:status`); the server line and the watcher's issue are polite live regions, so a change is announced. Times are
 // absolute (date and time), so nothing here reads a clock while it renders (M4-24).
+// M4b (ADR 021, plan Design «DevSection»): while hooks or MCP is on, the first row is «Connect to Claude Code»: the two
+// plugin commands (constants, no token) with «Copy», a restart hint, the connection status from main's `claudeCode`
+// codes (plugin / manual / none, «both» = double events, the server not running, the connection file's problems,
+// another port with «Use port 47311» behind a confirmation), the `/mcp` → Reconnect hint, «Check connection», and the
+// update / uninstall commands in small print. The manual configs move into a collapsed `<details>` that «copy again» opens.
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useStore } from 'zustand';
 import type { Locale, MessageKey, Translate } from '../../i18n/translator.ts';
+import { DEV_PLUGIN_PORT } from '../../content/dev.ts';
+import { CLAUDE_CODE_COMMANDS, PLUGIN_MCP_SERVER_ID } from '../../shared/claude-code.ts';
 import type { DevSnippet } from '../../shared/ipc.ts';
 import { cx } from '../shared/cx.ts';
 import { COPY_FEEDBACK_MS } from '../shared/feedback.ts';
@@ -74,6 +81,21 @@ const unchangedNote = (outcome: 'rate-limited' | 'failed'): Note => ({
   key: outcome === 'rate-limited' ? 'settings.dev.switch.rate' : 'settings.dev.switch.failed',
   tone: 'bad',
 });
+
+/** A check or a port move main did not run: nothing was being saved, so it does not say so (M4B-08 review). */
+const requestNote = (outcome: 'rate-limited' | 'failed'): Note => ({
+  key: outcome === 'rate-limited' ? 'settings.dev.code.rate-limited' : 'settings.dev.cc.requestFailed',
+  tone: 'bad',
+});
+
+/** Where a port move ended: main falls back to another port, or stops the server when it can't make a new token. */
+const movedNote = (server: DevView['server']): Note => {
+  if (server.kind !== 'listening')
+    return { key: 'settings.dev.cc.usePort.stopped', values: { default: DEV_PLUGIN_PORT }, tone: 'bad' };
+  return server.port === DEV_PLUGIN_PORT
+    ? { key: 'settings.dev.cc.usePort.done', tone: 'ok' }
+    : { key: 'settings.dev.cc.usePort.taken', values: { port: server.port, default: DEV_PLUGIN_PORT }, tone: 'bad' };
+};
 
 /** A busy flag with a guarded runner: a second press while the first runs does nothing (`aria-disabled`). */
 function useBusy(): readonly [boolean, (run: () => Promise<void>) => void] {
@@ -184,7 +206,10 @@ function ServerRow({
                 setNote(undefined);
                 const outcome = await settings.actions.newPort();
                 if (outcome === 'ok') {
-                  setNote({ key: 'settings.dev.newPort.done', tone: 'ok' });
+                  // Main may have stopped the server instead (no new token): the status line above says so.
+                  const dev = settings.store.getState().dev;
+                  if (dev.kind === 'ready' && dev.view.server.kind === 'listening')
+                    setNote({ key: 'settings.dev.newPort.done', tone: 'ok' });
                   // The button goes away once the new port listens: the row's title takes focus (the status line is a
                   // live region that announces the change itself; focusing it too would read it twice).
                   titleRef.current?.focus();
@@ -201,7 +226,17 @@ function ServerRow({
   );
 }
 
-/** One masked snippet with its «Copy» button; the result shows for `COPY_FEEDBACK_MS` in a polite live region. */
+const SNIPPET_LABELS: Record<DevSnippet, MessageKey> = {
+  hooks: 'settings.dev.snippet.hooks',
+  'mcp-add': 'settings.dev.snippet.mcp',
+  'plugin-marketplace': 'settings.dev.cc.step.marketplace',
+  'plugin-install': 'settings.dev.cc.step.install',
+};
+
+/**
+ * One snippet (a masked config or a plugin command) with its «Copy» button; the result shows for `COPY_FEEDBACK_MS` in
+ * a polite live region.
+ */
 function Snippet({
   snippet,
   text,
@@ -226,12 +261,19 @@ function Snippet({
     };
   }, [result]);
   const hooks = snippet === 'hooks';
+  // A plugin command is one line to paste: it scrolls sideways instead of wrapping inside a name (M4B-08 review).
+  const command = snippet === 'plugin-marketplace' || snippet === 'plugin-install';
   return (
     <div className={styles.snippet}>
       <p id={labelId} className={styles.snippetLabel}>
-        {t(hooks ? 'settings.dev.snippet.hooks' : 'settings.dev.snippet.mcp')}
+        {t(SNIPPET_LABELS[snippet])}
       </p>
-      <pre className={cx(styles.code, hooks && styles.codeTall)} role="region" tabIndex={0} aria-labelledby={labelId}>
+      <pre
+        className={cx(styles.code, hooks && styles.codeTall, command && styles.codeCommand)}
+        role="region"
+        tabIndex={0}
+        aria-labelledby={labelId}
+      >
         {text}
       </pre>
       <div className={cx(styles.actions, styles.copyLine)}>
@@ -258,6 +300,169 @@ function Snippet({
         <NoteLine note={result} t={t} />
       </div>
     </div>
+  );
+}
+
+const FILE_KEYS: Record<'failed' | 'temp-profile' | 'missing' | 'mismatch', MessageKey> = {
+  failed: 'settings.dev.cc.file.failed',
+  'temp-profile': 'settings.dev.cc.file.tempProfile',
+  missing: 'settings.dev.cc.file.missing',
+  mismatch: 'settings.dev.cc.file.mismatch',
+};
+
+/** «Connect to Claude Code» (M4b): the plugin path first; codes from main, words from the active locale. */
+function ClaudeCodeRow({
+  view,
+  settings,
+  locale,
+  t,
+  confirm,
+}: {
+  readonly view: DevView;
+  readonly settings: Settings;
+  readonly locale: Locale;
+  readonly t: Translate;
+  readonly confirm: (request: ConfirmRequest) => void;
+}) {
+  const [busy, run] = useBusy();
+  const [moving, setMoving] = useState(false);
+  const [note, setNote] = useState<Note>();
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const { claudeCode: cc, server } = view;
+  const status =
+    cc.last === null
+      ? t('settings.dev.cc.status.none')
+      : t(cc.last.via === 'plugin' ? 'settings.dev.cc.status.plugin' : 'settings.dev.cc.status.manual', {
+          time: formatWhen(locale, cc.last.at),
+        });
+  const fileProblem = cc.file === 'written' || cc.file === 'off' ? undefined : FILE_KEYS[cc.file];
+  const otherPort = cc.mcpPort === 'other' && server.kind === 'listening' ? server.port : undefined;
+  // «In place» holds only while main says so: a later push may take the file away.
+  const shownNote = note?.key === 'settings.dev.cc.checkOk' && cc.file !== 'written' ? undefined : note;
+  const cmd = (text: string): ReactNode => <code className={styles.mono}>{text}</code>;
+
+  const check = (): void => {
+    run(async () => {
+      setNote(undefined);
+      const outcome = await settings.actions.checkConnection();
+      if (outcome !== 'ok') {
+        setNote(requestNote(outcome));
+        return;
+      }
+      const dev = settings.store.getState().dev;
+      // A problem shows as the row's own server / file line (from the view); only «in place» needs saying here.
+      if (dev.kind === 'ready' && dev.view.claudeCode.file === 'written')
+        setNote({ key: 'settings.dev.cc.checkOk', tone: 'ok' });
+    });
+  };
+  const usePort = (): void => {
+    if (moving) return;
+    confirm({
+      title: 'settings.dev.cc.usePort.confirm.title',
+      body: 'settings.dev.cc.usePort.confirm.body',
+      bodyValues: { default: DEV_PLUGIN_PORT },
+      confirm: 'settings.dev.cc.usePort.confirm.confirm',
+      onConfirm: async () => {
+        setMoving(true);
+        try {
+          const outcome = await settings.actions.newPort();
+          const dev = settings.store.getState().dev;
+          if (outcome !== 'ok') setNote(requestNote(outcome));
+          else if (dev.kind === 'ready') setNote(movedNote(dev.view.server));
+        } finally {
+          setMoving(false);
+        }
+      },
+      // The button goes away once the plugin port listens: the row's title takes focus.
+      fallbackFocus: () => titleRef.current,
+    });
+  };
+
+  return (
+    <Row title={t('settings.dev.cc.title')} titleRef={titleRef} desc={t('settings.dev.cc.desc')}>
+      <Snippet snippet="plugin-marketplace" text={CLAUDE_CODE_COMMANDS.marketplace} settings={settings} t={t} />
+      <Snippet snippet="plugin-install" text={CLAUDE_CODE_COMMANDS.install} settings={settings} t={t} />
+      <p className={styles.rowDesc}>{t('settings.dev.cc.restartHint')}</p>
+      <p role="status" className={cx(styles.statusLine, cc.last?.via === 'plugin' && !cc.both && styles.statusOk)}>
+        {status}
+      </p>
+      <NoteLine note={cc.both ? { key: 'settings.dev.cc.status.both', tone: 'bad' } : undefined} t={t} />
+      <NoteLine
+        note={server.kind === 'listening' ? undefined : { key: 'settings.dev.cc.notRunning', tone: 'bad' }}
+        t={t}
+      />
+      <NoteLine note={fileProblem === undefined ? undefined : { key: fileProblem, tone: 'bad' }} t={t} />
+      {otherPort === undefined ? null : (
+        <div className={cx(styles.box, styles.boxWarn)}>
+          <p className={styles.boxBody}>
+            {t('settings.dev.cc.port.other', { port: otherPort, default: DEV_PLUGIN_PORT })}
+          </p>
+          <div className={styles.actions}>
+            <button type="button" className={styles.button} aria-disabled={moving} onClick={usePort}>
+              {t('settings.dev.cc.usePort', { default: DEV_PLUGIN_PORT })}
+            </button>
+          </div>
+        </div>
+      )}
+      {view.mcp ? (
+        <p className={styles.rowDesc}>
+          {withSlots(t, 'settings.dev.cc.status.mcpReconnect', {
+            cmd: cmd('/mcp'),
+            server: cmd(PLUGIN_MCP_SERVER_ID),
+          })}
+        </p>
+      ) : null}
+      <div className={styles.actions}>
+        <button type="button" className={styles.button} aria-disabled={busy} onClick={check}>
+          {busy ? t('settings.dev.cc.checking') : t('settings.dev.cc.check')}
+        </button>
+      </div>
+      <NoteLine note={shownNote} t={t} />
+      <dl className={styles.ccMaintain}>
+        <dt>{t('settings.dev.cc.update')}</dt>
+        {CLAUDE_CODE_COMMANDS.update.map((line) => (
+          <dd key={line} className={styles.mono}>
+            {line}
+          </dd>
+        ))}
+        <dt>{t('settings.dev.cc.uninstall')}</dt>
+        {CLAUDE_CODE_COMMANDS.uninstall.map((line) => (
+          <dd key={line} className={styles.mono}>
+            {line}
+          </dd>
+        ))}
+      </dl>
+    </Row>
+  );
+}
+
+/** The manual M4 configs, collapsed under the plugin row; «copy again» opens them (the user must act there). */
+function ManualSetup({
+  view,
+  settings,
+  t,
+  confirm,
+}: {
+  readonly view: DevView;
+  readonly settings: Settings;
+  readonly t: Translate;
+  readonly confirm: (request: ConfirmRequest) => void;
+}) {
+  const [open, setOpen] = useState(view.copyAgain);
+  useEffect(() => {
+    if (view.copyAgain) setOpen(true);
+  }, [view.copyAgain]);
+  return (
+    <details
+      className={styles.manual}
+      open={open}
+      onToggle={(event) => {
+        setOpen(event.currentTarget.open);
+      }}
+    >
+      <summary className={styles.summary}>{t('settings.dev.cc.manual.title')}</summary>
+      <ConfigRow view={view} settings={settings} t={t} confirm={confirm} />
+    </details>
   );
 }
 
@@ -699,9 +904,12 @@ export function DevSection({
           {FEATURES.map((feature) => (
             <FeatureRow key={feature} feature={feature} on={dev.view[feature]} settings={settings} t={t} />
           ))}
+          {dev.view.hooks || dev.view.mcp ? (
+            <ClaudeCodeRow view={dev.view} settings={settings} locale={locale} t={t} confirm={confirm} />
+          ) : null}
           <ServerRow view={dev.view} settings={settings} t={t} />
           {dev.view.hooks || dev.view.mcp ? (
-            <ConfigRow view={dev.view} settings={settings} t={t} confirm={confirm} />
+            <ManualSetup view={dev.view} settings={settings} t={t} confirm={confirm} />
           ) : null}
           <RepoRow view={dev.view} settings={settings} t={t} />
           <GhRow view={dev.view} settings={settings} t={t} />

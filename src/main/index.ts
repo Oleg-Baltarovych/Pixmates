@@ -24,10 +24,12 @@ import { ciPresenceOf } from '../core/dev/ci.ts';
 import { bandOf } from '../core/mood.ts';
 import { APP_ID } from '../shared/app.ts';
 import { APP_ORIGIN } from '../shared/app-scheme.ts';
+import { CONNECTION_FILE_DIR, CONNECTION_FILE_NAME } from '../shared/claude-code.ts';
 import { CHANNEL } from '../shared/ipc.ts';
 import { WINDOW_ROLES } from '../shared/windows.ts';
 import { AI_WORKER_FILE, aiWorkerEnv, aiWorkerForkOptions, startPerfAiLoad } from './ai-host/worker-process.ts';
 import { PERF_SWITCH_IGNORED, perfAiSwitch } from './ai-host/perf-switch.ts';
+import { connectionFileAllowed } from './companion/connection-file.ts';
 import { devOfferOf } from './companion/dev-offer.ts';
 import { createDevStatusReader } from './companion/dev-status.ts';
 import { type DevCompanion, startDevCompanion } from './companion/wire.ts';
@@ -613,8 +615,10 @@ function main(): void {
       });
       // The dev token (live and stored), masked in every prompt data block (M4-24) and in «explain the copied text»
       // before its cut. Read in main at use, never sent over IPC or logged.
-      const devTokens = (): readonly string[] =>
-        [devCompanion?.liveToken(), secrets.storedDevToken() ?? undefined].filter((t) => t !== undefined);
+      const devTokens = (): readonly string[] => [
+        ...(devCompanion?.liveTokens() ?? []),
+        ...[secrets.storedDevToken()].filter((t) => t !== null),
+      ];
       setMaskedTokens(devTokens);
       const turns: ChatTurns = new ChatTurns({
         settings,
@@ -842,6 +846,10 @@ function main(): void {
         },
         forceNotices: scenarioNotices,
         tempProfile,
+        // Never under a temp profile or a perf / capture switch, so those runs never clobber the real file (ADR 021).
+        connectionFilePath: connectionFileAllowed(process.argv, tempProfile)
+          ? join(app.getPath('appData'), CONNECTION_FILE_DIR, CONNECTION_FILE_NAME)
+          : null,
         argv: process.argv,
         env: process.env,
         clock,

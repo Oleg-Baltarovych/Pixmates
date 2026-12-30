@@ -60,6 +60,7 @@ export const CHANNEL = {
   devConfirmRepo: 'dev:confirm-repo',
   devClearRepo: 'dev:clear-repo',
   devCheckGh: 'dev:check-gh',
+  devCheckConnection: 'dev:check-connection',
   devStatus: 'dev:status',
   handoffWithdraw: 'handoff:withdraw',
 } as const;

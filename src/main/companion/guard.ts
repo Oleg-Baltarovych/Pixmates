@@ -4,6 +4,7 @@
 // `Content-Length`) is capped again while it is read (`server.ts`), with the same per-route outcome.
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { RateLimit } from '../../content/dev.ts';
+import type { TokenVia } from '../../shared/claude-code.ts';
 import { RateGate } from '../../shared/rate-gate.ts';
 
 /** What the guard reads from one request (raw header values; `undefined` = header absent). */
@@ -55,10 +56,20 @@ export type RejectStatus = 401 | 403 | 404 | 405 | 413 | 415 | 429;
  * connection is destroyed unanswered.
  */
 export type GuardResult<R extends GuardRoute = GuardRoute> =
-  | { readonly kind: 'serve'; readonly route: R }
+  /** `via`: which accepted token matched (status only: both grant the same access, ADR 021 §2). */
+  | { readonly kind: 'serve'; readonly route: R; readonly via: TokenVia }
   | { readonly kind: 'drop'; readonly route: R }
   | { readonly kind: 'reject'; readonly status: RejectStatus }
   | { readonly kind: 'close'; readonly route: R };
+
+/**
+ * One credential the listener accepts (ADR 021 §2): the stored `devToken` (`manual`, the M4 config) or the per-start
+ * plugin token (`plugin`, the connection file).
+ */
+export interface AcceptedToken {
+  readonly token: string;
+  readonly via: TokenVia;
+}
 
 /** The guard for one listener: the routes, the bound port (for the exact `Host`) and the token source. */
 export interface Guard<R extends GuardRoute = GuardRoute> {
@@ -77,18 +88,33 @@ function isJson(contentType: string | undefined): boolean {
 }
 
 /**
- * Builds the guard. `token` is read per request, so a rotated token applies at once; null = none (every request is
- * `401`). Both tokens are hashed with SHA-256 and the digests compared with `timingSafeEqual`, so neither the token
- * length nor its content leaks through timing.
+ * Which accepted token `presented` is, or null. The presented token is hashed once and its SHA-256 digest compared with
+ * every accepted token's digest by `timingSafeEqual`, all of them, with no exit on a match: neither the token lengths,
+ * their content nor which one matched (its position) leaks through timing. Only the list's length (1 or 2, not secret)
+ * changes the work.
+ */
+function matchToken(presented: string, accepted: readonly AcceptedToken[]): TokenVia | null {
+  const digest = sha256(presented);
+  let matched: TokenVia | null = null;
+  for (const { token, via } of accepted) {
+    const equal = timingSafeEqual(digest, sha256(token));
+    if (equal && matched === null) matched = via;
+  }
+  return matched;
+}
+
+/**
+ * Builds the guard. `tokens` is read per request, so a rotated token applies at once; an empty list = none (every
+ * request is `401`).
  */
 export function createGuard<R extends GuardRoute>({
   routes,
   port,
-  token,
+  tokens,
 }: {
   readonly routes: () => readonly R[];
   readonly port: number;
-  readonly token: () => string | null;
+  readonly tokens: () => readonly AcceptedToken[];
 }): Guard<R> {
   const expectedHost = `127.0.0.1:${String(port)}`;
   const reject = (status: RejectStatus): GuardResult<R> => ({ kind: 'reject', status });
@@ -100,16 +126,16 @@ export function createGuard<R extends GuardRoute>({
       if (host !== expectedHost) return reject(403);
       // Claude Code sends no Origin; every browser fetch does (DNS rebinding, cross-site POST). Any value is refused.
       if (origin !== undefined) return reject(403);
-      const expected = token();
-      if (expected === null || authorization?.startsWith(BEARER) !== true) return reject(401);
-      if (!timingSafeEqual(sha256(authorization.slice(BEARER.length)), sha256(expected))) return reject(401);
+      if (authorization?.startsWith(BEARER) !== true) return reject(401);
+      const via = matchToken(authorization.slice(BEARER.length), tokens());
+      if (via === null) return reject(401);
       if (!isJson(contentType)) return reject(415);
       if (contentLength !== null && contentLength > route.bodyMax) {
         if (route.kind === 'web') return reject(413);
         if (contentLength > route.drainMax) return { kind: 'close', route };
       }
       if (!route.rate.take(now)) return route.kind === 'hook' ? { kind: 'drop', route } : reject(429);
-      return { kind: 'serve', route };
+      return { kind: 'serve', route, via };
     },
   };
 }

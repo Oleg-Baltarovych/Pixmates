@@ -34,6 +34,7 @@ const settings: SettingsApi = {
   confirmRepo: () => ipcRenderer.invoke(CHANNEL.devConfirmRepo, {}),
   clearRepo: () => ipcRenderer.invoke(CHANNEL.devClearRepo, {}),
   checkGh: () => ipcRenderer.invoke(CHANNEL.devCheckGh, {}),
+  checkConnection: () => ipcRenderer.invoke(CHANNEL.devCheckConnection, {}),
   withdrawHandoff: (id) => ipcRenderer.invoke(CHANNEL.handoffWithdraw, { id }),
   onDevStatus: (listener) => subscribe(CHANNEL.devStatus, listener),
 };

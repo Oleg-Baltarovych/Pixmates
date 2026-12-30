@@ -207,3 +207,6 @@ squash-merged.
 ## Out of scope / follow-ups
 - A "System" option to go back to following Windows; more languages; translating stored history; native dialog
   button language (Windows draws it).
+
+## Results log (moved from CONTEXT, 2026-12-24)
+- **Language switch uk / en (D-61, before `v0.1.0`): done (PR #21), plan `docs/plans/2026-12-15-language-switch.md`; LS-09 ✅ owner 2026-12-18; shipped in `v0.1.0`.** First run = Windows display language (`app.getPreferredSystemLanguages()[0]` primary subtag `uk` → uk, else en; fallback `app.getLocale()`; `src/i18n/locale.ts` `localeOfLanguages`); settings v5 `locale` (null = follow Windows each start; v1–v4 → `uk`); main `app/locale.ts` `createLocaleService` (stored ?? detected, stable delegating `t`, `set` + `onChange` → tray tooltip `refreshText` + `chat.stateChanged`); IPC `settings:locale-get` / `-set` (`app/locale-ipc.ts`), `locale` in `chat:state` / `menu:state`; pages build both translators (`renderer/shared/locale.ts`) and pick by state, settings awaits `getLocale()` before mount and keeps `locale` in its store; «Загальне» / «General» section (`GeneralSection.tsx`, segmented radiogroup, `globe` icon); eval `language-switch-history`.

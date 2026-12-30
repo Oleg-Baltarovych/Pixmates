@@ -22,5 +22,5 @@
 | 018 | [Dev companion local server: one loopback listener, Claude Code HTTP hooks, stateless MCP, one token](018-dev-companion-local-server.md) | Accepted (D-50, 2026-12-04); Built (M4, 2026-12-09; owner session M4-25 pending) |
 | 019 | [Git / CI awareness: a fixed-argv `git`/`gh` runner and a pure CI tracker](019-git-ci-runner.md) | Accepted (D-50, 2026-12-04); Built (M4, 2026-12-09; owner session M4-25 pending) |
 | 020 | [Distribution: unsigned NSIS installer + zip, released from a tag as a draft](020-distribution.md) | Accepted (D-56, 2026-12-10) |
-| 021 | [One-click Claude Code connection: a `pixmates` plugin that reads a per-start connection file](021-claude-code-plugin.md) | Accepted (D-57, 2026-12-10); amends 018 |
+| 021 | [One-click Claude Code connection: a `pixmates` plugin that reads a per-start connection file](021-claude-code-plugin.md) | Accepted (D-57, 2026-12-10; D-62); Built (M4b, 2026-12-30; ships with 0.2.0); amends 018 |
 | 022 | [MCP client process and stdio launcher: a lazy `mcp-host` utility process in a Job Object, own launcher](022-mcp-client-process-and-launcher.md) | Proposed (2026-12-10); amends 013, 017, 019 |

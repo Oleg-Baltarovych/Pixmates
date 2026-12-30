@@ -107,6 +107,8 @@ export interface SettingsActions {
   confirmRepo(): Promise<ConfirmRepoOutcome>;
   clearRepo(): Promise<DevOutcome>;
   checkGh(): Promise<DevOutcome>;
+  /** «Перевірити з'єднання» (M4b): main re-reads the Claude Code connection file; the view's `claudeCode.file` says. */
+  checkConnection(): Promise<DevOutcome>;
   /** `gone`: it was no longer ready (taken or expired meanwhile); the view is read again. */
   withdrawHandoff(id: number): Promise<WithdrawOutcome>;
 }
@@ -302,6 +304,7 @@ export function createSettings(api: SettingsApi, initial: { readonly locale: Loc
     },
     clearRepo: () => devWrite(api.clearRepo()),
     checkGh: () => devWrite(api.checkGh()),
+    checkConnection: () => devWrite(api.checkConnection()),
     async withdrawHandoff(id) {
       const result = await call(api.withdrawHandoff(id));
       if (result?.ok !== true) return failure(result);

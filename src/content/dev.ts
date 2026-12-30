@@ -463,3 +463,22 @@ export const DEV_STATUS_PUSH_GAP_MS = 1 * SEC;
 export const PERF_DEV_HOOK_BURST_MS = 60 * SEC;
 /** `--perf-dev-companion`: when the one self MCP call runs after the listener is up, ms (an «after the burst» phase first). */
 export const PERF_DEV_MCP_CALL_MS = 120 * SEC;
+
+// ---- Claude Code plugin (ADR 021, plan docs/plans/2026-12-10-m4b.md) ----
+/**
+ * The port the plugin's `.mcp.json` points at (`${PIXMATES_MCP_PORT:-47311}`). First enable and «Новий порт» try it
+ * before port 0. Below the Windows dynamic range (49152+), outside the owner box's excluded ranges (M4B-00).
+ */
+export const DEV_PLUGIN_PORT = 47_311;
+/** `claude-code.json` above this many bytes is refused unread (scripts and `dev:check-connection` alike). */
+export const CONNECTION_FILE_MAX = 4 * KIB;
+/** Events from both the plugin and the manual config within this window → settings show «both» (double events). */
+export const DEV_VIA_BOTH_WINDOW_MS = 10 * MIN;
+/**
+ * `send.ps1` connect and I/O timeouts. The scripts hold their own copies (no imports in PowerShell); a test ties them.
+ * Together ≤ 1.0 s: `SessionEnd` hooks share a 1.5 s budget a plugin cannot raise (ADR 021 re-check 2026-12-18).
+ */
+export const PLUGIN_SCRIPT_CONNECT_MS = 500;
+export const PLUGIN_SCRIPT_IO_MS = 500;
+/** `hooks.json` `timeout` (seconds) on the sync `Stop` / `StopFailure` hooks; `SessionEnd` gets none (ADR 021 §4). */
+export const PLUGIN_HOOK_TIMEOUT_S = 5;

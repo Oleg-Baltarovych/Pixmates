@@ -161,3 +161,30 @@ describe('content/dev numbers (M4-02)', () => {
     expect(dev.HANDOFF_TTL_MS).toBe(24 * 3_600_000);
   });
 });
+
+describe('content/dev Claude Code plugin numbers (M4B-01, ADR 021)', () => {
+  it('the plugin port is 47311: a registered-range port below the Windows dynamic range (49152+)', () => {
+    expect(dev.DEV_PLUGIN_PORT).toBe(47_311);
+    expect(dev.DEV_PLUGIN_PORT).toBeGreaterThanOrEqual(1_024);
+    expect(dev.DEV_PLUGIN_PORT).toBeLessThan(49_152);
+  });
+
+  it('the connection file cap is 4 KiB', () => {
+    expect(dev.CONNECTION_FILE_MAX).toBe(4 * 1_024);
+  });
+
+  it('a plugin script ends within 1.0 s, inside the 1.5 s shared SessionEnd budget (ADR 021 re-check)', () => {
+    expect(dev.PLUGIN_SCRIPT_CONNECT_MS).toBe(500);
+    expect(dev.PLUGIN_SCRIPT_IO_MS).toBe(500);
+    expect(dev.PLUGIN_SCRIPT_CONNECT_MS + dev.PLUGIN_SCRIPT_IO_MS).toBeLessThanOrEqual(1_000);
+  });
+
+  it('sync Stop / StopFailure hooks time out at 5 s, above the script bound', () => {
+    expect(dev.PLUGIN_HOOK_TIMEOUT_S).toBe(5);
+    expect(dev.PLUGIN_HOOK_TIMEOUT_S * 1_000).toBeGreaterThan(dev.PLUGIN_SCRIPT_CONNECT_MS + dev.PLUGIN_SCRIPT_IO_MS);
+  });
+
+  it('plugin and manual events count as «both» within 10 min', () => {
+    expect(dev.DEV_VIA_BOTH_WINDOW_MS).toBe(10 * 60_000);
+  });
+});

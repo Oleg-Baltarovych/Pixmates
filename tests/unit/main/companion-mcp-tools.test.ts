@@ -40,7 +40,7 @@ async function setup(era: McpEra, handoffs?: HandoffSource) {
   const route = mcpRoute(deps);
   const server = await startLocalServer({
     port: 0,
-    token: () => 'a'.repeat(43),
+    tokens: () => [{ token: 'a'.repeat(43), via: 'manual' }],
     routes: () => [route],
     limits: LOCAL_SERVER,
     now: () => clock,
@@ -271,7 +271,7 @@ describe('raw MCP requests (no client SDK)', () => {
     const deps = mcpDeps({ now: () => clock });
     const server = await startLocalServer({
       port: 0,
-      token: () => TEST_TOKEN,
+      tokens: () => [{ token: TEST_TOKEN, via: 'manual' }],
       routes: () => [mcpRoute(deps)],
       limits: LOCAL_SERVER,
       now: () => clock,
@@ -372,14 +372,15 @@ describe('get_handoff for a request no longer accepted', () => {
     const { handle } = mcpRoute(deps);
     const gone = new AbortController();
     gone.abort();
-    const refused = await handle(getHandoff(gone.signal));
+    const refused = await handle(getHandoff(gone.signal), 'plugin');
     expect(refused.status).toBe(499);
     expect(queue.takenAt).toEqual([]);
     expect(deps.signals).toEqual([]);
 
-    const answer = await handle(getHandoff(new AbortController().signal));
+    const answer = await handle(getHandoff(new AbortController().signal), 'plugin');
     expect(answer.status).toBe(200);
     expect(await answer.text()).toContain('Fix the red test');
     expect(queue.takenAt).toEqual([0]);
+    expect(deps.vias).toEqual(['plugin']);
   });
 });

@@ -12,11 +12,12 @@ import {
   type HookFieldsOf,
   parseHook,
 } from '../../shared/hooks.ts';
+import type { TokenVia } from '../../shared/claude-code.ts';
 import { rateBucket } from './guard.ts';
 import type { HookBody, HookRoute } from './server.ts';
 
-/** Receives what one served hook call produced (never the body text). */
-export type HookSink = (fields: HookFields) => void;
+/** Receives what one served hook call produced (never the body text) and the credential that sent it. */
+export type HookSink = (fields: HookFields, via: TokenVia) => void;
 
 /**
  * One event's fields as the `HookFields` union. TS cannot narrow a generic `E` into the distributed union, though every
@@ -45,13 +46,13 @@ function routeOf(event: HookEvent, rate: HookRoute['rate'], onHook: HookSink): H
     bodyMax: HOOK_BODY_MAX,
     drainMax: HOOK_DRAIN_MAX,
     rate,
-    receive(body: HookBody) {
+    receive(body: HookBody, via: TokenVia) {
       if (body.kind === 'oversize') {
-        onHook(asFields(bareHook(event)));
+        onHook(asFields(bareHook(event)), via);
         return;
       }
       const fields = parseHook(event, jsonOf(body.bytes));
-      if (fields !== null) onHook(asFields(fields));
+      if (fields !== null) onHook(asFields(fields), via);
     },
   };
 }

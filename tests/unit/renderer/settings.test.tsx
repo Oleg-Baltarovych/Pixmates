@@ -180,6 +180,7 @@ function fakeApi(initial: { view?: AiView; usage?: Usage; facts?: Fact[] } = {})
         snippets: { kind: 'no-token' },
         copyAgain: false,
         handoffs: [],
+        claudeCode: { file: 'off', mcpPort: 'default', last: null, both: false },
       }),
     setDev: notYet,
     copySnippet: notYet,
@@ -189,6 +190,7 @@ function fakeApi(initial: { view?: AiView; usage?: Usage; facts?: Fact[] } = {})
     confirmRepo: notYet,
     clearRepo: notYet,
     checkGh: notYet,
+    checkConnection: notYet,
     withdrawHandoff: notYet,
     onDevStatus: () => () => undefined,
   };
