@@ -7,6 +7,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
+Connect Claude Code to Pixmates with two terminal commands and nothing to paste.
+
+### Added
+
+- **Claude Code plugin `pixmates`:** installs from this repository and brings both the hooks and the MCP server. It
+  finds Pixmates' port and token by itself, also after a restart or «Change token». Windows PowerShell 5.1 and `git`
+  are needed.
+- **Settings → Dev companion → Connect to Claude Code:** the two install commands with «Copy», the connection status
+  and «Check connection».
+- With the plugin the character greets a Claude Code session as soon as it starts, not at its first event.
+
+### Changed
+
+- The Dev companion now prefers port 47311. An existing setup keeps its port; settings offer «Use port 47311», which
+  the plugin's MCP server needs. The move also makes a new token.
+- The manual setup is still there, collapsed under «Manual setup (without the plugin)».
+
+### Upgrading from 0.1.0
+
+- If you pasted the Dev companion configs by hand, remove them before you install the plugin: the
+  `http://127.0.0.1:…/hook/…` entries in `~/.claude/settings.json` and in your projects' `.claude/settings.json` and
+  `.claude/settings.local.json`, then `claude mcp remove pixmates --scope user`.
+- The rest of your settings, chats and memory stay as they are.
+
+### Known limitations
+
+- If Pixmates starts after Claude Code, the plugin's MCP server needs one `/mcp` → `plugin:pixmates:pixmates` →
+  Reconnect. Hooks work at once.
+- The character still does not hide in fullscreen apps. That is the next milestone.
+
 ## [0.1.0] - 2026-12-18
 
 The first public release for Windows 11 (x64).
@@ -35,5 +67,6 @@ The first public release for Windows 11 (x64).
 - The character does not hide in fullscreen apps yet (video, games, presentations). Hide it from its menu or the
   tray. Automatic hiding and a quiet mode are planned.
 
-[Unreleased]: https://github.com/Oleg-Baltarovych/Pixmates/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Oleg-Baltarovych/Pixmates/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Oleg-Baltarovych/Pixmates/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Oleg-Baltarovych/Pixmates/releases/tag/v0.1.0
