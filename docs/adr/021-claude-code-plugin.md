@@ -224,5 +224,4 @@ trust prompt.
     Code, the user runs `/mcp` → Reconnect once (hooks work without it).
 - Pixmates idle cost: none measurable (a few small file writes on state changes, two digest compares per request).
 - Reviewed by `electron-security-reviewer` 2026-12-22 (guard, file writer, scripts; fixes in the text above).
-- Follow-up: owner amends `.claude/rules/dev.md` (connection file, two credentials, plugin scripts; diff proposed at
-  M4B-13).
+- `.claude/rules/dev.md` amended with the owner's approval 2026-12-30 (connection file, two credentials, plugin scripts).

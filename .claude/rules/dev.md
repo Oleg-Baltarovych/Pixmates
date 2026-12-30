@@ -2,16 +2,29 @@
 paths:
   - "src/main/companion/**"
   - "src/core/dev/**"
+  - "src/shared/claude-code.ts"
+  - "plugins/pixmates/**"
+  - ".claude-plugin/**"
 ---
-# Dev companion rules — SPEC §7; ADR 006, 018, 019
+# Dev companion rules — SPEC §7; ADR 006, 018, 019, 021
 
 - Everything here is off by default and enabled per feature in settings. Code lives in `src/main/companion/` (`src/main/dev/` is the dev-only capture tree).
 - Local server (ADR 018):
-  - one `node:http` listener in main on `127.0.0.1` only (never `0.0.0.0` / `localhost`), port stored in settings; runs only while hooks or MCP is enabled;
+  - one `node:http` listener in main on `127.0.0.1` only (never `0.0.0.0` / `localhost`), first enable and «new port» try `DEV_PLUGIN_PORT` (47311), then port 0; the result is stored in settings and never moved silently; runs only while hooks or MCP is enabled;
   - guards in this order: method + path → `Host` exactly `127.0.0.1:<port>` → **any `Origin` header → 403** (Claude Code sends none; a missing Origin is allowed) → `Authorization: Bearer <token>` compared in constant time → `Content-Type: application/json` → body cap per route (numbers in `src/content/`) → rate limit;
-  - one per-install token in `safeStorage`; it never crosses IPC (settings show it masked; main writes the real snippet to the clipboard).
-- Hooks: Claude Code `http` handlers, `POST /hook/<event>`; strict zod schema per event, `hook_event_name` must match the path; keep only enums, an in-memory session slot and capped `tool_name` / `agent_type`; drop everything else unread. Always answer an empty `204` — never return hook output.
-- The app never edits `~/.claude/settings.json` itself. Settings generate a snippet plus instructions; the user applies it.
+  - two accepted tokens with the same access: the per-install `devToken` in `safeStorage` (manual config) and a per-start plugin token (memory + connection file only). Every digest is always compared; the match gives `via: manual | plugin`, for status only. «Rotate token» and «new port» replace both. Neither crosses IPC (settings show the manual one masked; main writes the real snippet to the clipboard).
+- Connection file (ADR 021 §1), only through `companion/connection-file.ts`:
+  - `%APPDATA%\Pixmates\claude-code.json`, exact `v1` shape of `shared/claude-code.ts`; never holds `devToken`; exists only while the listener runs;
+  - never on a temp profile or under `--perf-*` / `--capture-*`; temp file + rename; swept at start; removed at quit before the wait for in-flight handlers; a failed delete → tombstone, else `failed` + retry;
+  - logs carry an error code only. A shape change = a new `v` in the app and both scripts together.
+- Plugin (`plugins/pixmates/`, ADR 021 §4):
+  - scripts are PS 5.1, ASCII, LF; never evaluate or parse input (no `Invoke-Expression`, modules or dot-source); send only to `127.0.0.1`, no proxy or redirect, ≤ 1.0 s in total; always exit 0;
+  - `send.ps1` prints nothing; `mcp-headers.ps1` prints the header only when the file is valid, `mcp` is on and the URL port matches, else `{}`;
+  - the file counts only when its pid is a live process named `Pixmates`: test on a packaged build, not `pnpm dev`;
+  - the `connection file v1` block is byte-identical in both scripts; numbers are copied from `content/dev.ts` (tests tie them);
+  - `Stop` / `StopFailure` / `SessionEnd` stay sync, every other hook `async` (`PermissionRequest` must never be able to decide); `plugin.json` version = `package.json` version.
+- Hooks: plugin command hooks (9 events) or manual Claude Code `http` handlers (8, no `SessionStart`), both `POST /hook/<event>`; strict zod schema per event, `hook_event_name` must match the path; keep only enums, an in-memory session slot and capped `tool_name` / `agent_type`; drop everything else unread. Always answer an empty `204` — never return hook output.
+- The app never edits Claude Code's files. Settings show the two plugin commands, and a manual snippet as the fallback; the user applies them and removes leftover manual config.
 - MCP server: `@modelcontextprotocol/server` v2, stateless Streamable HTTP (`POST /mcp`, JSON responses), SDK loaded lazily; tools `say`, `emote`, `notify`, `get_handoff` with bounded args.
   `say` text is displayed as a quote attributed to the agent, rate-limited, never stored or fed to a model, and never spoken as the character's own words.
 - Events go into the core as typed dev events. The core decides whether and how the character reacts (priority, cooldown, quiet mode).

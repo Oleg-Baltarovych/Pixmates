@@ -2,22 +2,22 @@
 
 > Current state only, one terse line per system / milestone / gotcha (≤ 150 lines, `/sync-context`). Update it in the commit that changes structure, systems, commands or decisions.
 > Build logs, review trails, perf / eval numbers → the milestone plan's «Results log» in `docs/plans/`; cross-milestone text → `docs/plans/context-archive.md`; older trims → `docs/CONTEXT-HISTORY.md`.
-> Last updated: 2026-12-30 (M4B-12 owner session ✅, M4B-13 docs ✅). Before: 2026-12-24 (CONTEXT shrunk; logs moved to the plans).
+> Last updated: 2026-12-30 (M4B-12 owner session ✅, M4B-13 docs ✅, M4B-08 review ✅). Before: 2026-12-24 (CONTEXT shrunk; logs moved to the plans).
 
 ## 1. Status
 - Branch `feat/m4b`. Commands: CLAUDE.md «Commands» (kept in sync with `package.json`). SPEC v1.43, ART-BIBLE v1. MVP for the portfolio = M0 + M-ART + M1 + M2.
-- Milestone order (D-55, SPEC §12): M4 ✅ → M-DIST ✅ → **M4b** → M-MCP → M3 → M5 → M6; M1b motion art pass unscheduled.
+- Milestone order (D-63, SPEC §12): M4 ✅ → M-DIST ✅ → **M4b** → M3 (starts with a focus-session prototype, then a 5-day owner trial) → M-MCP → M5 → M6; M1b motion art pass unscheduled.
 - Released: **`v0.1.0`** 2026-12-18 (M-DIST, tag on `8e4ee60`; known limitation: no fullscreen hiding until M3). Next: `v0.2.0` = M4b.
 - **M4b (now)** — Claude Code one-click plugin (D-54; plan `docs/plans/2026-12-10-m4b.md` rev. 2 approved D-62; ADR 021; owner script `docs/plans/m4b-owner-session.md`):
-  - M4B-00…13 ✅ except the M4B-08 review; detail in the plan's step table and «Results log».
-  - Open: M4B-14 release PR `0.2.0` + tag (`rules/release.md`) · M4B-08 `ui-reviewer` verdict on the Dev companion section (none recorded in the docs).
+  - M4B-00…13 ✅; detail in the plan's step table and «Results log».
+  - Open: M4B-14 release PR `0.2.0` + tag (`rules/release.md`) · small UI follow-ups in the plan's «Results log».
 - Open follow-ups (not scheduled unless noted):
   - M2-27 live Haiku eval ($/message, cache hit, measured prefix → ADR 017 placeholders) + M2-31 owner session; M4-27 live dev evals — one PR once the owner has a key (D-49).
   - Radial «Поговорити» deferred (D-45): 5 items overlap in ADR 015's 490-DIP menu → architect / owner call.
   - M1 plan § follow-ups: tucked floor-sleep art, «?» on white, owner desktop GIF, owner mouse-move CPU check. Art: costume richness for maid / kitsune / witch (Q-D20-2); `legRim` px unlocked.
   - M-DIST candidates: list at the end of `2026-12-10-m-dist.md` (Windows unit tests in `ci.yml`, drop `elevate.exe` in M6, …).
   - M5: `CHAT_EMOTIONS` per pack before imported packs ship (M2-29 review).
-  - Owner rule edits: `.claude/rules/dev.md` (M4b: connection file, two tokens, plugin scripts; M4B-13 diff), `.claude/rules/security.md` (`--user-data-dir` wording, list `--perf-dev-ci-repo=`), `.claude/rules/main.md` window lifecycle → ADR 017 wording; M-MCP plan «Rule proposals».
+  - Owner rule edits: `.claude/rules/security.md` (`--user-data-dir` wording, list `--perf-dev-ci-repo=`), `.claude/rules/main.md` window lifecycle → ADR 017 wording; M-MCP plan «Rule proposals».
 - Roster v1 = 8 (D-18), all signed off (MA-33): `maid`, `kitsune`, `witch`, `goth`, `ronin`, `coder`, `knight`, `vampire`. Art gates: other packs unchanged (lock), ≤ 2 art-director rounds, owner sees round 1, check against the whole lineup.
 - Repo: public `github.com/Oleg-Baltarovych/pixmates`; commits from the GitHub noreply address (repo-local `user.email`); LF via `.gitattributes`.
 
@@ -56,7 +56,7 @@ skins-local/   owner's personal packs — git-ignored, agents never write here
 | M4 Dev companion (hooks, MCP server, git/CI + explain, handoff) | ✅ merged (PR #12); M4-27 waits for a key | `src/main/companion/`, `src/core/dev/`, `src/content/dev.ts`, migration 003 · ADR 018/019 · `2026-12-04-m4.md` |
 | Language switch uk / en (D-61) | ✅ PR #21, in v0.1.0 | `src/i18n/locale.ts`, `main/app/locale.ts`, `GeneralSection.tsx` · `2026-12-15-language-switch.md` |
 | M-DIST NSIS + zip, draft release + provenance, first-run welcome | ✅ `v0.1.0` | `electron-builder.yml`, `release.yml`, `check-packaged.ps1`, `tools/release-notes.ts`, `main/app/first-run.ts` · ADR 020 · `2026-12-10-m-dist.md` |
-| M4b Claude Code plugin | 🚧 built; M4B-14 + M4B-08 review open | `plugins/pixmates/`, `shared/claude-code.ts`, `companion/connection-file.ts`, `tests/unit/plugin/` · ADR 021 · `2026-12-10-m4b.md` |
+| M4b Claude Code plugin | 🚧 built; M4B-14 open | `plugins/pixmates/`, `shared/claude-code.ts`, `companion/connection-file.ts`, `tests/unit/plugin/` · ADR 021 · `2026-12-10-m4b.md` |
 | M-MCP MCP client + morning brief | ⏳ plan approved D-58 | ADR 013 / 022 · `2026-12-10-m-mcp.md` |
 | M3 sensors, quiet mode, reactions, Pomodoro · M5 pack import, full settings · M6 auto-update, autolaunch, e2e, signing if free | ⏳ | SPEC §12 |
 
@@ -76,7 +76,7 @@ Owner decisions (full text `docs/SPEC-REVIEW.md`; history `docs/plans/context-ar
 - D-18 roster 8 · D-19 → D-20 adult re-rig dropped, chibi · D-21 coder · D-22 knight · D-23 vampire · D-24 MCP client in v1 + wow scope (explain error, why CI red, handoff, morning brief) · D-25 provider presets + dated cost hints · D-26 UI «Pixel-native» (`docs/design/UI-GUIDE.md`).
 - D-27 M1 plan · D-28…D-34 M1 owner calls (D-29 switch walk ≤ 3 s, D-32 rest, D-33 poof) · D-35…D-42 M2 plan.
 - D-43 taint: same-server exemption only for closed-world tools · D-44 daily budget 500k · D-45 radial «Поговорити» deferred · D-46 AI-loaded ≤ 350 MB · D-47 empty final reply = provider error · D-48 compat CPU < 3 % · D-49 merge without live checks until a key exists.
-- D-50 M4 plan + ADR 018/019 · D-51 CI-red line skips the line gap · D-52 budget floor 53 000, lower stored values clamped up · D-53 dev ≤ 295 MB · D-54 M4b plugin · D-55 order + M-DIST zero-cost distribution · D-56 M-DIST plan · D-57 M4b plan · D-58 M-MCP plan · D-59 CI polls while asleep, fresh-red rule · D-60 hooks snippet 8 events, implied session start · D-61 uk / en switch · D-62 M4b plan rev. 2.
+- D-50 M4 plan + ADR 018/019 · D-51 CI-red line skips the line gap · D-52 budget floor 53 000, lower stored values clamped up · D-53 dev ≤ 295 MB · D-54 M4b plugin · D-55 order + M-DIST zero-cost distribution · D-56 M-DIST plan · D-57 M4b plan · D-58 M-MCP plan · D-59 CI polls while asleep, fresh-red rule · D-60 hooks snippet 8 events, implied session start · D-61 uk / en switch · D-62 M4b plan rev. 2 · D-63 M3 before M-MCP, focus prototype first.
 
 ## 5. Gotchas (live; full history in `docs/plans/context-archive.md`)
 **Shell / agent tools on this box**

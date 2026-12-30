@@ -22,7 +22,7 @@ and window edges, reacts to you and to your system, and talks in character throu
 
 > 🚀 **v0.1.0 is out** (December 2026): the living character, the AI chat in character and the Dev companion for
 > Claude Code ship in the first release, in Ukrainian and English. Next: **v0.2.0** connects Claude Code in one click
-> (a Claude Code plugin), then an MCP client, system sensors and focus tools on the way to v1. Expect changes until
+> (a Claude Code plugin), then focus tools, fullscreen hiding and an MCP client on the way to v1. Expect changes until
 > v1.
 
 <p align="center">
@@ -331,8 +331,8 @@ flowchart LR
 | M4 | Dev companion: Claude Code hooks, MCP server, git/CI, «why is CI red?», handoff to Claude Code | ✅ in v0.1.0 |
 | M-DIST | Downloadable builds: per-user installer + zip, tag → draft GitHub Release with SHA-256 and provenance, first-run welcome, uk / en switch | ✅ v0.1.0 released |
 | M4b | Claude Code in one click: a plugin and marketplace in this repo, connection file, «check connection» | 🚧 v0.2.0 |
-| M-MCP | MCP client: connect your own MCP servers, per-call confirmations, morning brief | ⏳ |
 | M3 | Sensors, fullscreen hiding, quiet mode, throttled reactions, Pomodoro, reminders | ⏳ |
+| M-MCP | MCP client: connect your own MCP servers, per-call confirmations, morning brief | ⏳ |
 | M5 | Character pack and GIF import | ⏳ |
 | M6 | Auto-update, autolaunch, code signing (if free), e2e smoke, arm64 | ⏳ |
 
