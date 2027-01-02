@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-12-30
+## [0.2.0] - 2027-01-02
 
 Connect Claude Code to Pixmates with two terminal commands and nothing to paste.
 
